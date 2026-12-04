@@ -19,7 +19,11 @@ if [ "$ROLE" = entry ]; then
   /usr/local/sbin/vpn-relay-fw.sh || true
   rathole -s /etc/vpn-relay/rathole-server.toml &
   sing-box run -c /etc/vpn-relay/fast.json &
-  for _ in $(seq 1 30); do ip -4 addr show dev fast0 2>/dev/null | grep -q 10.67.67.1 && break; sleep 1; done
+  for _ in $(seq 1 45); do
+    pgrep -x sing-box >/dev/null || sleep 1
+    ip -4 addr show dev fast0 2>/dev/null | grep -q 10.67.67.1 && break
+    sleep 1
+  done
   python3 -m http.server 18880 --bind 10.67.67.1 &
 else
   install_file "$FIX/etc_vpn-relay_rathole-client.v6.toml" /etc/vpn-relay/rathole-client.v6.toml

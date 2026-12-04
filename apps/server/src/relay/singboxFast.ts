@@ -136,7 +136,11 @@ function entryFastJson(
       },
     ],
     outbounds: [
-      { type: "direct", tag: "wg-fra", bind_interface: userspace ? undefined : "fast0" },
+      {
+        type: "direct",
+        tag: "direct-wan",
+        bind_interface: userspace ? undefined : "fast0",
+      },
       {
         type: "direct",
         tag: "direct-lo",
@@ -148,7 +152,7 @@ function entryFastJson(
     ],
     route: {
       rules: entryRouteRules(lists, backbone.entryWgAddress, backbone.ssRuexitPort),
-      final: "wg-fra",
+      final: "direct-wan",
       auto_detect_interface: false,
       default_interface: config.entryAddresses.wanInterface ?? "eth0",
     },
