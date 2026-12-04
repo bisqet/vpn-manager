@@ -1,0 +1,73 @@
+import type { Database } from "bun:sqlite";
+import { decryptVpnPassword } from "../crypto/vpnSecret";
+import type { SshExecFn } from "../vpn/sshExec";
+import {
+  buildEntryHealthProbeScript,
+  buildExitHealthProbeScript,
+  mergeHealthSnapshot,
+  parseExitHealthProbeOutput,
+} from "./healthProbe";
+import type { RelayHealthSnapshot } from "./types";
+
+async function profileConn(db: Database, masterKey: Uint8Array, profileId: number) {
+  const p = db
+    .query<
+      {
+        host: string;
+        ssh_port: number;
+        ssh_user: string;
+        ssh_password_ciphertext: Uint8Array;
+        ssh_password_nonce: Uint8Array;
+      },
+      [number]
+    >("SELECT host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce FROM vpn_profiles WHERE id = ?")
+    .get(profileId)!;
+  const password = await decryptVpnPassword(masterKey, p.ssh_password_ciphertext, p.ssh_password_nonce);
+  return { host: p.host, port: p.ssh_port, user: p.ssh_user, password };
+}
+
+export async function probeRelayPairHealth(opts: {
+  db: Database;
+  masterKey: Uint8Array;
+  relayPairId: number;
+  sshExec: SshExecFn;
+}): Promise<RelayHealthSnapshot> {
+  const row = opts.db
+    .query<{ entry_profile_id: number; exit_profile_id: number }, [number]>(
+      "SELECT entry_profile_id, exit_profile_id FROM relay_pairs WHERE id = ?",
+    )
+    .get(opts.relayPairId);
+  if (!row) throw new Error("not found");
+  const checkedAt = new Date().toISOString();
+  const entryConn = await profileConn(opts.db, opts.masterKey, row.entry_profile_id);
+  const exitConn = await profileConn(opts.db, opts.masterKey, row.exit_profile_id);
+  const entryRes = await opts.sshExec({
+    ...entryConn,
+    remoteScript: buildEntryHealthProbeScript(),
+    timeoutMs: 60_000,
+  });
+  const exitRes = await opts.sshExec({
+    ...exitConn,
+    remoteScript: buildExitHealthProbeScript(),
+    timeoutMs: 60_000,
+  });
+  const exitProbe = parseExitHealthProbeOutput(exitRes.stdout);
+  const entryDetail = entryRes.stdout
+    .split("\n")
+    .find((l) => l.startsWith("DETAIL="))
+    ?.slice("DETAIL=".length)
+    ?? null;
+  const snapshot = mergeHealthSnapshot(exitProbe, entryDetail, checkedAt);
+  opts.db
+    .query(`UPDATE relay_pairs SET health_json = ?, backbone_active = ?, updated_at = datetime('now') WHERE id = ?`)
+    .run(JSON.stringify(snapshot), snapshot.backboneActive, opts.relayPairId);
+  return snapshot;
+}
+
+export function recordRelayBackupRows(db: Database, relayPairId: number, stamp: string): void {
+  for (const side of ["entry", "exit"] as const) {
+    db.query(
+      `INSERT OR IGNORE INTO relay_backups (relay_pair_id, stamp, side) VALUES (?, ?, ?)`,
+    ).run(relayPairId, stamp, side);
+  }
+}

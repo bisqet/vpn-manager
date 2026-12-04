@@ -48,4 +48,14 @@ describe("migrate", () => {
     expect(names).toContain("panel_reachability_detail");
     expect(names).toContain("panel_reachability_checked_at");
   });
+
+  test("creates relay topology tables", () => {
+    migrate(db);
+    const tables = db
+      .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table'")
+      .all()
+      .map((r) => r.name);
+    expect(tables).toContain("relay_pairs");
+    expect(tables).toContain("relay_subscribers");
+  });
 });

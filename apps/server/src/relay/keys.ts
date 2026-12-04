@@ -1,0 +1,71 @@
+const X25519_PKCS8_PREFIX_LEN = 16;
+
+function bytesToStandardB64(bytes: Uint8Array): string {
+  return Buffer.from(bytes).toString("base64");
+}
+
+function extractX25519SeedFromPkcs8(pkcs8: Uint8Array): Uint8Array {
+  if (pkcs8.length < X25519_PKCS8_PREFIX_LEN + 32) {
+    throw new Error("unexpected PKCS#8 length for X25519");
+  }
+  return pkcs8.subarray(pkcs8.length - 32);
+}
+
+/** WireGuard private key clamp (userspace/kernel compatible). */
+export function clampWireGuardPrivateKey(seed: Uint8Array): Uint8Array {
+  const key = new Uint8Array(seed);
+  key[0]! &= 248;
+  key[31]! = (key[31]! & 127) | 64;
+  return key;
+}
+
+export async function generateX25519KeyPairB64(): Promise<{ privateKeyB64: string; publicKeyB64: string }> {
+  const keyPair = await crypto.subtle.generateKey({ name: "X25519" }, true, ["deriveBits"]);
+  const pkcs8 = new Uint8Array(await crypto.subtle.exportKey("pkcs8", keyPair.privateKey));
+  const seed = clampWireGuardPrivateKey(extractX25519SeedFromPkcs8(pkcs8));
+  const pubRaw = new Uint8Array(await crypto.subtle.exportKey("raw", keyPair.publicKey));
+  return {
+    privateKeyB64: bytesToStandardB64(seed),
+    publicKeyB64: bytesToStandardB64(pubRaw),
+  };
+}
+
+export function randomToken(length = 32): string {
+  const bytes = new Uint8Array(length);
+  crypto.getRandomValues(bytes);
+  return Buffer.from(bytes).toString("base64url");
+}
+
+export function randomHex(lengthBytes: number): string {
+  const bytes = new Uint8Array(lengthBytes);
+  crypto.getRandomValues(bytes);
+  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** shadowsocks 2022-blake3-aes-128-gcm password (16-byte key, base64). */
+export function generateSs2022Password(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return bytesToStandardB64(bytes);
+}
+
+export async function generateRelayPairSecrets(): Promise<import("./types").RelayPairSecrets> {
+  const noise = await generateX25519KeyPairB64();
+  const wgEntry = await generateX25519KeyPairB64();
+  const wgExit = await generateX25519KeyPairB64();
+  const psk = await generateX25519KeyPairB64();
+  return {
+    ratholeToken: randomToken(24),
+    noisePrivateKeyB64: noise.privateKeyB64,
+    noisePublicKeyB64: noise.publicKeyB64,
+    wgEntryPrivateKeyB64: wgEntry.privateKeyB64,
+    wgEntryPublicKeyB64: wgEntry.publicKeyB64,
+    wgExitPrivateKeyB64: wgExit.privateKeyB64,
+    wgExitPublicKeyB64: wgExit.publicKeyB64,
+    wgPresharedKeyB64: psk.privateKeyB64,
+    ssRuexitPassword: generateSs2022Password(),
+    subscriptionSyncKey: randomToken(24),
+    hy2ObfsPassword: randomToken(16),
+    hy2ObfsPasswordB: randomToken(16),
+  };
+}

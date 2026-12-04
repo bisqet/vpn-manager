@@ -31,3 +31,7 @@ Thumbs.db
 
 # Cursor agent debug ingest logs (can contain hosts/ports from local runs)
 .cursor/debug-*.log
+
+# Local relay reference snapshots (may contain public IPs; never commit secrets)
+reference/
+debug-f5845d.log

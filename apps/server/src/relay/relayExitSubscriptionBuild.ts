@@ -1,0 +1,152 @@
+import { pickSubscriptionFormat } from "./subscriptionUa";
+import { buildUserSubscriptionBundle } from "./subscriptionBuild";
+import { patchClashRuDirect, patchSingboxRuDirect, patchXrayRuDirect } from "./routingPatch";
+import type { RelayPairConfig, RelayPairSecrets } from "./types";
+
+export type RelaySubscriberBuildInput = {
+  displayName: string;
+  token: string;
+  trafficUpload?: number;
+  trafficDownload?: number;
+  trafficTotal?: number;
+  trafficExpire?: number;
+  /** Pre-built AWG client config text; served as separate file only. */
+  amneziawgConfig?: string;
+};
+
+export type RelaySubscriberArtifacts = {
+  linksB64Lines: string;
+  xray: Record<string, unknown>;
+  singbox: Record<string, unknown>;
+  clash: Record<string, unknown>;
+  amneziawgConfig: string | null;
+  bundle: ReturnType<typeof buildUserSubscriptionBundle>;
+};
+
+function entryHost(config: RelayPairConfig): string {
+  return config.entryAddresses.ipv4;
+}
+
+/** Single-profile auto-failover client templates (sing-box urltest + xray balancer). */
+export function buildRelaySubscriberArtifacts(
+  config: RelayPairConfig,
+  _secrets: RelayPairSecrets,
+  input: RelaySubscriberBuildInput,
+): RelaySubscriberArtifacts {
+  const host = entryHost(config);
+  const hy2Port = 25443;
+  const tuicPort = 15831;
+  const visionPort = 9443;
+
+  const obfs = _secrets.hy2ObfsPassword ?? "placeholder";
+  const shareLines = [
+    `hysteria2://${input.token}@${host}:${hy2Port}/?obfs=salamander&obfs-password=${encodeURIComponent(obfs)}&sni=relay`,
+    `tuic://${input.token}@${host}:${tuicPort}/?sni=${config.exitAddresses.tlsName ?? "relay.test"}`,
+    `vless://${input.token}@${host}:${visionPort}?encryption=none&security=reality&type=tcp&flow=xtls-rprx-vision#${encodeURIComponent(input.displayName)}`,
+  ];
+  const linksB64Lines = Buffer.from(shareLines.join("\n") + "\n", "utf8").toString("base64");
+
+  const xray = {
+    log: {},
+    dns: { servers: [{ address: "1.1.1.1" }] },
+    inbounds: [{ tag: "socks-in", port: 10808, listen: "127.0.0.1", protocol: "socks" }],
+    outbounds: [
+      { tag: "hy2", protocol: "hysteria2", settings: { servers: [{ address: host, port: hy2Port }] } },
+      { tag: "tuic", protocol: "tuic", settings: { servers: [{ address: host, port: tuicPort }] } },
+      {
+        tag: "vision",
+        protocol: "vless",
+        settings: { vnext: [{ address: host, port: visionPort, users: [{ id: input.token, encryption: "none", flow: "xtls-rprx-vision" }] }] },
+      },
+      { tag: "direct", protocol: "freedom" },
+    ],
+    routing: {
+      balancers: [{ tag: "auto", selector: ["hy2", "tuic", "vision"], strategy: { type: "leastPing" } }],
+      rules: [{ type: "field", network: "tcp,udp", balancerTag: "auto" }],
+    },
+    observatory: {
+      subjectSelector: ["hy2", "tuic", "vision"],
+      probeUrl: "https://www.google.com/generate_204",
+      probeInterval: "30s",
+    },
+  };
+
+  const singbox = {
+    dns: { servers: [{ type: "udp", tag: "local", server: "1.1.1.1" }], rules: [] },
+    outbounds: [
+      { type: "hysteria2", tag: "hy2", server: host, server_port: hy2Port },
+      { type: "tuic", tag: "tuic", server: host, server_port: tuicPort },
+      {
+        type: "vless",
+        tag: "vision",
+        server: host,
+        server_port: visionPort,
+        uuid: input.token,
+        flow: "xtls-rprx-vision",
+      },
+      { type: "direct", tag: "direct" },
+      {
+        type: "urltest",
+        tag: "auto",
+        outbounds: ["hy2", "tuic", "vision"],
+        url: "https://www.google.com/generate_204",
+        interval: "30s",
+      },
+    ],
+    route: { rules: [], final: "auto" },
+  };
+
+  const clash = {
+    dns: { enable: true, nameserver: ["1.1.1.1"] },
+    rules: ["MATCH,auto"],
+    proxies: shareLines.map((line, i) => ({
+      name: `${input.displayName}-${i + 1}`,
+      type: "hysteria2",
+      server: host,
+      port: hy2Port,
+    })),
+    "proxy-groups": [{ name: "auto", type: "url-test", proxies: [`${input.displayName}-1`], url: "http://www.gstatic.com/generate_204" }],
+  };
+
+  const patchedXray = patchXrayRuDirect(xray as Parameters<typeof patchXrayRuDirect>[0]);
+  const patchedSing = patchSingboxRuDirect(singbox as Parameters<typeof patchSingboxRuDirect>[0]);
+  const patchedClash = patchClashRuDirect(clash as Parameters<typeof patchClashRuDirect>[0]);
+
+  const bundle = buildUserSubscriptionBundle({
+    name: input.displayName,
+    token: input.token,
+    upload: input.trafficUpload ?? 0,
+    download: input.trafficDownload ?? 0,
+    total: input.trafficTotal ?? 0,
+    expire: input.trafficExpire ?? 0,
+    linksB64Lines,
+    xray: patchedXray,
+    singbox: patchedSing,
+    clash: patchedClash,
+  });
+
+  return {
+    linksB64Lines,
+    xray: patchedXray as Record<string, unknown>,
+    singbox: patchedSing as Record<string, unknown>,
+    clash: patchedClash as Record<string, unknown>,
+    amneziawgConfig: input.amneziawgConfig ?? null,
+    bundle,
+  };
+}
+
+export function subscriptionFormatBody(
+  bundle: ReturnType<typeof buildUserSubscriptionBundle>,
+  ua: string,
+): { body: string; format: string } {
+  const format = pickSubscriptionFormat(ua);
+  const key =
+    format === "json"
+      ? "xray.json"
+      : format === "singbox"
+        ? "singbox.json"
+        : format === "clash"
+          ? "clash.yaml"
+          : "sub.txt";
+  return { body: bundle[key as keyof typeof bundle] ?? bundle["sub.txt"], format };
+}

@@ -14,13 +14,18 @@ import { importRoutes } from "./routes/import";
 import { profilesRoutes, type ProfilesRoutesOptions } from "./routes/profiles";
 import { routingRoutes } from "./routes/routing";
 import { settingsRoutes } from "./routes/settings";
+import { relayRoutes } from "./routes/relay";
 import type { SshExecFn } from "./vpn/sshExec";
 
 // Dev note: set VPN_MANAGER_MASTER_KEY to the base64 of 32 random bytes before starting the server.
 export function createApp(
   db: Database,
   env: Pick<Env, "masterKey" | "staticDir">,
-  options?: { profiles?: ProfilesRoutesOptions; chains?: { sshExec?: SshExecFn } },
+  options?: {
+    profiles?: ProfilesRoutesOptions;
+    chains?: { sshExec?: SshExecFn };
+    relay?: { sshExec?: SshExecFn };
+  },
 ) {
   const app = new Hono();
 
@@ -48,6 +53,10 @@ export function createApp(
   authed.route("/routing", routingRoutes(db));
   authed.route("/import", importRoutes(db, env));
   authed.route("/settings", settingsRoutes(db));
+  authed.route(
+    "/relay-pairs",
+    relayRoutes(db, { masterKey: env.masterKey, sshExec: options?.relay?.sshExec }),
+  );
   api.route("/", authed);
 
   app.route("/api", api);

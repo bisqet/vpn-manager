@@ -1,0 +1,10 @@
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl jq iptables iproute2 \
+  && rm -rf /var/lib/apt/lists/*
+COPY apps/server/src/relay /opt/relay-src
+WORKDIR /opt
+RUN curl -fsSL -o /usr/local/bin/sing-box https://github.com/SagerNet/sing-box/releases/download/v1.10.5/sing-box-1.10.5-linux-amd64.tar.gz \
+  | tar -xz --strip-components=1 -C /usr/local/bin sing-box-1.10.5-linux-amd64/sing-box || true
+COPY scripts/relay-e2e/docker/entry-check.sh /entry-check.sh
+RUN chmod +x /entry-check.sh
+CMD ["/entry-check.sh"]

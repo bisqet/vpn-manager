@@ -1,0 +1,31 @@
+services:
+  entry:
+    build:
+      context: ../..
+      dockerfile: scripts/relay-e2e/docker/Dockerfile.entry
+    cap_add:
+      - NET_ADMIN
+    networks:
+      relay_net:
+        ipv4_address: 172.30.0.10
+        ipv6_address: fd90::10
+
+  exit:
+    build:
+      context: ../..
+      dockerfile: scripts/relay-e2e/docker/Dockerfile.exit
+    cap_add:
+      - NET_ADMIN
+    networks:
+      relay_net:
+        ipv4_address: 172.30.0.20
+        ipv6_address: fd90::20
+
+networks:
+  relay_net:
+    driver: bridge
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+        - subnet: fd90::/64
