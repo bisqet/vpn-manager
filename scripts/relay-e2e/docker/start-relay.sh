@@ -36,6 +36,9 @@ else
   export RU4=172.30.0.10 RU6=fd90::10 PORT=24680 INTERVAL=1 FAIL_LIMIT=2 BACK_LIMIT=5
   bash /docker/activate-stack.sh v4
   bash /docker/backbone-watch-docker.sh &
+  systemctl restart test-hy2.service test-hy2-b.service 2>/dev/null || {
+    /usr/local/bin/hysteria server -c /opt/vpn-manager/test-hy2/config.yaml &
+  }
   python3 -m http.server 18881 --bind 0.0.0.0 &
   /usr/local/sbin/vpn-fast-nat.sh || true
 fi
