@@ -58,7 +58,8 @@ Backups are taken at the start of each **apply** on each host. Rollback restores
 
 ## Known limits
 
-- Full 3x-ui inbound provisioning and exit `build.py` bundle pipeline are not fully automated in apply.
-- Hysteria/Caddy/AWG install paths are rendered as systemd units; operators still place binaries.
+- Panel apply adds the reference **subset** of TCP inbounds (`relay-vision`, `relay-xreality`, `relay-yahoo`, `relay-selfsteal`) and patches the Xray template for RU-exit; additional reference inbounds may require a follow-up catalog extension.
+- Exit subscription build uses auto-failover templates in TypeScript (replaces `build.py`); regenerate exit bundle trees with `/usr/local/bin/vpn-subs-build-exit` after subscriber changes until fully wired to apply hooks.
+- AmneziaWG pulls `ghcr.io/amnezia-vpn/amnezia-wg:latest` when Docker is present on exit; pin digest in production if your policy requires it.
 - Panel TLS for 3x-ui remains operator-supplied (FQDN or public IP with port).
 - Deferred: live traffic proof in Docker beyond unit/harness tests; import with zero-drift first apply requires matching rendered files to live state.
