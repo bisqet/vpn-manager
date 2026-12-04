@@ -18,6 +18,7 @@ import { withDefaultRelayConfig } from "../relay/defaults";
 import { pickSubscriptionFormat, SUBSCRIPTION_FORMAT_FILES } from "../relay/subscriptionUa";
 import { buildEntryRelayApplyPhases, buildExitRelayApplyPhases, buildRelayTeardownScript } from "../relay/applyPhases";
 import { applyRelayPair } from "../relay/relayApply";
+import { refreshRelaySubscriberArtifactsInDb, syncRelayExitSubscribers } from "../relay/relaySubscriberSync";
 import { relayDryRunDiff, relayImportLive } from "./relayImport";
 import { rollbackRelayPair } from "./relayOps";
 import { probeRelayPairHealth } from "../relay/relayHealth";
@@ -44,6 +45,21 @@ type RelayPairRow = {
   created_at: string;
   updated_at: string;
 };
+
+async function maybeSyncSubscribers(opts: RelayRoutesOptions, db: Database, relayPairId: number) {
+  if (!opts.sshExec) return null;
+  try {
+    await syncRelayExitSubscribers({
+      db,
+      masterKey: opts.masterKey,
+      relayPairId,
+      sshExec: opts.sshExec,
+    });
+    return null;
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e);
+  }
+}
 
 async function readJson(c: Context) {
   try {
@@ -420,7 +436,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     const token =
       typeof (body as { token?: string }).token === "string"
         ? (body as { token: string }).token
-        : randomToken(24);
+        : crypto.randomUUID();
     const pairRow = db.query<{ config_json: string; secrets_ciphertext: Uint8Array; secrets_nonce: Uint8Array }, [number]>(
       "SELECT config_json, secrets_ciphertext, secrets_nonce FROM relay_pairs WHERE id = ?",
     ).get(id);
@@ -452,7 +468,8 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       .query(`INSERT INTO relay_subscribers (relay_pair_id, display_name, token, links_b64_lines, xray_json, singbox_json, clash_json, amneziawg_config)
               VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`)
       .get(id, displayName, token, links, xrayJson, singboxJson, clashJson, awg) as { id: number };
-    return c.json({ id: r.id, token }, 201);
+    const syncWarning = await maybeSyncSubscribers(opts, db, id);
+    return c.json({ id: r.id, token, ...(syncWarning ? { syncWarning } : {}) }, 201);
   });
 
   app.patch("/:id/subscribers/:subId", async (c) => {
@@ -484,10 +501,11 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
         subId,
       );
     }
-    return c.json({ ok: true });
+    const syncWarning = await maybeSyncSubscribers(opts, db, id);
+    return c.json({ ok: true, ...(syncWarning ? { syncWarning } : {}) });
   });
 
-  app.delete("/:id/subscribers/:subId", (c) => {
+  app.delete("/:id/subscribers/:subId", async (c) => {
     const id = parseId(c.req.param("id"));
     const subId = parseId(c.req.param("subId"));
     if (id === null || subId === null) return c.json({ error: "invalid id" }, 400);
@@ -495,10 +513,11 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       .query(`DELETE FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`)
       .run(subId, id);
     if (r.changes === 0) return c.json({ error: "not found" }, 404);
-    return c.json({ ok: true });
+    const syncWarning = await maybeSyncSubscribers(opts, db, id);
+    return c.json({ ok: true, ...(syncWarning ? { syncWarning } : {}) });
   });
 
-  app.post("/:id/subscribers/:subId/rotate-token", (c) => {
+  app.post("/:id/subscribers/:subId/rotate-token", async (c) => {
     const id = parseId(c.req.param("id"));
     const subId = parseId(c.req.param("subId"));
     if (id === null || subId === null) return c.json({ error: "invalid id" }, 400);
@@ -508,9 +527,23 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       )
       .get(subId, id);
     if (!existing) return c.json({ error: "not found" }, 404);
-    const token = randomToken(24);
+    const pairRow = db.query<{ config_json: string; secrets_ciphertext: Uint8Array; secrets_nonce: Uint8Array }, [number]>(
+      "SELECT config_json, secrets_ciphertext, secrets_nonce FROM relay_pairs WHERE id = ?",
+    ).get(id);
+    if (!pairRow?.secrets_ciphertext) return c.json({ error: "relay pair has no secrets" }, 409);
+    const token = crypto.randomUUID();
     db.query(`UPDATE relay_subscribers SET token = ?, updated_at = datetime('now') WHERE id = ?`).run(token, subId);
-    return c.json({ token });
+    const config = parseConfig(pairRow.config_json);
+    const pairSecrets = await decryptRelaySecrets(opts.masterKey, pairRow.secrets_ciphertext, pairRow.secrets_nonce);
+    refreshRelaySubscriberArtifactsInDb({
+      db,
+      relayPairId: id,
+      subId,
+      config,
+      secrets: pairSecrets,
+    });
+    const syncWarning = await maybeSyncSubscribers(opts, db, id);
+    return c.json({ token, ...(syncWarning ? { syncWarning } : {}) });
   });
 
   app.get("/:id/subscribers/:subId/subscription-url", (c) => {
