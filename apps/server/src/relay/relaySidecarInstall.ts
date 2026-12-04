@@ -1,4 +1,9 @@
-import { RELAY_EXIT_SIDECAR_PINS, type SidecarBinaryPin } from "./sidecarPins";
+import {
+  AMNEZIA_WG_IMAGE,
+  AMNEZIA_WG_REPO_DIGEST,
+  RELAY_EXIT_SIDECAR_PINS,
+  type SidecarBinaryPin,
+} from "./sidecarPins";
 
 function checksumMatch(filePath: string, expectedHex: string): string {
   return `[ "$(sha256sum "${filePath}" | awk '{print $1}')" = "${expectedHex}" ]`;
@@ -31,7 +36,11 @@ command -v curl >/dev/null
 command -v sha256sum >/dev/null
 ${blocks}
 if command -v docker >/dev/null 2>&1; then
-  docker pull ghcr.io/amnezia-vpn/amnezia-wg:latest || true
+  docker pull "${AMNEZIA_WG_IMAGE}"
+  if [ -n "${AMNEZIA_WG_REPO_DIGEST}" ]; then
+  got=$(docker inspect --format='{{index .RepoDigests 0}}' "${AMNEZIA_WG_IMAGE}" 2>/dev/null | cut -d@ -f2)
+  [ "$got" = "${AMNEZIA_WG_REPO_DIGEST}" ] || { echo "AWG digest mismatch"; exit 1; }
+  fi
 fi
 mkdir -p /opt/vpn-manager/test-hy2 /opt/vpn-manager/test-hy2-b /opt/vpn-manager/test-tuic /opt/vpn-manager/test-selfsteal
 `;

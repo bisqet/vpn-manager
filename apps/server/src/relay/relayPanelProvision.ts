@@ -2,7 +2,11 @@ import { generateRealityClientMaterial } from "../xui/realityKeyMaterial";
 import { buildVlessRealityInboundBody } from "../xui/buildVlessRealityInboundBody";
 import { fetchInboundUsedPorts, type PanelJson, PanelRequestError } from "../xui/provisionChainClientAccess";
 import { loginCookie, readPanelJson, requireSuccess } from "../xui/panelLoginCookie";
-import { resolveInboundIdByTag } from "../xui/panelInboundDelete";
+import {
+  fetchInboundRowByTag,
+  resolveInboundIdByTag,
+  updatePanelInbound,
+} from "../xui/panelInboundDelete";
 import {
   fetchPanelXrayBundle,
   restartPanelXrayService,
@@ -77,13 +81,24 @@ export async function provisionRelayExitPanel(input: {
   const ensured: string[] = [];
 
   for (const spec of RELAY_EXIT_PANEL_INBOUNDS) {
-    const existing = await resolveInboundIdByTag({
+    const existingRow = await fetchInboundRowByTag({
       panelApiBase: base,
       cookieHeader,
       inboundTag: spec.tag,
       fetchFn,
     });
-    if (existing != null) {
+    if (existingRow != null) {
+      const portRaw = existingRow.port;
+      const curPort =
+        typeof portRaw === "number" ? portRaw : typeof portRaw === "string" ? Number(portRaw) : NaN;
+      if (Number.isFinite(curPort) && curPort !== spec.port) {
+        await updatePanelInbound({
+          panelApiBase: base,
+          cookieHeader,
+          inbound: { ...existingRow, port: spec.port },
+          fetchFn,
+        });
+      }
       ensured.push(spec.tag);
       continue;
     }

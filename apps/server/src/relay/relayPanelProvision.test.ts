@@ -33,10 +33,21 @@ describe("provisionRelayExitPanel", () => {
         return new Response(
           JSON.stringify({
             success: true,
-            obj: [...tags].map((tag, i) => ({ id: i + 1, tag, port: 9000 + i })),
+            obj: [...tags].map((tag, i) => {
+              const spec = RELAY_EXIT_PANEL_INBOUNDS.find((s) => s.tag === tag);
+              return {
+                id: i + 1,
+                tag,
+                port: spec?.port ?? 9000 + i,
+                settings: JSON.stringify({ clients: [{ id: "keep-me", email: "u@test" }] }),
+              };
+            }),
           }),
           { status: 200, headers: { "content-type": "application/json" } },
         );
+      }
+      if (url.includes("/panel/api/inbounds/update/")) {
+        return new Response(JSON.stringify({ success: true }), { status: 200, headers: { "content-type": "application/json" } });
       }
       if (url.includes("/panel/api/inbounds/add")) {
         const body = JSON.parse(String(init?.body ?? "{}")) as { tag?: string };
