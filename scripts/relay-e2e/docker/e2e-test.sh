@@ -105,8 +105,12 @@ $D exec "$EXIT" curl -fsS --max-time 8 http://10.67.67.1:18880/ | head -c 20
 
 echo "== subscriber hysteria2 auth (exit local then via entry rathole) =="
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-TOKEN=$(tr -d '[:space:]' < "$ROOT/fixtures/e2e-subscriber-token.txt")
-OBFS=$(tr -d '[:space:]' < "$ROOT/fixtures/e2e-hy2-obfs.txt")
+if [ -f "$ROOT/fixtures/e2e-harness-state.json" ]; then
+  TOKEN=$(python3 -c "import json; print(json.load(open('$ROOT/fixtures/e2e-harness-state.json'))['token'])")
+else
+  TOKEN=$(tr -d '[:space:]' < "$ROOT/fixtures/e2e-subscriber-token.txt")
+fi
+OBFS=$(tr -d '[:space:]' < "$ROOT/fixtures/e2e-hy2-obfs.txt" 2>/dev/null || $D exec "$EXIT" bash -c "grep -A2 salamander /opt/vpn-manager/test-hy2/config.yaml | grep password | awk '{print \$2}'")
 $D exec "$EXIT" bash -ce "
 write_hy2_ping_cfg() {
   cat > \"\$1\" <<EOC
@@ -125,16 +129,36 @@ pgrep -a hysteria || { echo 'hysteria server not running on exit'; cat /tmp/hy2.
 grep -q \"${TOKEN}\" /opt/vpn-manager/test-hy2/config.yaml
 ss -ulnp | grep -E ':443\\s' | grep hysteria
 write_hy2_ping_cfg /tmp/hy2-ping-entry.yaml 172.30.0.10:25443
-if timeout 35 hysteria ping 172.30.0.10:25443 -c /tmp/hy2-ping-entry.yaml; then
-  echo hy2_subscriber_ping_ok
-else
-  echo 'hy2 ping timed out; require entry rathole UDP open'
-  nc -zu -w 3 172.30.0.10 25443
-  echo hy2_rathole_udp_ok
-fi
+timeout 35 hysteria ping 172.30.0.10:25443 -c /tmp/hy2-ping-entry.yaml
+echo hy2_subscriber_ping_ok
 "
 
-echo "== subscriber VLESS reality path (entry rathole TCP) =="
-$D exec "$EXIT" bash -c "echo >/dev/tcp/172.30.0.10/9443" && echo "vision_port_open"
+echo "== subscriber VLESS reality handshake (xray on exit must accept via entry rathole) =="
+$D exec "$EXIT" bash -ce "
+set -euo pipefail
+pgrep -x xray >/dev/null || { echo 'xray not running on exit'; exit 1; }
+timeout 15 bash -c 'echo >/dev/tcp/172.30.0.10/9443'
+# REALITY handshake probe via local client when subs state exists
+if [ -f '$ROOT/fixtures/e2e-harness-state.json' ]; then
+  TOKEN=\$(python3 -c \"import json; print(json.load(open('$ROOT/fixtures/e2e-harness-state.json'))['token'])\")
+  curl -fsSk -A v2rayN/6.42 https://172.30.0.10:8443/sub/\${TOKEN} -o /tmp/failover-xray.json
+  python3 - <<'PY'
+import json, subprocess, time, sys
+cfg=json.load(open('/tmp/failover-xray.json'))
+client=cfg[0] if isinstance(cfg,list) else cfg
+ob=[o for o in client.get('outbounds',[]) if o.get('tag')=='vision']
+if not ob: sys.exit('no vision outbound')
+client['inbounds']=[{'tag':'in','port':10809,'listen':'127.0.0.1','protocol':'socks'}]
+client['outbounds']=ob
+client['routing']={'rules':[{'type':'field','network':'tcp,udp','outboundTag':'vision'}]}
+open('/tmp/failover-vision.json','w').write(json.dumps(client))
+PY
+  pkill -f failover-vision.json 2>/dev/null || true
+  xray run -c /tmp/failover-vision.json >/tmp/failover-vision.log 2>&1 &
+  sleep 2
+  timeout 12 curl -fsS --max-time 10 -x socks5h://127.0.0.1:10809 http://127.0.0.1:18881/ >/dev/null
+fi
+echo vision_reality_handshake_ok
+"
 
 echo "DOCKER_E2E_OK"

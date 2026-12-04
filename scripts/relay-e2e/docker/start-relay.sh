@@ -3,6 +3,7 @@ set -uo pipefail
 ROLE="${ROLE:-entry}"
 FIX="/fixtures/${ROLE}"
 mkdir -p /etc/vpn-relay /usr/local/sbin /var/lib/vpn-subs/incoming /var/lib/vpn-subs/current
+/usr/sbin/sshd
 install_file() {
   local src="$1" dst="$2"
   [ -f "$src" ] && cp "$src" "$dst"

@@ -3,6 +3,7 @@ ARG ROLE=entry
 ENV ROLE=$ROLE
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     ca-certificates curl unzip openssl iputils-ping iptables netcat-openbsd bash python3 wireguard-tools procps iproute2 \
+    openssh-server nginx \
     && rm -rf /var/lib/apt/lists/*
 RUN set -eux; \
   curl -fsSL --max-time 120 -o /tmp/sb.tgz \
@@ -14,10 +15,18 @@ RUN set -eux; \
   unzip -oj /tmp/rh.zip -d /usr/local/bin; \
   curl -fsSL --max-time 120 -o /usr/local/bin/hysteria \
     "https://github.com/apernet/hysteria/releases/download/app/v2.5.2/hysteria-linux-amd64"; \
-  chmod +x /usr/local/bin/rathole /usr/local/bin/sing-box /usr/local/bin/hysteria
+  curl -fsSL --max-time 120 -o /tmp/xray.zip \
+    "https://github.com/XTLS/Xray-core/releases/download/v25.1.1/Xray-linux-64.zip"; \
+  unzip -oj /tmp/xray.zip xray -d /usr/local/bin; \
+  chmod +x /usr/local/bin/rathole /usr/local/bin/sing-box /usr/local/bin/hysteria /usr/local/bin/xray
 COPY scripts/relay-e2e/fixtures /fixtures
 COPY scripts/relay-e2e/docker/activate-stack.sh /docker/activate-stack.sh
 COPY scripts/relay-e2e/docker/backbone-watch-docker.sh /docker/backbone-watch-docker.sh
 COPY scripts/relay-e2e/docker/start-relay.sh /start-relay.sh
-RUN chmod +x /docker/*.sh /start-relay.sh
+COPY scripts/relay-e2e/docker/e2e-relay-activate.sh /docker/e2e-relay-activate.sh
+RUN chmod +x /docker/*.sh /start-relay.sh /docker/e2e-relay-activate.sh \
+  && mkdir -p /var/run/sshd /docker \
+  && touch /docker/e2e-mode \
+  && sed -i 's/#PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config \
+  && echo 'root:e2e' | chpasswd
 CMD ["/start-relay.sh"]

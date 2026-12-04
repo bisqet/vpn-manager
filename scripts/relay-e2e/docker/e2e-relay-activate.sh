@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Starts relay stack without systemd (docker e2e).
+set -euo pipefail
+ROLE="${1:-}"
+RELAY_ETC=/etc/vpn-relay
+
+start_bg() {
+  local label="$1"
+  shift
+  "$@" &
+  echo "started $label pid=$!"
+}
+
+kill_() {
+  pkill -f "$1" 2>/dev/null || true
+}
+
+if [ "$ROLE" = entry ]; then
+  kill_ "rathole -s ${RELAY_ETC}/rathole-server.toml"
+  kill_ "sing-box run -c ${RELAY_ETC}/fast.json"
+  kill_ "nginx:"
+  kill_ "vpn-subs/server.py"
+  sysctl -w net.ipv4.ip_forward=1 >/dev/null
+  chmod +x /usr/local/sbin/vpn-relay-fw.sh 2>/dev/null || true
+  /usr/local/sbin/vpn-relay-fw.sh || true
+  start_bg rathole rathole -s "${RELAY_ETC}/rathole-server.toml"
+  start_bg sing-box sing-box run -c "${RELAY_ETC}/fast.json"
+  for _ in $(seq 1 60); do
+    ip -4 addr show dev fast0 2>/dev/null | grep -q 10.67.67.1 && break
+    sleep 1
+  done
+  ENTRY_IP=$(hostname -I | awk '{print $1}')
+  mkdir -p "/etc/letsencrypt/live/${ENTRY_IP}"
+  if [ ! -f "/etc/letsencrypt/live/${ENTRY_IP}/fullchain.pem" ]; then
+    openssl req -x509 -nodes -newkey rsa:2048 \
+      -keyout "/etc/letsencrypt/live/${ENTRY_IP}/privkey.pem" \
+      -out "/etc/letsencrypt/live/${ENTRY_IP}/fullchain.pem" \
+      -days 1 -subj "/CN=${ENTRY_IP}" 2>/dev/null
+  fi
+  start_bg subs-http python3 /usr/local/lib/vpn-subs/server.py
+  nginx -t
+  nginx || true
+  exit 0
+fi
+
+if [ "$ROLE" = exit ]; then
+  kill_ "rathole -c ${RELAY_ETC}/rathole-client.toml"
+  kill_ "sing-box run -c ${RELAY_ETC}/fast.json"
+  kill_ "hysteria server"
+  kill_ "sing-box run -c /opt/vpn-manager/test-tuic"
+  kill_ "xray run"
+  kill_ "exit-bundle-http.py"
+  cur=v6
+  if [ -f "${RELAY_ETC}/backbone.active" ]; then cur=$(tr -d '[:space:]' < "${RELAY_ETC}/backbone.active"); fi
+  cp -f "${RELAY_ETC}/rathole-client.${cur}.toml" "${RELAY_ETC}/rathole-client.toml"
+  cp -f "${RELAY_ETC}/fast.${cur}.json" "${RELAY_ETC}/fast.json"
+  echo "$cur" > "${RELAY_ETC}/backbone.active"
+  sysctl -w net.ipv4.ip_forward=1 >/dev/null
+  chmod +x /usr/local/sbin/vpn-fast-nat.sh /usr/local/sbin/vpn-backbone-watch.sh 2>/dev/null || true
+  if [ -f /opt/vpn-manager/test-hy2/config.yaml ] && ! grep -q '^tls:' /opt/vpn-manager/test-hy2/config.yaml; then
+    openssl req -x509 -nodes -newkey rsa:2048 \
+      -keyout /opt/vpn-manager/test-hy2/tls.key \
+      -out /opt/vpn-manager/test-hy2/tls.crt \
+      -days 1 -subj "/CN=relay.test" 2>/dev/null
+    printf '\ntls:\n  cert: /opt/vpn-manager/test-hy2/tls.crt\n  key: /opt/vpn-manager/test-hy2/tls.key\n' \
+      >> /opt/vpn-manager/test-hy2/config.yaml
+  fi
+  mkdir -p /opt/vpn-manager/test-tuic
+  if [ ! -f /opt/vpn-manager/test-tuic/tuic.crt ]; then
+    openssl req -x509 -nodes -newkey rsa:2048 \
+      -keyout /opt/vpn-manager/test-tuic/tuic.key \
+      -out /opt/vpn-manager/test-tuic/tuic.crt \
+      -days 1 -subj "/CN=relay-tuic" 2>/dev/null
+  fi
+  /usr/local/sbin/vpn-relay-reload-sidecars.sh 2>/dev/null || true
+  start_bg rathole rathole -c "${RELAY_ETC}/rathole-client.toml"
+  start_bg sing-box-wg sing-box run -c "${RELAY_ETC}/fast.json"
+  start_bg hy2 hysteria server -c /opt/vpn-manager/test-hy2/config.yaml
+  start_bg tuic sing-box run -c /opt/vpn-manager/test-tuic/config.json
+  if [ -f /usr/local/etc/xray/e2e-config.json ]; then
+    start_bg xray xray run -c /usr/local/etc/xray/e2e-config.json
+  fi
+  chmod +x /usr/local/lib/vpn-subs/exit-bundle-http.py 2>/dev/null || true
+  start_bg subs-bundle python3 /usr/local/lib/vpn-subs/exit-bundle-http.py
+  /usr/local/sbin/vpn-fast-nat.sh || true
+  /usr/local/bin/vpn-subs-build-exit 2>/dev/null || true
+  exit 0
+fi
+
+echo "usage: e2e-relay-activate.sh entry|exit" >&2
+exit 1

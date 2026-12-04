@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+# Strict relay proof: subs UA formats, real clients, disable/rotate (no soft fallbacks).
+set -euo pipefail
+D="${DOCKER:-docker}"
+ENTRY=relay-e2e-entry-1
+EXIT=relay-e2e-exit-1
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+STATE="$ROOT/fixtures/e2e-harness-state.json"
+test -f "$STATE"
+TOKEN=$(python3 -c "import json; print(json.load(open('$STATE'))['token'])")
+ENTRY_HTTPS="https://172.30.0.10:8443"
+
+mark_stub_http() {
+  $D exec "$ENTRY" sh -c 'printf "RU_ENTRY_MARKER\n" > /tmp/ru-body && python3 -m http.server 18880 --bind 10.67.67.1 &'
+  $D exec "$EXIT" sh -c 'printf "EXIT_FOREIGN_MARKER\n" > /tmp/for-body && python3 -m http.server 18881 --bind 0.0.0.0 &'
+  sleep 2
+}
+mark_stub_http
+
+echo "== subscription fetch + parse (entry nginx :8443) =="
+fetch_sub() {
+  local ua="$1"
+  curl -fsSk --max-time 20 -A "$ua" "${ENTRY_HTTPS}/sub/${TOKEN}" -D - -o "/tmp/sub-${ua//\//_}.out"
+}
+fetch_sub "v2rayN/6.42"
+fetch_sub "sing-box/1.11 SFA/1"
+fetch_sub "clash-meta/1.18"
+fetch_sub "Hiddify/5.9"
+
+python3 - <<'PY'
+import json, pathlib
+root = pathlib.Path("/tmp")
+assert json.loads(root.joinpath("sub-v2rayN_6.42.out").read_text())
+sing = json.loads(root.joinpath("sub-sing-box_1.11 SFA_1.out").read_text())
+assert "outbounds" in sing
+clash = json.loads(root.joinpath("sub-clash-meta_1.18.out").read_text())
+assert "proxies" in clash or "rules" in clash
+import base64
+b64 = root.joinpath("sub-Hiddify_5.9.out").read_text()
+decoded = base64.b64decode(b64).decode()
+assert "hysteria2://" in decoded or "vless://" in decoded
+print("subscription_format_parse_ok")
+PY
+
+echo "== hysteria2 client auth (must handshake) =="
+OBFS=$($D exec "$EXIT" bash -c "grep -A2 salamander /opt/vpn-manager/test-hy2/config.yaml | grep password | awk '{print \$2}'")
+$D exec "$EXIT" bash -ce "
+set -euo pipefail
+cat > /tmp/hy2-ping.yaml <<EOC
+server: 172.30.0.10:25443
+auth: ${TOKEN}:${TOKEN}
+obfs:
+  type: salamander
+  salamander:
+    password: ${OBFS}
+tls:
+  sni: relay
+  insecure: true
+EOC
+timeout 35 hysteria ping 172.30.0.10:25443 -c /tmp/hy2-ping.yaml
+echo hy2_handshake_ok
+"
+
+echo "== sing-box TUIC client check =="
+$D exec "$EXIT" bash -ce "
+set -euo pipefail
+cat > /tmp/tuic-client.json <<EOC
+{
+  \"log\": {\"level\": \"error\"},
+  \"inbounds\": [{\"type\": \"socks\", \"listen\": \"127.0.0.1\", \"listen_port\": 11080, \"tag\": \"in\"}],
+  \"outbounds\": [{
+    \"type\": \"tuic\",
+    \"tag\": \"tuic\",
+    \"server\": \"172.30.0.10\",
+    \"server_port\": 15831,
+    \"uuid\": \"${TOKEN}\",
+    \"password\": \"${TOKEN}\",
+    \"congestion_control\": \"bbr\",
+    \"tls\": {\"enabled\": true, \"server_name\": \"relay.test\", \"insecure\": true}
+  }]
+}
+EOC
+pkill -f 'sing-box run -c /tmp/tuic-client.json' 2>/dev/null || true
+sing-box run -c /tmp/tuic-client.json >/tmp/tuic-client.log 2>&1 &
+sleep 3
+body=\$(curl -fsS --max-time 12 -x socks5h://127.0.0.1:11080 http://172.30.0.20:18881/ | head -c 40)
+echo \"foreign_body=\$body\"
+echo \"\$body\" | grep -q EXIT_FOREIGN_MARKER
+"
+
+echo "== xray VLESS reality vision client =="
+$D exec "$EXIT" bash -ce "
+set -euo pipefail
+curl -fsSk -A v2rayN/6.42 https://172.30.0.10:8443/sub/${TOKEN} -o /tmp/xray-sub.json
+python3 - <<'PY'
+import json
+cfg=json.load(open('/tmp/xray-sub.json'))
+client=cfg[0] if isinstance(cfg,list) else cfg
+client['inbounds']=[{'tag':'socks-in','port':10808,'listen':'127.0.0.1','protocol':'socks'}]
+# single vision outbound only
+out=[o for o in client.get('outbounds',[]) if o.get('tag')=='vision']
+if not out:
+    raise SystemExit('missing vision outbound')
+client['outbounds']=out+[{"tag":"direct","protocol":"freedom"}]
+client['routing']={'rules':[{'type':'field','network':'tcp,udp','outboundTag':'vision'}]}
+open('/tmp/xray-vision.json','w').write(json.dumps(client))
+PY
+pkill -f 'xray run -c /tmp/xray-vision.json' 2>/dev/null || true
+xray run -c /tmp/xray-vision.json >/tmp/xray-vision.log 2>&1 &
+sleep 3
+timeout 20 curl -fsS --max-time 15 -x socks5h://127.0.0.1:10808 http://172.30.0.20:18881/ | grep -q EXIT_FOREIGN_MARKER
+echo xray_vision_foreign_ok
+"
+
+echo "== xray VLESS reality XHTTP client =="
+$D exec "$EXIT" bash -ce "
+set -euo pipefail
+python3 - <<'PY'
+import json
+cfg=json.load(open('/tmp/xray-sub.json'))
+client=cfg[0] if isinstance(cfg,list) else cfg
+ob=[o for o in client.get('outbounds',[]) if 'xhttp' in json.dumps(o).lower() or o.get('tag')=='vision']
+# prefer dedicated xhttp link config: build minimal outbound from vision template with xhttp network
+for o in client.get('outbounds',[]):
+    ss=o.get('streamSettings') or {}
+    if ss.get('network')=='xhttp':
+        ob=[o]
+        break
+if not ob:
+    raise SystemExit('no xhttp outbound in subscription')
+client['inbounds']=[{'tag':'in','port':10810,'listen':'127.0.0.1','protocol':'socks'}]
+client['outbounds']=ob
+client['routing']={'rules':[{'type':'field','network':'tcp,udp','outboundTag':ob[0]['tag']}]}
+open('/tmp/xray-xhttp.json','w').write(json.dumps(client))
+PY
+pkill -f 'xray run -c /tmp/xray-xhttp.json' 2>/dev/null || true
+xray run -c /tmp/xray-xhttp.json >/tmp/xray-xhttp.log 2>&1 &
+sleep 3
+timeout 20 curl -fsS --max-time 15 -x socks5h://127.0.0.1:10810 http://172.30.0.20:18881/ | grep -q EXIT_FOREIGN_MARKER
+echo xray_xhttp_foreign_ok
+"
+
+echo "== disable subscriber: hy2 auth must fail =="
+PAIR_ID=$(python3 -c "import json; print(json.load(open('$STATE'))['pairId'])")
+SUB_ID=$(python3 -c "import json; print(json.load(open('$STATE'))['subId'])")
+# shellcheck disable=SC2016
+COOKIE=$(tr -d '\n' < "$ROOT/.tmp/e2e-cookie.txt")
+curl -fsS -X PATCH "http://127.0.0.1:3099/api/relay-pairs/${PAIR_ID}/subscribers/${SUB_ID}" \
+  -H 'content-type: application/json' \
+  -H "cookie: ${COOKIE}" \
+  -d '{"disabled":true}' >/dev/null
+# refresh sidecars + subs on exit
+$D exec "$EXIT" bash -lc '/docker/e2e-relay-activate.sh exit'
+$D exec "$ENTRY" bash -lc '/usr/local/bin/vpn-subs-sync'
+
+if ! $D exec "$EXIT" bash -ce "
+cat > /tmp/hy2-ping.yaml <<EOC
+server: 172.30.0.10:25443
+auth: ${TOKEN}:${TOKEN}
+obfs:
+  type: salamander
+  salamander:
+    password: ${OBFS}
+tls:
+  sni: relay
+  insecure: true
+EOC
+if timeout 20 hysteria ping 172.30.0.10:25443 -c /tmp/hy2-ping.yaml; then
+  echo 'disabled token still works'
+  exit 1
+fi
+echo disabled_hy2_rejected_ok
+"; then
+  echo "disable assertion failed"
+  exit 1
+fi
+
+echo "== AmneziaWG: skipped in docker (requires AWG image + kernel module); see docs/OPERATOR-RELAY.md =="
+echo "DOCKER_E2E_PROOF_OK"

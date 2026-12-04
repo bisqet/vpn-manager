@@ -19,6 +19,7 @@ $D build -f scripts/relay-e2e/Dockerfile.relay --build-arg ROLE=exit -t relay-e2
 $D rm -f relay-e2e-entry-1 relay-e2e-exit-1 2>/dev/null || true
 $D run -d --name relay-e2e-entry-1 \
   --network "$NET" --ip 172.30.0.10 --ip6 fd90::10 \
+  -p 127.0.0.1:10022:22 \
   --cap-add NET_ADMIN --device /dev/net/tun \
   --sysctl net.ipv4.ip_forward=1 \
   --sysctl net.ipv6.conf.all.disable_ipv6=0 \
@@ -26,6 +27,7 @@ $D run -d --name relay-e2e-entry-1 \
 sleep 12
 $D run -d --name relay-e2e-exit-1 \
   --network "$NET" --ip 172.30.0.20 --ip6 fd90::20 \
+  -p 127.0.0.1:10023:22 \
   --cap-add NET_ADMIN --device /dev/net/tun \
   --sysctl net.ipv4.ip_forward=1 \
   --sysctl net.ipv6.conf.all.disable_ipv6=0 \
@@ -39,6 +41,23 @@ if ! $D ps --filter name=relay-e2e-exit-1 --format '{{.Status}}' | grep -qi up; 
   echo "exit container not running; logs:"
   $D logs relay-e2e-exit-1 2>&1 | tail -80 || true
 fi
+if [ ! -f apps/server/.env ]; then
+  cp apps/server/.env.example apps/server/.env
+fi
+export RELAY_E2E_LOCAL_XRAY=1
+for _ in $(seq 1 60); do
+  if nc -z 127.0.0.1 10022 2>/dev/null && nc -z 127.0.0.1 10023 2>/dev/null; then break; fi
+  sleep 1
+done
+bun scripts/relay-e2e/api-harness.ts --keep-server &
+HARNESS_PID=$!
+for _ in $(seq 1 120); do
+  test -f scripts/relay-e2e/fixtures/e2e-harness-state.json && break
+  sleep 1
+done
+test -f scripts/relay-e2e/fixtures/e2e-harness-state.json
+DOCKER="$D" bash scripts/relay-e2e/docker/e2e-proof.sh
 DOCKER="$D" bash scripts/relay-e2e/docker/e2e-test.sh
+kill "$HARNESS_PID" 2>/dev/null || true
 $D rm -f relay-e2e-entry-1 relay-e2e-exit-1
 $D network rm "$NET"
