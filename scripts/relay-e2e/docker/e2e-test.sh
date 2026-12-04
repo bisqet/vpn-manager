@@ -108,7 +108,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TOKEN=$(tr -d '[:space:]' < "$ROOT/fixtures/e2e-subscriber-token.txt")
 OBFS=$(tr -d '[:space:]' < "$ROOT/fixtures/e2e-hy2-obfs.txt")
 HY2_URI="hysteria2://${TOKEN}:${TOKEN}@172.30.0.10:25443/?obfs=salamander&obfs-password=${OBFS}&sni=relay"
-$D exec "$ENTRY" hysteria ping "$HY2_URI" --timeout 8s
+$D exec "$ENTRY" timeout 12 hysteria ping "$HY2_URI"
 
 echo "== subscriber VLESS reality path (entry rathole TCP) =="
 $D exec "$EXIT" bash -c "echo >/dev/tcp/172.30.0.10/9443" && echo "vision_port_open"
