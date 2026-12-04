@@ -4,7 +4,7 @@
  * Requires relay containers running with SSH (127.0.0.1:10022 entry, :10023 exit).
  */
 import { Database } from "bun:sqlite";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { migrate } from "../../apps/server/src/db/migrate";
 import { loadEnv } from "../../apps/server/src/env";
@@ -17,6 +17,20 @@ import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
 import { e2eRelayConfig } from "./render-fixtures";
 
 const ROOT = join(import.meta.dir, "../..");
+
+function loadServerDotenv() {
+  const envPath = join(ROOT, "apps/server/.env");
+  if (!existsSync(envPath)) return;
+  for (const line of readFileSync(envPath, "utf8").split("\n")) {
+    const t = line.trim();
+    if (!t || t.startsWith("#")) continue;
+    const eq = t.indexOf("=");
+    if (eq < 1) continue;
+    const key = t.slice(0, eq).trim();
+    const val = t.slice(eq + 1).trim();
+    if (process.env[key] === undefined) process.env[key] = val;
+  }
+}
 const ARTIFACT = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
 const sshExec = buildSshExecUsingSpawn();
 const ENTRY_SSH_HOST = "127.0.0.1";
@@ -25,6 +39,7 @@ const EXIT_SSH_HOST = "127.0.0.1";
 const EXIT_SSH_PORT = 10023;
 
 async function main() {
+  loadServerDotenv();
   process.env.RELAY_E2E_LOCAL_XRAY = "1";
   process.env.VPN_SSH_ENABLED = "1";
   const dbPath = join(ROOT, "scripts/relay-e2e/.tmp/e2e-api.db");
