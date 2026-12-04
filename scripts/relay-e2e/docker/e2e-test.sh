@@ -107,8 +107,22 @@ echo "== subscriber hysteria2 auth through entry rathole =="
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TOKEN=$(tr -d '[:space:]' < "$ROOT/fixtures/e2e-subscriber-token.txt")
 OBFS=$(tr -d '[:space:]' < "$ROOT/fixtures/e2e-hy2-obfs.txt")
-HY2_URI="hysteria2://${TOKEN}:${TOKEN}@172.30.0.10:25443/?obfs=salamander&obfs-password=${OBFS}&sni=relay"
-$D exec "$ENTRY" timeout 12 hysteria ping "$HY2_URI"
+$D exec "$ENTRY" bash -c "cat > /tmp/hy2-ping.yaml <<EOF
+server: 172.30.0.10:25443
+auth:
+  type: userpass
+  userpass:
+    username: ${TOKEN}
+    password: ${TOKEN}
+obfs:
+  type: salamander
+  salamander:
+    password: ${OBFS}
+tls:
+  sni: relay.test
+  insecure: true
+EOF
+timeout 12 hysteria ping -c /tmp/hy2-ping.yaml"
 
 echo "== subscriber VLESS reality path (entry rathole TCP) =="
 $D exec "$EXIT" bash -c "echo >/dev/tcp/172.30.0.10/9443" && echo "vision_port_open"
