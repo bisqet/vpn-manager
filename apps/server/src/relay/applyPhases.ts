@@ -50,9 +50,13 @@ chmod +x /usr/local/sbin/vpn-relay-fw.sh
       id: "systemd",
       title: "Enable vpn-relay and vpn-fast units",
       script: `set -euo pipefail
-systemctl daemon-reload
-systemctl enable --now vpn-relay.service vpn-fast.service vpn-relay-fw.service 2>/dev/null || true
-systemctl restart vpn-relay.service vpn-fast.service
+if [ -f /docker/e2e-mode ]; then
+  /docker/e2e-relay-activate.sh entry
+else
+  systemctl daemon-reload
+  systemctl enable --now vpn-relay.service vpn-fast.service vpn-relay-fw.service 2>/dev/null || true
+  systemctl restart vpn-relay.service vpn-fast.service
+fi
 `,
     },
   ];
@@ -84,8 +88,14 @@ mkdir -p ${RELAY_ETC_DIR}
       id: "install_sidecars",
       title: "Install hysteria2, caddy, pull AWG image",
       script: `set -euo pipefail
-chmod +x /usr/local/sbin/vpn-relay-install-sidecars.sh
-/usr/local/sbin/vpn-relay-install-sidecars.sh
+if [ -f /docker/e2e-mode ]; then
+  command -v hysteria >/dev/null
+  command -v xray >/dev/null || true
+  mkdir -p /opt/vpn-manager/test-tuic /opt/vpn-manager/test-hy2
+else
+  chmod +x /usr/local/sbin/vpn-relay-install-sidecars.sh
+  /usr/local/sbin/vpn-relay-install-sidecars.sh
+fi
 chmod +x /usr/local/bin/vpn-subs-build-exit 2>/dev/null || true
 `,
     },
@@ -106,11 +116,16 @@ echo "$cur" > ${RELAY_ETC_DIR}/backbone.active
       title: "Enable exit relay stack",
       script: `set -euo pipefail
 chmod +x /usr/local/sbin/vpn-fast-nat.sh /usr/local/sbin/vpn-backbone-watch.sh
-systemctl daemon-reload
-systemctl enable --now vpn-relay.service vpn-fast.service vpn-backbone-watch.service \\
-  test-hy2.service test-hy2-b.service test-tuic.service test-selfsteal-caddy.service vpn-ruexit-fw.service 2>/dev/null || true
-systemctl restart vpn-relay.service vpn-fast.service vpn-backbone-watch.service
-systemctl restart test-hy2.service test-hy2-b.service test-tuic.service test-selfsteal-caddy.service 2>/dev/null || true
+if [ -f /docker/e2e-mode ]; then
+  /docker/e2e-relay-activate.sh exit
+  bash /docker/backbone-watch-docker.sh &
+else
+  systemctl daemon-reload
+  systemctl enable --now vpn-relay.service vpn-fast.service vpn-backbone-watch.service \\
+    test-hy2.service test-hy2-b.service test-tuic.service test-selfsteal-caddy.service vpn-ruexit-fw.service 2>/dev/null || true
+  systemctl restart vpn-relay.service vpn-fast.service vpn-backbone-watch.service
+  systemctl restart test-hy2.service test-hy2-b.service test-tuic.service test-selfsteal-caddy.service 2>/dev/null || true
+fi
 `,
     },
     {

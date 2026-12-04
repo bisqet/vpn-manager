@@ -5,6 +5,8 @@ import {
   renderAmneziaWgClientConf,
 } from "./relayAmneziaWg";
 import { buildRelaySubscriberArtifacts } from "./relayExitSubscriptionBuild";
+import { enrichRelaySubscriberArtifacts } from "./relaySubscriberRealityEnrich";
+import { buildUserSubscriptionBundle } from "./subscriptionBuild";
 import { renderExitSidecarAuthFiles } from "./relaySidecarAuth";
 import { listRelaySubscribers } from "./relaySubscriberDb";
 import { renderExitSubsUsersJson } from "./relaySubsExitSync";
@@ -84,17 +86,39 @@ export async function buildExitSubsSftpFiles(input: {
     let awg = row.amneziawg_config;
 
     if (!links || !xrayText || !singText) {
-      const built = buildRelaySubscriberArtifacts(input.config, input.secrets, {
-        displayName: row.display_name,
-        token: row.token,
-        amneziawgConfig: awg ?? undefined,
-      });
+      const built = enrichRelaySubscriberArtifacts(
+        input.config,
+        input.secrets,
+        { displayName: row.display_name, token: row.token },
+        buildRelaySubscriberArtifacts(input.config, input.secrets, {
+          displayName: row.display_name,
+          token: row.token,
+          amneziawgConfig: awg ?? undefined,
+        }),
+      );
       if (!links) links = decodeLinksB64(built.linksB64Lines);
       if (!xrayText) xrayText = JSON.stringify(built.xray, null, 2);
       if (!singText) singText = JSON.stringify(built.singbox, null, 2);
       if (!clashText && built.clash) clashText = JSON.stringify(built.clash, null, 2);
       if (!awg && built.amneziawgConfig) awg = built.amneziawgConfig;
     }
+    const bundle = buildUserSubscriptionBundle({
+      name: row.display_name,
+      token: row.token,
+      upload: 0,
+      download: 0,
+      total: 0,
+      expire: 0,
+      linksB64Lines:
+        row.links_b64_lines ?? Buffer.from(links.endsWith("\n") ? links : `${links}\n`, "utf8").toString("base64"),
+      xray: JSON.parse(xrayText || "{}") as Record<string, unknown>,
+      singbox: JSON.parse(singText || "{}") as Record<string, unknown>,
+      clash: clashText ? (JSON.parse(clashText) as Record<string, unknown>) : undefined,
+    });
+    files[`${base}/sub.txt`] = bundle["sub.txt"] + "\n";
+    files[`${base}/meta.json`] = bundle["meta.json"] + "\n";
+    files[`${base}/singbox.json`] = bundle["singbox.json"] + "\n";
+    if (bundle["clash.yaml"]) files[`${base}/clash.yaml`] = bundle["clash.yaml"] + "\n";
     if (!awg) {
       const client = await generateAwgClientMaterial();
       const clientIp = `10.8.0.${Math.min(200, 2 + users.length)}`;

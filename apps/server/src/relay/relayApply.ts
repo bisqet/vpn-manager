@@ -8,6 +8,7 @@ import { decryptRelaySecrets, encryptRelaySecrets } from "./relaySecretsCrypto";
 import { recordRelayBackupRows } from "./relayHealth";
 import { buildExitDeploySftpFiles } from "./relayExitSubsDeploy";
 import { listRelaySubscribers } from "./relaySubscriberDb";
+import { provisionRelayExitLocalPanel } from "./relayE2eLocalPanel";
 import { provisionRelayExitPanel } from "./relayPanelProvision";
 import { decryptXuiSecretsJson } from "../crypto/xuiSecrets";
 import { buildPanelHttpsUrl } from "../net/panelAddress";
@@ -116,6 +117,16 @@ export async function applyRelayPair(opts: {
     ...renderExitRelayFiles(config, secrets).files,
     ...exitDeploy.files,
   };
+  if (process.env.RELAY_E2E_LOCAL_XRAY === "1") {
+    const subs = listRelaySubscribers(opts.db, opts.relayPairId).map((s) => ({
+      token: s.token,
+      displayName: s.display_name,
+      disabled: s.disabled === 1,
+    }));
+    const local = await provisionRelayExitLocalPanel({ config, secrets, subscribers: subs });
+    secrets = local.secrets;
+    exitFiles["/usr/local/etc/xray/e2e-config.json"] = local.xrayJson;
+  }
   await sftpUpload(exitConn, toSftpFiles(exitFiles), opts.sshExec);
 
   for (const phase of buildEntryRelayApplyPhases({ backupStamp: stamp })) {
@@ -153,6 +164,7 @@ export async function applyRelayPair(opts: {
     .get(row.exit_profile_id);
 
   if (
+    process.env.RELAY_E2E_LOCAL_XRAY !== "1" &&
     exitPanel &&
     exitPanel.operational_status === "working" &&
     exitPanel.xui_secrets_ciphertext &&
@@ -196,9 +208,13 @@ export async function applyRelayPair(opts: {
   const reload = await opts.sshExec({
     ...exitConn,
     remoteScript: `set -euo pipefail
-chmod +x /usr/local/sbin/vpn-relay-reload-sidecars.sh 2>/dev/null || true
-/usr/local/sbin/vpn-relay-reload-sidecars.sh 2>/dev/null || true
-/usr/local/bin/vpn-subs-build-exit 2>/dev/null || true
+if [ -f /docker/e2e-mode ]; then
+  /docker/e2e-relay-activate.sh exit
+else
+  chmod +x /usr/local/sbin/vpn-relay-reload-sidecars.sh 2>/dev/null || true
+  /usr/local/sbin/vpn-relay-reload-sidecars.sh 2>/dev/null || true
+  /usr/local/bin/vpn-subs-build-exit 2>/dev/null || true
+fi
 `,
     timeoutMs: 120_000,
   });

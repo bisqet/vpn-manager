@@ -1,4 +1,44 @@
 /** Exit-side subscription tree builder + tarball for rathole subs forwarding. */
+export function renderExitSubsHttpServerPy(syncKey: string): string {
+  return `#!/usr/bin/env python3
+# vpn-manager exit subs bundle HTTP (e2e / rathole subs tunnel)
+import os
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+ROOT="/root/vpn-subs"
+KEY="${syncKey}"
+class H(BaseHTTPRequestHandler):
+    server_version="nginx"; sys_version=""
+    def log_message(self,*a): pass
+    def do_GET(self):
+        want=f"/{KEY}/bundle.tar.gz"
+        if self.path.split("?")[0]!=want or not os.path.isfile(os.path.join(ROOT,"bundle.tar.gz")):
+            self.send_response(404); self.end_headers(); return
+        body=open(os.path.join(ROOT,"bundle.tar.gz"),"rb").read()
+        self.send_response(200)
+        self.send_header("Content-Type","application/gzip")
+        self.send_header("Content-Length",str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+if __name__=="__main__":
+    ThreadingHTTPServer(("127.0.0.1",8445),H).serve_forever()
+`;
+}
+
+export function renderExitSubsPromoteScript(): string {
+  return `#!/bin/bash
+set -euo pipefail
+inc=/var/lib/vpn-subs/incoming
+cur=/var/lib/vpn-subs/current
+mkdir -p "$inc" "$cur"
+shopt -s nullglob
+for d in "$inc"/*/ ; do
+  name=$(basename "$d")
+  rm -rf "$cur/$name"
+  cp -a "$d" "$cur/"
+done
+`;
+}
+
 export function renderExitSubsBuildScript(): string {
   return `#!/bin/bash
 set -euo pipefail

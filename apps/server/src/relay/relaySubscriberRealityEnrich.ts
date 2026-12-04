@@ -1,0 +1,186 @@
+import { normalizeVlessUuid } from "./relayPanelClientMerge";
+import type { RelaySubscriberArtifacts } from "./relayExitSubscriptionBuild";
+import { buildUserSubscriptionBundle } from "./subscriptionBuild";
+import type { RelayPairConfig, RelayPairSecrets } from "./types";
+
+export const E2E_STUB_RU_DOMAIN = "stub-ru.e2e";
+export const E2E_STUB_FOREIGN_DOMAIN = "stub-foreign.e2e";
+
+function vlessRealityLink(
+  input: {
+    uuid: string;
+    host: string;
+    port: number;
+    publicKeyB64: string;
+    shortId: string;
+    sni: string;
+    network: "tcp" | "xhttp";
+    name: string;
+  },
+): string {
+  const q = new URLSearchParams({
+    encryption: "none",
+    security: "reality",
+    type: input.network,
+    flow: "xtls-rprx-vision",
+    pbk: input.publicKeyB64,
+    sid: input.shortId,
+    sni: input.sni,
+    fp: "chrome",
+  });
+  if (input.network === "xhttp") {
+    q.set("path", "/");
+  }
+  return `vless://${input.uuid}@${input.host}:${input.port}?${q.toString()}#${encodeURIComponent(input.name)}`;
+}
+
+function appendE2eRuDirectRules(xray: Record<string, unknown>): void {
+  const routing = xray.routing as { rules: Record<string, unknown>[] } | undefined;
+  if (!routing?.rules) return;
+  const i = routing.rules.findIndex((r) => "balancerTag" in r);
+  if (i < 0) return;
+  routing.rules.splice(i, 0, {
+    type: "field",
+    domain: [`domain:${E2E_STUB_RU_DOMAIN}`],
+    outboundTag: "direct",
+  });
+}
+
+function appendE2eRuSingboxRule(singbox: Record<string, unknown>): void {
+  const route = singbox.route as { rules: Record<string, unknown>[] } | undefined;
+  if (!route?.rules) return;
+  route.rules.unshift({
+    domain_suffix: [E2E_STUB_RU_DOMAIN],
+    outbound: "direct",
+  });
+}
+
+/** Fill reality client params on share links + outbounds when panel materials exist. */
+export function enrichRelaySubscriberArtifacts(
+  config: RelayPairConfig,
+  secrets: RelayPairSecrets,
+  input: { displayName: string; token: string },
+  built: RelaySubscriberArtifacts,
+): RelaySubscriberArtifacts {
+  const host = config.entryAddresses.ipv4;
+  const materials = secrets.panelRealityByTag;
+  if (!materials) return built;
+
+  const vision = materials["relay-vision"];
+  const xhttp = materials["relay-xhttp"] ?? materials["relay-yahoo_slitok"];
+  const uuid = normalizeVlessUuid(input.token);
+  const lines: string[] = [];
+  const sni = "yahoo.com";
+
+  if (vision) {
+    lines.push(
+      vlessRealityLink({
+        uuid,
+        host,
+        port: 9443,
+        publicKeyB64: vision.publicKeyB64,
+        shortId: vision.shortIds[0] ?? "",
+        sni,
+        network: "tcp",
+        name: `${input.displayName}-vision`,
+      }),
+    );
+  }
+  if (xhttp) {
+    lines.push(
+      vlessRealityLink({
+        uuid,
+        host,
+        port: 42801,
+        publicKeyB64: xhttp.publicKeyB64,
+        shortId: xhttp.shortIds[0] ?? "",
+        sni,
+        network: "xhttp",
+        name: `${input.displayName}-xhttp`,
+      }),
+    );
+  }
+
+  const hy2Port = 25443;
+  const tuicPort = 15831;
+  const obfs = secrets.hy2ObfsPassword ?? "placeholder";
+  const hy2Auth = `${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}`;
+  lines.push(
+    `hysteria2://${hy2Auth}@${host}:${hy2Port}/?obfs=salamander&obfs-password=${encodeURIComponent(obfs)}&sni=relay`,
+    `tuic://${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}@${host}:${tuicPort}/?sni=${config.exitAddresses.tlsName ?? "relay.test"}&congestion_control=bbr`,
+  );
+
+  const linksB64Lines = Buffer.from(lines.join("\n") + "\n", "utf8").toString("base64");
+
+  const xray = structuredClone(built.xray) as Record<string, unknown>;
+  const singbox = structuredClone(built.singbox) as Record<string, unknown>;
+
+  const outbounds = xray.outbounds as Record<string, unknown>[] | undefined;
+  if (vision) {
+    const visionOb = outbounds?.find((o) => o.tag === "vision");
+    if (visionOb) {
+      visionOb.streamSettings = {
+        network: "tcp",
+        security: "reality",
+        realitySettings: {
+          serverName: sni,
+          fingerprint: "chrome",
+          publicKey: vision.publicKeyB64,
+          shortId: vision.shortIds[0] ?? "",
+        },
+      };
+    }
+  }
+  if (xhttp && outbounds && !outbounds.some((o) => o.tag === "xhttp")) {
+    outbounds.push({
+      tag: "xhttp",
+      protocol: "vless",
+      settings: {
+        vnext: [
+          {
+            address: host,
+            port: 42801,
+            users: [{ id: uuid, encryption: "none", flow: "xtls-rprx-vision" }],
+          },
+        ],
+      },
+      streamSettings: {
+        network: "xhttp",
+        security: "reality",
+        realitySettings: {
+          serverName: sni,
+          fingerprint: "chrome",
+          publicKey: xhttp.publicKeyB64,
+          shortId: xhttp.shortIds[0] ?? "",
+        },
+        xhttpSettings: { path: "/", host: sni, mode: "auto" },
+      },
+    });
+  }
+
+  if (process.env.RELAY_E2E_LOCAL_XRAY === "1") {
+    appendE2eRuDirectRules(xray);
+    appendE2eRuSingboxRule(singbox);
+  }
+
+  const bundle = buildUserSubscriptionBundle({
+    name: input.displayName,
+    token: input.token,
+    upload: 0,
+    download: 0,
+    total: 0,
+    expire: 0,
+    linksB64Lines,
+    xray,
+    singbox,
+    clash: built.clash as Record<string, unknown>,
+  });
+
+  return {
+    ...built,
+    linksB64Lines,
+    xray,
+    singbox,
+    bundle,
+  };
+}
