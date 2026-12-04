@@ -43,8 +43,13 @@ for_body=$($D exec "$EXIT" curl -fsS --max-time 8 http://127.0.0.1:18881/ | head
 echo "for_body=$for_body"
 echo "$for_body" | grep -qE '.'
 
+echo "== stop auto backbone watcher for deterministic failover probes =="
+$D exec "$EXIT" pkill -f backbone-watch-docker.sh || true
+sleep 1
+
 echo "== force v4 stack =="
 $D exec "$EXIT" bash /docker/activate-stack.sh v4
+sleep 1
 [ "$(read_active)" = v4 ]
 
 echo "== v4 TCP blackhole on entry (ICMP still passes) =="
