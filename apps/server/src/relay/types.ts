@@ -70,6 +70,8 @@ export const relayPairSecretsSchema = z.object({
   wgPresharedKeyB64: z.string().optional(),
   ssRuexitPassword: z.string().min(1),
   subscriptionSyncKey: z.string().min(16),
+  hy2ObfsPassword: z.string().optional(),
+  hy2ObfsPasswordB: z.string().optional(),
 });
 
 export type RelayPairSecrets = z.infer<typeof relayPairSecretsSchema>;

@@ -1,4 +1,5 @@
 import { RELAY_ETC_DIR } from "./defaults";
+import { renderEntryProvisionExtras, renderExitProvisionExtras } from "./provisionTemplates";
 import { renderBackboneWatchShell } from "./backboneWatch";
 import { renderEntryRelayFirewallScript } from "./entryRelayFirewall";
 import { renderRatholeClientToml, renderRatholeServerToml, validateRatholeServicePorts } from "./ratholeToml";
@@ -33,6 +34,7 @@ export function renderEntryRelayFiles(
     wireguardPort: backbone.wireguardPort,
   });
   files["/usr/local/sbin/vpn-fast-check.sh"] = renderEntryFastBindCheck(backbone.wireguardPort);
+  Object.assign(files, renderEntryProvisionExtras(config, secrets));
   return { files };
 }
 
@@ -61,6 +63,7 @@ export function renderExitRelayFiles(config: RelayPairConfig, secrets: RelayPair
     controlPort: backbone.ratholeControlPort,
   });
   files["/usr/local/sbin/vpn-fast-nat.sh"] = renderExitFastNatScript(config);
+  Object.assign(files, renderExitProvisionExtras(config, secrets));
   return { files };
 }
 

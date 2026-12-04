@@ -65,5 +65,7 @@ export async function generateRelayPairSecrets(): Promise<import("./types").Rela
     wgPresharedKeyB64: psk.privateKeyB64,
     ssRuexitPassword: generateSs2022Password(),
     subscriptionSyncKey: randomToken(24),
+    hy2ObfsPassword: randomToken(16),
+    hy2ObfsPasswordB: randomToken(16),
   };
 }
