@@ -6,6 +6,7 @@ import { buildEntryRelayApplyPhases, buildExitRelayApplyPhases } from "./applyPh
 import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
 import { decryptRelaySecrets } from "./relaySecretsCrypto";
 import { recordRelayBackupRows } from "./relayHealth";
+import { buildExitSubsSftpFiles } from "./relayExitSubsDeploy";
 import { provisionRelayExitPanel } from "./relayPanelProvision";
 import { decryptXuiSecretsJson } from "../crypto/xuiSecrets";
 import { buildPanelHttpsUrl } from "../net/panelAddress";
@@ -103,7 +104,16 @@ export async function applyRelayPair(opts: {
   }
 
   await sftpUpload(entryConn, toSftpFiles(renderEntryRelayFiles(config, secrets).files), opts.sshExec);
-  await sftpUpload(exitConn, toSftpFiles(renderExitRelayFiles(config, secrets).files), opts.sshExec);
+  const exitFiles = {
+    ...renderExitRelayFiles(config, secrets).files,
+    ...buildExitSubsSftpFiles({
+      db: opts.db,
+      relayPairId: opts.relayPairId,
+      config,
+      secrets,
+    }),
+  };
+  await sftpUpload(exitConn, toSftpFiles(exitFiles), opts.sshExec);
 
   for (const phase of buildEntryRelayApplyPhases({ backupStamp: stamp })) {
     if (phase.id !== "backup" && phase.id !== "install_bins" && phase.id !== "deploy_configs") {
@@ -112,10 +122,14 @@ export async function applyRelayPair(opts: {
     }
   }
   for (const phase of buildExitRelayApplyPhases({ backupStamp: stamp })) {
-    if (phase.id !== "backup" && phase.id !== "install_bins" && phase.id !== "deploy_configs") {
+    if (phase.id === "backup" || phase.id === "install_bins") continue;
+    if (phase.id === "deploy_configs") {
       const r = await opts.sshExec({ ...exitConn, remoteScript: phase.script, timeoutMs: 300_000 });
       if (r.code !== 0) throw new Error(`exit ${phase.id}: ${r.stderr}`);
+      continue;
     }
+    const r = await opts.sshExec({ ...exitConn, remoteScript: phase.script, timeoutMs: 300_000 });
+    if (r.code !== 0) throw new Error(`exit ${phase.id}: ${r.stderr}`);
   }
 
   const exitPanel = opts.db

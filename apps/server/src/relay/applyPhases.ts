@@ -107,8 +107,19 @@ echo "$cur" > ${RELAY_ETC_DIR}/backbone.active
       script: `set -euo pipefail
 chmod +x /usr/local/sbin/vpn-fast-nat.sh /usr/local/sbin/vpn-backbone-watch.sh
 systemctl daemon-reload
-systemctl enable --now vpn-relay.service vpn-fast.service vpn-backbone-watch.service
+systemctl enable --now vpn-relay.service vpn-fast.service vpn-backbone-watch.service \\
+  test-hy2.service test-hy2-b.service test-tuic.service test-selfsteal-caddy.service vpn-ruexit-fw.service 2>/dev/null || true
 systemctl restart vpn-relay.service vpn-fast.service vpn-backbone-watch.service
+systemctl restart test-hy2.service test-hy2-b.service test-tuic.service test-selfsteal-caddy.service 2>/dev/null || true
+`,
+    },
+    {
+      id: "publish_subs",
+      title: "Build exit subscription bundle tarball",
+      script: `set -euo pipefail
+if [ -x /usr/local/bin/vpn-subs-build-exit ]; then
+  /usr/local/bin/vpn-subs-build-exit
+fi
 `,
     },
   ];

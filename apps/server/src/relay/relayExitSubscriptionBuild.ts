@@ -38,8 +38,9 @@ export function buildRelaySubscriberArtifacts(
   const tuicPort = 15831;
   const visionPort = 9443;
 
+  const obfs = _secrets.hy2ObfsPassword ?? "placeholder";
   const shareLines = [
-    `hysteria2://${input.token}@${host}:${hy2Port}/?obfs=salamander&obfs-password=placeholder&sni=relay`,
+    `hysteria2://${input.token}@${host}:${hy2Port}/?obfs=salamander&obfs-password=${encodeURIComponent(obfs)}&sni=relay`,
     `tuic://${input.token}@${host}:${tuicPort}/?sni=${config.exitAddresses.tlsName ?? "relay.test"}`,
     `vless://${input.token}@${host}:${visionPort}?encryption=none&security=reality&type=tcp&flow=xtls-rprx-vision#${encodeURIComponent(input.displayName)}`,
   ];
