@@ -26,12 +26,23 @@ export function buildE2eFixtureFileMaps(
   const entry = renderEntryRelayFiles(config, secrets).files;
   const exit = { ...renderExitRelayFiles(config, secrets).files };
   const hy2Subscriber = { token: E2E_DOCKER_SUBSCRIBER_TOKEN, disabled: false };
-  exit["/opt/vpn-manager/test-hy2/config.yaml"] = renderHy2ServerYaml({
+  const hy2E2eBase = renderHy2ServerYaml({
     listenPort: 443,
     obfsPassword: secrets.hy2ObfsPassword ?? "e2e-obfs",
     subscribers: [hy2Subscriber],
     ruSocksPort: 10881,
   });
+  // Docker e2e has no xray socks on 10881 — direct-only ACL so hysteria stays up.
+  exit["/opt/vpn-manager/test-hy2/config.yaml"] = hy2E2eBase.replace(
+    /outbounds:[\s\S]*/m,
+    `outbounds:
+  - name: direct
+    type: direct
+acl:
+  inline:
+    - direct(all)
+`,
+  );
   exit["/opt/vpn-manager/test-hy2-b/config.yaml"] = renderHy2ServerYaml({
     listenPort: 16443,
     obfsPassword: secrets.hy2ObfsPasswordB ?? "e2e-obfs-b",

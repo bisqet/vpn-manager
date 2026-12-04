@@ -38,7 +38,12 @@ else
   install_file "$FIX/opt_vpn-manager_test-hy2_config.yaml" /opt/vpn-manager/test-hy2/config.yaml
   bash /docker/activate-stack.sh v4
   bash /docker/backbone-watch-docker.sh &
-  /usr/local/bin/hysteria server -c /opt/vpn-manager/test-hy2/config.yaml &
+  if [ ! -f /opt/vpn-manager/test-hy2/config.yaml ]; then
+    echo "missing /opt/vpn-manager/test-hy2/config.yaml" >&2
+    ls -la "$FIX" | head -20 >&2 || true
+  fi
+  /usr/local/bin/hysteria server -c /opt/vpn-manager/test-hy2/config.yaml >/tmp/hy2.log 2>&1 &
+  sleep 2
   python3 -m http.server 18881 --bind 0.0.0.0 &
   /usr/local/sbin/vpn-fast-nat.sh || true
 fi

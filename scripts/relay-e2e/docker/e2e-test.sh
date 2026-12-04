@@ -121,7 +121,7 @@ tls:
   insecure: true
 EOC
 }
-pgrep -a hysteria || { echo 'hysteria server not running on exit'; exit 1; }
+pgrep -a hysteria || { echo 'hysteria server not running on exit'; cat /tmp/hy2.log 2>/dev/null || true; exit 1; }
 write_hy2_ping_cfg /tmp/hy2-ping-local.yaml 127.0.0.1:443
 timeout 15 hysteria ping 127.0.0.1:443 -c /tmp/hy2-ping-local.yaml
 write_hy2_ping_cfg /tmp/hy2-ping-entry.yaml 172.30.0.10:25443
