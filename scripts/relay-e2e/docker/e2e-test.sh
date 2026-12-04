@@ -52,6 +52,10 @@ $D exec "$EXIT" bash /docker/activate-stack.sh v4
 sleep 1
 [ "$(read_active)" = v4 ]
 
+echo "== resume backbone watcher for failover-driven stack changes =="
+$D exec "$EXIT" bash /docker/backbone-watch-docker.sh &
+sleep 2
+
 echo "== v4 TCP blackhole on entry (ICMP still passes) =="
 $D exec "$ENTRY" ping -c2 172.30.0.20
 $D exec "$ENTRY" iptables -A INPUT -p tcp --dport 24680 -s 172.30.0.20 -j DROP
@@ -82,6 +86,8 @@ echo "stayed on $cur with both TCP probes blocked"
 $D exec "$ENTRY" iptables -D INPUT -p tcp --dport 24680 -j DROP
 
 echo "== fail-back to v6 from forced v4 after v4 path heals =="
+$D exec "$EXIT" bash /docker/backbone-watch-docker.sh &
+sleep 1
 $D exec "$EXIT" bash /docker/activate-stack.sh v4
 sleep 1
 for _ in $(seq 1 30); do
