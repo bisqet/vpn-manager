@@ -1,4 +1,6 @@
 import { renderGeoRefreshScript, renderGeoRefreshServiceUnit, renderGeoRefreshTimerUnit } from "./geoListRefresh";
+import { renderExitSidecarInstallScript } from "./relaySidecarInstall";
+import { renderExitSubsBuildScript } from "./relaySubsExitSync";
 import { renderSubscriptionServerPy } from "./subscriptionServerPy";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 
@@ -140,5 +142,8 @@ ExecStart=/usr/local/sbin/vpn-ruexit-fw.sh
 `,
     [`${SYSTEMD}/vpn-geo-refresh-exit.timer`]: renderGeoRefreshTimerUnit(),
     [`${SYSTEMD}/vpn-geo-refresh-exit.service`]: renderGeoRefreshServiceUnit("exit"),
+    "/usr/local/sbin/vpn-relay-install-sidecars.sh": renderExitSidecarInstallScript(),
+    "/usr/local/bin/vpn-subs-build-exit": renderExitSubsBuildScript(),
+    "/root/vpn-subs/subs-users.json": JSON.stringify({ users: [] }, null, 2),
   };
 }

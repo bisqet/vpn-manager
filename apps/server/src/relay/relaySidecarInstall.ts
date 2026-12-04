@@ -1,0 +1,38 @@
+import { RELAY_EXIT_SIDECAR_PINS, type SidecarBinaryPin } from "./sidecarPins";
+
+function checksumMatch(filePath: string, expectedHex: string): string {
+  return `[ "$(sha256sum "${filePath}" | awk '{print $1}')" = "${expectedHex}" ]`;
+}
+
+export function renderDownloadSidecarBlock(pin: SidecarBinaryPin): string {
+  const tmp = `/tmp/vpnmgr-${pin.id}`;
+  let extract = `mv "${tmp}" "${pin.installPath}"`;
+  if (pin.archive === "tar.gz" && pin.archiveMember) {
+    extract = `tar -xzf "${tmp}" -C /tmp ${pin.archiveMember} && mv "/tmp/${pin.archiveMember}" "${pin.installPath}" && rm -f "${tmp}"`;
+  }
+  return `
+if [ -f "${pin.installPath}" ] && ${checksumMatch(pin.installPath, pin.sha256Hex)}; then
+  echo "sidecar ${pin.id}: ok"
+else
+  rm -f "${pin.installPath}"
+  curl -fsSL --max-time 300 -o "${tmp}" "${pin.downloadUrl}"
+  ${extract}
+  chmod +x "${pin.installPath}"
+  ${checksumMatch(pin.installPath, pin.sha256Hex)} || { echo "checksum failed for ${pin.id}"; exit 1; }
+fi
+`;
+}
+
+export function renderExitSidecarInstallScript(): string {
+  const blocks = RELAY_EXIT_SIDECAR_PINS.map(renderDownloadSidecarBlock).join("\n");
+  return `#!/bin/bash
+set -euo pipefail
+command -v curl >/dev/null
+command -v sha256sum >/dev/null
+${blocks}
+if command -v docker >/dev/null 2>&1; then
+  docker pull ghcr.io/amnezia-vpn/amnezia-wg:latest || true
+fi
+mkdir -p /opt/vpn-manager/test-hy2 /opt/vpn-manager/test-hy2-b /opt/vpn-manager/test-tuic /opt/vpn-manager/test-selfsteal
+`;
+}

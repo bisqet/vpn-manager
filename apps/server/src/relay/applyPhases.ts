@@ -81,6 +81,15 @@ mkdir -p ${RELAY_ETC_DIR}
 `,
     },
     {
+      id: "install_sidecars",
+      title: "Install hysteria2, caddy, pull AWG image",
+      script: `set -euo pipefail
+chmod +x /usr/local/sbin/vpn-relay-install-sidecars.sh
+/usr/local/sbin/vpn-relay-install-sidecars.sh
+chmod +x /usr/local/bin/vpn-subs-build-exit 2>/dev/null || true
+`,
+    },
+    {
       id: "deploy_configs",
       title: "Deploy exit configs + activate v6 or v4",
       script: `set -euo pipefail
