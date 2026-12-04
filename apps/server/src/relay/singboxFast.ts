@@ -89,8 +89,8 @@ function entryFastJson(
     log: { level: "info", timestamp: true },
     dns: {
       servers: [
-        { type: "udp", tag: "local", server: "1.1.1.1" },
-        { type: "udp", tag: "yandex", server: "77.88.8.8", domain_resolver: "local" },
+        { tag: "local", address: "udp://1.1.1.1" },
+        { tag: "yandex", address: "udp://77.88.8.8" },
       ],
       strategy: "ipv4_only",
       final: "local",
