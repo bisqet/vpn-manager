@@ -78,6 +78,16 @@ Terminal 2 (Vite):
 bun --cwd apps/web dev
 ```
 
+## RU entry → exit relays
+
+VPN Manager can provision **rathole + WireGuard backbone** pairs (RU entry, remote exit), subscriptions on entry `:8443`, import/diff against live servers, health/rollback, and per-user subscription URLs.
+
+- Operator steps: [`docs/OPERATOR-RELAY.md`](docs/OPERATOR-RELAY.md)
+- API reference: [`docs/relay-topology.md`](docs/relay-topology.md)
+- Tests: `bun test apps/server` and `bash scripts/relay-e2e/run.sh` (Docker failover step runs in GitHub Actions CI)
+
+Web UI: **Entry → exit relays** after both API and Vite dev servers are running.
+
 ## Production Build
 
 Build the web app:
