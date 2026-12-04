@@ -73,7 +73,7 @@ function entryRouteRules(lists: EntryRoutingLists): unknown[] {
   });
   rules.push({
     inbound: "wg-fra",
-    outbound: "reject",
+    outbound: "block",
   });
   return rules;
 }
@@ -134,7 +134,7 @@ function entryFastJson(
         override_address: "127.0.0.1",
       },
       { type: "direct", tag: "ru-exit-direct" },
-      { type: "reject", tag: "reject" },
+      { type: "block", tag: "block" },
     ],
     route: {
       rules: entryRouteRules(lists),
