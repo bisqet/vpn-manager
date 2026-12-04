@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$ROOT"
+export BUN_INSTALL="${BUN_INSTALL:-$HOME/.bun}"
+export PATH="$BUN_INSTALL/bin:$PATH"
+command -v bun >/dev/null || { curl -fsSL https://bun.sh/install | bash; export PATH="$HOME/.bun/bin:$PATH"; }
+
+echo "=== relay unit + harness tests ==="
+bun test apps/server/src/relay
+
+echo "=== render fixtures ==="
+bun scripts/relay-e2e/render-fixtures.ts
+
+if [ "${SKIP_DOCKER_E2E:-0}" = "1" ]; then
+  echo "SKIP_DOCKER_E2E=1 — skipping containers"
+  exit 0
+fi
+
+echo "=== docker e2e ==="
+bash scripts/relay-e2e/run-docker.sh
+echo "=== all relay e2e passed ==="
