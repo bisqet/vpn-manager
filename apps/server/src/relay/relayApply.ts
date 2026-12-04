@@ -6,6 +6,9 @@ import { buildEntryRelayApplyPhases, buildExitRelayApplyPhases } from "./applyPh
 import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
 import { decryptRelaySecrets } from "./relaySecretsCrypto";
 import { recordRelayBackupRows } from "./relayHealth";
+import { provisionRelayExitPanel } from "./relayPanelProvision";
+import { decryptXuiSecretsJson } from "../crypto/xuiSecrets";
+import { buildPanelHttpsUrl } from "../net/panelAddress";
 import type { RelayPairConfig } from "./types";
 
 const sftpUpload = buildSftpUploadFn();
@@ -112,6 +115,50 @@ export async function applyRelayPair(opts: {
     if (phase.id !== "backup" && phase.id !== "install_bins" && phase.id !== "deploy_configs") {
       const r = await opts.sshExec({ ...exitConn, remoteScript: phase.script, timeoutMs: 300_000 });
       if (r.code !== 0) throw new Error(`exit ${phase.id}: ${r.stderr}`);
+    }
+  }
+
+  const exitPanel = opts.db
+    .query<
+      {
+        panel_hostname: string;
+        xui_web_base_path: string | null;
+        xui_panel_port: number | null;
+        xui_secrets_ciphertext: Uint8Array | null;
+        xui_secrets_nonce: Uint8Array | null;
+        operational_status: string;
+      },
+      [number]
+    >(
+      `SELECT panel_hostname, xui_web_base_path, xui_panel_port, xui_secrets_ciphertext, xui_secrets_nonce, operational_status
+       FROM vpn_profiles WHERE id = ?`,
+    )
+    .get(row.exit_profile_id);
+
+  if (
+    exitPanel &&
+    exitPanel.operational_status === "working" &&
+    exitPanel.xui_secrets_ciphertext &&
+    exitPanel.xui_secrets_nonce
+  ) {
+    const xui = await decryptXuiSecretsJson(
+      opts.masterKey,
+      exitPanel.xui_secrets_ciphertext,
+      exitPanel.xui_secrets_nonce,
+    );
+    const panelUrl = buildPanelHttpsUrl(
+      exitPanel.panel_hostname,
+      exitPanel.xui_web_base_path,
+      exitPanel.xui_panel_port,
+    );
+    if (panelUrl && xui.v === 1) {
+      await provisionRelayExitPanel({
+        panelBaseUrl: panelUrl,
+        adminUsername: xui.adminUsername,
+        adminPassword: xui.adminPassword,
+        config,
+        secrets,
+      });
     }
   }
 

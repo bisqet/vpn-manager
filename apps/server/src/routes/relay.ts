@@ -5,6 +5,7 @@ import { decryptVpnPassword } from "../crypto/vpnSecret";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "../relay/renderRelayBundle";
 import { generateRelayPairSecrets, randomToken } from "../relay/keys";
 import { buildRelaySubscriptionUrl } from "../relay/relaySubscriptionUrl";
+import { buildRelaySubscriberArtifacts } from "../relay/relayExitSubscriptionBuild";
 import { decryptRelaySecrets, encryptRelaySecrets } from "../relay/relaySecretsCrypto";
 import { buildUserSubscriptionBundle } from "../relay/subscriptionBuild";
 import {
@@ -419,14 +420,38 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     const token =
       typeof (body as { token?: string }).token === "string"
         ? (body as { token: string }).token
-        : (await import("../relay/keys")).randomToken(24);
-    const links = (body as { linksB64Lines?: string }).linksB64Lines ?? "";
-    const xrayJson = JSON.stringify((body as { xray?: unknown }).xray ?? { routing: { rules: [{ balancerTag: "auto" }] } });
-    const singboxJson = JSON.stringify((body as { singbox?: unknown }).singbox ?? { dns: {}, route: { rules: [{ ip_is_private: true }] } });
+        : randomToken(24);
+    const pairRow = db.query<{ config_json: string; secrets_ciphertext: Uint8Array; secrets_nonce: Uint8Array }, [number]>(
+      "SELECT config_json, secrets_ciphertext, secrets_nonce FROM relay_pairs WHERE id = ?",
+    ).get(id);
+    if (!pairRow?.secrets_ciphertext) return c.json({ error: "relay pair has no secrets" }, 409);
+    const pairConfig = parseConfig(pairRow.config_json);
+    const pairSecrets = await decryptRelaySecrets(opts.masterKey, pairRow.secrets_ciphertext, pairRow.secrets_nonce);
+    const customXray = (body as { xray?: unknown }).xray;
+    const customLinks = (body as { linksB64Lines?: string }).linksB64Lines;
+    const built =
+      customXray || customLinks
+        ? null
+        : buildRelaySubscriberArtifacts(pairConfig, pairSecrets, {
+            displayName,
+            token,
+            amneziawgConfig: (body as { amneziawgConfig?: string }).amneziawgConfig,
+          });
+    const links = customLinks ?? built?.linksB64Lines ?? "";
+    const xrayJson = JSON.stringify(customXray ?? built?.xray ?? { routing: { rules: [{ balancerTag: "auto" }] } });
+    const singboxJson = JSON.stringify(
+      (body as { singbox?: unknown }).singbox ??
+        built?.singbox ?? {
+          dns: { servers: [{ type: "udp", tag: "local", server: "1.1.1.1" }], rules: [] },
+          route: { rules: [], final: "direct" },
+        },
+    );
+    const clashJson = built?.clash ? JSON.stringify(built.clash) : null;
+    const awg = built?.amneziawgConfig ?? (body as { amneziawgConfig?: string }).amneziawgConfig ?? null;
     const r = db
-      .query(`INSERT INTO relay_subscribers (relay_pair_id, display_name, token, links_b64_lines, xray_json, singbox_json)
-              VALUES (?, ?, ?, ?, ?, ?) RETURNING id`)
-      .get(id, displayName, token, links, xrayJson, singboxJson) as { id: number };
+      .query(`INSERT INTO relay_subscribers (relay_pair_id, display_name, token, links_b64_lines, xray_json, singbox_json, clash_json, amneziawg_config)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`)
+      .get(id, displayName, token, links, xrayJson, singboxJson, clashJson, awg) as { id: number };
     return c.json({ id: r.id, token }, 201);
   });
 
