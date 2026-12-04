@@ -50,7 +50,7 @@ export default function RelayPairsPage() {
   const listQuery = useQuery({
     queryKey: ["relay-pairs"],
     queryFn: async () => {
-      const res = await apiFetch<{ relayPairs: RelayPair[] }>("/relay-pairs");
+      const res = await apiFetch<{ relayPairs: RelayPair[] }>("/api/relay-pairs");
       return res.relayPairs;
     },
   });
@@ -61,7 +61,7 @@ export default function RelayPairsPage() {
     queryKey: ["relay-pairs", selectedId, "subscribers"],
     enabled: selectedId != null,
     queryFn: async () => {
-      const res = await apiFetch<{ subscribers: Subscriber[] }>(`/relay-pairs/${selectedId}/subscribers`);
+      const res = await apiFetch<{ subscribers: Subscriber[] }>(`/api/relay-pairs/${selectedId}/subscribers`);
       return res.subscribers;
     },
   });
@@ -71,7 +71,7 @@ export default function RelayPairsPage() {
     enabled: selectedId != null,
     queryFn: async () => {
       const res = await apiFetch<{ backups: { stamp: string; side: string; created_at: string }[] }>(
-        `/relay-pairs/${selectedId}/backups`,
+        `/api/relay-pairs/${selectedId}/backups`,
       );
       return res.backups;
     },
@@ -87,7 +87,7 @@ export default function RelayPairsPage() {
 
   const createMutation = useMutation({
     mutationFn: async () => {
-      return apiFetch<{ relayPair: RelayPair }>("/relay-pairs", {
+      return apiFetch<{ relayPair: RelayPair }>("/api/relay-pairs", {
         method: "POST",
         body: JSON.stringify({
           name: "Relay pair",
@@ -107,13 +107,13 @@ export default function RelayPairsPage() {
   });
 
   const applyMutation = useMutation({
-    mutationFn: (id: number) => apiFetch(`/relay-pairs/${id}/apply`, { method: "POST" }),
+    mutationFn: (id: number) => apiFetch(`/api/relay-pairs/${id}/apply`, { method: "POST" }),
     onSuccess: invalidatePair,
   });
 
   const importMutation = useMutation({
     mutationFn: (id: number) =>
-      apiFetch(`/relay-pairs/${id}/import`, {
+      apiFetch(`/api/relay-pairs/${id}/import`, {
         method: "POST",
         body: JSON.stringify({ importSubscribers: true }),
       }),
@@ -125,7 +125,7 @@ export default function RelayPairsPage() {
   });
 
   const diffMutation = useMutation({
-    mutationFn: (id: number) => apiFetch<DiffResponse>(`/relay-pairs/${id}/diff`),
+    mutationFn: (id: number) => apiFetch<DiffResponse>(`/api/relay-pairs/${id}/diff`),
     onSuccess: (data) => {
       setDiffResult(data);
       setOpsMessage(data.wouldChange ? "Diff: changes pending vs live." : "Diff: matches live (rendered).");
@@ -134,7 +134,7 @@ export default function RelayPairsPage() {
   });
 
   const healthMutation = useMutation({
-    mutationFn: (id: number) => apiFetch<{ health: RelayHealth }>(`/relay-pairs/${id}/health`),
+    mutationFn: (id: number) => apiFetch<{ health: RelayHealth }>(`/api/relay-pairs/${id}/health`),
     onSuccess: () => {
       setOpsMessage("Health probe completed.");
       invalidatePair();
@@ -144,7 +144,7 @@ export default function RelayPairsPage() {
 
   const rollbackMutation = useMutation({
     mutationFn: ({ id, stamp }: { id: number; stamp: string }) =>
-      apiFetch(`/relay-pairs/${id}/rollback`, {
+      apiFetch(`/api/relay-pairs/${id}/rollback`, {
         method: "POST",
         body: JSON.stringify({ stamp, side: "both" }),
       }),
@@ -157,7 +157,7 @@ export default function RelayPairsPage() {
 
   const createSubMutation = useMutation({
     mutationFn: () =>
-      apiFetch(`/relay-pairs/${selectedId}/subscribers`, {
+      apiFetch(`/api/relay-pairs/${selectedId}/subscribers`, {
         method: "POST",
         body: JSON.stringify({ displayName: newSubName }),
       }),
@@ -169,7 +169,7 @@ export default function RelayPairsPage() {
 
   const patchSubMutation = useMutation({
     mutationFn: ({ subId, disabled }: { subId: number; disabled: boolean }) =>
-      apiFetch(`/relay-pairs/${selectedId}/subscribers/${subId}`, {
+      apiFetch(`/api/relay-pairs/${selectedId}/subscribers/${subId}`, {
         method: "PATCH",
         body: JSON.stringify({ disabled }),
       }),
@@ -178,13 +178,13 @@ export default function RelayPairsPage() {
 
   const deleteSubMutation = useMutation({
     mutationFn: (subId: number) =>
-      apiFetch(`/relay-pairs/${selectedId}/subscribers/${subId}`, { method: "DELETE" }),
+      apiFetch(`/api/relay-pairs/${selectedId}/subscribers/${subId}`, { method: "DELETE" }),
     onSuccess: invalidatePair,
   });
 
   const rotateSubMutation = useMutation({
     mutationFn: async (subId: number) => {
-      const res = await apiFetch<{ token: string }>(`/relay-pairs/${selectedId}/subscribers/${subId}/rotate-token`, {
+      const res = await apiFetch<{ token: string }>(`/api/relay-pairs/${selectedId}/subscribers/${subId}/rotate-token`, {
         method: "POST",
       });
       return res.token;
@@ -198,7 +198,7 @@ export default function RelayPairsPage() {
   const copySubUrlMutation = useMutation({
     mutationFn: async (subId: number) => {
       const res = await apiFetch<{ subscriptionUrl: string }>(
-        `/relay-pairs/${selectedId}/subscribers/${subId}/subscription-url`,
+        `/api/relay-pairs/${selectedId}/subscribers/${subId}/subscription-url`,
       );
       await navigator.clipboard.writeText(res.subscriptionUrl);
       return res.subscriptionUrl;
