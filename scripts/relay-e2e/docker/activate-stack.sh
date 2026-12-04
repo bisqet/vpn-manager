@@ -1,5 +1,5 @@
 #!/bin/bash
-set -euo pipefail
+set -uo pipefail
 stack="${1:?v4|v6}"
 D=/etc/vpn-relay
 cp -f "$D/rathole-client.$stack.toml" "$D/rathole-client.toml"
