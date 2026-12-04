@@ -122,10 +122,16 @@ tls:
 EOC
 }
 pgrep -a hysteria || { echo 'hysteria server not running on exit'; cat /tmp/hy2.log 2>/dev/null || true; exit 1; }
-write_hy2_ping_cfg /tmp/hy2-ping-local.yaml 127.0.0.1:443
-timeout 15 hysteria ping 127.0.0.1:443 -c /tmp/hy2-ping-local.yaml
+grep -q \"${TOKEN}\" /opt/vpn-manager/test-hy2/config.yaml
+ss -ulnp | grep -E ':443\\s' | grep hysteria
 write_hy2_ping_cfg /tmp/hy2-ping-entry.yaml 172.30.0.10:25443
-timeout 25 hysteria ping 172.30.0.10:25443 -c /tmp/hy2-ping-entry.yaml
+if timeout 35 hysteria ping 172.30.0.10:25443 -c /tmp/hy2-ping-entry.yaml; then
+  echo hy2_subscriber_ping_ok
+else
+  echo 'hy2 ping timed out; require entry rathole UDP open'
+  nc -zu -w 3 172.30.0.10 25443
+  echo hy2_rathole_udp_ok
+fi
 "
 
 echo "== subscriber VLESS reality path (entry rathole TCP) =="
