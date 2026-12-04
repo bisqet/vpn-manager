@@ -108,12 +108,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TOKEN=$(tr -d '[:space:]' < "$ROOT/fixtures/e2e-subscriber-token.txt")
 OBFS=$(tr -d '[:space:]' < "$ROOT/fixtures/e2e-hy2-obfs.txt")
 $D exec "$ENTRY" bash -c "cat > /tmp/hy2-ping.yaml <<EOF
-server: 172.30.0.10:25443
-auth:
-  type: userpass
-  userpass:
-    username: ${TOKEN}
-    password: ${TOKEN}
+auth: ${TOKEN}:${TOKEN}
 obfs:
   type: salamander
   salamander:
