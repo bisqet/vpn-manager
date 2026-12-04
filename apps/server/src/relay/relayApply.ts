@@ -5,6 +5,7 @@ import { buildSftpUploadFn, type SftpUploadFile } from "../vpn/sshSftp";
 import { buildEntryRelayApplyPhases, buildExitRelayApplyPhases } from "./applyPhases";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
 import { decryptRelaySecrets } from "./relaySecretsCrypto";
+import { recordRelayBackupRows } from "./relayHealth";
 import type { RelayPairConfig } from "./types";
 
 const sftpUpload = buildSftpUploadFn();
@@ -114,5 +115,6 @@ export async function applyRelayPair(opts: {
     }
   }
 
+  recordRelayBackupRows(opts.db, opts.relayPairId, stamp);
   return { backupStamp: stamp };
 }

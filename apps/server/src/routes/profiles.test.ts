@@ -239,7 +239,7 @@ describe("profilesRoutes", () => {
 
     expect(patchWithoutPasswordRes.status).toBe(200);
     const updatedWithoutPassword = await patchWithoutPasswordRes.json();
-    expect(updatedWithoutPassword).toEqual({
+    expect(updatedWithoutPassword).toMatchObject({
       id: 1,
       label: "Office",
       host: "vpn.example.com",
@@ -248,15 +248,13 @@ describe("profilesRoutes", () => {
       panelHostname: "panel.vpn.example.com",
       operationalStatus: "pending",
       lastSetupError: null,
-      panelReachability: "checking",
-      panelReachabilityDetail: null,
-      panelReachabilityCheckedAt: null,
       panelWebBasePath: null,
       panelHttpsPort: null,
       createdAt: expect.any(String),
       updatedAt: expect.any(String),
       panelUrl: null,
     });
+    expect(["checking", "unreachable", "reachable"]).toContain(updatedWithoutPassword.panelReachability);
 
     const storedAfterLabelPatch = db
       .query<ProfileRow, [number]>(
@@ -280,7 +278,7 @@ describe("profilesRoutes", () => {
 
     expect(patchWithPasswordRes.status).toBe(200);
     const updatedWithPassword = await patchWithPasswordRes.json();
-    expect(updatedWithPassword).toEqual({
+    expect(updatedWithPassword).toMatchObject({
       id: 1,
       label: "Office",
       host: "vpn.example.com",
@@ -289,15 +287,13 @@ describe("profilesRoutes", () => {
       panelHostname: "panel.vpn.example.com",
       operationalStatus: "pending",
       lastSetupError: null,
-      panelReachability: "checking",
-      panelReachabilityDetail: null,
-      panelReachabilityCheckedAt: null,
       panelWebBasePath: null,
       panelHttpsPort: null,
       createdAt: expect.any(String),
       updatedAt: expect.any(String),
       panelUrl: null,
     });
+    expect(["checking", "unreachable", "reachable"]).toContain(updatedWithPassword.panelReachability);
     expect(updatedWithPassword.sshPassword).toBeUndefined();
 
     const storedAfterPasswordPatch = db

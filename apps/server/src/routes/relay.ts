@@ -17,6 +17,8 @@ import { pickSubscriptionFormat, SUBSCRIPTION_FORMAT_FILES } from "../relay/subs
 import { buildEntryRelayApplyPhases, buildExitRelayApplyPhases, buildRelayTeardownScript } from "../relay/applyPhases";
 import { applyRelayPair } from "../relay/relayApply";
 import { relayDryRunDiff, relayImportLive } from "./relayImport";
+import { rollbackRelayPair } from "./relayOps";
+import { probeRelayPairHealth } from "../relay/relayHealth";
 import type { SshExecFn } from "../vpn/sshExec";
 
 type RelayRoutesOptions = {
@@ -311,6 +313,62 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     }
     db.query("UPDATE relay_pairs SET apply_status = ?, updated_at = datetime('now') WHERE id = ?").run("removed", id);
     return c.json({ ok: true });
+  });
+
+  app.get("/:id/health", async (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) return c.json({ error: "invalid id" }, 400);
+    if (!opts.sshExec) return c.json({ error: "ssh not configured" }, 503);
+    try {
+      const health = await probeRelayPairHealth({
+        db,
+        masterKey: opts.masterKey,
+        relayPairId: id,
+        sshExec: opts.sshExec,
+      });
+      return c.json({ health });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      return c.json({ error: msg }, 500);
+    }
+  });
+
+  app.get("/:id/backups", (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) return c.json({ error: "invalid id" }, 400);
+    const rows = db
+      .query<{ stamp: string; side: string; created_at: string }, [number]>(
+        `SELECT stamp, side, created_at FROM relay_backups WHERE relay_pair_id = ? ORDER BY created_at DESC, id DESC`,
+      )
+      .all(id);
+    return c.json({ backups: rows });
+  });
+
+  app.post("/:id/rollback", async (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) return c.json({ error: "invalid id" }, 400);
+    if (!opts.sshExec) return c.json({ error: "ssh not configured" }, 503);
+    const body = await readJson(c);
+    if (!body || typeof body !== "object") return c.json({ error: "invalid body" }, 400);
+    const stamp = (body as { stamp?: string }).stamp;
+    if (!stamp) return c.json({ error: "stamp required" }, 400);
+    const side = (body as { side?: string }).side ?? "both";
+    if (side !== "entry" && side !== "exit" && side !== "both") return c.json({ error: "invalid side" }, 400);
+    try {
+      await rollbackRelayPair({
+        db,
+        masterKey: opts.masterKey,
+        relayPairId: id,
+        stamp,
+        side,
+        sshExec: opts.sshExec,
+      });
+      const updated = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id)!;
+      return c.json({ relayPair: toDto(updated) });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      return c.json({ error: msg }, 500);
+    }
   });
 
   app.get("/:id/subscribers", (c) => {

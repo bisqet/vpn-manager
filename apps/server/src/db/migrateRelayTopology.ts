@@ -1,5 +1,11 @@
 import type { Database } from "bun:sqlite";
 
+type TableInfoRow = { name: string };
+
+function relaySubscriberColumnNames(db: Database): Set<string> {
+  return new Set(db.query<TableInfoRow, []>("PRAGMA table_info(relay_subscribers)").all().map((r) => r.name));
+}
+
 export function migrateRelayTopologyIfNeeded(db: Database): void {
   db.exec(`
 CREATE TABLE IF NOT EXISTS relay_pairs (
@@ -37,5 +43,18 @@ CREATE TABLE IF NOT EXISTS relay_subscribers (
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS relay_backups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  relay_pair_id INTEGER NOT NULL REFERENCES relay_pairs(id) ON DELETE CASCADE,
+  stamp TEXT NOT NULL,
+  side TEXT NOT NULL CHECK (side IN ('entry', 'exit')),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (relay_pair_id, stamp, side)
+);
 `);
+  const subCols = relaySubscriberColumnNames(db);
+  if (!subCols.has("disabled")) {
+    db.exec(`ALTER TABLE relay_subscribers ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0;`);
+  }
 }
