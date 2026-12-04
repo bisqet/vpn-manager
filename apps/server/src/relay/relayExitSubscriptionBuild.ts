@@ -1,3 +1,4 @@
+import { normalizeVlessUuid } from "./relayPanelClientMerge";
 import { pickSubscriptionFormat } from "./subscriptionUa";
 import { buildUserSubscriptionBundle } from "./subscriptionBuild";
 import { patchClashRuDirect, patchSingboxRuDirect, patchXrayRuDirect } from "./routingPatch";
@@ -39,10 +40,12 @@ export function buildRelaySubscriberArtifacts(
   const visionPort = 9443;
 
   const obfs = _secrets.hy2ObfsPassword ?? "placeholder";
+  const vlessId = normalizeVlessUuid(input.token);
+  const hy2Auth = `${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}`;
   const shareLines = [
-    `hysteria2://${input.token}@${host}:${hy2Port}/?obfs=salamander&obfs-password=${encodeURIComponent(obfs)}&sni=relay`,
-    `tuic://${input.token}@${host}:${tuicPort}/?sni=${config.exitAddresses.tlsName ?? "relay.test"}`,
-    `vless://${input.token}@${host}:${visionPort}?encryption=none&security=reality&type=tcp&flow=xtls-rprx-vision#${encodeURIComponent(input.displayName)}`,
+    `hysteria2://${hy2Auth}@${host}:${hy2Port}/?obfs=salamander&obfs-password=${encodeURIComponent(obfs)}&sni=relay`,
+    `tuic://${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}@${host}:${tuicPort}/?sni=${config.exitAddresses.tlsName ?? "relay.test"}&congestion_control=bbr`,
+    `vless://${vlessId}@${host}:${visionPort}?encryption=none&security=reality&type=tcp&flow=xtls-rprx-vision#${encodeURIComponent(input.displayName)}`,
   ];
   const linksB64Lines = Buffer.from(shareLines.join("\n") + "\n", "utf8").toString("base64");
 
@@ -56,7 +59,15 @@ export function buildRelaySubscriberArtifacts(
       {
         tag: "vision",
         protocol: "vless",
-        settings: { vnext: [{ address: host, port: visionPort, users: [{ id: input.token, encryption: "none", flow: "xtls-rprx-vision" }] }] },
+        settings: {
+          vnext: [
+            {
+              address: host,
+              port: visionPort,
+              users: [{ id: vlessId, encryption: "none", flow: "xtls-rprx-vision" }],
+            },
+          ],
+        },
       },
       { tag: "direct", protocol: "freedom" },
     ],
@@ -81,7 +92,7 @@ export function buildRelaySubscriberArtifacts(
         tag: "vision",
         server: host,
         server_port: visionPort,
-        uuid: input.token,
+        uuid: vlessId,
         flow: "xtls-rprx-vision",
       },
       { type: "direct", tag: "direct" },
