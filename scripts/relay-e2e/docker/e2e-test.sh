@@ -122,7 +122,7 @@ tls:
   sni: relay.test
   insecure: true
 EOF
-timeout 12 hysteria ping -c /tmp/hy2-ping.yaml"
+timeout 12 hysteria ping 172.30.0.10:25443 -c /tmp/hy2-ping.yaml"
 
 echo "== subscriber VLESS reality path (entry rathole TCP) =="
 $D exec "$EXIT" bash -c "echo >/dev/tcp/172.30.0.10/9443" && echo "vision_port_open"
