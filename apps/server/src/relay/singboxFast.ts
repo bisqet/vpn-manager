@@ -133,7 +133,7 @@ function entryFastJson(
         bind_interface: "lo",
         override_address: "127.0.0.1",
       },
-      { type: "direct", tag: "ru-exit-direct", domain_resolver: "yandex" },
+      { type: "direct", tag: "ru-exit-direct" },
       { type: "reject", tag: "reject" },
     ],
     route: {
