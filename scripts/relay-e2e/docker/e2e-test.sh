@@ -103,12 +103,14 @@ echo "fail-back to v6 ok"
 wait_stack
 $D exec "$EXIT" curl -fsS --max-time 8 http://10.67.67.1:18880/ | head -c 20
 
-echo "== subscriber hysteria2 auth through entry rathole =="
+echo "== subscriber hysteria2 auth (exit local then via entry rathole) =="
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TOKEN=$(tr -d '[:space:]' < "$ROOT/fixtures/e2e-subscriber-token.txt")
 OBFS=$(tr -d '[:space:]' < "$ROOT/fixtures/e2e-hy2-obfs.txt")
-$D exec "$ENTRY" bash -c "cat > /tmp/hy2-ping.yaml <<EOF
-server: 172.30.0.10:25443
+$D exec "$EXIT" bash -ce "
+write_hy2_ping_cfg() {
+  cat > \"\$1\" <<EOC
+server: \$2
 auth: ${TOKEN}:${TOKEN}
 obfs:
   type: salamander
@@ -117,8 +119,14 @@ obfs:
 tls:
   sni: relay.test
   insecure: true
-EOF
-timeout 12 hysteria ping 172.30.0.10:25443 -c /tmp/hy2-ping.yaml"
+EOC
+}
+pgrep -a hysteria || { echo 'hysteria server not running on exit'; exit 1; }
+write_hy2_ping_cfg /tmp/hy2-ping-local.yaml 127.0.0.1:443
+timeout 15 hysteria ping 127.0.0.1:443 -c /tmp/hy2-ping-local.yaml
+write_hy2_ping_cfg /tmp/hy2-ping-entry.yaml 172.30.0.10:25443
+timeout 25 hysteria ping 172.30.0.10:25443 -c /tmp/hy2-ping-entry.yaml
+"
 
 echo "== subscriber VLESS reality path (entry rathole TCP) =="
 $D exec "$EXIT" bash -c "echo >/dev/tcp/172.30.0.10/9443" && echo "vision_port_open"
