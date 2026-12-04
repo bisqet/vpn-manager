@@ -27,8 +27,13 @@ describe("renderRelayBundle idempotency", () => {
     });
     const secrets = await generateRelayPairSecrets();
     const fast = JSON.parse(renderEntryRelayFiles(config, secrets).files["/etc/vpn-relay/fast.json"]!);
-    const rule = fast.route.rules.find((r: { outbound?: string }) => r.outbound === "direct-lo");
-    expect(rule).toBeDefined();
-    expect(rule.port).toContain(10880);
+    const loRules = fast.route.rules.filter((r: { outbound?: string }) => r.outbound === "direct-lo");
+    expect(loRules.length).toBeGreaterThanOrEqual(2);
+    const ssRule = loRules.find((r: { port?: number[] }) => r.port?.includes(10880));
+    expect(ssRule).toBeDefined();
+    const wgHostRule = loRules.find((r: { ip_cidr?: string[]; port?: number[] }) =>
+      r.ip_cidr?.includes("10.67.67.1/32") && !r.port,
+    );
+    expect(wgHostRule).toBeDefined();
   });
 });

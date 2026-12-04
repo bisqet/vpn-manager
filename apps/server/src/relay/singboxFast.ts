@@ -51,7 +51,11 @@ export const MINIMAL_ENTRY_ROUTING_LISTS: EntryRoutingLists = {
   geoipCidrs: ["77.75.153.0/24"],
 };
 
-function entryRouteRules(lists: EntryRoutingLists): unknown[] {
+function entryRouteRules(
+  lists: EntryRoutingLists,
+  entryWgAddress: string,
+  ssRuexitPort: number,
+): unknown[] {
   const rules: unknown[] = [];
   if (lists.domainSuffixes.length > 0) {
     rules.push({
@@ -65,10 +69,16 @@ function entryRouteRules(lists: EntryRoutingLists): unknown[] {
       outbound: "ru-exit-direct",
     });
   }
+  const entryWgHost = entryWgAddress.replace(/\/\d+$/, "/32");
   rules.push({
     inbound: "wg-fra",
-    ip_cidr: ["10.67.67.1/32", "127.0.0.1/32"],
-    port: [10880],
+    ip_cidr: [entryWgHost],
+    outbound: "direct-lo",
+  });
+  rules.push({
+    inbound: "wg-fra",
+    ip_cidr: ["127.0.0.1/32"],
+    port: [ssRuexitPort],
     outbound: "direct-lo",
   });
   rules.push({
@@ -137,7 +147,7 @@ function entryFastJson(
       { type: "block", tag: "block" },
     ],
     route: {
-      rules: entryRouteRules(lists),
+      rules: entryRouteRules(lists, backbone.entryWgAddress, backbone.ssRuexitPort),
       final: "wg-fra",
       auto_detect_interface: false,
       default_interface: config.entryAddresses.wanInterface ?? "eth0",
