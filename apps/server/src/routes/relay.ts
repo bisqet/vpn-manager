@@ -15,6 +15,7 @@ import {
 import { withDefaultRelayConfig } from "../relay/defaults";
 import { pickSubscriptionFormat, SUBSCRIPTION_FORMAT_FILES } from "../relay/subscriptionUa";
 import { buildEntryRelayApplyPhases, buildExitRelayApplyPhases, buildRelayTeardownScript } from "../relay/applyPhases";
+import { applyRelayPair } from "../relay/relayApply";
 import type { SshExecFn } from "../vpn/sshExec";
 
 type RelayRoutesOptions = {
@@ -200,74 +201,17 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     }
     db.query("UPDATE relay_pairs SET apply_status = ?, updated_at = datetime('now') WHERE id = ?").run("applying", id);
     try {
-      const config = parseConfig(row.config_json);
-      const secrets = await decryptRelaySecrets(opts.masterKey, row.secrets_ciphertext, row.secrets_nonce);
-      const entryFiles = renderEntryRelayFiles(config, secrets).files;
-      const exitFiles = renderExitRelayFiles(config, secrets).files;
-      const entryProfile = db
-        .query<{ host: string; ssh_port: number; ssh_user: string; ssh_password_ciphertext: Uint8Array; ssh_password_nonce: Uint8Array }, [number]>(
-          "SELECT host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce FROM vpn_profiles WHERE id = ?",
-        )
-        .get(row.entry_profile_id)!;
-      const exitProfile = db
-        .query<{ host: string; ssh_port: number; ssh_user: string; ssh_password_ciphertext: Uint8Array; ssh_password_nonce: Uint8Array }, [number]>(
-          "SELECT host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce FROM vpn_profiles WHERE id = ?",
-        )
-        .get(row.exit_profile_id)!;
-      const entryPass = await decryptVpnPassword(
-        opts.masterKey,
-        entryProfile.ssh_password_ciphertext,
-        entryProfile.ssh_password_nonce,
-      );
-      const exitPass = await decryptVpnPassword(
-        opts.masterKey,
-        exitProfile.ssh_password_ciphertext,
-        exitProfile.ssh_password_nonce,
-      );
-      const upload = async (
-        profile: typeof entryProfile,
-        password: string,
-        files: Record<string, string>,
-      ) => {
-        for (const [path, content] of Object.entries(files)) {
-          const b64 = Buffer.from(content).toString("base64");
-          const script = `mkdir -p "$(dirname '${path}')" && echo '${b64}' | base64 -d > '${path}'`;
-          await opts.sshExec!({
-            host: profile.host,
-            port: profile.ssh_port,
-            user: profile.ssh_user,
-            password,
-            remoteScript: script,
-            timeoutMs: 120_000,
-          });
-        }
-      };
-      await upload(entryProfile, entryPass, entryFiles);
-      await upload(exitProfile, exitPass, exitFiles);
-      const stamp = new Date().toISOString();
-      for (const phase of buildEntryRelayApplyPhases({ backupStamp: stamp })) {
-        await opts.sshExec({
-          host: entryProfile.host,
-          port: entryProfile.ssh_port,
-          user: entryProfile.ssh_user,
-          password: entryPass,
-          remoteScript: phase.script,
-          timeoutMs: 120_000,
-        });
-      }
-      for (const phase of buildExitRelayApplyPhases({ backupStamp: stamp })) {
-        await opts.sshExec({
-          host: exitProfile.host,
-          port: exitProfile.ssh_port,
-          user: exitProfile.ssh_user,
-          password: exitPass,
-          remoteScript: phase.script,
-          timeoutMs: 120_000,
-        });
-      }
+      const { backupStamp } = await applyRelayPair({
+        db,
+        masterKey: opts.masterKey,
+        relayPairId: id,
+        sshExec: opts.sshExec,
+      });
       db.query(
         `UPDATE relay_pairs SET apply_status = ?, last_apply_error = NULL, last_apply_at = datetime('now'), backbone_active = 'v6', updated_at = datetime('now') WHERE id = ?`,
       ).run("applied", id);
+      const updated = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id)!;
+      return c.json({ relayPair: toDto(updated), backupStamp });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       db.query("UPDATE relay_pairs SET apply_status = ?, last_apply_error = ?, updated_at = datetime('now') WHERE id = ?").run(
@@ -277,8 +221,6 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       );
       return c.json({ error: msg }, 500);
     }
-    const updated = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id)!;
-    return c.json({ relayPair: toDto(updated) });
   });
 
   app.post("/:id/teardown", async (c) => {
