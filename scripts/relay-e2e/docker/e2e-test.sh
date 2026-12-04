@@ -30,6 +30,10 @@ wait_stack
 $D exec "$EXIT" ping -c2 10.67.67.1
 
 echo "== RU-classified HTTP via entry WG (from exit) =="
+for _ in $(seq 1 30); do
+  $D exec "$EXIT" curl -fsS --max-time 3 http://10.67.67.1:18880/ >/dev/null 2>&1 && break
+  sleep 1
+done
 ru_body=$($D exec "$EXIT" curl -fsS --max-time 8 http://10.67.67.1:18880/ | head -c 40)
 echo "ru_body=$ru_body"
 echo "$ru_body" | grep -qE '.'
