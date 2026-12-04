@@ -16,12 +16,11 @@ if [ "$ROLE" = entry ]; then
   chmod +x /usr/local/sbin/*.sh 2>/dev/null || true
   sysctl -w net.ipv4.ip_forward=1 >/dev/null
   sysctl -w net.ipv6.conf.all.disable_ipv6=0 2>/dev/null || true
-  # Simulated RU-classified HTTP reachable only on entry WG address
-  python3 -m http.server 18880 --bind 10.67.67.1 &
-  # Foreign-classified marker on exit path (routed via WG from exit curl to entry)
   /usr/local/sbin/vpn-relay-fw.sh || true
   rathole -s /etc/vpn-relay/rathole-server.toml &
   sing-box run -c /etc/vpn-relay/fast.json &
+  for _ in $(seq 1 30); do ip -4 addr show dev fast0 2>/dev/null | grep -q 10.67.67.1 && break; sleep 1; done
+  python3 -m http.server 18880 --bind 10.67.67.1 &
 else
   install_file "$FIX/etc_vpn-relay_rathole-client.v6.toml" /etc/vpn-relay/rathole-client.v6.toml
   install_file "$FIX/etc_vpn-relay_rathole-client.v4.toml" /etc/vpn-relay/rathole-client.v4.toml
