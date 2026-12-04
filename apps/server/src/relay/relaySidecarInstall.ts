@@ -43,5 +43,11 @@ if command -v docker >/dev/null 2>&1; then
   fi
 fi
 mkdir -p /opt/vpn-manager/test-hy2 /opt/vpn-manager/test-hy2-b /opt/vpn-manager/test-tuic /opt/vpn-manager/test-selfsteal
+if [ ! -f /opt/vpn-manager/test-tuic/tuic.crt ] || [ ! -f /opt/vpn-manager/test-tuic/tuic.key ]; then
+  openssl req -x509 -newkey rsa:2048 -nodes \\
+    -keyout /opt/vpn-manager/test-tuic/tuic.key \\
+    -out /opt/vpn-manager/test-tuic/tuic.crt \\
+    -days 3650 -subj "/CN=relay-tuic" 2>/dev/null || true
+fi
 `;
 }

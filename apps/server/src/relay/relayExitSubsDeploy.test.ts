@@ -32,7 +32,7 @@ describe("buildExitSubsSftpFiles", () => {
       exitAddresses: { ipv4: "203.0.113.20", tlsName: "relay.test" },
     });
     const secrets = await generateRelayPairSecrets();
-    const files = buildExitSubsSftpFiles({ db, relayPairId: 1, config, secrets });
+    const files = await buildExitSubsSftpFiles({ db, relayPairId: 1, config, secrets });
 
     expect(files["/root/vpn-subs/subs-users.json"]).toContain(token);
     expect(files[`/root/vpn-subs/users/${token}/xray.json`]).toContain("balancerTag");

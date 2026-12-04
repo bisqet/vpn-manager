@@ -29,8 +29,8 @@ Open **Entry → exit relays** in the web app (or use the REST API under `/api/r
 
 - **Add user** — creates token and default Xray/sing-box routing templates.
 - **Copy sub URL** — `https://<entry-ipv4>:<subscriptionHttpsPort>/sub/<token>` (default port 8443).
-- **Disable / enable** — marks subscriber disabled in DB (sync to exit bundle tree on next subs publish is operator-dependent).
-- **Rotate token** — invalidates old subscription path.
+- **Disable / enable** — updates DB and, when the pair is **applied** and SSH is configured, pushes hy2/TUIC user lists, subs tree, and 3x-ui clients without a full apply.
+- **Rotate token** — new UUID; subscription artifacts are regenerated and synced to exit when applied.
 
 Subscription format negotiation matches production nginx `server.py` (`User-Agent` rules); use `GET .../bundle` for raw testing.
 
@@ -56,10 +56,30 @@ Docker-based failover simulation runs on GitHub Actions (`ubuntu-latest`); local
 
 Backups are taken at the start of each **apply** on each host. Rollback restores the backed-up tree and restarts `vpn-relay`, `vpn-fast`, and watcher/NAT helpers. It does **not** remove binaries or nginx/3x-ui installed outside relay paths.
 
+## Panel and sidecars (live parity)
+
+Apply and subscriber sync reconcile the full exit catalog:
+
+| Inbound tag | Role |
+|-------------|------|
+| `relay-vision` | VLESS + REALITY + vision (default entry path) |
+| `relay-xreality` | Alternate REALITY SNI/profile |
+| `relay-yahoo` | Decoy REALITY front |
+| `relay-selfsteal` | Self-steal REALITY |
+| `relay-xhttp` | VLESS XHTTP |
+| `relay-h3` | VLESS HTTP/3 |
+
+Stream settings (REALITY keys, shortIds, SNI, security) are compared idempotently; existing panel clients are merged by `vpnmgr-sub-*` email. hy2 (ports **443** and **16443**) and **TUIC** use per-subscriber `token:token` (hy2) or uuid/password (TUIC) in rendered configs; `/usr/local/sbin/vpn-relay-reload-sidecars.sh` restarts units after changes.
+
+### TUIC TLS on exit
+
+Install script creates a **self-signed** cert under `/opt/vpn-manager/test-tuic/` (`openssl req`, CN = exit `tlsName`). For ACME, replace `tuic.crt` / `tuic.key` with your certificate (same paths referenced in `secrets.tuicTlsCertPath` / `tuicTlsKeyPath` after apply) and restart `test-tuic.service`. No certificate private keys are stored in the VPN Manager database.
+
+### AmneziaWG
+
+Image **`amneziavpn/amnezia-wg`** is pinned by digest in apply install scripts. Server keys live in encrypted pair secrets; each subscriber gets a generated `amneziawg.conf` (API **GET** `.../subscribers/:id/amneziawg`).
+
 ## Known limits
 
-- Panel apply adds the reference **subset** of TCP inbounds (`relay-vision`, `relay-xreality`, `relay-yahoo`, `relay-selfsteal`) and patches the Xray template for RU-exit; additional reference inbounds may require a follow-up catalog extension.
-- Exit subscription build uses auto-failover templates in TypeScript (replaces `build.py`); regenerate exit bundle trees with `/usr/local/bin/vpn-subs-build-exit` after subscriber changes until fully wired to apply hooks.
-- AmneziaWG pulls `ghcr.io/amnezia-vpn/amnezia-wg:latest` when Docker is present on exit; pin digest in production if your policy requires it.
+- Docker e2e proves hy2 auth through the entry rathole and VLESS port reachability; full REALITY handshake is not exercised in CI.
 - Panel TLS for 3x-ui remains operator-supplied (FQDN or public IP with port).
-- Deferred: live traffic proof in Docker beyond unit/harness tests; import with zero-drift first apply requires matching rendered files to live state.

@@ -2,7 +2,7 @@ FROM debian:bookworm-slim
 ARG ROLE=entry
 ENV ROLE=$ROLE
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    ca-certificates curl unzip iputils-ping iptables netcat-openbsd bash python3 wireguard-tools procps iproute2 \
+    ca-certificates curl unzip openssl iputils-ping iptables netcat-openbsd bash python3 wireguard-tools procps iproute2 \
     && rm -rf /var/lib/apt/lists/*
 RUN set -eux; \
   curl -fsSL --max-time 120 -o /tmp/sb.tgz \
@@ -12,7 +12,9 @@ RUN set -eux; \
   curl -fsSL --max-time 120 -o /tmp/rh.zip \
     "https://github.com/rathole-org/rathole/releases/download/v0.5.0/rathole-x86_64-unknown-linux-gnu.zip"; \
   unzip -oj /tmp/rh.zip -d /usr/local/bin; \
-  chmod +x /usr/local/bin/rathole /usr/local/bin/sing-box
+  curl -fsSL --max-time 120 -o /usr/local/bin/hysteria \
+    "https://github.com/apernet/hysteria/releases/download/app/v2.5.2/hysteria-linux-amd64"; \
+  chmod +x /usr/local/bin/rathole /usr/local/bin/sing-box /usr/local/bin/hysteria
 COPY scripts/relay-e2e/fixtures /fixtures
 COPY scripts/relay-e2e/docker/activate-stack.sh /docker/activate-stack.sh
 COPY scripts/relay-e2e/docker/backbone-watch-docker.sh /docker/backbone-watch-docker.sh

@@ -1,5 +1,12 @@
 import type { Database } from "bun:sqlite";
+import {
+  ensureAwgServerKeys,
+  generateAwgClientMaterial,
+  renderAmneziaWgClientConf,
+} from "./relayAmneziaWg";
 import { buildRelaySubscriberArtifacts } from "./relayExitSubscriptionBuild";
+import { renderExitSidecarAuthFiles } from "./relaySidecarAuth";
+import { listRelaySubscribers } from "./relaySubscriberDb";
 import { renderExitSubsUsersJson } from "./relaySubsExitSync";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 
@@ -19,19 +26,49 @@ function decodeLinksB64(lines: string | null): string {
   return Buffer.from(lines, "base64").toString("utf8");
 }
 
-/** SFTP paths under /root/vpn-subs for exit apply. */
-export function buildExitSubsSftpFiles(input: {
+/** Exit SFTP bundle: subs tree, sidecar auth configs, AWG client files. */
+export async function buildExitDeploySftpFiles(input: {
   db: Database;
   relayPairId: number;
   config: RelayPairConfig;
   secrets: RelayPairSecrets;
-}): Record<string, string> {
+}): Promise<{ files: Record<string, string>; secrets: RelayPairSecrets }> {
+  let secrets = { ...input.secrets };
+  const awgKeys = await ensureAwgServerKeys(secrets);
+  secrets = {
+    ...secrets,
+    awgServerPrivateKeyB64: awgKeys.serverPrivateKeyB64,
+    awgServerPublicKeyB64: awgKeys.serverPublicKeyB64,
+    tuicTlsCertPath: secrets.tuicTlsCertPath ?? "/opt/vpn-manager/test-tuic/tuic.crt",
+    tuicTlsKeyPath: secrets.tuicTlsKeyPath ?? "/opt/vpn-manager/test-tuic/tuic.key",
+  };
+  const subsList = listRelaySubscribers(input.db, input.relayPairId);
+  const sidecarSubs = subsList.map((s) => ({ token: s.token, disabled: s.disabled === 1 }));
+  const files = renderExitSidecarAuthFiles({
+    config: input.config,
+    secrets,
+    subscribers: sidecarSubs,
+  });
+  Object.assign(files, await buildExitSubsSftpFiles({ ...input, secrets }));
+  return { files, secrets };
+}
+
+/** SFTP paths under /root/vpn-subs for exit apply. */
+export async function buildExitSubsSftpFiles(input: {
+  db: Database;
+  relayPairId: number;
+  config: RelayPairConfig;
+  secrets: RelayPairSecrets;
+}): Promise<Record<string, string>> {
   const rows = input.db
     .query<SubRow, [number]>(
       `SELECT display_name, token, disabled, links_b64_lines, xray_json, singbox_json, clash_json, amneziawg_config
        FROM relay_subscribers WHERE relay_pair_id = ? ORDER BY id`,
     )
     .all(input.relayPairId);
+
+  const awgKeys = await ensureAwgServerKeys(input.secrets);
+  const awgEndpoint = `${input.config.entryAddresses.ipv4}:14723`;
 
   const files: Record<string, string> = {};
   const users: { displayName: string; token: string }[] = [];
@@ -57,6 +94,17 @@ export function buildExitSubsSftpFiles(input: {
       if (!singText) singText = JSON.stringify(built.singbox, null, 2);
       if (!clashText && built.clash) clashText = JSON.stringify(built.clash, null, 2);
       if (!awg && built.amneziawgConfig) awg = built.amneziawgConfig;
+    }
+    if (!awg) {
+      const client = await generateAwgClientMaterial();
+      const clientIp = `10.8.0.${Math.min(200, 2 + users.length)}`;
+      awg = renderAmneziaWgClientConf({
+        clientPrivateKeyB64: client.clientPrivateKeyB64,
+        serverPublicKeyB64: awgKeys.serverPublicKeyB64,
+        clientAddressCidr: `${clientIp}/32`,
+        dns: "1.1.1.1",
+        serverEndpoint: awgEndpoint,
+      });
     }
 
     files[`${base}/links.txt`] = links.endsWith("\n") ? links : links + (links ? "\n" : "");

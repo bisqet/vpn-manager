@@ -1,0 +1,14 @@
+import { describe, expect, test } from "bun:test";
+import { renderHy2ServerYaml } from "./relaySidecarAuth";
+
+describe("renderHy2ServerYaml", () => {
+  test("maps subscriber token to userpass entries", () => {
+    const yaml = renderHy2ServerYaml({
+      listenPort: 443,
+      obfsPassword: "obfs-test",
+      subscribers: [{ token: "11111111-1111-4111-8111-111111111111", disabled: false }],
+      ruSocksPort: 10881,
+    });
+    expect(yaml).toContain("11111111-1111-4111-8111-111111111111:");
+  });
+});

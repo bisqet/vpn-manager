@@ -1,33 +1,30 @@
 import { generateRealityClientMaterial } from "../xui/realityKeyMaterial";
-import { buildVlessRealityInboundBody } from "../xui/buildVlessRealityInboundBody";
 import { fetchInboundUsedPorts, type PanelJson, PanelRequestError } from "../xui/provisionChainClientAccess";
 import { loginCookie, readPanelJson, requireSuccess } from "../xui/panelLoginCookie";
-import {
-  fetchInboundRowByTag,
-  resolveInboundIdByTag,
-  updatePanelInbound,
-} from "../xui/panelInboundDelete";
+import { fetchInboundRowByTag, updatePanelInbound } from "../xui/panelInboundDelete";
 import {
   fetchPanelXrayBundle,
   restartPanelXrayService,
   updatePanelXraySetting,
 } from "../xui/panelXrayClient";
 import { patchXrayServerRuexit, type XrayTemplate } from "./xrayRuexitPatch";
+import { buildRelayPanelInboundBody, panelRealityFromBootstrap } from "./relayPanelInboundBuild";
+import {
+  mergeInboundClients,
+  parseStreamSettings,
+  preserveRealityPrivateKey,
+  subscriberToPanelClients,
+} from "./relayPanelClientMerge";
+import { relayExitPanelInboundCatalog } from "./relayPanelInboundCatalog";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 
-export type RelayExitPanelInboundSpec = {
-  tag: string;
-  port: number;
-  remark: string;
+export type RelaySubscriberForPanel = {
+  token: string;
+  displayName: string;
+  disabled: boolean;
 };
 
-/** TCP exit listeners forwarded via rathole (reference snapshot subset). */
-export const RELAY_EXIT_PANEL_INBOUNDS: RelayExitPanelInboundSpec[] = [
-  { tag: "relay-vision", port: 9443, remark: "vpnmgr-vision" },
-  { tag: "relay-xreality", port: 2053, remark: "vpnmgr-xreality" },
-  { tag: "relay-yahoo", port: 51468, remark: "vpnmgr-yahoo" },
-  { tag: "relay-selfsteal", port: 8443, remark: "vpnmgr-selfsteal" },
-];
+export { relayExitPanelInboundCatalog } from "./relayPanelInboundCatalog";
 
 async function addInbound(input: {
   base: string;
@@ -50,15 +47,47 @@ async function addInbound(input: {
   return addJson;
 }
 
+function streamJsonStable(obj: Record<string, unknown> | null): string {
+  return obj ? JSON.stringify(obj) : "";
+}
+
+function inboundNeedsUpdate(
+  existing: Record<string, unknown>,
+  desired: Record<string, unknown>,
+): boolean {
+  const portRaw = existing.port;
+  const port =
+    typeof portRaw === "number" ? portRaw : typeof portRaw === "string" ? Number(portRaw) : NaN;
+  if (Number.isFinite(port) && port !== desired.port) return true;
+  const existingStream = parseStreamSettings(
+    typeof existing.streamSettings === "string" ? existing.streamSettings : undefined,
+  );
+  const desiredStream = parseStreamSettings(
+    typeof desired.streamSettings === "string" ? desired.streamSettings : undefined,
+  );
+  if (streamJsonStable(existingStream) !== streamJsonStable(desiredStream)) return true;
+  if (existing.settings !== desired.settings) return true;
+  return false;
+}
+
 export async function provisionRelayExitPanel(input: {
   panelBaseUrl: string;
   adminUsername: string;
   adminPassword: string;
   config: RelayPairConfig;
   secrets: RelayPairSecrets;
+  subscribers?: RelaySubscriberForPanel[];
   fetchFn?: typeof fetch;
-}): Promise<{ ensuredInbounds: string[] }> {
+}): Promise<{ ensuredInbounds: string[]; secrets: RelayPairSecrets }> {
   const fetchFn = input.fetchFn ?? fetch;
+  const secrets: RelayPairSecrets = {
+    ...input.secrets,
+    panelRealityByTag: { ...(input.secrets.panelRealityByTag ?? {}) },
+  };
+  const desiredClients = subscriberToPanelClients(input.subscribers ?? []);
+  const tlsName = input.config.exitAddresses.tlsName ?? "relay.example";
+  const catalog = relayExitPanelInboundCatalog(input.config);
+
   const { base, cookieHeader } = await loginCookie({
     panelBaseUrl: input.panelBaseUrl,
     adminUsername: input.adminUsername,
@@ -80,49 +109,90 @@ export async function provisionRelayExitPanel(input: {
   const usedPorts = await fetchInboundUsedPorts({ panelApiBase: base, cookieHeader, fetchFn });
   const ensured: string[] = [];
 
-  for (const spec of RELAY_EXIT_PANEL_INBOUNDS) {
+  for (const spec of catalog) {
+    let material = secrets.panelRealityByTag?.[spec.tag];
+    if (!material) {
+      const boot = await generateRealityClientMaterial();
+      material = panelRealityFromBootstrap({
+        realityPrivateKeyB64: boot.realityPrivateKeyB64,
+        realityPublicKeyB64: boot.realityPublicKeyB64,
+        shortId: boot.shortId,
+      });
+      secrets.panelRealityByTag![spec.tag] = material;
+    }
+
+    const mergedClients = mergeInboundClients(undefined, desiredClients);
+    const desiredBody = buildRelayPanelInboundBody({
+      tag: spec.tag,
+      port: spec.port,
+      remark: spec.remark,
+      kind: spec.kind,
+      tlsName,
+      material,
+      clients: mergedClients,
+    });
+
     const existingRow = await fetchInboundRowByTag({
       panelApiBase: base,
       cookieHeader,
       inboundTag: spec.tag,
       fetchFn,
     });
+
     if (existingRow != null) {
-      const portRaw = existingRow.port;
-      const curPort =
-        typeof portRaw === "number" ? portRaw : typeof portRaw === "string" ? Number(portRaw) : NaN;
-      if (Number.isFinite(curPort) && curPort !== spec.port) {
+      const mergedForExisting = mergeInboundClients(
+        typeof existingRow.settings === "string" ? existingRow.settings : undefined,
+        desiredClients,
+      );
+      const reconciled = buildRelayPanelInboundBody({
+        tag: spec.tag,
+        port: spec.port,
+        remark: spec.remark,
+        kind: spec.kind,
+        tlsName,
+        material,
+        clients: mergedForExisting,
+      });
+      reconciled.streamSettings = preserveRealityPrivateKey(
+        reconciled.streamSettings as string,
+        typeof existingRow.streamSettings === "string" ? existingRow.streamSettings : undefined,
+      );
+      reconciled.settings = JSON.stringify({
+        ...JSON.parse(reconciled.settings as string),
+        clients: mergedForExisting.map((c) => ({
+          id: c.id,
+          flow: c.flow,
+          email: c.email,
+          limitIp: 0,
+          totalGB: 0,
+          expiryTime: 0,
+          enable: c.enable,
+          tgId: 0,
+          subId: c.subId,
+          comment: "",
+          reset: 0,
+        })),
+      });
+      if (inboundNeedsUpdate(existingRow, reconciled)) {
         await updatePanelInbound({
           panelApiBase: base,
           cookieHeader,
-          inbound: { ...existingRow, port: spec.port },
+          inbound: { ...existingRow, ...reconciled, id: existingRow.id },
           fetchFn,
         });
       }
       ensured.push(spec.tag);
       continue;
     }
+
     if (usedPorts.has(spec.port)) {
       throw new PanelRequestError(`port ${spec.port} in use but tag ${spec.tag} missing`);
     }
-    const material = await generateRealityClientMaterial();
-    const inboundBody = buildVlessRealityInboundBody({
-      port: spec.port,
-      remark: spec.remark,
-      clientEmail: `vpnmgr-relay@${spec.tag}.local`,
-      clientUuid: material.clientUuid,
-      subId: material.subId,
-      shortId: material.shortId,
-      realityPrivateKeyB64: material.realityPrivateKeyB64,
-      realityPublicKeyB64: material.realityPublicKeyB64,
-    });
-    const body = inboundBody as unknown as Record<string, unknown>;
-    body.tag = spec.tag;
-    await addInbound({ base, cookieHeader, inboundBody: body, fetchFn });
+    await addInbound({ base, cookieHeader, inboundBody: desiredBody, fetchFn });
     usedPorts.add(spec.port);
     ensured.push(spec.tag);
   }
 
   await restartPanelXrayService({ panelBaseUrl: base, cookieHeader, fetchFn });
-  return { ensuredInbounds: ensured };
+  return { ensuredInbounds: ensured, secrets };
 }

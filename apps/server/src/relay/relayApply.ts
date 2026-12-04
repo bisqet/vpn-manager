@@ -4,9 +4,10 @@ import type { SshExecFn } from "../vpn/sshExec";
 import { buildSftpUploadFn, type SftpUploadFile } from "../vpn/sshSftp";
 import { buildEntryRelayApplyPhases, buildExitRelayApplyPhases } from "./applyPhases";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
-import { decryptRelaySecrets } from "./relaySecretsCrypto";
+import { decryptRelaySecrets, encryptRelaySecrets } from "./relaySecretsCrypto";
 import { recordRelayBackupRows } from "./relayHealth";
-import { buildExitSubsSftpFiles } from "./relayExitSubsDeploy";
+import { buildExitDeploySftpFiles } from "./relayExitSubsDeploy";
+import { listRelaySubscribers } from "./relaySubscriberDb";
 import { provisionRelayExitPanel } from "./relayPanelProvision";
 import { decryptXuiSecretsJson } from "../crypto/xuiSecrets";
 import { buildPanelHttpsUrl } from "../net/panelAddress";
@@ -43,7 +44,7 @@ export async function applyRelayPair(opts: {
   if (!row) throw new Error("relay pair not found");
 
   const config = JSON.parse(row.config_json) as RelayPairConfig;
-  const secrets = await decryptRelaySecrets(opts.masterKey, row.secrets_ciphertext, row.secrets_nonce);
+  let secrets = await decryptRelaySecrets(opts.masterKey, row.secrets_ciphertext, row.secrets_nonce);
 
   const loadProfile = (id: number) =>
     opts.db
@@ -104,14 +105,16 @@ export async function applyRelayPair(opts: {
   }
 
   await sftpUpload(entryConn, toSftpFiles(renderEntryRelayFiles(config, secrets).files), opts.sshExec);
+  const exitDeploy = await buildExitDeploySftpFiles({
+    db: opts.db,
+    relayPairId: opts.relayPairId,
+    config,
+    secrets,
+  });
+  secrets = exitDeploy.secrets;
   const exitFiles = {
     ...renderExitRelayFiles(config, secrets).files,
-    ...buildExitSubsSftpFiles({
-      db: opts.db,
-      relayPairId: opts.relayPairId,
-      config,
-      secrets,
-    }),
+    ...exitDeploy.files,
   };
   await sftpUpload(exitConn, toSftpFiles(exitFiles), opts.sshExec);
 
@@ -166,14 +169,41 @@ export async function applyRelayPair(opts: {
       exitPanel.xui_panel_port,
     );
     if (panelUrl && xui.v === 1) {
-      await provisionRelayExitPanel({
+      const subs = listRelaySubscribers(opts.db, opts.relayPairId).map((s) => ({
+        token: s.token,
+        displayName: s.display_name,
+        disabled: s.disabled === 1,
+      }));
+      const panel = await provisionRelayExitPanel({
         panelBaseUrl: panelUrl,
         adminUsername: xui.adminUsername,
         adminPassword: xui.adminPassword,
         config,
         secrets,
+        subscribers: subs,
       });
+      secrets = panel.secrets;
     }
+  }
+
+  const enc = await encryptRelaySecrets(opts.masterKey, secrets);
+  opts.db
+    .query(
+      `UPDATE relay_pairs SET secrets_ciphertext = ?, secrets_nonce = ?, updated_at = datetime('now') WHERE id = ?`,
+    )
+    .run(enc.ciphertext, enc.nonce, opts.relayPairId);
+
+  const reload = await opts.sshExec({
+    ...exitConn,
+    remoteScript: `set -euo pipefail
+chmod +x /usr/local/sbin/vpn-relay-reload-sidecars.sh 2>/dev/null || true
+/usr/local/sbin/vpn-relay-reload-sidecars.sh 2>/dev/null || true
+/usr/local/bin/vpn-subs-build-exit 2>/dev/null || true
+`,
+    timeoutMs: 120_000,
+  });
+  if (reload.code !== 0) {
+    throw new Error(`exit reload sidecars: ${reload.stderr}`);
   }
 
   recordRelayBackupRows(opts.db, opts.relayPairId, stamp);

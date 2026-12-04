@@ -34,8 +34,22 @@ else
   chmod +x /usr/local/sbin/vpn-fast-nat.sh 2>/dev/null || true
   sysctl -w net.ipv4.ip_forward=1 >/dev/null
   export RU4=172.30.0.10 RU6=fd90::10 PORT=24680 INTERVAL=1 FAIL_LIMIT=2 BACK_LIMIT=5
+  mkdir -p /opt/vpn-manager/test-hy2
+  install_file "$FIX/opt_vpn-manager_test-hy2_config.yaml" /opt/vpn-manager/test-hy2/config.yaml
+  openssl req -x509 -nodes -newkey rsa:2048 \
+    -keyout /opt/vpn-manager/test-hy2/tls.key \
+    -out /opt/vpn-manager/test-hy2/tls.crt \
+    -days 1 -subj "/CN=relay.test" 2>/dev/null
+  printf '\ntls:\n  cert: /opt/vpn-manager/test-hy2/tls.crt\n  key: /opt/vpn-manager/test-hy2/tls.key\n' \
+    >> /opt/vpn-manager/test-hy2/config.yaml
   bash /docker/activate-stack.sh v4
   bash /docker/backbone-watch-docker.sh &
+  if [ ! -f /opt/vpn-manager/test-hy2/config.yaml ]; then
+    echo "missing /opt/vpn-manager/test-hy2/config.yaml" >&2
+    ls -la "$FIX" | head -20 >&2 || true
+  fi
+  /usr/local/bin/hysteria server -c /opt/vpn-manager/test-hy2/config.yaml >/tmp/hy2.log 2>&1 &
+  sleep 2
   python3 -m http.server 18881 --bind 0.0.0.0 &
   /usr/local/sbin/vpn-fast-nat.sh || true
 fi

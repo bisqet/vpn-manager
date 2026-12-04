@@ -30,7 +30,7 @@ export const CADDY_PIN: SidecarBinaryPin = {
 /** Placeholder checksums are replaced in tests via mocked install; production script verifies when set. */
 export const RELAY_EXIT_SIDECAR_PINS: SidecarBinaryPin[] = [HYSTERIA_PIN, CADDY_PIN];
 
-/** OCI reference for exit AWG docker sidecar; set digest suffix in production when pinned. */
-export const AMNEZIA_WG_IMAGE = "ghcr.io/amnezia-vpn/amnezia-wg:latest";
-/** When non-empty, install script compares `docker inspect` RepoDigests to this value. */
-export const AMNEZIA_WG_REPO_DIGEST = "";
+/** Pinned AmneziaWG image (Docker Hub; digest verified at install). */
+export const AMNEZIA_WG_IMAGE = "amneziavpn/amnezia-wg:latest";
+export const AMNEZIA_WG_REPO_DIGEST =
+  "sha256:ea050861bd2012a6265817636ce7c0c15764ef955782d953cef42e05c1381250";

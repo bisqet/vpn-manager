@@ -72,6 +72,21 @@ export const relayPairSecretsSchema = z.object({
   subscriptionSyncKey: z.string().min(16),
   hy2ObfsPassword: z.string().optional(),
   hy2ObfsPasswordB: z.string().optional(),
+  /** Per-tag REALITY server material persisted across applies */
+  panelRealityByTag: z
+    .record(
+      z.string(),
+      z.object({
+        privateKeyB64: z.string(),
+        publicKeyB64: z.string(),
+        shortIds: z.array(z.string()).min(1),
+      }),
+    )
+    .optional(),
+  awgServerPrivateKeyB64: z.string().optional(),
+  awgServerPublicKeyB64: z.string().optional(),
+  tuicTlsCertPath: z.string().optional(),
+  tuicTlsKeyPath: z.string().optional(),
 });
 
 export type RelayPairSecrets = z.infer<typeof relayPairSecretsSchema>;

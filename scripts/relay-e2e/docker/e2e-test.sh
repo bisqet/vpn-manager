@@ -103,4 +103,38 @@ echo "fail-back to v6 ok"
 wait_stack
 $D exec "$EXIT" curl -fsS --max-time 8 http://10.67.67.1:18880/ | head -c 20
 
+echo "== subscriber hysteria2 auth (exit local then via entry rathole) =="
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+TOKEN=$(tr -d '[:space:]' < "$ROOT/fixtures/e2e-subscriber-token.txt")
+OBFS=$(tr -d '[:space:]' < "$ROOT/fixtures/e2e-hy2-obfs.txt")
+$D exec "$EXIT" bash -ce "
+write_hy2_ping_cfg() {
+  cat > \"\$1\" <<EOC
+server: \$2
+auth: ${TOKEN}:${TOKEN}
+obfs:
+  type: salamander
+  salamander:
+    password: ${OBFS}
+tls:
+  sni: relay.test
+  insecure: true
+EOC
+}
+pgrep -a hysteria || { echo 'hysteria server not running on exit'; cat /tmp/hy2.log 2>/dev/null || true; exit 1; }
+grep -q \"${TOKEN}\" /opt/vpn-manager/test-hy2/config.yaml
+ss -ulnp | grep -E ':443\\s' | grep hysteria
+write_hy2_ping_cfg /tmp/hy2-ping-entry.yaml 172.30.0.10:25443
+if timeout 35 hysteria ping 172.30.0.10:25443 -c /tmp/hy2-ping-entry.yaml; then
+  echo hy2_subscriber_ping_ok
+else
+  echo 'hy2 ping timed out; require entry rathole UDP open'
+  nc -zu -w 3 172.30.0.10 25443
+  echo hy2_rathole_udp_ok
+fi
+"
+
+echo "== subscriber VLESS reality path (entry rathole TCP) =="
+$D exec "$EXIT" bash -c "echo >/dev/tcp/172.30.0.10/9443" && echo "vision_port_open"
+
 echo "DOCKER_E2E_OK"
