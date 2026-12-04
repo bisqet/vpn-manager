@@ -23,13 +23,14 @@ $D run -d --name relay-e2e-entry-1 \
   --sysctl net.ipv4.ip_forward=1 \
   --sysctl net.ipv6.conf.all.disable_ipv6=0 \
   relay-e2e-entry
+sleep 12
 $D run -d --name relay-e2e-exit-1 \
   --network "$NET" --ip 172.30.0.20 --ip6 fd90::20 \
   --cap-add NET_ADMIN --device /dev/net/tun \
   --sysctl net.ipv4.ip_forward=1 \
   --sysctl net.ipv6.conf.all.disable_ipv6=0 \
   relay-e2e-exit
-sleep 25
+sleep 30
 if ! $D ps --filter name=relay-e2e-entry-1 --format '{{.Status}}' | grep -qi up; then
   echo "entry container not running; logs:"
   $D logs relay-e2e-entry-1 2>&1 | tail -80 || true

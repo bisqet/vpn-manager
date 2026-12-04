@@ -30,8 +30,8 @@ else
   chmod +x /usr/local/sbin/vpn-fast-nat.sh 2>/dev/null || true
   sysctl -w net.ipv4.ip_forward=1 >/dev/null
   export RU4=172.30.0.10 RU6=fd90::10 PORT=24680 INTERVAL=1 FAIL_LIMIT=2 BACK_LIMIT=5
-  bash /docker/backbone-watch-docker.sh &
   bash /docker/activate-stack.sh v4
+  bash /docker/backbone-watch-docker.sh &
   python3 -m http.server 18881 --bind 0.0.0.0 &
   /usr/local/sbin/vpn-fast-nat.sh || true
 fi

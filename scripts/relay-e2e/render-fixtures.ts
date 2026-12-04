@@ -13,6 +13,7 @@ mkdirSync(join(outDir, "exit"), { recursive: true });
 
 const config = withDefaultRelayConfig({
   name: "e2e",
+  entryUserspaceWireguard: false,
   entryAddresses: { ipv4: "172.30.0.10", ipv6: "fd90::10", wanInterface: "eth0" },
   exitAddresses: { ipv4: "172.30.0.20", ipv6: "fd90::20", wanInterface: "eth0", tlsName: "relay.test" },
 });

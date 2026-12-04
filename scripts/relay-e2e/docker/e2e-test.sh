@@ -10,6 +10,10 @@ wait_stack() {
     sleep 1
   done
   echo "WG mesh timeout"
+  $D logs --tail 40 "$ENTRY" 2>&1 || true
+  $D logs --tail 40 "$EXIT" 2>&1 || true
+  $D exec "$ENTRY" sh -c 'ps aux; ss -ulnp; ip -br a; cat /etc/vpn-relay/backbone.active 2>/dev/null; true' || true
+  $D exec "$EXIT" sh -c 'ps aux; ss -ulnp; ip -br a; cat /etc/vpn-relay/backbone.active 2>/dev/null; true' || true
   exit 1
 }
 
