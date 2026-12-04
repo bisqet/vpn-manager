@@ -14,6 +14,10 @@ bun scripts/relay-e2e/render-fixtures.ts
 
 if [ "${SKIP_DOCKER_E2E:-0}" = "1" ]; then
   echo "SKIP_DOCKER_E2E=1 — skipping containers"
+  if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+    echo "ERROR: cannot skip docker e2e in CI"
+    exit 1
+  fi
   exit 0
 fi
 

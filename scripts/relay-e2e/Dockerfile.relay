@@ -2,17 +2,20 @@ FROM debian:bookworm-slim
 ARG ROLE=entry
 ENV ROLE=$ROLE
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    ca-certificates curl iputils-ping iptables netcat-openbsd bash python3 \
+    ca-certificates curl unzip iputils-ping iptables netcat-openbsd bash python3 \
     && rm -rf /var/lib/apt/lists/*
 RUN set -eux; \
   curl -fsSL --max-time 120 -o /tmp/sb.tgz \
     "https://github.com/SagerNet/sing-box/releases/download/v1.10.5/sing-box-1.10.5-linux-amd64.tar.gz"; \
   tar -xzf /tmp/sb.tgz -C /tmp; \
   mv /tmp/sing-box-1.10.5-linux-amd64/sing-box /usr/local/bin/sing-box; \
-  curl -fsSL --max-time 120 -o /usr/local/bin/rathole \
-    "https://github.com/rapiz1/rathole/releases/download/v0.5.0/rathole-x86_64-unknown-linux-gnu"; \
+  curl -fsSL --max-time 120 -o /tmp/rh.zip \
+    "https://github.com/rathole-org/rathole/releases/download/v0.5.0/rathole-x86_64-unknown-linux-gnu.zip"; \
+  unzip -oj /tmp/rh.zip -d /usr/local/bin; \
   chmod +x /usr/local/bin/rathole /usr/local/bin/sing-box
 COPY scripts/relay-e2e/fixtures /fixtures
+COPY scripts/relay-e2e/docker/activate-stack.sh /docker/activate-stack.sh
+COPY scripts/relay-e2e/docker/backbone-watch-docker.sh /docker/backbone-watch-docker.sh
 COPY scripts/relay-e2e/docker/start-relay.sh /start-relay.sh
-RUN chmod +x /start-relay.sh
+RUN chmod +x /docker/*.sh /start-relay.sh
 CMD ["/start-relay.sh"]

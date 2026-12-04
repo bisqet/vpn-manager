@@ -1,31 +1,87 @@
 #!/usr/bin/env bash
 set -euo pipefail
 D="${DOCKER:-docker}"
+ENTRY=relay-e2e-entry-1
+EXIT=relay-e2e-exit-1
+
+wait_stack() {
+  for _ in $(seq 1 60); do
+    if $D exec "$EXIT" ping -c1 -W1 10.67.67.1 >/dev/null 2>&1; then return 0; fi
+    sleep 1
+  done
+  echo "WG mesh timeout"
+  exit 1
+}
+
+read_active() {
+  $D exec "$EXIT" cat /etc/vpn-relay/backbone.active 2>/dev/null | tr -d '[:space:]'
+}
 
 echo "== sing-box config check =="
-$D exec relay-e2e-entry-1 sing-box check -c /etc/vpn-relay/fast.json
-$D exec relay-e2e-exit-1 sing-box check -c /etc/vpn-relay/fast.json
+$D exec "$ENTRY" sing-box check -c /etc/vpn-relay/fast.json
+$D exec "$EXIT" sing-box check -c /etc/vpn-relay/fast.json
 
 echo "== wait WG mesh =="
-for i in $(seq 1 40); do
-  if $D exec relay-e2e-exit-1 ping -c1 -W1 10.67.67.1 >/dev/null 2>&1; then break; fi
+wait_stack
+$D exec "$EXIT" ping -c2 10.67.67.1
+
+echo "== RU-classified HTTP via entry WG (from exit) =="
+ru_body=$($D exec "$EXIT" curl -fsS --max-time 8 http://10.67.67.1:18880/ | head -c 40)
+echo "ru_body=$ru_body"
+echo "$ru_body" | grep -qE '.'
+
+echo "== foreign HTTP on exit listener =="
+for_body=$($D exec "$EXIT" curl -fsS --max-time 8 http://127.0.0.1:18881/ | head -c 40)
+echo "for_body=$for_body"
+echo "$for_body" | grep -qE '.'
+
+echo "== force v4 stack =="
+$D exec "$EXIT" bash /docker/activate-stack.sh v4
+[ "$(read_active)" = v4 ]
+
+echo "== v4 TCP blackhole on entry (ICMP still passes) =="
+$D exec "$ENTRY" ping -c2 172.30.0.20
+$D exec "$ENTRY" iptables -A INPUT -p tcp --dport 24680 -s 172.30.0.20 -j DROP
+sleep 1
+# ICMP to entry v4 still works while TCP probe path is dead
+$D exec "$EXIT" ping -c2 172.30.0.10
+
+for _ in $(seq 1 25); do
+  if [ "$(read_active)" = v6 ]; then break; fi
   sleep 1
 done
-$D exec relay-e2e-exit-1 ping -c2 10.67.67.1
-
-echo "== RU-side HTTP on entry WG IP =="
-$D exec relay-e2e-exit-1 curl -fsS --max-time 5 http://10.67.67.1:18880/ | head -c 20
-
-echo "== foreign HTTP on exit =="
-$D exec relay-e2e-exit-1 curl -fsS --max-time 5 http://127.0.0.1:18881/ | head -c 20
-
-echo "== v4 rathole probe blackhole (ICMP/TCP path) =="
-$D exec relay-e2e-entry-1 iptables -A INPUT -p tcp --dport 24680 -s 172.30.0.20 -j DROP
-if $D exec relay-e2e-exit-1 bash -c "timeout 1 bash -c 'echo >/dev/tcp/172.30.0.10/24680'"; then
-  echo "unexpected v4 probe success"
+if [ "$(read_active)" != v6 ]; then
+  echo "expected switch to v6 after v4 TCP blackhole, got $(read_active)"
   exit 1
 fi
-echo "v4 probe blocked as expected"
-$D exec relay-e2e-entry-1 iptables -D INPUT -p tcp --dport 24680 -s 172.30.0.20 -j DROP
+echo "switched to v6 after v4 blackhole"
+$D exec "$ENTRY" iptables -D INPUT -p tcp --dport 24680 -s 172.30.0.20 -j DROP
+
+echo "== both stacks TCP blackholed: no further switch away from v6 =="
+$D exec "$ENTRY" iptables -A INPUT -p tcp --dport 24680 -j DROP
+cur=$(read_active)
+for _ in $(seq 1 15); do sleep 1; done
+if [ "$(read_active)" != "$cur" ]; then
+  echo "both-down caused switch from $cur to $(read_active)"
+  exit 1
+fi
+echo "stayed on $cur with both TCP probes blocked"
+$D exec "$ENTRY" iptables -D INPUT -p tcp --dport 24680 -j DROP
+
+echo "== fail-back to v6 from forced v4 after v4 path heals =="
+$D exec "$EXIT" bash /docker/activate-stack.sh v4
+sleep 1
+for _ in $(seq 1 30); do
+  if [ "$(read_active)" = v6 ]; then break; fi
+  sleep 1
+done
+if [ "$(read_active)" != v6 ]; then
+  echo "fail-back to v6 expected, got $(read_active)"
+  exit 1
+fi
+echo "fail-back to v6 ok"
+
+wait_stack
+$D exec "$EXIT" curl -fsS --max-time 8 http://10.67.67.1:18880/ | head -c 20
 
 echo "DOCKER_E2E_OK"

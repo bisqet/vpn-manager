@@ -9,13 +9,25 @@ fi
 export DOCKER="$D"
 NET=relay-e2e-net
 $D network rm "$NET" 2>/dev/null || true
-$D network create --subnet=172.30.0.0/24 "$NET"
+$D network create \
+  --subnet=172.30.0.0/24 \
+  --ipv6 \
+  --subnet=fd90::/64 \
+  "$NET"
 $D build -f scripts/relay-e2e/Dockerfile.relay --build-arg ROLE=entry -t relay-e2e-entry .
 $D build -f scripts/relay-e2e/Dockerfile.relay --build-arg ROLE=exit -t relay-e2e-exit .
 $D rm -f relay-e2e-entry-1 relay-e2e-exit-1 2>/dev/null || true
-$D run -d --name relay-e2e-entry-1 --network "$NET" --ip 172.30.0.10 --cap-add NET_ADMIN --sysctl net.ipv4.ip_forward=1 relay-e2e-entry
-$D run -d --name relay-e2e-exit-1 --network "$NET" --ip 172.30.0.20 --cap-add NET_ADMIN --sysctl net.ipv4.ip_forward=1 relay-e2e-exit
-sleep 12
+$D run -d --name relay-e2e-entry-1 \
+  --network "$NET" --ip 172.30.0.10 --ip6 fd90::10 \
+  --cap-add NET_ADMIN --sysctl net.ipv4.ip_forward=1 \
+  --sysctl net.ipv6.conf.all.disable_ipv6=0 \
+  relay-e2e-entry
+$D run -d --name relay-e2e-exit-1 \
+  --network "$NET" --ip 172.30.0.20 --ip6 fd90::20 \
+  --cap-add NET_ADMIN --sysctl net.ipv4.ip_forward=1 \
+  --sysctl net.ipv6.conf.all.disable_ipv6=0 \
+  relay-e2e-exit
+sleep 15
 DOCKER="$D" bash scripts/relay-e2e/docker/e2e-test.sh
 $D rm -f relay-e2e-entry-1 relay-e2e-exit-1
 $D network rm "$NET"
