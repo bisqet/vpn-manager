@@ -73,7 +73,7 @@ function entryRouteRules(
   rules.push({
     inbound: "wg-fra",
     ip_cidr: [entryWgHost],
-    outbound: "direct-lo",
+    outbound: "direct-local",
   });
   rules.push({
     inbound: "wg-fra",
@@ -141,6 +141,7 @@ function entryFastJson(
         tag: "direct-wan",
         bind_interface: userspace ? undefined : "fast0",
       },
+      { type: "direct", tag: "direct-local" },
       {
         type: "direct",
         tag: "direct-lo",

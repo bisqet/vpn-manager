@@ -31,8 +31,9 @@ describe("renderRelayBundle idempotency", () => {
     expect(loRules.length).toBeGreaterThanOrEqual(2);
     const ssRule = loRules.find((r: { port?: number[] }) => r.port?.includes(10880));
     expect(ssRule).toBeDefined();
-    const wgHostRule = loRules.find((r: { ip_cidr?: string[]; port?: number[] }) =>
-      r.ip_cidr?.includes("10.67.67.1/32") && !r.port,
+    const wgHostRule = fast.route.rules.find(
+      (r: { ip_cidr?: string[]; outbound?: string }) =>
+        r.ip_cidr?.includes("10.67.67.1/32") && r.outbound === "direct-local",
     );
     expect(wgHostRule).toBeDefined();
   });
