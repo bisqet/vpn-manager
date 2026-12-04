@@ -6,9 +6,9 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     && rm -rf /var/lib/apt/lists/*
 RUN set -eux; \
   curl -fsSL --max-time 120 -o /tmp/sb.tgz \
-    "https://github.com/SagerNet/sing-box/releases/download/v1.10.5/sing-box-1.10.5-linux-amd64.tar.gz"; \
+    "https://github.com/SagerNet/sing-box/releases/download/v1.11.5/sing-box-1.11.5-linux-amd64.tar.gz"; \
   tar -xzf /tmp/sb.tgz -C /tmp; \
-  mv /tmp/sing-box-1.10.5-linux-amd64/sing-box /usr/local/bin/sing-box; \
+  mv /tmp/sing-box-1.11.5-linux-amd64/sing-box /usr/local/bin/sing-box; \
   curl -fsSL --max-time 120 -o /tmp/rh.zip \
     "https://github.com/rathole-org/rathole/releases/download/v0.5.0/rathole-x86_64-unknown-linux-gnu.zip"; \
   unzip -oj /tmp/rh.zip -d /usr/local/bin; \
