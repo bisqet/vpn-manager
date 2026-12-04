@@ -16,6 +16,7 @@ import { withDefaultRelayConfig } from "../relay/defaults";
 import { pickSubscriptionFormat, SUBSCRIPTION_FORMAT_FILES } from "../relay/subscriptionUa";
 import { buildEntryRelayApplyPhases, buildExitRelayApplyPhases, buildRelayTeardownScript } from "../relay/applyPhases";
 import { applyRelayPair } from "../relay/relayApply";
+import { relayDryRunDiff, relayImportLive } from "./relayImport";
 import type { SshExecFn } from "../vpn/sshExec";
 
 type RelayRoutesOptions = {
@@ -219,6 +220,46 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
         msg,
         id,
       );
+      return c.json({ error: msg }, 500);
+    }
+  });
+
+  app.get("/:id/diff", async (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) return c.json({ error: "invalid id" }, 400);
+    if (!opts.sshExec) return c.json({ error: "ssh not configured" }, 503);
+    try {
+      const diff = await relayDryRunDiff({
+        db,
+        masterKey: opts.masterKey,
+        relayPairId: id,
+        sshExec: opts.sshExec,
+      });
+      return c.json(diff);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      return c.json({ error: msg }, 500);
+    }
+  });
+
+  app.post("/:id/import", async (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) return c.json({ error: "invalid id" }, 400);
+    if (!opts.sshExec) return c.json({ error: "ssh not configured" }, 503);
+    const body = await readJson(c);
+    const importSubscribers = Boolean((body as { importSubscribers?: boolean } | null)?.importSubscribers);
+    try {
+      const result = await relayImportLive({
+        db,
+        masterKey: opts.masterKey,
+        relayPairId: id,
+        sshExec: opts.sshExec,
+        importSubscribers,
+      });
+      const updated = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id)!;
+      return c.json({ relayPair: toDto(updated), ...result });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
       return c.json({ error: msg }, 500);
     }
   });
