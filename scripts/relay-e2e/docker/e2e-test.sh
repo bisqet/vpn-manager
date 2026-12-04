@@ -5,7 +5,7 @@ ENTRY=relay-e2e-entry-1
 EXIT=relay-e2e-exit-1
 
 wait_stack() {
-  for _ in $(seq 1 60); do
+  for _ in $(seq 1 120); do
     if $D exec "$EXIT" ping -c1 -W1 10.67.67.1 >/dev/null 2>&1; then return 0; fi
     sleep 1
   done

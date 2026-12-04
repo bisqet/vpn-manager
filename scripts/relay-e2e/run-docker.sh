@@ -30,6 +30,14 @@ $D run -d --name relay-e2e-exit-1 \
   --sysctl net.ipv6.conf.all.disable_ipv6=0 \
   relay-e2e-exit
 sleep 25
+if ! $D ps --filter name=relay-e2e-entry-1 --format '{{.Status}}' | grep -qi up; then
+  echo "entry container not running; logs:"
+  $D logs relay-e2e-entry-1 2>&1 | tail -80 || true
+fi
+if ! $D ps --filter name=relay-e2e-exit-1 --format '{{.Status}}' | grep -qi up; then
+  echo "exit container not running; logs:"
+  $D logs relay-e2e-exit-1 2>&1 | tail -80 || true
+fi
 DOCKER="$D" bash scripts/relay-e2e/docker/e2e-test.sh
 $D rm -f relay-e2e-entry-1 relay-e2e-exit-1
 $D network rm "$NET"
