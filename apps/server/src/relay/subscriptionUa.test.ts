@@ -1,0 +1,20 @@
+import { describe, expect, test } from "bun:test";
+import { pickSubscriptionFormat } from "./subscriptionUa";
+
+describe("subscriptionUa", () => {
+  test("Throne uses b64 not a custom format", () => {
+    expect(pickSubscriptionFormat("Throne/1.0")).toBe("b64");
+  });
+
+  test("v2rayN uses json", () => {
+    expect(pickSubscriptionFormat("v2rayN/6.0")).toBe("json");
+  });
+
+  test("SFA uses singbox", () => {
+    expect(pickSubscriptionFormat("SFA/1.8")).toBe("singbox");
+  });
+
+  test("explicit suffix overrides UA", () => {
+    expect(pickSubscriptionFormat("Throne/1.0", "json")).toBe("json");
+  });
+});

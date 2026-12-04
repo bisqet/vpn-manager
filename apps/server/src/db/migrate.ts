@@ -5,10 +5,12 @@ import { migrateVpnProfile3xUiIfNeeded } from "./migrateVpnProfile3xUi";
 import { migrateVpnProfileXuiPanelPortIfNeeded } from "./migrateVpnProfileXuiPanelPort";
 import { migrateVpnProfilePanelReachabilityIfNeeded } from "./migrateVpnProfilePanelReachability";
 import { migrateVpnProfileOperationalStatusIfNeeded } from "./migrateVpnProfileOperationalStatus";
+import { migrateRelayTopologyIfNeeded } from "./migrateRelayTopology";
 import schema from "./schema.sql" with { type: "text" };
 
 export function migrate(db: Database): void {
   db.exec(schema);
+  migrateRelayTopologyIfNeeded(db);
   migratePerHopRoutingIfNeeded(db);
   migrateRoutingDefaultActionsIfNeeded(db);
   migrateVpnProfileOperationalStatusIfNeeded(db);

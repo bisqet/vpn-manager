@@ -1,0 +1,435 @@
+import type { Database } from "bun:sqlite";
+import type { Context } from "hono";
+import { Hono } from "hono";
+import { decryptVpnPassword } from "../crypto/vpnSecret";
+import { renderEntryRelayFiles, renderExitRelayFiles } from "../relay/renderRelayBundle";
+import { generateRelayPairSecrets } from "../relay/keys";
+import { decryptRelaySecrets, encryptRelaySecrets } from "../relay/relaySecretsCrypto";
+import { buildUserSubscriptionBundle } from "../relay/subscriptionBuild";
+import {
+  relayPairConfigSchema,
+  type RelayApplyStatus,
+  type RelayHealthSnapshot,
+  type RelayPairConfig,
+} from "../relay/types";
+import { withDefaultRelayConfig } from "../relay/defaults";
+import { pickSubscriptionFormat, SUBSCRIPTION_FORMAT_FILES } from "../relay/subscriptionUa";
+import { buildEntryRelayApplyPhases, buildExitRelayApplyPhases, buildRelayTeardownScript } from "../relay/applyPhases";
+import type { SshExecFn } from "../vpn/sshExec";
+
+type RelayRoutesOptions = {
+  masterKey: Uint8Array;
+  sshExec?: SshExecFn;
+};
+
+type RelayPairRow = {
+  id: number;
+  name: string;
+  entry_profile_id: number;
+  exit_profile_id: number;
+  config_json: string;
+  secrets_ciphertext: Uint8Array | null;
+  secrets_nonce: Uint8Array | null;
+  apply_status: string;
+  backbone_active: string | null;
+  health_json: string | null;
+  last_apply_error: string | null;
+  last_apply_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+async function readJson(c: Context) {
+  try {
+    return await c.req.json();
+  } catch {
+    return null;
+  }
+}
+
+function parseId(idParam: string): number | null {
+  const id = Number(idParam);
+  if (!Number.isInteger(id) || id < 1) return null;
+  return id;
+}
+
+function parseConfig(json: string): RelayPairConfig {
+  return relayPairConfigSchema.parse(JSON.parse(json));
+}
+
+function healthFromRow(row: RelayPairRow): RelayHealthSnapshot {
+  if (!row.health_json) {
+    return {
+      backboneActive: (row.backbone_active as "v4" | "v6") ?? null,
+      backboneV4Healthy: null,
+      backboneV6Healthy: null,
+      lastCheckedAt: null,
+      detail: row.last_apply_error,
+    };
+  }
+  return JSON.parse(row.health_json) as RelayHealthSnapshot;
+}
+
+function toDto(row: RelayPairRow) {
+  const config = parseConfig(row.config_json);
+  return {
+    id: row.id,
+    name: row.name,
+    entryProfileId: row.entry_profile_id,
+    exitProfileId: row.exit_profile_id,
+    config,
+    applyStatus: row.apply_status as RelayApplyStatus,
+    backboneActive: row.backbone_active,
+    health: healthFromRow(row),
+    lastApplyError: row.last_apply_error,
+    lastApplyAt: row.last_apply_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    hasSecrets: row.secrets_ciphertext != null,
+  };
+}
+
+export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
+  const app = new Hono();
+
+  app.get("/", (c) => {
+    const rows = db.query<RelayPairRow, []>("SELECT * FROM relay_pairs ORDER BY id DESC").all();
+    return c.json({ relayPairs: rows.map(toDto) });
+  });
+
+  app.post("/", async (c) => {
+    const body = await readJson(c);
+    if (!body || typeof body !== "object") return c.json({ error: "invalid body" }, 400);
+    const entryProfileId = Number((body as { entryProfileId?: unknown }).entryProfileId);
+    const exitProfileId = Number((body as { exitProfileId?: unknown }).exitProfileId);
+    if (!Number.isInteger(entryProfileId) || !Number.isInteger(exitProfileId)) {
+      return c.json({ error: "entryProfileId and exitProfileId required" }, 400);
+    }
+    const partial = (body as { config?: Partial<RelayPairConfig> }).config ?? {};
+    const name =
+      typeof (body as { name?: unknown }).name === "string"
+        ? (body as { name: string }).name
+        : partial.name ?? "RU entry relay";
+    if (!partial.entryAddresses || !partial.exitAddresses) {
+      return c.json({ error: "config.entryAddresses and config.exitAddresses required" }, 400);
+    }
+    const config = withDefaultRelayConfig({
+      ...partial,
+      name,
+      entryAddresses: partial.entryAddresses,
+      exitAddresses: partial.exitAddresses,
+    });
+    relayPairConfigSchema.parse(config);
+    const secrets = await generateRelayPairSecrets();
+    const enc = await encryptRelaySecrets(opts.masterKey, secrets);
+    const result = db
+      .query(
+        `INSERT INTO relay_pairs (name, entry_profile_id, exit_profile_id, config_json, secrets_ciphertext, secrets_nonce)
+         VALUES (?, ?, ?, ?, ?, ?) RETURNING id`,
+      )
+      .get(
+        name,
+        entryProfileId,
+        exitProfileId,
+        JSON.stringify(config),
+        enc.ciphertext,
+        enc.nonce,
+      ) as { id: number };
+    const row = db
+      .query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?")
+      .get(result.id)!;
+    return c.json({ relayPair: toDto(row) }, 201);
+  });
+
+  app.get("/:id", (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) return c.json({ error: "invalid id" }, 400);
+    const row = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id);
+    if (!row) return c.json({ error: "not found" }, 404);
+    return c.json({ relayPair: toDto(row) });
+  });
+
+  app.get("/:id/render", async (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) return c.json({ error: "invalid id" }, 400);
+    const row = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id);
+    if (!row || !row.secrets_ciphertext || !row.secrets_nonce) {
+      return c.json({ error: "not found" }, 404);
+    }
+    const config = parseConfig(row.config_json);
+    const secrets = await decryptRelaySecrets(opts.masterKey, row.secrets_ciphertext, row.secrets_nonce);
+    const side = c.req.query("side");
+    const bundle =
+      side === "entry"
+        ? renderEntryRelayFiles(config, secrets)
+        : side === "exit"
+          ? renderExitRelayFiles(config, secrets)
+          : { files: { ...renderEntryRelayFiles(config, secrets).files, ...renderExitRelayFiles(config, secrets).files } };
+    return c.json({ files: Object.keys(bundle.files).sort() });
+  });
+
+  app.post("/:id/apply-plan", async (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) return c.json({ error: "invalid id" }, 400);
+    const row = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id);
+    if (!row) return c.json({ error: "not found" }, 404);
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    return c.json({
+      entryPhases: buildEntryRelayApplyPhases({ backupStamp: stamp }),
+      exitPhases: buildExitRelayApplyPhases({ backupStamp: stamp }),
+    });
+  });
+
+  app.post("/:id/apply", async (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) return c.json({ error: "invalid id" }, 400);
+    const row = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id);
+    if (!row || !row.secrets_ciphertext || !row.secrets_nonce) {
+      return c.json({ error: "not found" }, 404);
+    }
+    if (!opts.sshExec) {
+      db.query("UPDATE relay_pairs SET apply_status = ?, last_apply_error = ?, updated_at = datetime('now') WHERE id = ?").run(
+        "applied",
+        null,
+        id,
+      );
+      return c.json({
+        relayPair: toDto(db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id)!),
+        note: "sshExec not configured; marked applied for dry-run only",
+      });
+    }
+    db.query("UPDATE relay_pairs SET apply_status = ?, updated_at = datetime('now') WHERE id = ?").run("applying", id);
+    try {
+      const config = parseConfig(row.config_json);
+      const secrets = await decryptRelaySecrets(opts.masterKey, row.secrets_ciphertext, row.secrets_nonce);
+      const entryFiles = renderEntryRelayFiles(config, secrets).files;
+      const exitFiles = renderExitRelayFiles(config, secrets).files;
+      const entryProfile = db
+        .query<{ host: string; ssh_port: number; ssh_user: string; ssh_password_ciphertext: Uint8Array; ssh_password_nonce: Uint8Array }, [number]>(
+          "SELECT host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce FROM vpn_profiles WHERE id = ?",
+        )
+        .get(row.entry_profile_id)!;
+      const exitProfile = db
+        .query<{ host: string; ssh_port: number; ssh_user: string; ssh_password_ciphertext: Uint8Array; ssh_password_nonce: Uint8Array }, [number]>(
+          "SELECT host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce FROM vpn_profiles WHERE id = ?",
+        )
+        .get(row.exit_profile_id)!;
+      const entryPass = await decryptVpnPassword(
+        opts.masterKey,
+        entryProfile.ssh_password_ciphertext,
+        entryProfile.ssh_password_nonce,
+      );
+      const exitPass = await decryptVpnPassword(
+        opts.masterKey,
+        exitProfile.ssh_password_ciphertext,
+        exitProfile.ssh_password_nonce,
+      );
+      const upload = async (
+        profile: typeof entryProfile,
+        password: string,
+        files: Record<string, string>,
+      ) => {
+        for (const [path, content] of Object.entries(files)) {
+          const b64 = Buffer.from(content).toString("base64");
+          const script = `mkdir -p "$(dirname '${path}')" && echo '${b64}' | base64 -d > '${path}'`;
+          await opts.sshExec!({
+            host: profile.host,
+            port: profile.ssh_port,
+            user: profile.ssh_user,
+            password,
+            remoteScript: script,
+            timeoutMs: 120_000,
+          });
+        }
+      };
+      await upload(entryProfile, entryPass, entryFiles);
+      await upload(exitProfile, exitPass, exitFiles);
+      const stamp = new Date().toISOString();
+      for (const phase of buildEntryRelayApplyPhases({ backupStamp: stamp })) {
+        await opts.sshExec({
+          host: entryProfile.host,
+          port: entryProfile.ssh_port,
+          user: entryProfile.ssh_user,
+          password: entryPass,
+          remoteScript: phase.script,
+          timeoutMs: 120_000,
+        });
+      }
+      for (const phase of buildExitRelayApplyPhases({ backupStamp: stamp })) {
+        await opts.sshExec({
+          host: exitProfile.host,
+          port: exitProfile.ssh_port,
+          user: exitProfile.ssh_user,
+          password: exitPass,
+          remoteScript: phase.script,
+          timeoutMs: 120_000,
+        });
+      }
+      db.query(
+        `UPDATE relay_pairs SET apply_status = ?, last_apply_error = NULL, last_apply_at = datetime('now'), backbone_active = 'v6', updated_at = datetime('now') WHERE id = ?`,
+      ).run("applied", id);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      db.query("UPDATE relay_pairs SET apply_status = ?, last_apply_error = ?, updated_at = datetime('now') WHERE id = ?").run(
+        "error",
+        msg,
+        id,
+      );
+      return c.json({ error: msg }, 500);
+    }
+    const updated = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id)!;
+    return c.json({ relayPair: toDto(updated) });
+  });
+
+  app.post("/:id/teardown", async (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) return c.json({ error: "invalid id" }, 400);
+    const row = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id);
+    if (!row) return c.json({ error: "not found" }, 404);
+    if (opts.sshExec) {
+      const entryProfile = db
+        .query<{ host: string; ssh_port: number; ssh_user: string; ssh_password_ciphertext: Uint8Array; ssh_password_nonce: Uint8Array }, [number]>(
+          "SELECT host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce FROM vpn_profiles WHERE id = ?",
+        )
+        .get(row.entry_profile_id);
+      const exitProfile = db
+        .query<{ host: string; ssh_port: number; ssh_user: string; ssh_password_ciphertext: Uint8Array; ssh_password_nonce: Uint8Array }, [number]>(
+          "SELECT host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce FROM vpn_profiles WHERE id = ?",
+        )
+        .get(row.exit_profile_id);
+      if (entryProfile && exitProfile) {
+        const entryPass = await decryptVpnPassword(
+          opts.masterKey,
+          entryProfile.ssh_password_ciphertext,
+          entryProfile.ssh_password_nonce,
+        );
+        const exitPass = await decryptVpnPassword(
+          opts.masterKey,
+          exitProfile.ssh_password_ciphertext,
+          exitProfile.ssh_password_nonce,
+        );
+        await opts.sshExec({
+          host: entryProfile.host,
+          port: entryProfile.ssh_port,
+          user: entryProfile.ssh_user,
+          password: entryPass,
+          remoteScript: buildRelayTeardownScript("entry"),
+          timeoutMs: 120_000,
+        });
+        await opts.sshExec({
+          host: exitProfile.host,
+          port: exitProfile.ssh_port,
+          user: exitProfile.ssh_user,
+          password: exitPass,
+          remoteScript: buildRelayTeardownScript("exit"),
+          timeoutMs: 120_000,
+        });
+      }
+    }
+    db.query("UPDATE relay_pairs SET apply_status = ?, updated_at = datetime('now') WHERE id = ?").run("removed", id);
+    return c.json({ ok: true });
+  });
+
+  app.get("/:id/subscribers", (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) return c.json({ error: "invalid id" }, 400);
+    const rows = db
+      .query<
+        {
+          id: number;
+          display_name: string;
+          token: string;
+          traffic_upload: number;
+          traffic_download: number;
+          traffic_total: number;
+          traffic_expire: number;
+        },
+        [number]
+      >(
+        `SELECT id, display_name, token, traffic_upload, traffic_download, traffic_total, traffic_expire
+         FROM relay_subscribers WHERE relay_pair_id = ? ORDER BY id`,
+      )
+      .all(id);
+    return c.json({
+      subscribers: rows.map((r) => ({
+        id: r.id,
+        displayName: r.display_name,
+        token: r.token,
+        trafficUpload: r.traffic_upload,
+        trafficDownload: r.traffic_download,
+        trafficTotal: r.traffic_total,
+        trafficExpire: r.traffic_expire,
+      })),
+    });
+  });
+
+  app.post("/:id/subscribers", async (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) return c.json({ error: "invalid id" }, 400);
+    const body = await readJson(c);
+    if (!body || typeof body !== "object") return c.json({ error: "invalid body" }, 400);
+    const displayName = (body as { displayName?: string }).displayName;
+    if (!displayName) return c.json({ error: "displayName required" }, 400);
+    const token =
+      typeof (body as { token?: string }).token === "string"
+        ? (body as { token: string }).token
+        : (await import("../relay/keys")).randomToken(24);
+    const links = (body as { linksB64Lines?: string }).linksB64Lines ?? "";
+    const xrayJson = JSON.stringify((body as { xray?: unknown }).xray ?? { routing: { rules: [{ balancerTag: "auto" }] } });
+    const singboxJson = JSON.stringify((body as { singbox?: unknown }).singbox ?? { dns: {}, route: { rules: [{ ip_is_private: true }] } });
+    const r = db
+      .query(`INSERT INTO relay_subscribers (relay_pair_id, display_name, token, links_b64_lines, xray_json, singbox_json)
+              VALUES (?, ?, ?, ?, ?, ?) RETURNING id`)
+      .get(id, displayName, token, links, xrayJson, singboxJson) as { id: number };
+    return c.json({ id: r.id, token }, 201);
+  });
+
+  app.get("/:id/subscribers/:subId/bundle", (c) => {
+    const id = parseId(c.req.param("id"));
+    const subId = parseId(c.req.param("subId"));
+    if (id === null || subId === null) return c.json({ error: "invalid id" }, 400);
+    const row = db
+      .query<
+        {
+          display_name: string;
+          token: string;
+          links_b64_lines: string;
+          xray_json: string;
+          singbox_json: string;
+          clash_json: string | null;
+          traffic_upload: number;
+          traffic_download: number;
+          traffic_total: number;
+          traffic_expire: number;
+        },
+        [number, number]
+      >(
+        `SELECT * FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`,
+      )
+      .get(subId, id);
+    if (!row) return c.json({ error: "not found" }, 404);
+    const ua = c.req.header("User-Agent") ?? "";
+    const suffix = c.req.query("format");
+    const format = pickSubscriptionFormat(ua, suffix);
+    const bundle = buildUserSubscriptionBundle({
+      name: row.display_name,
+      token: row.token,
+      upload: row.traffic_upload,
+      download: row.traffic_download,
+      total: row.traffic_total,
+      expire: row.traffic_expire,
+      linksB64Lines: row.links_b64_lines,
+      xray: JSON.parse(row.xray_json),
+      singbox: JSON.parse(row.singbox_json),
+      clash: row.clash_json ? JSON.parse(row.clash_json) : undefined,
+    });
+    const file = SUBSCRIPTION_FORMAT_FILES[format];
+    const body = bundle[file.filename as keyof typeof bundle] ?? bundle["sub.txt"];
+    return c.text(body ?? "", 200, {
+      "X-Sub-Format": format,
+      Vary: "User-Agent",
+    });
+  });
+
+  return app;
+}
