@@ -3,7 +3,8 @@ import type { Context } from "hono";
 import { Hono } from "hono";
 import { decryptVpnPassword } from "../crypto/vpnSecret";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "../relay/renderRelayBundle";
-import { generateRelayPairSecrets } from "../relay/keys";
+import { generateRelayPairSecrets, randomToken } from "../relay/keys";
+import { buildRelaySubscriptionUrl } from "../relay/relaySubscriptionUrl";
 import { decryptRelaySecrets, encryptRelaySecrets } from "../relay/relaySecretsCrypto";
 import { buildUserSubscriptionBundle } from "../relay/subscriptionBuild";
 import {
@@ -380,6 +381,8 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
           id: number;
           display_name: string;
           token: string;
+          disabled: number;
+          amneziawg_config: string | null;
           traffic_upload: number;
           traffic_download: number;
           traffic_total: number;
@@ -387,7 +390,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
         },
         [number]
       >(
-        `SELECT id, display_name, token, traffic_upload, traffic_download, traffic_total, traffic_expire
+        `SELECT id, display_name, token, disabled, amneziawg_config, traffic_upload, traffic_download, traffic_total, traffic_expire
          FROM relay_subscribers WHERE relay_pair_id = ? ORDER BY id`,
       )
       .all(id);
@@ -396,6 +399,8 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
         id: r.id,
         displayName: r.display_name,
         token: r.token,
+        disabled: r.disabled === 1,
+        hasAmneziawg: Boolean(r.amneziawg_config),
         trafficUpload: r.traffic_upload,
         trafficDownload: r.traffic_download,
         trafficTotal: r.traffic_total,
@@ -423,6 +428,110 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
               VALUES (?, ?, ?, ?, ?, ?) RETURNING id`)
       .get(id, displayName, token, links, xrayJson, singboxJson) as { id: number };
     return c.json({ id: r.id, token }, 201);
+  });
+
+  app.patch("/:id/subscribers/:subId", async (c) => {
+    const id = parseId(c.req.param("id"));
+    const subId = parseId(c.req.param("subId"));
+    if (id === null || subId === null) return c.json({ error: "invalid id" }, 400);
+    const body = await readJson(c);
+    if (!body || typeof body !== "object") return c.json({ error: "invalid body" }, 400);
+    const displayName = (body as { displayName?: string }).displayName;
+    const disabled = (body as { disabled?: boolean }).disabled;
+    if (displayName === undefined && disabled === undefined) {
+      return c.json({ error: "no fields to update" }, 400);
+    }
+    const existing = db
+      .query<{ id: number }, [number, number]>(
+        `SELECT id FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`,
+      )
+      .get(subId, id);
+    if (!existing) return c.json({ error: "not found" }, 404);
+    if (displayName !== undefined) {
+      db.query(`UPDATE relay_subscribers SET display_name = ?, updated_at = datetime('now') WHERE id = ?`).run(
+        displayName,
+        subId,
+      );
+    }
+    if (disabled !== undefined) {
+      db.query(`UPDATE relay_subscribers SET disabled = ?, updated_at = datetime('now') WHERE id = ?`).run(
+        disabled ? 1 : 0,
+        subId,
+      );
+    }
+    return c.json({ ok: true });
+  });
+
+  app.delete("/:id/subscribers/:subId", (c) => {
+    const id = parseId(c.req.param("id"));
+    const subId = parseId(c.req.param("subId"));
+    if (id === null || subId === null) return c.json({ error: "invalid id" }, 400);
+    const r = db
+      .query(`DELETE FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`)
+      .run(subId, id);
+    if (r.changes === 0) return c.json({ error: "not found" }, 404);
+    return c.json({ ok: true });
+  });
+
+  app.post("/:id/subscribers/:subId/rotate-token", (c) => {
+    const id = parseId(c.req.param("id"));
+    const subId = parseId(c.req.param("subId"));
+    if (id === null || subId === null) return c.json({ error: "invalid id" }, 400);
+    const existing = db
+      .query<{ id: number }, [number, number]>(
+        `SELECT id FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`,
+      )
+      .get(subId, id);
+    if (!existing) return c.json({ error: "not found" }, 404);
+    const token = randomToken(24);
+    db.query(`UPDATE relay_subscribers SET token = ?, updated_at = datetime('now') WHERE id = ?`).run(token, subId);
+    return c.json({ token });
+  });
+
+  app.get("/:id/subscribers/:subId/subscription-url", (c) => {
+    const id = parseId(c.req.param("id"));
+    const subId = parseId(c.req.param("subId"));
+    if (id === null || subId === null) return c.json({ error: "invalid id" }, 400);
+    const pair = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id);
+    if (!pair) return c.json({ error: "not found" }, 404);
+    const sub = db
+      .query<{ token: string }, [number, number]>(
+        `SELECT token FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`,
+      )
+      .get(subId, id);
+    if (!sub) return c.json({ error: "not found" }, 404);
+    const config = parseConfig(pair.config_json);
+    const host = config.entryAddresses.ipv4;
+    const port = config.reserved?.subscriptionHttpsPort ?? 8443;
+    return c.json({
+      subscriptionUrl: buildRelaySubscriptionUrl(host, port, sub.token),
+    });
+  });
+
+  app.get("/:id/subscribers/:subId/amneziawg", (c) => {
+    const id = parseId(c.req.param("id"));
+    const subId = parseId(c.req.param("subId"));
+    if (id === null || subId === null) return c.json({ error: "invalid id" }, 400);
+    const row = db
+      .query<{ amneziawg_config: string | null }, [number, number]>(
+        `SELECT amneziawg_config FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`,
+      )
+      .get(subId, id);
+    if (!row) return c.json({ error: "not found" }, 404);
+    return c.json({ config: row.amneziawg_config });
+  });
+
+  app.put("/:id/subscribers/:subId/amneziawg", async (c) => {
+    const id = parseId(c.req.param("id"));
+    const subId = parseId(c.req.param("subId"));
+    if (id === null || subId === null) return c.json({ error: "invalid id" }, 400);
+    const body = await readJson(c);
+    const config = (body as { config?: string | null })?.config ?? null;
+    const r = db
+      .query(`UPDATE relay_subscribers SET amneziawg_config = ?, updated_at = datetime('now') WHERE id = ? AND relay_pair_id = ?`)
+      .run(config, subId, id);
+    if (r.changes === 0) return c.json({ error: "not found" }, 404);
+    return c.json({ ok: true });
   });
 
   app.get("/:id/subscribers/:subId/bundle", (c) => {
