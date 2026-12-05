@@ -130,7 +130,7 @@ socks5:
   listen: 127.0.0.1:11082
 EOC
 pkill -f '/tmp/hy2-client.yaml' 2>/dev/null || true
-hysteria -c /tmp/hy2-client.yaml >>/tmp/hy2-client.log 2>&1 &
+hysteria client -c /tmp/hy2-client.yaml >>/tmp/hy2-client.log 2>&1 &
 sleep 3
 curl -fsS --max-time 20 -x socks5h://127.0.0.1:11082 http://172.30.0.20:18881/ | head -c 20 | grep -q EXIT_FOREIGN
 echo hy2_subscriber_ping_ok

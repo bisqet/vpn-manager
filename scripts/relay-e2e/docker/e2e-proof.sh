@@ -69,9 +69,9 @@ mark_stub_http
 echo "== hysteria2 client auth (must handshake) =="
 OBFS=$($D exec "$EXIT" bash -c "awk '/^obfs:/{o=1} o&&/password:/{print \$2; exit}' /opt/vpn-manager/test-hy2/config.yaml")
 $D exec "$EXIT" grep -q "${TOKEN}" /opt/vpn-manager/test-hy2/config.yaml
-echo "e2e-proof: synchronizing entry/exit relay stacks before client checks"
-$D exec "$ENTRY" bash -lc '/docker/e2e-relay-activate.sh entry'
+echo "e2e-proof: synchronizing exit relay stack before client checks (entry rathole left from apply)"
 $D exec "$EXIT" bash -lc '/docker/e2e-relay-activate.sh exit'
+sleep 8
 for _ in $(seq 1 60); do
   if $D exec "$ENTRY" bash -lc 'ss -ulnp | grep -qE ":25443\\s"'; then break; fi
   sleep 1
@@ -84,7 +84,7 @@ hy2_run_client() {
   local server_addr="$1"
   $D exec "$EXIT" bash -ce "
 set -euo pipefail
-pgrep -f 'hysteria server' >/dev/null || /docker/e2e-relay-activate.sh exit
+pgrep -f 'hysteria server' >/dev/null
 cat > /tmp/hy2-client.yaml <<EOC
 server: ${server_addr}
 auth: ${TOKEN}:${TOKEN}
@@ -99,12 +99,9 @@ socks5:
   listen: 127.0.0.1:11082
 EOC
 pkill -f '/tmp/hy2-client.yaml' 2>/dev/null || true
-hysteria -c /tmp/hy2-client.yaml >>/tmp/hy2-client.log 2>&1 &
-for _ in \$(seq 1 30); do
-  nc -z 127.0.0.1 11082 2>/dev/null && break
-  sleep 0.2
-done
-nc -z 127.0.0.1 11082
+: > /tmp/hy2-client.log
+hysteria client -c /tmp/hy2-client.yaml >>/tmp/hy2-client.log 2>&1 &
+sleep 3
 curl -fsS --max-time 15 -x socks5h://127.0.0.1:11082 http://172.30.0.20:18881/ | grep -q EXIT_FOREIGN_MARKER
 "
 }
@@ -118,6 +115,10 @@ for attempt in $(seq 1 45); do
   if hy2_run_client "172.30.0.10:25443"; then
     hy2_ok=true
     break
+  fi
+  if [ "$attempt" -eq 10 ] || [ "$attempt" -eq 25 ]; then
+    $D exec "$EXIT" bash -lc '/docker/e2e-relay-activate.sh exit'
+    sleep 5
   fi
   sleep 2
 done
@@ -237,7 +238,7 @@ tls:
 socks5:
   listen: 127.0.0.1:11082
 EOC
-hysteria -c /tmp/hy2-client.yaml >>/tmp/hy2-client.log 2>&1 &
+hysteria client -c /tmp/hy2-client.yaml >>/tmp/hy2-client.log 2>&1 &
 sleep 3
 if curl -fsS --max-time 12 -x socks5h://127.0.0.1:11082 http://172.30.0.20:18881/ >/dev/null; then
   echo 'disabled token still works'
