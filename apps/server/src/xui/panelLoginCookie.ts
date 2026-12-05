@@ -41,13 +41,22 @@ export function requireSuccess(json: PanelJson, fallbackMessage: string): void {
   }
 }
 
+function defaultPanelFetchFn(): typeof fetch {
+  const baseFetch = fetch;
+  if (process.env.RELAY_E2E_LOCAL_XRAY === "1") {
+    return (input, init) =>
+      baseFetch(input, { ...init, signal: AbortSignal.timeout(25_000) });
+  }
+  return baseFetch;
+}
+
 export async function loginCookie(input: {
   panelBaseUrl: string;
   adminUsername: string;
   adminPassword: string;
   fetchFn?: typeof fetch;
 }): Promise<{ base: string; cookieHeader: string }> {
-  const fetchFn = input.fetchFn ?? fetch;
+  const fetchFn = input.fetchFn ?? defaultPanelFetchFn();
   return withPanelTlsInsecureHttpFallback(input.panelBaseUrl, async (base) => {
     const loginUrl = new URL("login", base).href;
     const loginBody = new URLSearchParams({

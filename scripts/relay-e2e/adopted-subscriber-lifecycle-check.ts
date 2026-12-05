@@ -4,8 +4,8 @@
  */
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { hashPassword } from "../../apps/server/src/auth/password";
 import { migrate } from "../../apps/server/src/db/migrate";
 import { encryptVpnPassword } from "../../apps/server/src/crypto/vpnSecret";
@@ -32,12 +32,27 @@ const HOST_PANEL_STATE = join(ROOT, "scripts/relay-e2e/.tmp/adopted-panel-http-s
 const STUB_PY = join(ROOT, "scripts/relay-e2e/docker/adopted-panel-stub.py");
 const SEED_PY = join(ROOT, "scripts/relay-e2e/docker/seed-adopted-panel-db.py");
 
+const DOCKER_EXEC_TIMEOUT_MS = 120_000;
+const PANEL_STUB_READY_MS = 45_000;
+const IMPORT_READY_MS = 90_000;
+const RELAY_IMPORT_TIMEOUT_MS = 6 * 60_000;
+const APPLY_TIMEOUT_MS = 8 * 60_000;
+const SUBS_SYNC_TOTAL_MS = 4 * 60_000;
+const SUBS_SYNC_SSH_TIMEOUT_MS = 45_000;
+const HY2_PROOF_ATTEMPTS = 45;
+const HY2_PROOF_DOCKER_TIMEOUT_MS = 35_000;
+const XRAY_PROOF_DOCKER_TIMEOUT_MS = 120_000;
+
 let hostPanelStub: ReturnType<typeof Bun.spawn> | null = null;
 
 const ORIG_TOKEN = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const ORIG_HY2_USER = "user-alpha";
 const ORIG_HY2_PASS = "hy2-user-pass-alpha";
 const ENTRY_HY2_OBFS = "entry-hy2-fast-obfs-not-exit-sidecar";
+
+function phaseLog(phase: string) {
+  console.log(`adopted-subscriber-lifecycle: ${phase}`);
+}
 
 function loadServerDotenv() {
   const envPath = join(ROOT, "apps/server/.env");
@@ -53,45 +68,77 @@ function loadServerDotenv() {
   }
 }
 
-async function dockerExec(script: string) {
-  const proc = Bun.spawn(["docker", "exec", EXIT_C, "bash", "-lc", script], {
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function dockerExecTimed(
+  container: string,
+  script: string,
+  timeoutMs: number,
+  label: string,
+) {
+  const proc = Bun.spawn(["docker", "exec", container, "bash", "-lc", script], {
     stdout: "pipe",
     stderr: "pipe",
   });
-  const code = await proc.exited;
-  return {
-    code,
-    stdout: await new Response(proc.stdout).text(),
-    stderr: await new Response(proc.stderr).text(),
-  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const exitPromise = proc.exited;
+  const timeoutPromise = new Promise<"timeout">((resolve) => {
+    timer = setTimeout(() => {
+      proc.kill();
+      resolve("timeout");
+    }, timeoutMs);
+  });
+  const raced = await Promise.race([exitPromise.then((c) => ({ kind: "exit" as const, code: c })), timeoutPromise]);
+  if (timer) clearTimeout(timer);
+  const stdout = await new Response(proc.stdout).text();
+  const stderr = await new Response(proc.stderr).text();
+  if (raced === "timeout") {
+    throw new Error(`${label}: docker exec timed out after ${timeoutMs}ms\nstderr: ${stderr.slice(0, 500)}`);
+  }
+  return { code: raced.code, stdout, stderr };
+}
+
+async function dockerExec(script: string) {
+  return dockerExecTimed(EXIT_C, script, DOCKER_EXEC_TIMEOUT_MS, "exit docker exec");
 }
 
 async function dockerExecEntry(script: string) {
-  const proc = Bun.spawn(["docker", "exec", ENTRY_C, "bash", "-lc", script], {
+  return dockerExecTimed(ENTRY_C, script, DOCKER_EXEC_TIMEOUT_MS, "entry docker exec");
+}
+
+function writeStagingDir(files: Record<string, string>, role: "entry" | "exit"): string {
+  const base = join(ROOT, "scripts/relay-e2e/.tmp", `adopted-staging-${role}`);
+  rmSync(base, { recursive: true, force: true });
+  for (const [p, content] of Object.entries(files)) {
+    const dest = join(base, p.replace(/^\//, ""));
+    mkdirSync(dirname(dest), { recursive: true });
+    writeFileSync(dest, content);
+  }
+  return base;
+}
+
+async function dockerCpTree(container: string, stagingDir: string, label: string) {
+  const proc = Bun.spawn(["docker", "cp", `${stagingDir}/.`, `${container}:/`], {
     stdout: "pipe",
     stderr: "pipe",
   });
   const code = await proc.exited;
-  return {
-    code,
-    stdout: await new Response(proc.stdout).text(),
-    stderr: await new Response(proc.stderr).text(),
-  };
-}
-
-async function uploadFile(sshExec: SshExecFn, conn: typeof ENTRY, path: string, content: string) {
-  const b64 = Buffer.from(content, "utf8").toString("base64");
-  const dir = path.replace(/\/[^/]+$/, "");
-  const r = await sshExec({
-    ...conn,
-    remoteScript: `set -euo pipefail
-mkdir -p '${dir.replace(/'/g, "'\\''")}'
-echo '${b64}' | base64 -d > '${path.replace(/'/g, "'\\''")}'
-`,
-    timeoutMs: 120_000,
-    stdoutLimit: 0,
-  });
-  if (r.code !== 0) throw new Error(`upload ${path}: ${r.stderr || r.stdout}`);
+  const stderr = await new Response(proc.stderr).text();
+  if (code !== 0) throw new Error(`${label}: docker cp failed: ${stderr}`);
 }
 
 function hy2SidecarYaml(obfs: string, users: Record<string, string>) {
@@ -142,7 +189,7 @@ fi
 ping -c1 -W2 '${ADOPTED_PANEL_HOST}' >/dev/null
 `;
   const proc = Bun.spawn(["bash", "-lc", script], { stdout: "pipe", stderr: "pipe" });
-  const code = await proc.exited;
+  const code = await withTimeout(proc.exited, 15_000, "ensureAdoptedPanelLoopback");
   if (code !== 0) {
     const err = await new Response(proc.stderr).text();
     throw new Error(`loopback alias ${ADOPTED_PANEL_HOST} unavailable: ${err}`);
@@ -152,17 +199,23 @@ ping -c1 -W2 '${ADOPTED_PANEL_HOST}' >/dev/null
 async function waitForHostPanelStubLogin() {
   const loginUrl = `http://${ADOPTED_PANEL_HOST}:${ADOPTED_PANEL_PORT}/login`;
   const form = "username=admin&password=admin&twoFactorCode=";
-  for (let i = 0; i < 90; i++) {
+  const deadline = Date.now() + PANEL_STUB_READY_MS;
+  let lastErr = "";
+  while (Date.now() < deadline) {
     const proc = Bun.spawn(
       ["curl", "-fsS", "--max-time", "2", "-X", "POST", "-d", form, loginUrl],
       { stdout: "pipe", stderr: "pipe" },
     );
-    const code = await proc.exited;
+    const code = await withTimeout(proc.exited, 5_000, "panel stub curl");
     const out = await new Response(proc.stdout).text();
+    const err = await new Response(proc.stderr).text();
     if (code === 0 && out.includes('"success":true')) return;
+    lastErr = err || out || `exit ${code}`;
     await Bun.sleep(500);
   }
-  throw new Error("host adopted panel stub did not accept login");
+  throw new Error(
+    `host adopted panel stub did not accept login within ${PANEL_STUB_READY_MS}ms (last: ${lastErr})`,
+  );
 }
 
 async function startHostPanelStub() {
@@ -173,7 +226,7 @@ async function startHostPanelStub() {
     stdout: "pipe",
     stderr: "pipe",
   });
-  if ((await seed.exited) !== 0) {
+  if ((await withTimeout(seed.exited, 30_000, "seed host panel db")) !== 0) {
     throw new Error(`seed host panel db: ${await new Response(seed.stderr).text()}`);
   }
   hostPanelStub = Bun.spawn(["python3", STUB_PY], {
@@ -203,7 +256,7 @@ function stopHostPanelStub() {
   }
 }
 
-async function hy2Proof(authUser: string, authPass: string): Promise<boolean> {
+async function hy2ProofOnce(authUser: string, authPass: string): Promise<boolean> {
   const script = `HY2_SERVER='172.30.0.10:25443' HY2_TOKEN='${authUser}:${authPass}' HY2_OBFS='${ENTRY_HY2_OBFS}' bash -lc '
 set -eu
 cat > /tmp/hy2-adopted-client.yaml <<EOF
@@ -225,28 +278,83 @@ pkill -f hy2-adopted-client.yaml 2>/dev/null || true
 sleep 5
 curl -fsS --max-time 15 -x socks5h://127.0.0.1:11083 http://172.30.0.20:18881/ | grep -q EXIT_FOREIGN_MARKER
 '`;
-  const { code } = await dockerExecEntry(script);
+  const { code } = await dockerExecTimed(
+    ENTRY_C,
+    script,
+    HY2_PROOF_DOCKER_TIMEOUT_MS,
+    `hy2 proof ${authUser}`,
+  );
   return code === 0;
+}
+
+async function hy2Proof(authUser: string, authPass: string, label: string) {
+  for (let i = 0; i < HY2_PROOF_ATTEMPTS; i++) {
+    if (await hy2ProofOnce(authUser, authPass)) return;
+    await Bun.sleep(1000);
+  }
+  throw new Error(`${label}: hy2 proof failed after ${HY2_PROOF_ATTEMPTS} attempts`);
+}
+
+async function hy2ProofMustFail(authUser: string, authPass: string, label: string) {
+  for (let i = 0; i < 5; i++) {
+    if (await hy2ProofOnce(authUser, authPass)) {
+      throw new Error(`${label}: hy2 unexpectedly succeeded`);
+    }
+    await Bun.sleep(500);
+  }
 }
 
 async function syncEntrySubs(sshExec: SshExecFn) {
-  for (let i = 0; i < 45; i++) {
+  const deadline = Date.now() + SUBS_SYNC_TOTAL_MS;
+  let lastErr = "";
+  let attempt = 0;
+  while (Date.now() < deadline) {
+    attempt += 1;
     const r = await sshExec({
       ...ENTRY,
-      remoteScript: "/usr/local/bin/vpn-subs-sync",
-      timeoutMs: 120_000,
+      remoteScript: "timeout 40 /usr/local/bin/vpn-subs-sync",
+      timeoutMs: SUBS_SYNC_SSH_TIMEOUT_MS,
     });
     if (r.code === 0) return;
+    lastErr = (r.stderr || r.stdout).trim().slice(0, 400);
     await Bun.sleep(2000);
   }
-  throw new Error("entry subs sync failed");
+  throw new Error(
+    `entry subs sync failed after ${attempt} attempts within ${SUBS_SYNC_TOTAL_MS}ms: ${lastErr}`,
+  );
 }
 
-async function xrayVisionProof(token: string): Promise<boolean> {
-  const { code } = await dockerExec(
-    `XRAY_PROOF_TOKEN='${token}' bash /docker/xray-vision-proof.sh`,
-  );
-  return code === 0;
+async function xrayVisionProof(token: string, label: string) {
+  for (let i = 0; i < HY2_PROOF_ATTEMPTS; i++) {
+    const { code } = await dockerExecTimed(
+      EXIT_C,
+      `XRAY_PROOF_TOKEN='${token}' bash /docker/xray-vision-proof.sh`,
+      XRAY_PROOF_DOCKER_TIMEOUT_MS,
+      `xray vision proof ${label}`,
+    );
+    if (code === 0) return;
+    await Bun.sleep(1000);
+  }
+  throw new Error(`${label}: vision proof failed after ${HY2_PROOF_ATTEMPTS} attempts`);
+}
+
+async function waitImportPathsReady(sshExec: SshExecFn) {
+  const deadline = Date.now() + IMPORT_READY_MS;
+  while (Date.now() < deadline) {
+    const entryReady = await sshExec({
+      ...ENTRY,
+      remoteScript: "test -s /etc/vpn-relay/rathole-server.toml",
+      timeoutMs: 10_000,
+    });
+    const exitReady = await sshExec({
+      ...EXIT,
+      remoteScript: "test -s /etc/vpn-relay/rathole-client.v4.toml",
+      timeoutMs: 10_000,
+    });
+    if (entryReady.code === 0 && exitReady.code === 0) return;
+    await Bun.sleep(500);
+  }
+  throw new Error(`import paths not ready within ${IMPORT_READY_MS}ms after adopted seed`);
 }
 
 async function main() {
@@ -254,6 +362,8 @@ async function main() {
   process.env.RELAY_E2E_LOCAL_XRAY = "1";
   process.env.VPN_SSH_ENABLED = "1";
   process.env.VPN_MANAGER_PANEL_TLS_INSECURE = "1";
+
+  phaseLog("start");
 
   const fixture = buildAdoptExistingPairFixture();
   const config: RelayPairConfig = {
@@ -276,14 +386,20 @@ async function main() {
   exitFiles["/root/test-hy2-b/config.yaml"] = `listen: :16443\nobfs:\n  type: salamander\n  password: ${secrets.hy2ObfsPasswordB ?? "obfs-password-beta"}\n`;
   mkdirSync(join(ROOT, "scripts/relay-e2e/.tmp"), { recursive: true });
 
-  const sshExec = buildSshExecUsingSpawn();
-  for (const [p, c] of Object.entries(entryFiles)) await uploadFile(sshExec, ENTRY, p, c);
-  for (const [p, c] of Object.entries(exitFiles)) await uploadFile(sshExec, EXIT, p, c);
+  phaseLog("seed containers (docker cp)");
+  const entryStage = writeStagingDir(entryFiles, "entry");
+  const exitStage = writeStagingDir(exitFiles, "exit");
+  await dockerCpTree(ENTRY_C, entryStage, "entry seed");
+  await dockerCpTree(EXIT_C, exitStage, "exit seed");
 
+  phaseLog("seed exit panel sqlite for import probe");
   await dockerExec("python3 /docker/seed-adopted-panel-db.py");
+
+  phaseLog("start host panel stub");
   await ensureAdoptedPanelLoopback();
   await startHostPanelStub();
 
+  phaseLog("activate entry/exit stacks");
   await dockerExecEntry("/docker/e2e-relay-activate.sh entry");
   await dockerExec("/docker/e2e-relay-activate.sh exit");
 
@@ -320,28 +436,22 @@ async function main() {
     id: number;
   };
 
-  for (let i = 0; i < 120; i++) {
-    const entryReady = await sshExec({
-      ...ENTRY,
-      remoteScript: "test -s /etc/vpn-relay/rathole-server.toml",
-      timeoutMs: 10_000,
-    });
-    const exitReady = await sshExec({
-      ...EXIT,
-      remoteScript: "test -s /etc/vpn-relay/rathole-client.v4.toml",
-      timeoutMs: 10_000,
-    });
-    if (entryReady.code === 0 && exitReady.code === 0) break;
-    await Bun.sleep(500);
-  }
+  const sshExec = buildSshExecUsingSpawn();
+  phaseLog("wait import paths");
+  await waitImportPathsReady(sshExec);
 
-  await relayImportLive({
-    db,
-    masterKey: env.masterKey,
-    relayPairId: pair.id,
-    sshExec,
-    importSubscribers: true,
-  });
+  phaseLog("relayImportLive");
+  await withTimeout(
+    relayImportLive({
+      db,
+      masterKey: env.masterKey,
+      relayPairId: pair.id,
+      sshExec,
+      importSubscribers: true,
+    }),
+    RELAY_IMPORT_TIMEOUT_MS,
+    "relayImportLive",
+  );
 
   const app = createApp(db, env, { relay: { sshExec } });
   const server = Bun.serve({ port: 3101, fetch: app.fetch, idleTimeout: 255 });
@@ -365,6 +475,7 @@ async function main() {
     return { res, json, text };
   }
 
+  phaseLog("api login");
   const login = await api("/auth/login", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -372,8 +483,8 @@ async function main() {
   });
   if (!login.res.ok) throw new Error(`login: ${login.text}`);
 
+  phaseLog("exit-panel-credentials");
   await waitForHostPanelStubLogin();
-
   const creds = await api(`/relay-pairs/${pair.id}/exit-panel-credentials`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -387,12 +498,17 @@ async function main() {
   });
   if (!creds.res.ok) throw new Error(`exit-panel-credentials: ${creds.text}`);
 
-  const apply1 = await applyRelayPair({
-    db,
-    masterKey: env.masterKey,
-    relayPairId: pair.id,
-    sshExec,
-  });
+  phaseLog("import-first apply (expect noop)");
+  const apply1 = await withTimeout(
+    applyRelayPair({
+      db,
+      masterKey: env.masterKey,
+      relayPairId: pair.id,
+      sshExec,
+    }),
+    APPLY_TIMEOUT_MS,
+    "import-first applyRelayPair",
+  );
   if (!apply1.noop) throw new Error(`expected import-first apply noop: ${JSON.stringify(apply1)}`);
   db.query(
     `UPDATE relay_pairs SET apply_status = 'applied', last_apply_error = NULL WHERE id = ?`,
@@ -402,16 +518,14 @@ async function main() {
   const baselinePanelForeign = panelForeignClientsDigestFromState();
   const baselineFastEntry = await remoteSha(sshExec, ENTRY, "/etc/vpn-relay/fast.json");
 
-  if (!(await hy2Proof(ORIG_HY2_USER, ORIG_HY2_PASS))) {
-    throw new Error("original hy2 proof failed before lifecycle");
-  }
+  phaseLog("baseline hy2 + vision proof");
+  await hy2Proof(ORIG_HY2_USER, ORIG_HY2_PASS, "before lifecycle");
   await syncEntrySubs(sshExec);
-  if (!(await xrayVisionProof(ORIG_TOKEN))) {
-    throw new Error("original vision proof failed before lifecycle");
-  }
+  await xrayVisionProof(ORIG_TOKEN, "before lifecycle");
 
   const addToken = "33333333-3333-4333-8333-333333333333";
   const addName = "Lifecycle-Adopted-Add";
+  phaseLog("add subscriber");
   const add = await api(`/relay-pairs/${pair.id}/subscribers`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -420,10 +534,11 @@ async function main() {
   if (!add.res.ok) throw new Error(`add subscriber: ${add.text}`);
 
   const newHy2User = addName;
-  if (!(await hy2Proof(newHy2User, addToken))) throw new Error("hy2 proof failed for added subscriber");
-  if (!(await hy2Proof(ORIG_HY2_USER, ORIG_HY2_PASS))) throw new Error("original hy2 lost after add");
+  phaseLog("verify add (hy2 + vision)");
+  await hy2Proof(newHy2User, addToken, "after add");
+  await hy2Proof(ORIG_HY2_USER, ORIG_HY2_PASS, "original after add");
   await syncEntrySubs(sshExec);
-  if (!(await xrayVisionProof(addToken))) throw new Error("vision proof failed for added subscriber");
+  await xrayVisionProof(addToken, "after add");
   if (panelForeignClientsDigestFromState() !== baselinePanelForeign) {
     throw new Error("foreign panel clients changed after add");
   }
@@ -437,24 +552,26 @@ async function main() {
   );
   if (!added) throw new Error("added subscriber missing");
 
+  phaseLog("rotate subscriber");
   const rotate = await api(`/relay-pairs/${pair.id}/subscribers/${added.id}/rotate-token`, {
     method: "POST",
   });
   if (!rotate.res.ok) throw new Error(`rotate: ${rotate.text}`);
   const newToken = (rotate.json as { token: string }).token;
 
-  if (await hy2Proof(addToken, addToken)) throw new Error("old token hy2 still works after rotate");
-  if (!(await hy2Proof(newHy2User, newToken))) throw new Error("rotated hy2 proof failed");
-  if (!(await hy2Proof(ORIG_HY2_USER, ORIG_HY2_PASS))) throw new Error("original hy2 lost after rotate");
+  await hy2ProofMustFail(addToken, addToken, "old token after rotate");
+  await hy2Proof(newHy2User, newToken, "after rotate");
+  await hy2Proof(ORIG_HY2_USER, ORIG_HY2_PASS, "original after rotate");
   if (panelForeignClientsDigestFromState() !== baselinePanelForeign) {
     throw new Error("foreign panel clients changed after rotate");
   }
 
+  phaseLog("delete subscriber");
   const del = await api(`/relay-pairs/${pair.id}/subscribers/${added.id}`, { method: "DELETE" });
   if (!del.res.ok) throw new Error(`delete: ${del.text}`);
 
-  if (await hy2Proof(newHy2User, newToken)) throw new Error("deleted subscriber hy2 still works");
-  if (!(await hy2Proof(ORIG_HY2_USER, ORIG_HY2_PASS))) throw new Error("original hy2 lost after delete");
+  await hy2ProofMustFail(newHy2User, newToken, "deleted subscriber");
+  await hy2Proof(ORIG_HY2_USER, ORIG_HY2_PASS, "original after delete");
   if (panelForeignClientsDigestFromState() !== baselinePanelForeign) {
     throw new Error("foreign panel clients changed after delete");
   }
