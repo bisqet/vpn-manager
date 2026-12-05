@@ -6,6 +6,17 @@ describe("applyPhases e2e inject", () => {
     delete process.env.RELAY_E2E_INJECT_FAIL_PHASE;
   });
 
+  test("omits publish_subs when skipExitSubsPipeline is set", () => {
+    const phases = buildExitRelayApplyPhases({
+      backupStamp: "t",
+      backupPaths: [],
+      skipExitSubsPipeline: true,
+      changedPaths: new Set(["/root/vpn-subs/subs-users.json"]),
+      dockerE2e: true,
+    });
+    expect(phases.some((p) => p.id === "publish_subs")).toBe(false);
+  });
+
   test("injects exit 1 into targeted phase when RELAY_E2E_INJECT_FAIL_PHASE is set", () => {
     process.env.RELAY_E2E_INJECT_FAIL_PHASE = "deploy_configs";
     const phases = buildExitRelayApplyPhases({

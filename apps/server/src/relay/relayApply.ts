@@ -160,7 +160,7 @@ export async function applyRelayPair(opts: {
     const onHost = exitActual[e2eXrayPath];
     if (onHost !== undefined && onHost.length > 0) {
       e2eXrayJson = onHost;
-    } else {
+    } else if (!skipExitSubsPipeline) {
       const subs = subsRows.map((s) => ({
         token: s.token,
         displayName: s.display_name,
@@ -176,6 +176,11 @@ export async function applyRelayPair(opts: {
   let exitDesired = { ...renderExitRelayFiles(config, secrets).files };
   if (e2eXrayJson) {
     exitDesired[e2eXrayPath] = e2eXrayJson;
+  }
+  if (skipExitSubsPipeline) {
+    for (const p of Object.keys(exitDesired)) {
+      if (p.startsWith("/root/vpn-subs/")) delete exitDesired[p];
+    }
   }
 
   let exitDeployFiles: Record<string, string> = {};

@@ -98,6 +98,7 @@ async function main() {
   const exitId = mkProfile("seventh-exit", EXIT.host, EXIT.port);
 
   const config = e2eRelayConfig();
+  config.adoption = { ...config.adoption, skipExitSubsPipeline: true, skipSidecarInstallScript: true };
   const secrets = await generateRelayPairSecrets();
   const enc = await encryptRelaySecrets(env.masterKey, secrets);
   const pair = db
@@ -114,6 +115,17 @@ async function main() {
     sshExec,
     importSubscribers: false,
   });
+
+  const afterImportRow = db
+    .query<{ config_json: string }, [number]>("SELECT config_json FROM relay_pairs WHERE id = ?")
+    .get(pair.id)!;
+  const afterImportCfg = JSON.parse(afterImportRow.config_json) as RelayPairConfig;
+  afterImportCfg.adoption = {
+    ...afterImportCfg.adoption,
+    skipExitSubsPipeline: true,
+    skipSidecarInstallScript: true,
+  };
+  db.query("UPDATE relay_pairs SET config_json = ? WHERE id = ?").run(JSON.stringify(afterImportCfg), pair.id);
 
   restarts = 0;
   uploadCount = 0;

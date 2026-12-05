@@ -108,6 +108,26 @@ export function detectSidecarAdoptionsFromDockerProbe(probe: DockerProbeResult):
   return out.length > 0 ? out : undefined;
 }
 
+/** When docker probe is skipped (relay e2e), infer adopted sidecars from fetched host files. */
+export function detectSidecarAdoptionsFromImportFiles(
+  exitFiles: Record<string, string>,
+): RelayAdoptionState["sidecarAdoptions"] {
+  const out: NonNullable<RelayAdoptionState["sidecarAdoptions"]> = [];
+  if (exitFiles["/opt/vpn-manager/test-hy2/config.yaml"]?.trim()) {
+    out.push({ slot: "hy2", mode: "external" });
+  }
+  if (exitFiles["/opt/vpn-manager/test-hy2-b/config.yaml"]?.trim()) {
+    out.push({ slot: "hy2b", mode: "external" });
+  }
+  if (exitFiles["/opt/vpn-manager/test-tuic/config.json"]?.trim()) {
+    out.push({ slot: "tuic", mode: "external" });
+  }
+  if (exitFiles["/etc/vpn-relay/ruexit-awg.nft"]?.trim()) {
+    out.push({ slot: "awg", mode: "external" });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 /** @deprecated Use detectSidecarAdoptionsFromDockerProbe */
 export function detectSidecarAdoptionsFromProbe(stdout: string): RelayAdoptionState["sidecarAdoptions"] {
   void stdout;

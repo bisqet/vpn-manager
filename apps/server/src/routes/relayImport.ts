@@ -9,6 +9,7 @@ import {
 import {
   applyRatholeServiceOrder,
   detectSidecarAdoptionsFromDockerProbe,
+  detectSidecarAdoptionsFromImportFiles,
   mergeConfigAdoption,
 } from "../relay/liveImportMerge";
 import { ENTRY_IMPORT_PATHS, EXIT_IMPORT_PATHS, renderedPathLists } from "../relay/liveImportPaths";
@@ -140,7 +141,8 @@ export async function relayImportLive(opts: {
   }
 
   const fileAdoption = buildAdoptionFromLiveFiles(entryFiles, exitFiles);
-  const sidecarAdoptions = detectSidecarAdoptionsFromDockerProbe(dockerProbe);
+  const sidecarAdoptions =
+    detectSidecarAdoptionsFromDockerProbe(dockerProbe) ?? detectSidecarAdoptionsFromImportFiles(exitFiles);
   let panelPatch: Partial<RelayAdoptionState> = {};
   if (dockerProbe.panel.inbounds.length > 0) {
     panelPatch = panelAdoptionFromDockerProbe(dockerProbe);
