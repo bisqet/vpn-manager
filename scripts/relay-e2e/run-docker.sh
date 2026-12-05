@@ -8,6 +8,18 @@ if ! $D info >/dev/null 2>&1; then
 fi
 export DOCKER="$D"
 NET=relay-e2e-net
+# TEST-NET-3 loopback alias so adopted panel stub is reachable at a valid public panelHostname.
+ADOPTED_PANEL_HOST="${ADOPTED_PANEL_HOST:-203.0.113.20}"
+if command -v ip >/dev/null 2>&1; then
+  if ! ip addr show dev lo 2>/dev/null | grep -q "${ADOPTED_PANEL_HOST}/"; then
+    sudo ip addr add "${ADOPTED_PANEL_HOST}/32" dev lo 2>/dev/null || ip addr add "${ADOPTED_PANEL_HOST}/32" dev lo
+  fi
+  ping -c1 -W2 "${ADOPTED_PANEL_HOST}" >/dev/null || {
+    echo "adopted panel loopback alias ${ADOPTED_PANEL_HOST} not reachable on lo"
+    exit 1
+  }
+fi
+export ADOPTED_PANEL_HOST
 $D network rm "$NET" 2>/dev/null || true
 $D network create \
   --subnet=172.30.0.0/24 \
@@ -44,7 +56,11 @@ fi
 if [ ! -f apps/server/.env ]; then
   cp apps/server/.env.example apps/server/.env
 fi
+if ! grep -q '^VPN_MANAGER_PANEL_TLS_INSECURE=' apps/server/.env 2>/dev/null; then
+  echo 'VPN_MANAGER_PANEL_TLS_INSECURE=true' >> apps/server/.env
+fi
 export RELAY_E2E_LOCAL_XRAY=1
+export VPN_MANAGER_PANEL_TLS_INSECURE=1
 for _ in $(seq 1 60); do
   if nc -z 127.0.0.1 10022 2>/dev/null && nc -z 127.0.0.1 10023 2>/dev/null; then break; fi
   sleep 1
@@ -73,6 +89,7 @@ bun scripts/relay-e2e/seventh-pass-check.ts
 bun scripts/relay-e2e/apply-noop-check.ts
 DOCKER="$D" bash scripts/relay-e2e/docker/e2e-test.sh
 bun scripts/relay-e2e/subscriber-lifecycle-check.ts
+bun scripts/relay-e2e/adopted-subscriber-lifecycle-check.ts
 DOCKER="$D" bash scripts/relay-e2e/docker/e2e-proof.sh
 kill "$HARNESS_PID" 2>/dev/null || true
 $D rm -f relay-e2e-entry-1 relay-e2e-exit-1

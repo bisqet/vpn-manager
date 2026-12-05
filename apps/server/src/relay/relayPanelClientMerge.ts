@@ -1,7 +1,40 @@
 import { randomSubId } from "../xui/realityKeyMaterial";
 import type { PanelInboundClient } from "./relayPanelInboundBuild";
+import type { RelayPairSecrets } from "./types";
 
 const CLIENT_EMAIL_PREFIX = "vpnmgr-sub-";
+
+export function panelEmailForSubscriber(
+  sub: { token: string; displayName: string },
+  secrets: RelayPairSecrets,
+): string {
+  const imported = secrets.panelImportedClients?.find(
+    (c) =>
+      (c.uuid && c.uuid.toLowerCase() === sub.token.toLowerCase()) ||
+      c.email === sub.displayName ||
+      c.email.startsWith(`${CLIENT_EMAIL_PREFIX}${sub.token.slice(0, 20)}`),
+  );
+  if (imported?.email) return imported.email;
+  if (sub.displayName.includes("@")) return sub.displayName;
+  return `${CLIENT_EMAIL_PREFIX}${sub.token.slice(0, 20)}@relay.local`;
+}
+
+export function inboundIdsForSubscriber(
+  sub: { token: string; displayName: string },
+  secrets: RelayPairSecrets,
+  fallbackInboundIds: number[],
+): number[] {
+  const fromImport = secrets.panelImportedClients
+    ?.filter((c) => c.uuid && c.uuid.toLowerCase() === sub.token.toLowerCase())
+    .map((c) => c.inboundId);
+  if (fromImport && fromImport.length > 0) return [...new Set(fromImport)];
+  return fallbackInboundIds;
+}
+
+export function clientFlowForInboundKind(kind: string | undefined): string {
+  if (kind === "vision-reality-tcp" || kind === "vision-reality-tls") return "xtls-rprx-vision";
+  return "";
+}
 
 export function subscriberToPanelClients(subscribers: {
   token: string;

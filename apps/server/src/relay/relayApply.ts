@@ -160,7 +160,9 @@ export async function applyRelayPair(opts: {
   const entryChangedSet = new Set(Object.keys(entryChanged));
   const exitChangedSet = new Set(Object.keys(exitChanged));
 
-  if (entryChangedSet.size === 0 && exitChangedSet.size === 0) {
+  const fileDrift =
+    entryChangedSet.size > 0 || exitChangedSet.size > 0;
+  if (!fileDrift && !subscriberApply) {
     return { backupStamp: null, noop: true };
   }
 
@@ -369,7 +371,6 @@ fi
 
   if (
     subscriberApply &&
-    !dockerE2e &&
     exitPanel &&
     exitPanel.operational_status === "working" &&
     exitPanel.xui_secrets_ciphertext &&
@@ -391,14 +392,36 @@ fi
         displayName: s.display_name,
         disabled: s.disabled === 1,
       }));
-      if (skipExitSubsPipeline) {
-        await syncRelayExitPanelSubscribers({
+      if (skipExitSubsPipeline && subscriberApply.mutation) {
+        const targetRow = (() => {
+          const m = subscriberApply.mutation!;
+          if (m.kind === "remove") {
+            return { token: m.token, displayName: m.displayName, disabled: false };
+          }
+          const row = opts.db
+            .query<{ display_name: string; token: string; disabled: number }, [number, number]>(
+              `SELECT display_name, token, disabled FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`,
+            )
+            .get(m.subId, opts.relayPairId);
+          if (!row) return null;
+          return { token: row.token, displayName: row.display_name, disabled: row.disabled === 1 };
+        })();
+        if (!targetRow) {
+          throw new Error("subscriber apply: target row missing after DB mutation");
+        }
+        const panelResult = await syncRelayExitPanelSubscribers({
           panelBaseUrl: panelUrl,
           adminUsername: xui.adminUsername,
           adminPassword: xui.adminPassword,
           config,
+          secrets,
           subscribers: subs,
+          target: targetRow,
+          mutation: subscriberApply.mutation,
         });
+        if (!fileDrift && !panelResult.changed) {
+          return { backupStamp: null, noop: true };
+        }
       } else {
         const panel = await provisionRelayExitPanel({
           panelBaseUrl: panelUrl,

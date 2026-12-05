@@ -75,4 +75,47 @@ describe("relay API", () => {
     expect(bundleRes.status).toBe(200);
     expect(bundleRes.headers.get("X-Sub-Format")).toBe("json");
   });
+
+  test("exit-panel-credentials stores panel secrets after login", async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      const url = String(input);
+      if (url.includes("/login")) {
+        return new Response(JSON.stringify({ success: true, msg: "ok" }), {
+          status: 200,
+          headers: { "set-cookie": "3x-ui=e2e-session; Path=/" },
+        });
+      }
+      return origFetch(input, init);
+    };
+    try {
+      const app = createApp(db, { masterKey, staticDir: null });
+      const existing = db.query<{ id: number }, []>("SELECT id FROM relay_pairs LIMIT 1").get();
+      if (!existing) throw new Error("expected relay pair from prior test");
+      const credRes = await app.request(`/api/relay-pairs/${existing.id}/exit-panel-credentials`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: `${SESSION_COOKIE}=session-token`,
+        },
+        body: JSON.stringify({
+          panelHostname: "203.0.113.50",
+          panelWebBasePath: "/",
+          panelAdminUsername: "admin",
+          panelAdminPassword: "secret",
+          panelHttpsPort: 2053,
+        }),
+      });
+      expect(credRes.status).toBe(200);
+      const row = db
+        .query<{ panel_hostname: string | null; xui_secrets_ciphertext: Uint8Array | null }>(
+          "SELECT panel_hostname, xui_secrets_ciphertext FROM vpn_profiles WHERE id = 2",
+        )
+        .get()!;
+      expect(row.panel_hostname).toBe("203.0.113.50");
+      expect(row.xui_secrets_ciphertext?.byteLength).toBeGreaterThan(0);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });

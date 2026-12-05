@@ -113,6 +113,16 @@ export async function buildRelayDesiredState(opts: {
       Object.assign(exitActual, await fetchRemoteFiles(opts.sshExec, opts.exitConn, missingOnHost));
     }
   } else if (opts.subscriberApply) {
+    const sidecarPaths = (opts.config.adoption?.sidecarAdoptions ?? [])
+      .map((a) => a.hostConfigPath)
+      .filter((p): p is string => Boolean(p?.trim()));
+    const prefetch = [
+      ...sidecarPaths,
+      "/root/vpn-subs/subs-users.json",
+    ].filter((p) => exitActual[p] === undefined);
+    if (prefetch.length > 0) {
+      Object.assign(exitActual, await fetchRemoteFiles(opts.sshExec, opts.exitConn, prefetch));
+    }
     const adopted = buildAdoptedSubscriberApplyPatches({
       db: opts.db,
       relayPairId: opts.relayPairId,
