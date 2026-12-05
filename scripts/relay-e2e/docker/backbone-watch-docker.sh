@@ -35,7 +35,9 @@ if [ -f /docker/e2e-mode ]; then
   activate v4
   while true; do
     if ! probe v4; then
-      activate v4
+      pkill -x rathole 2>/dev/null || true
+      rathole -c "$D/rathole-client.toml" &
+      sleep 2
     fi
     sleep "$INTERVAL"
   done
