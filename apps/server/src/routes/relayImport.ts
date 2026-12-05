@@ -4,6 +4,7 @@ import { diffFileMaps, diffHasFunctionalChanges } from "../relay/fileDiff";
 import {
   LIVE_IMPORT_DOCKER_PROBE_SCRIPT,
   parseDockerProbeJson,
+  type DockerProbeResult,
 } from "../relay/liveImportDockerProbe";
 import {
   applyRatholeServiceOrder,
@@ -113,8 +114,24 @@ export async function relayImportLive(opts: {
   const exitConn = await profileConn(opts.db, opts.masterKey, row.exit_profile_id);
   const entryFiles = await fetchRemoteFiles(opts.sshExec, entryConn, [...ENTRY_IMPORT_PATHS]);
   const exitFiles = await fetchRemoteFiles(opts.sshExec, exitConn, [...EXIT_IMPORT_PATHS]);
-  const dockerProbe = await fetchDockerProbe(opts.sshExec, exitConn);
   const dockerE2e = process.env.RELAY_E2E_LOCAL_XRAY === "1";
+  const dockerProbe: DockerProbeResult = dockerE2e
+    ? {
+        containers: [],
+        sidecar: {},
+        ss: "",
+        awgSystemd: false,
+        panel: {
+          dbPath: null,
+          inbounds: [],
+          clients: [],
+          clientInbounds: [],
+          clientTraffics: [],
+          error: null,
+        },
+        xuiContainer: null,
+      }
+    : await fetchDockerProbe(opts.sshExec, exitConn);
   exitFiles["__xui_panel_probe__"] = JSON.stringify(dockerProbe.panel);
   if (dockerProbe.panel.inbounds.length > 0) {
     exitFiles["__xui_inbounds_json__"] = JSON.stringify(dockerProbe.panel.inbounds);
