@@ -99,7 +99,10 @@ async function main() {
 
   const config = e2eRelayConfig();
   config.adoption = { ...config.adoption, skipExitSubsPipeline: true, skipSidecarInstallScript: true };
-  const secrets = await generateRelayPairSecrets();
+  const secretsPath = join(ROOT, "scripts/relay-e2e/fixtures/secrets.json");
+  const secrets = existsSync(secretsPath)
+    ? (JSON.parse(readFileSync(secretsPath, "utf8")) as Awaited<ReturnType<typeof generateRelayPairSecrets>>)
+    : await generateRelayPairSecrets();
   const enc = await encryptRelaySecrets(env.masterKey, secrets);
   const pair = db
     .query(`INSERT INTO relay_pairs (name, entry_profile_id, exit_profile_id, config_json, secrets_ciphertext, secrets_nonce)
