@@ -77,7 +77,7 @@ export async function fetchRemoteFiles(
   const script = paths
     .map(
       (p) =>
-        `if [ -f ${shellQuotePath(p)} ]; then echo "___FILE___${p}___"; bytes=$(wc -c < ${shellQuotePath(p)} | tr -d ' \\n'); echo "___BYTES___$bytes___"; cat ${shellQuotePath(p)}; echo "___END___"; fi`,
+        `if [ -f ${shellQuotePath(p)} ]; then echo "___FILE___${p}___"; bytes=$(wc -c < ${shellQuotePath(p)} | tr -d ' \\n'); echo "___BYTES___\${bytes}___"; cat ${shellQuotePath(p)}; echo "___END___"; fi`,
     )
     .join("\n");
   const res = await sshExec({ ...conn, remoteScript: script, timeoutMs, stdoutLimit: 0 });
@@ -94,7 +94,7 @@ export async function diagnoseRemoteFileFetches(
   const results: RemoteFileFetchPathResult[] = [];
   for (const p of paths) {
     const quoted = shellQuotePath(p);
-    const script = `if [ -f ${quoted} ]; then echo "___FILE___${p}___"; bytes=$(wc -c < ${quoted} | tr -d ' \\n'); echo "___BYTES___$bytes___"; cat ${quoted}; echo "___END___"; else echo "___MISSING___${p}___"; fi`;
+    const script = `if [ -f ${quoted} ]; then echo "___FILE___${p}___"; bytes=$(wc -c < ${quoted} | tr -d ' \\n'); echo "___BYTES___\${bytes}___"; cat ${quoted}; echo "___END___"; else echo "___MISSING___${p}___"; fi`;
     const res = await sshExec({ ...conn, remoteScript: script, timeoutMs, stdoutLimit: 0 });
     const stdout = res.stdout;
     const stderrSnippet = res.stderr.trim().slice(0, 400);
