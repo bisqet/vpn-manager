@@ -22,12 +22,14 @@ function vlessRealityLink(
     encryption: "none",
     security: "reality",
     type: input.network,
-    flow: "xtls-rprx-vision",
     pbk: input.publicKeyB64,
     sid: input.shortId,
     sni: input.sni,
     fp: "chrome",
   });
+  if (input.network === "tcp") {
+    q.set("flow", "xtls-rprx-vision");
+  }
   if (input.network === "xhttp") {
     q.set("path", "/");
   }
@@ -140,7 +142,7 @@ export function enrichRelaySubscriberArtifacts(
           {
             address: host,
             port: 42801,
-            users: [{ id: uuid, encryption: "none", flow: "xtls-rprx-vision" }],
+            users: [{ id: uuid, encryption: "none" }],
           },
         ],
       },

@@ -32,5 +32,13 @@ describe("relayE2eLocalPanel", () => {
     };
     expect(h3?.streamSettings?.network).toBe("xhttp");
     expect(h3?.streamSettings?.xhttpSettings).toBeDefined();
+    const xhttp = parsed.inbounds.find((i) => i.tag === "relay-xhttp") as {
+      settings?: { clients?: { flow?: string }[] };
+      streamSettings?: { network?: string };
+    };
+    expect(xhttp?.streamSettings?.network).toBe("xhttp");
+    for (const c of xhttp?.settings?.clients ?? []) {
+      expect(c.flow).toBeUndefined();
+    }
   });
 });

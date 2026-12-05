@@ -20,11 +20,14 @@ export type PanelRealityMaterial = {
   shortIds: string[];
 };
 
-function clientsToSettings(clients: PanelInboundClient[]): string {
+function clientsToSettings(
+  clients: PanelInboundClient[],
+  network: "tcp" | "xhttp",
+): string {
   const settingsObj = {
-    clients: clients.map((c) => ({
+    clients: clients.map((c) => {
+      const row: Record<string, unknown> = {
       id: c.id,
-      flow: c.flow ?? VISION_FLOW,
       email: c.email,
       limitIp: 0,
       totalGB: 0,
@@ -34,7 +37,12 @@ function clientsToSettings(clients: PanelInboundClient[]): string {
       subId: c.subId,
       comment: "",
       reset: 0,
-    })),
+      };
+      if (network !== "xhttp") {
+        row.flow = c.flow ?? VISION_FLOW;
+      }
+      return row;
+    }),
     decryption: "none",
     encryption: "none",
     testseed: [900, 500, 900, 256],
@@ -152,7 +160,7 @@ export function buildRelayPanelInboundBody(input: {
     total: 0,
     expiryTime: 0,
     trafficReset: "never",
-    settings: clientsToSettings(clientList),
+    settings: clientsToSettings(clientList, network),
     streamSettings: realityStream({ material: input.material, destHost, network, sniHost }),
     sniffing: SNIFFING,
   };

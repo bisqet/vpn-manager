@@ -62,10 +62,7 @@ def main() -> None:
                     break
         if not ob:
             raise SystemExit(f"no outbound {outbound_tag!r} in client config")
-    stream = _reality_client_settings(inbound)
-    ob["streamSettings"] = stream
-    if stream.get("network") == "xhttp":
-        ob["downloadSettings"] = dict(stream)
+    ob["streamSettings"] = _reality_client_settings(inbound)
     open(client_path, "w").write(json.dumps(client))
 
 
