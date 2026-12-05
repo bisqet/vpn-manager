@@ -640,9 +640,24 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     });
     const file = SUBSCRIPTION_FORMAT_FILES[format];
     const body = bundle[file.filename as keyof typeof bundle] ?? bundle["sub.txt"];
+    const meta = JSON.parse(bundle["meta.json"]) as {
+      name: string;
+      upload: number;
+      download: number;
+      total: number;
+      expire: number;
+    };
+    const profileTitleB64 = Buffer.from(meta.name, "utf8").toString("base64");
+    const dispName = meta.name.replace(/"/g, "");
     return c.text(body ?? "", 200, {
       "X-Sub-Format": format,
       Vary: "User-Agent",
+      "Content-Type": file.contentType,
+      "Content-Disposition": `attachment; filename="${dispName}"`,
+      "Cache-Control": "no-store",
+      "profile-title": `base64:${profileTitleB64}`,
+      "profile-update-interval": "1",
+      "subscription-userinfo": `upload=${meta.upload}; download=${meta.download}; total=${meta.total}; expire=${meta.expire}`,
     });
   });
 

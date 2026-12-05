@@ -54,8 +54,13 @@ curl -fsSL "http://\${BUNDLE_HOST}:8445/$KEY/bundle.tar.gz" | tar -xzf - -C /var
 }
 
 function renderRuexitAwgNft(config: RelayPairConfig): string {
+  const snap = config.adoption?.ruexitAwgNftSnapshot?.trim();
+  if (snap) return snap.endsWith("\n") ? snap : `${snap}\n`;
+  if (config.adoption) {
+    throw new Error("relay render: adopted exit missing ruexitAwgNftSnapshot (re-import pair)");
+  }
   const iface = config.adoption?.awgIfaceName ?? "awg0";
-  const prefixes = config.adoption?.ruNftIpv4Prefixes ?? ["77.75.153.0/24"];
+  const prefixes = config.adoption?.ruNftIpv4Prefixes ?? ["198.51.100.0/24"];
   const elements = prefixes.join(", ");
   return `table ip ruexit_awg {
   set ru4 { type ipv4_addr; flags interval; elements { ${elements} } }
@@ -79,12 +84,10 @@ nft -f /etc/vpn-relay/ruexit-awg.nft
 `;
 }
 
-function systemdUnitAfterRelay(name: string, body: string, opts?: { wantsOnly?: boolean }): string {
-  const relayDep = opts?.wantsOnly ? "Wants=vpn-relay.service" : "Requires=vpn-relay.service";
+function systemdUnitAfterNetwork(name: string, body: string): string {
   return `[Unit]
 Description=${name}
-After=network-online.target vpn-relay.service
-${relayDep}
+After=network-online.target
 Wants=network-online.target
 
 ${body.trim()}
@@ -99,12 +102,16 @@ export function renderEntryProvisionExtras(
   const files: Record<string, string> = {
     [nginxPath]: entryNginxSubsVhost(config),
     "/usr/local/lib/vpn-subs/server.py": renderSubscriptionServerPy(),
-    "/usr/local/bin/vpn-subs-sync": renderEntrySubsSyncScript(config),
-    "/usr/local/bin/vpn-subs-promote": renderExitSubsPromoteScript(),
+    "/usr/local/bin/vpn-subs-sync":
+      config.adoption?.entryVpnSubsSyncSnapshot?.trim() ?? renderEntrySubsSyncScript(config),
+    "/usr/local/bin/vpn-subs-promote":
+      config.adoption?.entryVpnSubsPromoteSnapshot?.trim() ?? renderExitSubsPromoteScript(),
     "/usr/local/sbin/vpn-geo-refresh-entry.sh": renderGeoRefreshScript("entry"),
-    [`${SYSTEMD}/vpn-subs-http.service`]: systemdUnitAfterRelay(
-      "vpn-subs HTTP",
-      `[Service]
+    [`${SYSTEMD}/vpn-subs-http.service`]:
+      config.adoption?.entryVpnSubsHttpServiceSnapshot?.trim() ??
+      systemdUnitAfterNetwork(
+        "vpn-subs HTTP",
+        `[Service]
 Type=simple
 DynamicUser=yes
 NoNewPrivileges=yes
@@ -117,14 +124,14 @@ Restart=always
 [Install]
 WantedBy=multi-user.target
 `,
-    ),
+      ),
     [`${SYSTEMD}/vpn-subs-sync.timer`]: `[Timer]
 OnBootSec=2min
 OnUnitActiveSec=5min
 [Install]
 WantedBy=timers.target
 `,
-    [`${SYSTEMD}/vpn-subs-sync.service`]: systemdUnitAfterRelay(
+    [`${SYSTEMD}/vpn-subs-sync.service`]: systemdUnitAfterNetwork(
       "vpn-subs sync",
       `[Service]
 Type=oneshot
@@ -199,19 +206,18 @@ ExecStart=/usr/local/bin/sing-box run -c /opt/vpn-manager/test-tuic/config.json
     [`${SYSTEMD}/test-selfsteal-caddy.service`]: `[Service]
 ExecStart=/usr/bin/caddy run --config /opt/vpn-manager/test-selfsteal/Caddyfile
 `,
-    [`${SYSTEMD}/vpn-ruexit-fw.service`]: systemdUnitAfterRelay(
-      "vpn ruexit firewall",
-      `[Service]
+    [`${SYSTEMD}/vpn-ruexit-fw.service`]:
+      config.adoption?.vpnRuexitFwServiceSnapshot?.trim() ??
+      systemdUnitAfterNetwork(
+        "vpn ruexit firewall",
+        `[Service]
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/sbin/vpn-ruexit-fw.sh
-ExecStop=/usr/sbin/iptables -D INPUT -p tcp --dport 10882 ! -i ${config.adoption?.awgIfaceName ?? "awg0"} -j DROP
-ExecStop=/usr/sbin/ip6tables -D INPUT -p tcp --dport 10882 -j DROP
-ExecStop=/usr/sbin/nft delete table ip ruexit_awg
 [Install]
 WantedBy=multi-user.target
 `,
-    ),
+      ),
     "/usr/local/sbin/vpn-relay-install-sidecars.sh": renderExitSidecarInstallScript(config),
     "/usr/local/bin/vpn-subs-build-exit": renderExitSubsBuildScript(),
     "/usr/local/lib/vpn-subs/exit-bundle-http.py": renderExitSubsHttpServerPy(secrets.subscriptionSyncKey),

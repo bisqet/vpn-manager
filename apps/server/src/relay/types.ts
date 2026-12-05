@@ -78,6 +78,8 @@ export const relayAdoptionStateSchema = z.object({
     .optional(),
   /** Verbatim sing-box route.rules from imported entry fast.json */
   entryFastRouteRules: z.array(z.record(z.string(), z.unknown())).optional(),
+  /** route keys other than rules (default_domain_resolver, auto_detect_interface, …) */
+  entryFastRouteMeta: z.record(z.string(), z.unknown()).optional(),
   /** Verbatim dns block from imported entry fast.json */
   entryFastDns: z.record(z.string(), z.unknown()).optional(),
   /** Verbatim outbounds from imported entry fast.json */
@@ -90,6 +92,16 @@ export const relayAdoptionStateSchema = z.object({
   skipSidecarInstallScript: z.boolean().optional(),
   awgIfaceName: z.string().optional(),
   ruNftIpv4Prefixes: z.array(z.string()).optional(),
+  /** Live /etc/vpn-relay/ruexit-awg.nft captured at import */
+  ruexitAwgNftSnapshot: z.string().optional(),
+  /** Live vpn-ruexit-fw.service unit captured at import */
+  vpnRuexitFwServiceSnapshot: z.string().optional(),
+  /** Live entry vpn-subs-promote script */
+  entryVpnSubsPromoteSnapshot: z.string().optional(),
+  /** Live entry vpn-subs-sync script */
+  entryVpnSubsSyncSnapshot: z.string().optional(),
+  /** Live entry vpn-subs-http.service unit */
+  entryVpnSubsHttpServiceSnapshot: z.string().optional(),
   /** Adopt existing nginx subs vhost path instead of adding vpn-manager-subs.conf */
   entryNginxSubsConfPath: z.string().optional(),
   subsUsersArrayFormat: z.boolean().optional(),
@@ -157,6 +169,18 @@ export const relayPairSecretsSchema = z.object({
   hy2EntryUserPasswords: z.record(z.string(), z.string()).optional(),
   /** Full hy2-fast inbound from live entry (credentials; not exposed in API config) */
   entryHy2FastInbound: z.record(z.string(), z.unknown()).optional(),
+  panelImportedClients: z
+    .array(
+      z.object({
+        email: z.string(),
+        inboundId: z.number().int().positive(),
+        enable: z.boolean(),
+        uuid: z.string().optional(),
+        password: z.string().optional(),
+        subId: z.string().optional(),
+      }),
+    )
+    .optional(),
 });
 
 export type RelayPairSecrets = z.infer<typeof relayPairSecretsSchema>;

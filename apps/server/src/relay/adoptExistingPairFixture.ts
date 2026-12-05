@@ -112,21 +112,52 @@ export function buildAdoptExistingPairFixture(): {
 
   const liveEntry = renderEntryRelayFiles(config, secrets).files;
   const fastDoc = JSON.parse(liveEntry["/etc/vpn-relay/fast.json"]!) as {
-    route: { rules: unknown[]; final: string };
+    route: Record<string, unknown> & { rules: unknown[]; final: string };
     dns: Record<string, unknown>;
     outbounds: unknown[];
   };
+  const { rules, ...routeMeta } = fastDoc.route;
+  const ruNftPrefixes = Array.from({ length: 24 }, (_, i) => `203.0.113.${i}/32`);
+  const ruexitNft = `delete table ip ruexit_awg
+table ip live_ruexit_awg {
+  set ru4 { type ipv4_addr; flags interval; elements { ${ruNftPrefixes.join(", ")} } }
+  chain prerouting {
+    type nat hook prerouting priority -110; policy accept;
+    iifname "awg-custom0" ip daddr @ru4 meta l4proto tcp redirect to :10882
+  }
+}
+`;
+  const vpnRuexitFwUnit = `[Unit]
+Description=vpn ruexit firewall (adopted)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/vpn-ruexit-fw.sh
+[Install]
+WantedBy=multi-user.target
+`;
   config = mergeConfigAdoption(config, {
-    entryFastRouteRules: fastDoc.route.rules as Record<string, unknown>[],
+    entryFastRouteRules: rules as Record<string, unknown>[],
+    entryFastRouteMeta: { ...routeMeta, default_domain_resolver: "yandex" },
     entryFastDns: fastDoc.dns,
     entryFastOutbounds: fastDoc.outbounds as Record<string, unknown>[],
     entryRouteFinal: fastDoc.route.final,
     subsUsersJsonSnapshot: JSON.stringify(subsUsers, null, 2) + "\n",
+    ruexitAwgNftSnapshot: ruexitNft,
+    vpnRuexitFwServiceSnapshot: vpnRuexitFwUnit,
+    entryVpnSubsPromoteSnapshot: liveEntry["/usr/local/bin/vpn-subs-promote"]!,
+    entryVpnSubsSyncSnapshot: liveEntry["/usr/local/bin/vpn-subs-sync"]!,
+    entryVpnSubsHttpServiceSnapshot: liveEntry["/etc/systemd/system/vpn-subs-http.service"]!,
   });
 
   const entryFiles = renderEntryRelayFiles(config, secrets).files;
   const exitFiles = {
     ...renderExitRelayFiles(config, secrets).files,
+    "/etc/vpn-relay/ruexit-awg.nft": ruexitNft,
+    "/etc/systemd/system/vpn-ruexit-fw.service": vpnRuexitFwUnit,
     "/root/vpn-subs/subs-users.json": JSON.stringify(subsUsers, null, 2) + "\n",
   };
 
@@ -177,8 +208,16 @@ export function buildAdoptExistingPairFixture(): {
           stream_settings: JSON.stringify({ network: "tcp", security: "reality" }),
         },
       ],
-      clients: [{ email: "test@example.com", subId: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }],
-      clientInbounds: [],
+      clients: [
+        {
+          id: 10,
+          email: "test@example.com",
+          enable: true,
+          subId: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          uuid: "11111111-2222-3333-4444-555555555555",
+        },
+      ],
+      clientInbounds: [{ clientId: 10, inboundId: 1 }],
       error: null,
     },
     xuiContainer: "3x-ui",

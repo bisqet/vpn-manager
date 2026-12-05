@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { buildAdoptExistingPairFixture } from "./adoptExistingPairFixture";
-import { diffFileMaps, diffHasFunctionalChanges } from "./fileDiff";
+import { diffFileMaps, diffHasFunctionalChanges, redactForDiff } from "./fileDiff";
+import { redactRelayConfigForApi } from "./relayDto";
 import { encodeSubTxtBody } from "./subscriptionBuild";
 import { parseDockerProbeJson } from "./liveImportDockerProbe";
 import {
@@ -44,8 +45,21 @@ describe("adopt existing pair", () => {
 
     const reEntry = renderEntryRelayFiles(importedConfig, importedSecrets).files;
     const reExit = renderExitRelayFiles(importedConfig, importedSecrets).files;
-    expect(diffHasFunctionalChanges(diffFileMaps(liveEntry, reEntry))).toBe(false);
-    expect(diffHasFunctionalChanges(diffFileMaps(liveExit, reExit))).toBe(false);
+    const entryDiff = diffFileMaps(reEntry, liveEntry, { includePreview: true });
+    const exitDiff = diffFileMaps(reExit, liveExit, { includePreview: true });
+    expect(diffHasFunctionalChanges(entryDiff)).toBe(false);
+    expect(diffHasFunctionalChanges(exitDiff)).toBe(false);
+    const paddedKey = "c29tZV9wYWRkZWRfa2V5X2RhdGE=";
+    expect(redactForDiff(`"private_key":"${paddedKey}"`)).not.toContain(paddedKey);
+    for (const e of [...entryDiff, ...exitDiff]) {
+      if (e.preview) {
+        expect(e.preview).not.toContain("wgEntryPriv");
+        expect(e.preview).not.toMatch(/"[A-Za-z0-9+/]{24,}={0,2}"/);
+      }
+    }
+    const apiConfig = redactRelayConfigForApi(importedConfig);
+    expect(JSON.stringify(apiConfig.adoption).length).toBeLessThan(4_000);
+    expect(JSON.stringify(apiConfig)).not.toContain("entryFastRouteRules");
   });
 
   test("docker probe parses sidecars, panel DB, and hy2 obfs paths", () => {

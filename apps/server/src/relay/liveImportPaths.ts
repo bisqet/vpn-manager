@@ -7,6 +7,9 @@ export const ENTRY_IMPORT_PATHS = [
   "/etc/vpn-subs/synckey",
   "/etc/nginx/conf.d/vpn-subs.conf",
   "/etc/nginx/conf.d/vpn-manager-subs.conf",
+  "/usr/local/bin/vpn-subs-promote",
+  "/usr/local/bin/vpn-subs-sync",
+  "/etc/systemd/system/vpn-subs-http.service",
 ] as const;
 
 export const EXIT_IMPORT_PATHS = [
@@ -21,6 +24,7 @@ export const EXIT_IMPORT_PATHS = [
   "/opt/vpn-manager/test-tuic/config.json",
   "/etc/vpn-relay/ruexit-awg.nft",
   "/usr/local/sbin/vpn-ruexit-fw.sh",
+  "/etc/systemd/system/vpn-ruexit-fw.service",
 ] as const;
 
 /** Paths compared in dry-run diff: every file the renderer would manage. */

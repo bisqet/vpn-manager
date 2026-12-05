@@ -11,7 +11,10 @@ export const FORBIDDEN_HOST_RENDER_LITERALS = [
   "placeholder",
 ] as const;
 
-export function scanHostRenderForForbiddenLiterals(files: Record<string, string>): string[] {
+export function scanHostRenderForForbiddenLiterals(
+  files: Record<string, string>,
+  _config?: RelayPairConfig,
+): string[] {
   const hits: string[] = [];
   for (const [path, body] of Object.entries(files)) {
     const lower = body.toLowerCase();

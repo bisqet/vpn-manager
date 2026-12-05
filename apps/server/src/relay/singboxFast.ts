@@ -143,13 +143,18 @@ function entryFastJson(
       inbounds,
       outbounds: adopt.entryFastOutbounds,
       route: {
+        ...(adopt.entryFastRouteMeta ?? {}),
         rules: adopt.entryFastRouteRules,
-        final: adopt.entryRouteFinal ?? "direct",
-        auto_detect_interface: false,
-        default_interface: config.entryAddresses.wanInterface ?? "eth0",
-        ...(adopt.defaultDomainResolver
-          ? { default_domain_resolver: adopt.defaultDomainResolver }
-          : {}),
+        final:
+          adopt.entryRouteFinal ??
+          (typeof adopt.entryFastRouteMeta?.final === "string" ? adopt.entryFastRouteMeta.final : "direct"),
+        auto_detect_interface:
+          adopt.entryFastRouteMeta?.auto_detect_interface ?? false,
+        default_interface:
+          config.entryAddresses.wanInterface ??
+          (typeof adopt.entryFastRouteMeta?.default_interface === "string"
+            ? adopt.entryFastRouteMeta.default_interface
+            : "eth0"),
       },
     };
   }
