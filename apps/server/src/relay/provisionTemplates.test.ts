@@ -13,6 +13,10 @@ const secrets = {
   wgExitPublicKeyB64: "f",
   ssRuexitPassword: "g",
   subscriptionSyncKey: "sync-key-abcdefghijkl",
+  hy2ObfsPassword: "obfs-a-secret-1234",
+  hy2ObfsPasswordB: "obfs-b-secret-5678",
+  tuicTlsCertPath: "/opt/vpn-manager/test-tuic/tuic.crt",
+  tuicTlsKeyPath: "/opt/vpn-manager/test-tuic/tuic.key",
 } satisfies RelayPairSecrets;
 
 describe("provisionTemplates", () => {

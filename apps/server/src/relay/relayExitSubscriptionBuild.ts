@@ -39,7 +39,10 @@ export function buildRelaySubscriberArtifacts(
   const tuicPort = 15831;
   const visionPort = 9443;
 
-  const obfs = _secrets.hy2ObfsPassword ?? "placeholder";
+  const obfs = _secrets.hy2ObfsPassword?.trim();
+  if (!obfs) {
+    throw new Error("subscriber build: missing hy2ObfsPassword in pair secrets");
+  }
   const vlessId = normalizeVlessUuid(input.token);
   const hy2Auth = `${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}`;
   const shareLines = [

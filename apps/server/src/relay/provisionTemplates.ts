@@ -8,6 +8,7 @@ import {
   renderExitSubsPromoteScript,
   renderExitSubsUsersJson,
 } from "./relaySubsExitSync";
+import { requireHy2ObfsSecrets, requireTuicTlsPaths } from "./relayRenderGuards";
 import { renderSubscriptionServerPy } from "./subscriptionServerPy";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 
@@ -131,17 +132,14 @@ export function renderExitProvisionExtras(
   subscribers: { token: string; disabled: boolean }[] = [],
 ): Record<string, string> {
   const tls = config.exitAddresses.tlsName ?? "example.com";
-  const obfs = secrets.hy2ObfsPassword ?? "change-me-obfs";
-  const obfsB = secrets.hy2ObfsPasswordB ?? "change-me-obfs-b";
-  const certPath = secrets.tuicTlsCertPath ?? "/opt/vpn-manager/test-tuic/tuic.crt";
-  const keyPath = secrets.tuicTlsKeyPath ?? "/opt/vpn-manager/test-tuic/tuic.key";
-  const hy2Subs = subscribers.length > 0 ? subscribers : [{ token: "bootstrap-token-abcdefghij", disabled: false }];
+  const { obfs, obfsB } = requireHy2ObfsSecrets(secrets);
+  const { certPath, keyPath } = requireTuicTlsPaths(secrets);
 
   const files: Record<string, string> = {
     "/opt/vpn-manager/test-hy2/config.yaml": renderHy2ServerYaml({
       listenPort: 443,
       obfsPassword: obfs,
-      subscribers: hy2Subs,
+      subscribers,
       ruSocksPort: 10881,
       tlsCertPath: certPath,
       tlsKeyPath: keyPath,
@@ -149,7 +147,7 @@ export function renderExitProvisionExtras(
     "/opt/vpn-manager/test-hy2-b/config.yaml": renderHy2ServerYaml({
       listenPort: 16443,
       obfsPassword: obfsB,
-      subscribers: hy2Subs,
+      subscribers,
       ruSocksPort: 10881,
     }),
     "/opt/vpn-manager/test-tuic/config.json": renderTuicSingboxConfig({
@@ -157,7 +155,7 @@ export function renderExitProvisionExtras(
       tlsName: tls,
       certPath,
       keyPath,
-      subscribers: hy2Subs,
+      subscribers,
     }),
     "/opt/vpn-manager/test-selfsteal/Caddyfile": `${tls} {
   tls internal

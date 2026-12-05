@@ -41,8 +41,6 @@ export async function buildExitDeploySftpFiles(input: {
     ...secrets,
     awgServerPrivateKeyB64: awgKeys.serverPrivateKeyB64,
     awgServerPublicKeyB64: awgKeys.serverPublicKeyB64,
-    tuicTlsCertPath: secrets.tuicTlsCertPath ?? "/opt/vpn-manager/test-tuic/tuic.crt",
-    tuicTlsKeyPath: secrets.tuicTlsKeyPath ?? "/opt/vpn-manager/test-tuic/tuic.key",
   };
   const subsList = listRelaySubscribers(input.db, input.relayPairId);
   const sidecarSubs = subsList.map((s) => ({ token: s.token, disabled: s.disabled === 1 }));

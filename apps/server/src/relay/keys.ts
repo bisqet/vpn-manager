@@ -67,5 +67,7 @@ export async function generateRelayPairSecrets(): Promise<import("./types").Rela
     subscriptionSyncKey: randomToken(24),
     hy2ObfsPassword: randomToken(16),
     hy2ObfsPasswordB: randomToken(16),
+    tuicTlsCertPath: "/opt/vpn-manager/test-tuic/tuic.crt",
+    tuicTlsKeyPath: "/opt/vpn-manager/test-tuic/tuic.key",
   };
 }

@@ -1,4 +1,5 @@
 import { normalizeVlessUuid } from "./relayPanelClientMerge";
+import { requireHy2ObfsSecrets, requireTuicTlsPaths } from "./relayRenderGuards";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 
 export type SidecarSubscriber = {
@@ -44,7 +45,7 @@ export function renderHy2ServerYaml(input: {
 }): string {
   const userpass = hy2UserpassMap(input.subscribers);
   const lines = Object.entries(userpass).map(([u, p]) => `    ${u}: ${p}`);
-  if (lines.length === 0) lines.push("    __bootstrap__: changeme");
+  const userpassBody = lines.length > 0 ? lines.join("\n") : "    {}";
   return `listen: :${input.listenPort}
 obfs:
   type: salamander
@@ -53,7 +54,7 @@ obfs:
 auth:
   type: userpass
   userpass:
-${lines.join("\n")}
+${userpassBody}
 outbounds:
   - name: ruexit
     type: socks5
@@ -90,7 +91,7 @@ export function renderTuicSingboxConfig(input: {
           tag: "tuic-in",
           listen: "::",
           listen_port: input.listenPort,
-          users: users.length > 0 ? users : [{ name: "bootstrap", uuid: crypto.randomUUID(), password: "bootstrap" }],
+          users,
           tls: {
             enabled: true,
             server_name: input.tlsName,
@@ -121,11 +122,9 @@ export function renderExitSidecarAuthFiles(input: {
   secrets: RelayPairSecrets;
   subscribers: SidecarSubscriber[];
 }): Record<string, string> {
-  const obfs = input.secrets.hy2ObfsPassword ?? "change-me-obfs";
-  const obfsB = input.secrets.hy2ObfsPasswordB ?? "change-me-obfs-b";
+  const { obfs, obfsB } = requireHy2ObfsSecrets(input.secrets);
   const tlsName = input.config.exitAddresses.tlsName ?? "relay.example";
-  const certPath = input.secrets.tuicTlsCertPath ?? "/opt/vpn-manager/test-tuic/tuic.crt";
-  const keyPath = input.secrets.tuicTlsKeyPath ?? "/opt/vpn-manager/test-tuic/tuic.key";
+  const { certPath, keyPath } = requireTuicTlsPaths(input.secrets);
   const hy2 = renderHy2ServerYaml({
     listenPort: 443,
     obfsPassword: obfs,
