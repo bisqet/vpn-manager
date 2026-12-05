@@ -81,6 +81,7 @@ hy2_ok=false
 for attempt in $(seq 1 45); do
   if $D exec "$EXIT" bash -ce "
 set -euo pipefail
+pgrep -x hysteria >/dev/null || /docker/e2e-relay-activate.sh exit
 cat > /tmp/hy2-client.json <<EOC
 {
   \"log\": {\"level\": \"error\"},
@@ -93,7 +94,7 @@ cat > /tmp/hy2-client.json <<EOC
     \"username\": \"${TOKEN}\",
     \"password\": \"${TOKEN}\",
     \"obfs\": {\"type\": \"salamander\", \"password\": \"${OBFS}\"},
-    \"tls\": {\"enabled\": true, \"server_name\": \"relay.test\", \"insecure\": true}
+    \"tls\": {\"enabled\": true, \"server_name\": \"relay\", \"insecure\": true}
   }],
   \"route\": {\"final\": \"hy2\"}
 }
@@ -111,7 +112,7 @@ done
 if [ "$hy2_ok" != true ]; then
   echo "hysteria2 handshake failed after retries"
   $D exec "$ENTRY" bash -lc 'ss -ulnp | grep -E "25443|rathole" || ss -ulnp' || true
-  $D exec "$EXIT" bash -lc 'ss -ulnp; pgrep -a rathole || true; pgrep -a hysteria || true' || true
+  $D exec "$EXIT" bash -lc 'ss -ulnp; pgrep -a rathole || true; pgrep -a hysteria || true; cat /tmp/hy2-client.log 2>/dev/null | tail -30 || true' || true
   exit 1
 fi
 echo hy2_handshake_ok
@@ -131,7 +132,7 @@ cat > /tmp/tuic-client.json <<EOC
     \"uuid\": \"${TOKEN}\",
     \"password\": \"${TOKEN}\",
     \"congestion_control\": \"bbr\",
-    \"tls\": {\"enabled\": true, \"server_name\": \"relay.test\", \"insecure\": true}
+    \"tls\": {\"enabled\": true, \"server_name\": \"relay\", \"insecure\": true}
   }]
 }
 EOC
@@ -222,7 +223,7 @@ cat > /tmp/hy2-client.json <<EOC
     \"username\": \"${TOKEN}\",
     \"password\": \"${TOKEN}\",
     \"obfs\": {\"type\": \"salamander\", \"password\": \"${OBFS}\"},
-    \"tls\": {\"enabled\": true, \"server_name\": \"relay.test\", \"insecure\": true}
+    \"tls\": {\"enabled\": true, \"server_name\": \"relay\", \"insecure\": true}
   }],
   \"route\": {\"final\": \"hy2\"}
 }
