@@ -33,6 +33,8 @@ vn = (out.get("settings") or {}).get("vnext") or []
 if vn:
     vn[0]["address"] = "${ENTRY}"
     vn[0]["port"] = int("${PORT}")
+    for u in vn[0].get("users") or []:
+        u.pop("flow", None)
 
 client = {
     "log": {"loglevel": "warning"},

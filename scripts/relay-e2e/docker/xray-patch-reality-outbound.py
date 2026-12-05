@@ -65,10 +65,7 @@ def main() -> None:
     stream = _reality_client_settings(inbound)
     ob["streamSettings"] = stream
     if stream.get("network") == "xhttp":
-        vn = ((ob.get("settings") or {}).get("vnext") or [{}])[0]
-        addr, port = vn.get("address"), vn.get("port")
-        if addr and port:
-            ob["downloadSettings"] = {"address": addr, "port": port, **stream}
+        ob["downloadSettings"] = dict(stream)
     open(client_path, "w").write(json.dumps(client))
 
 
