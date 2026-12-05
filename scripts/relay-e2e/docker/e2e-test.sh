@@ -137,6 +137,12 @@ fi
 
 wait_stack
 $D exec "$EXIT" curl -fsS --max-time 8 http://10.67.67.1:18880/ | head -c 20
+echo
+
+echo "== stabilize exit relay stack before subscriber hy2/vision checks =="
+$D exec "$EXIT" pkill -f backbone-watch-docker.sh 2>/dev/null || true
+$D exec "$EXIT" bash /docker/e2e-relay-activate.sh exit
+sleep 8
 
 echo "== subscriber hysteria2 auth (exit local then via entry rathole) =="
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -146,30 +152,11 @@ else
   TOKEN=$(tr -d '[:space:]' < "$ROOT/fixtures/e2e-subscriber-token.txt")
 fi
 OBFS=$(tr -d '[:space:]' < "$ROOT/fixtures/e2e-hy2-obfs.txt" 2>/dev/null || $D exec "$EXIT" bash -c "awk '/^obfs:/{o=1} o&&/password:/{print \$2; exit}' /opt/vpn-manager/test-hy2/config.yaml")
-$D exec "$EXIT" bash -ce "
-set -euo pipefail
-pgrep -f 'hysteria server' || { echo 'hysteria server not running on exit'; cat /tmp/hy2.log 2>/dev/null || true; exit 1; }
-grep -q \"${TOKEN}\" /opt/vpn-manager/test-hy2/config.yaml
-ss -ulnp | grep -E ':443\\s' | grep hysteria
-cat > /tmp/hy2-client.yaml <<EOC
-server: 172.30.0.10:25443
-auth: ${TOKEN}:${TOKEN}
-obfs:
-  type: salamander
-  salamander:
-    password: ${OBFS}
-tls:
-  sni: relay
-  insecure: true
-socks5:
-  listen: 127.0.0.1:11082
-EOC
-pkill -f '/tmp/hy2-client.yaml' 2>/dev/null || true
-hysteria client -c /tmp/hy2-client.yaml >>/tmp/hy2-client.log 2>&1 &
-sleep 3
-curl -fsS --max-time 20 -x socks5h://127.0.0.1:11082 http://172.30.0.20:18881/ | head -c 20 | grep -q EXIT_FOREIGN
+$D exec "$EXIT" grep -q "${TOKEN}" /opt/vpn-manager/test-hy2/config.yaml
+$D exec "$EXIT" env HY2_SERVER="127.0.0.1:443" HY2_TOKEN="$TOKEN" HY2_OBFS="$OBFS" bash /docker/hy2-proof-client.sh
+echo hy2_subscriber_local_ok
+$D exec "$EXIT" env HY2_SERVER="172.30.0.10:25443" HY2_TOKEN="$TOKEN" HY2_OBFS="$OBFS" bash /docker/hy2-proof-client.sh
 echo hy2_subscriber_ping_ok
-"
 
 echo "== subscriber VLESS reality handshake (xray on exit must accept via entry rathole) =="
 $D exec "$EXIT" bash -ce "
