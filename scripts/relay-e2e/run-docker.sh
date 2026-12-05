@@ -34,7 +34,6 @@ sleep 12
 $D run -d --name relay-e2e-exit-1 \
   --network "$NET" --ip 172.30.0.20 --ip6 fd90::20 \
   -p 127.0.0.1:10023:22 \
-  -p "${ADOPTED_PANEL_HOST}:2053:2053" \
   --cap-add NET_ADMIN --device /dev/net/tun \
   --sysctl net.ipv4.ip_forward=1 \
   --sysctl net.ipv6.conf.all.disable_ipv6=0 \
@@ -51,7 +50,11 @@ fi
 if [ ! -f apps/server/.env ]; then
   cp apps/server/.env.example apps/server/.env
 fi
+if ! grep -q '^VPN_MANAGER_PANEL_TLS_INSECURE=' apps/server/.env 2>/dev/null; then
+  echo 'VPN_MANAGER_PANEL_TLS_INSECURE=true' >> apps/server/.env
+fi
 export RELAY_E2E_LOCAL_XRAY=1
+export VPN_MANAGER_PANEL_TLS_INSECURE=1
 for _ in $(seq 1 60); do
   if nc -z 127.0.0.1 10022 2>/dev/null && nc -z 127.0.0.1 10023 2>/dev/null; then break; fi
   sleep 1

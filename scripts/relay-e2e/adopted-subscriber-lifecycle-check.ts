@@ -3,7 +3,8 @@
  * Docker e2e: adopted live-like pair — subscriber add / rotate / delete with hy2 + panel proofs.
  */
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { hashPassword } from "../../apps/server/src/auth/password";
 import { migrate } from "../../apps/server/src/db/migrate";
@@ -25,6 +26,12 @@ const EXIT_C = "relay-e2e-exit-1";
 const ENTRY_C = "relay-e2e-entry-1";
 
 const ADOPTED_PANEL_HOST = process.env.ADOPTED_PANEL_HOST ?? "203.0.113.20";
+const HOST_PANEL_DB = join(ROOT, "scripts/relay-e2e/.tmp/adopted-panel-host.db");
+const HOST_PANEL_STATE = join(ROOT, "scripts/relay-e2e/.tmp/adopted-panel-http-state.json");
+const STUB_PY = join(ROOT, "scripts/relay-e2e/docker/adopted-panel-stub.py");
+const SEED_PY = join(ROOT, "scripts/relay-e2e/docker/seed-adopted-panel-db.py");
+
+let hostPanelStub: ReturnType<typeof Bun.spawn> | null = null;
 
 const ORIG_TOKEN = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const ORIG_HY2_USER = "user-alpha";
@@ -110,26 +117,81 @@ if [ -f '${path.replace(/'/g, "'\\''")}' ]; then sha256sum '${path.replace(/'/g,
   return r.stdout.trim();
 }
 
-async function panelForeignClientsDigest(): Promise<string> {
-  const { code, stdout } = await dockerExec(
-    `python3 - <<'PY'
-import json
-p="/root/adopted-panel-http-state.json"
-with open(p) as f: s=json.load(f)
-rows=[]
-for ib in s.get("inbounds",[]):
-  st=json.loads(ib.get("settings") or "{}")
-  for c in st.get("clients",[]):
-    if c.get("email")=="foreign-xhttp@example.com" or c.get("email")=="test@example.com":
-      rows.append({"inbound": ib.get("tag"), "client": c})
-print(json.dumps(rows, sort_keys=True, separators=(",",":")))
-PY`,
-  );
-  if (code !== 0) throw new Error(`panel digest: ${stdout}`);
-  const proc = Bun.spawn(["sha256sum"], { stdin: new Blob([stdout.trim()]), stdout: "pipe" });
-  const out = await new Response(proc.stdout).text();
-  await proc.exited;
-  return out.split(/\s+/)[0] ?? "";
+function panelForeignClientsDigestFromState(): string {
+  const state = JSON.parse(readFileSync(HOST_PANEL_STATE, "utf8")) as {
+    inbounds?: { tag?: string; settings?: string }[];
+  };
+  const rows: { inbound?: string; client: unknown }[] = [];
+  for (const ib of state.inbounds ?? []) {
+    const settings = JSON.parse(ib.settings ?? "{}") as { clients?: { email?: string }[] };
+    for (const c of settings.clients ?? []) {
+      if (c.email === "foreign-xhttp@example.com" || c.email === "test@example.com") {
+        rows.push({ inbound: ib.tag, client: c });
+      }
+    }
+  }
+  const digest = Bun.hash(JSON.stringify(rows), "sha256");
+  return digest.toString(16);
+}
+
+async function ensureAdoptedPanelLoopback() {
+  const script = `ip addr show dev lo 2>/dev/null | grep -q '${ADOPTED_PANEL_HOST}/' || (sudo ip addr add '${ADOPTED_PANEL_HOST}/32' dev lo 2>/dev/null || ip addr add '${ADOPTED_PANEL_HOST}/32' dev lo)`;
+  await Bun.spawn(["bash", "-lc", script], { stdout: "ignore", stderr: "pipe" }).exited;
+}
+
+async function waitForHostPanelStubLogin() {
+  const body = new URLSearchParams({
+    username: "admin",
+    password: "admin",
+    twoFactorCode: "",
+  });
+  for (let i = 0; i < 60; i++) {
+    try {
+      const res = await fetch(`http://${ADOPTED_PANEL_HOST}:2053/login`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded;charset=UTF-8" },
+        body: body.toString(),
+      });
+      const text = await res.text();
+      if (text.includes('"success":true')) return;
+    } catch {
+      /* stub still starting */
+    }
+    await Bun.sleep(500);
+  }
+  throw new Error("host adopted panel stub did not accept login");
+}
+
+async function startHostPanelStub() {
+  if (existsSync(HOST_PANEL_STATE)) unlinkSync(HOST_PANEL_STATE);
+  if (existsSync(HOST_PANEL_DB)) unlinkSync(HOST_PANEL_DB);
+  const seed = Bun.spawn(["python3", SEED_PY], {
+    env: { ...process.env, ADOPTED_PANEL_DB: HOST_PANEL_DB },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if ((await seed.exited) !== 0) {
+    throw new Error(`seed host panel db: ${await new Response(seed.stderr).text()}`);
+  }
+  hostPanelStub = Bun.spawn(["python3", STUB_PY], {
+    env: {
+      ...process.env,
+      ADOPTED_PANEL_DB: HOST_PANEL_DB,
+      ADOPTED_PANEL_STATE: HOST_PANEL_STATE,
+      ADOPTED_PANEL_BIND: ADOPTED_PANEL_HOST,
+      ADOPTED_PANEL_PORT: "2053",
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  await waitForHostPanelStubLogin();
+}
+
+function stopHostPanelStub() {
+  if (hostPanelStub) {
+    hostPanelStub.kill();
+    hostPanelStub = null;
+  }
 }
 
 async function hy2Proof(authUser: string, authPass: string): Promise<boolean> {
@@ -210,13 +272,8 @@ async function main() {
   for (const [p, c] of Object.entries(exitFiles)) await uploadFile(sshExec, EXIT, p, c);
 
   await dockerExec("python3 /docker/seed-adopted-panel-db.py");
-  await dockerExec("pkill -f adopted-panel-stub.py 2>/dev/null || true; rm -f /root/adopted-panel-http-state.json");
-  await dockerExec("nohup python3 /docker/adopted-panel-stub.py >/tmp/adopted-panel-stub.log 2>&1 & sleep 1");
-  for (let i = 0; i < 30; i++) {
-    const probe = await dockerExec("curl -fsS --max-time 1 -X POST -d 'username=admin&password=admin' http://127.0.0.1:2053/login || true");
-    if (probe.stdout.includes('"success":true')) break;
-    await Bun.sleep(500);
-  }
+  await ensureAdoptedPanelLoopback();
+  await startHostPanelStub();
 
   await dockerExecEntry("/docker/e2e-relay-activate.sh entry");
   await dockerExec("/docker/e2e-relay-activate.sh exit");
@@ -306,6 +363,8 @@ async function main() {
   });
   if (!login.res.ok) throw new Error(`login: ${login.text}`);
 
+  await waitForHostPanelStubLogin();
+
   const creds = await api(`/relay-pairs/${pair.id}/exit-panel-credentials`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -331,7 +390,7 @@ async function main() {
   ).run(pair.id);
 
   const baselineFastExitSubs = await remoteSha(sshExec, EXIT, "/root/vpn-subs/subs-users.json");
-  const baselinePanelForeign = await panelForeignClientsDigest();
+  const baselinePanelForeign = panelForeignClientsDigestFromState();
   const baselineFastEntry = await remoteSha(sshExec, ENTRY, "/etc/vpn-relay/fast.json");
 
   if (!(await hy2Proof(ORIG_HY2_USER, ORIG_HY2_PASS))) {
@@ -356,7 +415,7 @@ async function main() {
   if (!(await hy2Proof(ORIG_HY2_USER, ORIG_HY2_PASS))) throw new Error("original hy2 lost after add");
   await syncEntrySubs(sshExec);
   if (!(await xrayVisionProof(addToken))) throw new Error("vision proof failed for added subscriber");
-  if (await panelForeignClientsDigest() !== baselinePanelForeign) {
+  if (panelForeignClientsDigestFromState() !== baselinePanelForeign) {
     throw new Error("foreign panel clients changed after add");
   }
   if ((await remoteSha(sshExec, EXIT, "/root/vpn-subs/subs-users.json")) === baselineFastExitSubs) {
@@ -378,7 +437,7 @@ async function main() {
   if (await hy2Proof(addToken, addToken)) throw new Error("old token hy2 still works after rotate");
   if (!(await hy2Proof(newHy2User, newToken))) throw new Error("rotated hy2 proof failed");
   if (!(await hy2Proof(ORIG_HY2_USER, ORIG_HY2_PASS))) throw new Error("original hy2 lost after rotate");
-  if (await panelForeignClientsDigest() !== baselinePanelForeign) {
+  if (panelForeignClientsDigestFromState() !== baselinePanelForeign) {
     throw new Error("foreign panel clients changed after rotate");
   }
 
@@ -387,7 +446,7 @@ async function main() {
 
   if (await hy2Proof(newHy2User, newToken)) throw new Error("deleted subscriber hy2 still works");
   if (!(await hy2Proof(ORIG_HY2_USER, ORIG_HY2_PASS))) throw new Error("original hy2 lost after delete");
-  if (await panelForeignClientsDigest() !== baselinePanelForeign) {
+  if (panelForeignClientsDigestFromState() !== baselinePanelForeign) {
     throw new Error("foreign panel clients changed after delete");
   }
   if ((await remoteSha(sshExec, ENTRY, "/etc/vpn-relay/fast.json")) !== baselineFastEntry) {
@@ -403,12 +462,17 @@ async function main() {
 
   server.stop(true);
   db.close();
+  stopHostPanelStub();
   console.log("adopted-subscriber-lifecycle-check OK");
 }
 
 if (import.meta.main) {
-  main().catch((e) => {
-    console.error(e);
-    process.exit(1);
-  });
+  main()
+    .catch((e) => {
+      console.error(e);
+      process.exit(1);
+    })
+    .finally(() => {
+      stopHostPanelStub();
+    });
 }
