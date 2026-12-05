@@ -152,6 +152,7 @@ const PRESERVE_RATHOLE_EXIT = [
   "/etc/vpn-relay/rathole-client.v4.toml",
   "/etc/vpn-relay/rathole-client.v6.toml",
 ] as const;
+const PRESERVE_EXIT_FAST = ["/etc/vpn-relay/fast.v4.json", "/etc/vpn-relay/fast.v6.json"] as const;
 
 async function preserveLiveRatholeFromContainers(
   entryFiles: Record<string, string>,
@@ -168,6 +169,10 @@ async function preserveLiveRatholeFromContainers(
     if (live) entryFiles[p] = live;
   }
   for (const p of PRESERVE_RATHOLE_EXIT) {
+    const live = await readFromContainer(EXIT_C, p, `preserve exit ${p}`);
+    if (live) exitFiles[p] = live;
+  }
+  for (const p of PRESERVE_EXIT_FAST) {
     const live = await readFromContainer(EXIT_C, p, `preserve exit ${p}`);
     if (live) exitFiles[p] = live;
   }
