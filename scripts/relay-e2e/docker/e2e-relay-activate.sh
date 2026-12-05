@@ -16,14 +16,25 @@ kill_() {
 }
 
 if [ "$ROLE" = entry ]; then
-  kill_ "rathole -s ${RELAY_ETC}/rathole-server.toml"
+  pkill -x rathole 2>/dev/null || true
   kill_ "sing-box run -c ${RELAY_ETC}/fast.json"
   kill_ "nginx:"
   kill_ "vpn-subs/server.py"
   sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
   chmod +x /usr/local/sbin/vpn-relay-fw.sh 2>/dev/null || true
   /usr/local/sbin/vpn-relay-fw.sh || true
-  start_bg rathole rathole -s "${RELAY_ETC}/rathole-server.toml"
+  rathole -s "${RELAY_ETC}/rathole-server.toml" >>/tmp/rathole-entry.log 2>&1 &
+  echo "started rathole-entry pid=$!"
+  for _ in $(seq 1 45); do
+    pgrep -x rathole >/dev/null && ss -ulnp 2>/dev/null | grep -qE ':25443\s' && break
+    sleep 1
+  done
+  if ! pgrep -x rathole >/dev/null || ! ss -ulnp 2>/dev/null | grep -qE ':25443\s'; then
+    echo "entry rathole failed; log and config:" >&2
+    cat /tmp/rathole-entry.log >&2 || true
+    cat "${RELAY_ETC}/rathole-server.toml" >&2 || true
+    exit 1
+  fi
   start_bg sing-box sing-box run -c "${RELAY_ETC}/fast.json"
   for _ in $(seq 1 60); do
     ip -4 addr show dev fast0 2>/dev/null | grep -q 10.67.67.1 && break

@@ -12,20 +12,22 @@ TOKEN=$(python3 -c "import json; print(json.load(open('$STATE'))['token'])")
 ENTRY_HTTPS="https://172.30.0.10:8443"
 
 mark_stub_http() {
-  echo "e2e-proof: starting RU/foreign HTTP stubs"
+  echo "e2e-proof: starting RU/foreign HTTP stubs (reuse existing servers when present)"
   $D exec "$ENTRY" sh -c '
     for _ in $(seq 1 90); do ip -4 addr show dev fast0 2>/dev/null | grep -q 10.67.67.1 && break; sleep 1; done
     ip -4 addr show dev fast0 | grep -q 10.67.67.1
+    if curl -fsS --max-time 2 http://10.67.67.1:18880/ 2>/dev/null | grep -q RU_ENTRY_MARKER; then exit 0; fi
     fuser -k 18880/tcp 2>/dev/null || true
-    printf "RU_ENTRY_MARKER\n" > /tmp/ru-body
     python3 -m http.server 18880 --bind 10.67.67.1 &
+    sleep 1
   '
   $D exec "$EXIT" sh -c '
+    if curl -fsS --max-time 2 http://127.0.0.1:18881/ 2>/dev/null | grep -q EXIT_FOREIGN_MARKER; then exit 0; fi
     fuser -k 18881/tcp 2>/dev/null || true
-    printf "EXIT_FOREIGN_MARKER\n" > /tmp/for-body
     python3 -m http.server 18881 --bind 0.0.0.0 &
+    sleep 1
   '
-  sleep 2
+  sleep 1
 }
 
 echo "== subscription fetch + parse (entry nginx :8443) =="

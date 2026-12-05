@@ -41,8 +41,12 @@ export function renderRatholeServerToml(
   backbone: RelayBackboneParams,
 ): string {
   const services = config.ratholeServices ?? [];
+  const controlBind =
+    process.env.RELAY_E2E_LOCAL_XRAY === "1"
+      ? `0.0.0.0:${backbone.ratholeControlPort}`
+      : `[::]:${backbone.ratholeControlPort}`;
   return `[server]
-bind_addr = "[::]:${backbone.ratholeControlPort}"
+bind_addr = "${controlBind}"
 default_token = "${secrets.ratholeToken}"
 heartbeat_interval = 30
 
