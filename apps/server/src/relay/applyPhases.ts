@@ -1,4 +1,5 @@
 import { RELAY_ETC_DIR } from "./defaults";
+import { buildRelayApplyHealthGateScript } from "./healthProbe";
 import {
   buildBackupScript,
   buildRestartUnitsShell,
@@ -22,6 +23,8 @@ export type RelayApplyPhaseOpts = {
   skipExitSubsPipeline?: boolean;
   dockerE2e?: boolean;
   changedPaths?: Set<string>;
+  backboneActive?: "v4" | "v6";
+  healthProbe?: { entryIpv4: string; entryIpv6?: string; controlPort: number };
 };
 
 function hasChanged(opts: RelayApplyPhaseOpts, matchers: (p: string) => boolean): boolean {
@@ -102,8 +105,15 @@ if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh entry; fi
       script: `set -euo pipefail
 systemctl daemon-reload
 ${entryEnable}
-${buildRestartUnitsShell(entryRestartUnits)}`,
+${buildRestartUnitsShell(entryRestartUnits, { daemonReload: false })}`,
     });
+    if (!opts.dockerE2e) {
+      phases.push({
+        id: "post_restart_health",
+        title: "Verify entry health after restarts",
+        script: buildRelayApplyHealthGateScript("entry"),
+      });
+    }
   }
   if (hasChanged(opts, (p) => p.includes("nginx") && p.endsWith(".conf"))) {
     phases.push({
@@ -187,7 +197,9 @@ fi
     });
   }
   const exitChanged = opts.changedPaths ?? new Set<string>();
-  const exitRestartUnits = exitRestartUnitsForChangedPaths(exitChanged);
+  const exitRestartUnits = exitRestartUnitsForChangedPaths(exitChanged, {
+    backboneActive: opts.backboneActive,
+  });
   const exitEnable = systemdEnableNowShell(exitChanged);
   const exitChmodLines = [
     exitChanged.has("/usr/local/sbin/vpn-fast-nat.sh") ? "chmod +x /usr/local/sbin/vpn-fast-nat.sh" : "",
@@ -219,10 +231,20 @@ fi
 ${exitChmodLines}
 systemctl daemon-reload
 ${exitEnable}
-${buildRestartUnitsShell(exitRestartUnits)}`,
+${buildRestartUnitsShell(exitRestartUnits, { daemonReload: false })}`,
     });
+    if (!opts.dockerE2e && opts.healthProbe) {
+      phases.push({
+        id: "post_restart_health",
+        title: "Verify exit health after restarts",
+        script: buildRelayApplyHealthGateScript("exit", opts.healthProbe),
+      });
+    }
   }
-  if (!opts.skipExitSubsPipeline && hasChanged(opts, (p) => p.startsWith("/root/vpn-subs/"))) {
+  const exitSubsUserTreeChanged = [...(opts.changedPaths ?? [])].some((p) =>
+    p.startsWith("/root/vpn-subs/users/"),
+  );
+  if (!opts.skipExitSubsPipeline && exitSubsUserTreeChanged) {
     phases.push({
       id: "publish_subs",
       title: "Build exit subscription bundle tarball",

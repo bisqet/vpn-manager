@@ -123,7 +123,11 @@ done < "$manifest"
           systemctl mask "$u" 2>/dev/null || true
         fi
         ;;
-      not-found|unknown|*) ;;
+      not-found)
+        systemctl disable "$u" 2>/dev/null || true
+        systemctl reset-failed "$u" 2>/dev/null || true
+        ;;
+      unknown|*) ;;
     esac
   done < "$base/unit-enablement.txt"
 fi
@@ -144,11 +148,31 @@ ${removeCreated}${removeCreatedFile}${removeAbsentNowPresent}${restoreUnits}${ng
 `;
 }
 
-export function buildRestartUnitsShell(units: string[]): string {
+export function buildRequireUnitsActiveShell(units: string[]): string {
   if (units.length === 0) return "";
-  return `systemctl daemon-reload
-${units.map((u) => `systemctl restart ${u} 2>/dev/null || true`).join("\n")}
-`;
+  return units
+    .map(
+      (u) => `for _try in $(seq 1 15); do
+  if systemctl is-active --quiet '${u}'; then break; fi
+  sleep 1
+  if [ "$_try" -eq 15 ]; then echo "unit ${u} not active after restart" >&2; exit 1; fi
+done`,
+    )
+    .join("\n");
+}
+
+export function buildRestartUnitsShell(units: string[], opts?: { daemonReload?: boolean }): string {
+  if (units.length === 0) return "";
+  const reload = opts?.daemonReload === false ? "" : "systemctl daemon-reload\n";
+  return `${reload}${units.map((u) => `systemctl restart '${u}'`).join("\n")}
+${buildRequireUnitsActiveShell(units)}`;
+}
+
+function isInactiveStackRelayPath(path: string, backboneActive: "v4" | "v6"): boolean {
+  if (backboneActive === "v6") {
+    return path.endsWith("fast.v4.json") || path.endsWith("rathole-client.v4.toml");
+  }
+  return path.endsWith("fast.v6.json") || path.endsWith("rathole-client.v6.toml");
 }
 
 export function filterChangedFiles(
@@ -205,12 +229,17 @@ export function entryRestartUnitsForChangedPaths(changed: Set<string>): string[]
   return [...units];
 }
 
-export function exitRestartUnitsForChangedPaths(changed: Set<string>): string[] {
+export function exitRestartUnitsForChangedPaths(
+  changed: Set<string>,
+  opts?: { backboneActive?: "v4" | "v6" },
+): string[] {
+  const backboneActive = opts?.backboneActive ?? "v6";
   const units = new Set<string>();
   for (const p of changed) {
     const relayEtc =
       p.startsWith("/etc/vpn-relay/") &&
-      (p.endsWith(".toml") || p.endsWith(".json") || p.endsWith(".nft"));
+      (p.endsWith(".toml") || p.endsWith(".json") || p.endsWith(".nft")) &&
+      !isInactiveStackRelayPath(p, backboneActive);
     if (relayEtc || EXIT_DEPLOY_ACTIVE_PATHS.some((ap) => ap === p)) {
       units.add("vpn-relay.service");
       units.add("vpn-fast.service");
@@ -228,6 +257,10 @@ export function exitRestartUnitsForChangedPaths(changed: Set<string>): string[] 
     if (um) units.add(`${um[1]}.${um[2]}`);
   }
   return [...units];
+}
+
+export function entryNginxPathsChanged(changed: Set<string>): boolean {
+  return [...changed].some((p) => p.includes("nginx") && p.endsWith(".conf"));
 }
 
 export function systemdEnableNowShell(changed: Set<string>): string {
