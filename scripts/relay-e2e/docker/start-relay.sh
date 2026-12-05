@@ -33,6 +33,7 @@ else
   install_file "$FIX/etc_vpn-relay_fast.v6.json" /etc/vpn-relay/fast.v6.json
   install_file "$FIX/etc_vpn-relay_fast.v4.json" /etc/vpn-relay/fast.v4.json
   install_file "$FIX/usr_local_sbin_vpn-fast-nat.sh" /usr/local/sbin/vpn-fast-nat.sh
+  install_file "$FIX/etc_vpn-relay_ruexit-awg.nft" /etc/vpn-relay/ruexit-awg.nft
   chmod +x /usr/local/sbin/vpn-fast-nat.sh 2>/dev/null || true
   sysctl -w net.ipv4.ip_forward=1 >/dev/null
   export RU4=172.30.0.10 RU6=fd90::10 PORT=24680 INTERVAL=1 FAIL_LIMIT=2 BACK_LIMIT=5

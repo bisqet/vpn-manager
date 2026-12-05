@@ -8,7 +8,6 @@ import { join } from "node:path";
 import { migrate } from "../../apps/server/src/db/migrate";
 import { loadEnv } from "../../apps/server/src/env";
 import { encryptVpnPassword } from "../../apps/server/src/crypto/vpnSecret";
-import { withDefaultRelayConfig } from "../../apps/server/src/relay/defaults";
 import { generateRelayPairSecrets } from "../../apps/server/src/relay/keys";
 import { relayImportLive } from "../../apps/server/src/routes/relayImport";
 import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
@@ -96,10 +95,7 @@ async function main() {
   const entryId = mkProfile("seventh-entry", ENTRY.host, ENTRY.port);
   const exitId = mkProfile("seventh-exit", EXIT.host, EXIT.port);
 
-  const config = withDefaultRelayConfig({
-    ...e2eRelayConfig(),
-    adoption: { skipExitSubsPipeline: true, skipSidecarInstallScript: true },
-  });
+  const config = e2eRelayConfig();
   const secrets = await generateRelayPairSecrets();
   const enc = await encryptRelaySecrets(env.masterKey, secrets);
   const pair = db
@@ -116,6 +112,17 @@ async function main() {
     sshExec,
     importSubscribers: false,
   });
+
+  const importedRow = db
+    .query<{ config_json: string }, [number]>("SELECT config_json FROM relay_pairs WHERE id = ?")
+    .get(pair.id)!;
+  const importedCfg = JSON.parse(importedRow.config_json) as RelayPairConfig;
+  importedCfg.adoption = {
+    ...importedCfg.adoption,
+    skipExitSubsPipeline: true,
+    skipSidecarInstallScript: true,
+  };
+  db.query("UPDATE relay_pairs SET config_json = ? WHERE id = ?").run(JSON.stringify(importedCfg), pair.id);
 
   restarts = 0;
   const noop = await applyRelayPair({
