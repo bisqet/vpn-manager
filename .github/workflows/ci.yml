@@ -29,3 +29,11 @@ jobs:
         run: bun install
       - name: Relay strict docker e2e
         run: bash scripts/relay-e2e/run.sh
+      - name: Dump relay e2e docker logs on failure
+        if: failure()
+        run: |
+          set +e
+          for c in relay-e2e-entry-1 relay-e2e-exit-1; do
+            echo "======== docker logs: $c ========"
+            docker logs --tail 400 "$c" 2>&1 || true
+          done
