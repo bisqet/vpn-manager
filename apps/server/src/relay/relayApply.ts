@@ -72,7 +72,7 @@ export async function applyRelayPair(opts: {
   masterKey: Uint8Array;
   relayPairId: number;
   sshExec: SshExecFn;
-}): Promise<{ backupStamp: string; noop?: boolean }> {
+}): Promise<{ backupStamp: string | null; noop?: boolean }> {
   const row = opts.db
     .query<
       {
@@ -212,7 +212,7 @@ export async function applyRelayPair(opts: {
   const exitChangedSet = new Set(Object.keys(exitChanged));
 
   if (entryChangedSet.size === 0 && exitChangedSet.size === 0) {
-    return { backupStamp: stamp, noop: true };
+    return { backupStamp: null, noop: true };
   }
 
   const phaseOpts = {
@@ -251,27 +251,7 @@ export async function applyRelayPair(opts: {
     );
   }
 
-  const entryMeta =
-    entryChangedSet.size > 0
-      ? await fetchRemoteFileMeta(opts.sshExec, entryConn, Object.keys(entryChanged))
-      : {};
-  const exitMeta =
-    exitChangedSet.size > 0
-      ? await fetchRemoteFileMeta(opts.sshExec, exitConn, Object.keys(exitChanged))
-      : {};
-
-  if (entryChangedSet.size > 0) {
-    await sftpUpload(entryConn, toSftpFiles(entryChanged, entryMeta), opts.sshExec);
-  }
-  if (exitChangedSet.size > 0) {
-    await sftpUpload(exitConn, toSftpFiles(exitChanged, exitMeta), opts.sshExec);
-  }
-
-  const writeCreatedManifest = async (
-    side: "entry" | "exit",
-    conn: typeof entryConn,
-    created: string[],
-  ) => {
+  const writeCreatedManifest = async (conn: typeof entryConn, created: string[]) => {
     if (created.length === 0) return;
     const quoted = created.map((p) => `'${p.replace(/'/g, "'\\''")}'`).join(" ");
     await opts.sshExec({
@@ -279,6 +259,7 @@ export async function applyRelayPair(opts: {
       remoteScript: `set -euo pipefail
 base="/var/backups/vpn-manager-relay/${stamp.replace(/'/g, "'\\''")}"
 mkdir -p "$base"
+: > "$base/CREATED"
 for f in ${quoted}; do echo "$f" >> "$base/CREATED"
 done
 `,
@@ -288,45 +269,10 @@ done
 
   const entryCreated = [...entryChangedSet].filter((p) => entryActual[p] === undefined);
   const exitCreated = [...exitChangedSet].filter((p) => exitActual[p] === undefined);
-  await writeCreatedManifest("entry", entryConn, entryCreated);
-  await writeCreatedManifest("exit", exitConn, exitCreated);
+  await writeCreatedManifest(entryConn, entryCreated);
+  await writeCreatedManifest(exitConn, exitCreated);
 
-  try {
-  if (entryChangedSet.size > 0) {
-    await runPhases(
-      opts.sshExec,
-      entryConn,
-      buildEntryRelayApplyPhases({
-        backupStamp: stamp,
-        backupPaths: entryBackupPaths,
-        changedPaths: entryChangedSet,
-        ...phaseOpts,
-      }).filter((p) => p.id !== "backup"),
-      "entry",
-    );
-  }
-  if (exitChangedSet.size > 0) {
-    const exitPhases = buildExitRelayApplyPhases({
-      backupStamp: stamp,
-      backupPaths: exitBackupPaths,
-      changedPaths: exitChangedSet,
-      ...phaseOpts,
-    }).filter((p) => p.id !== "backup");
-    if (dockerE2e) {
-      await opts.sshExec({
-        ...exitConn,
-        remoteScript: "pkill -x rathole 2>/dev/null || true",
-        timeoutMs: 30_000,
-      });
-    }
-    await runPhases(
-      opts.sshExec,
-      exitConn,
-      exitPhases.filter((p) => !(dockerE2e && !forceExitDeploy && p.id === "deploy_configs")),
-      "exit",
-    );
-  }
-  } catch (phaseErr) {
+  const runRollback = async (phaseErr: unknown) => {
     const { buildRelayRollbackScript } = await import("./relayRollback");
     if (entryChangedSet.size > 0) {
       await runPhases(
@@ -363,6 +309,61 @@ done
       );
     }
     throw phaseErr;
+  };
+
+  try {
+  const entryMeta =
+    entryChangedSet.size > 0
+      ? await fetchRemoteFileMeta(opts.sshExec, entryConn, Object.keys(entryChanged))
+      : {};
+  const exitMeta =
+    exitChangedSet.size > 0
+      ? await fetchRemoteFileMeta(opts.sshExec, exitConn, Object.keys(exitChanged))
+      : {};
+
+  if (entryChangedSet.size > 0) {
+    await sftpUpload(entryConn, toSftpFiles(entryChanged, entryMeta), opts.sshExec);
+  }
+  if (exitChangedSet.size > 0) {
+    await sftpUpload(exitConn, toSftpFiles(exitChanged, exitMeta), opts.sshExec);
+  }
+
+  if (entryChangedSet.size > 0) {
+    await runPhases(
+      opts.sshExec,
+      entryConn,
+      buildEntryRelayApplyPhases({
+        backupStamp: stamp,
+        backupPaths: entryBackupPaths,
+        changedPaths: entryChangedSet,
+        ...phaseOpts,
+      }).filter((p) => p.id !== "backup"),
+      "entry",
+    );
+  }
+  if (exitChangedSet.size > 0) {
+    const exitPhases = buildExitRelayApplyPhases({
+      backupStamp: stamp,
+      backupPaths: exitBackupPaths,
+      changedPaths: exitChangedSet,
+      ...phaseOpts,
+    }).filter((p) => p.id !== "backup");
+    if (dockerE2e) {
+      await opts.sshExec({
+        ...exitConn,
+        remoteScript: "pkill -x rathole 2>/dev/null || true",
+        timeoutMs: 30_000,
+      });
+    }
+    await runPhases(
+      opts.sshExec,
+      exitConn,
+      exitPhases.filter((p) => !(dockerE2e && !forceExitDeploy && p.id === "deploy_configs")),
+      "exit",
+    );
+  }
+  } catch (phaseErr) {
+    await runRollback(phaseErr);
   }
 
   const exitPanel = opts.db

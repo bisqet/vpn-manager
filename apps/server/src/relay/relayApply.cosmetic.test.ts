@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { filterChangedFiles } from "./relayApplyPaths";
 
-describe("filterChangedFiles cosmetic normalization", () => {
-  test("treats shell comment and blank-line-only drift as unchanged", () => {
+describe("filterChangedFiles apply strictness", () => {
+  test("shell comment drift is a apply-time change", () => {
     const desired = `#!/bin/bash
 iptables -A FORWARD -j ACCEPT
 `;
@@ -16,6 +16,6 @@ iptables -A FORWARD -j ACCEPT
       { "/usr/local/sbin/vpn-relay-fw.sh": desired },
       { "/usr/local/sbin/vpn-relay-fw.sh": actual },
     );
-    expect(Object.keys(changed)).toHaveLength(0);
+    expect(Object.keys(changed)).toHaveLength(1);
   });
 });

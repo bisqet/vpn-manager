@@ -175,10 +175,16 @@ export function normalizeFileContentForDiff(path: string, content: string): stri
   return c.trimEnd() + "\n";
 }
 
+function normalizeTrailingNewlineOnly(text: string): string {
+  return text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\n*$/, "\n");
+}
+
+/** Strict compare for apply uploads (trailing-newline normalization only). */
 export function relayApplyContentEqual(path: string, desired: string, actual: string | undefined): boolean {
+  void path;
   if (actual === undefined) return false;
   if (actual === desired) return true;
-  return semanticallyEqual(path, desired, actual);
+  return normalizeTrailingNewlineOnly(desired) === normalizeTrailingNewlineOnly(actual);
 }
 
 function semanticallyEqual(path: string, a: string, b: string): boolean {

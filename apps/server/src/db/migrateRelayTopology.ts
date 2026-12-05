@@ -65,4 +65,10 @@ CREATE TABLE IF NOT EXISTS relay_backups (
   if (!pairCols.has("last_apply_checked_at")) {
     db.exec(`ALTER TABLE relay_pairs ADD COLUMN last_apply_checked_at TEXT;`);
   }
+  db.exec(`
+UPDATE relay_pairs
+SET apply_status = 'error',
+    last_apply_error = COALESCE(last_apply_error, 'interrupted while applying')
+WHERE apply_status = 'applying';
+`);
 }
