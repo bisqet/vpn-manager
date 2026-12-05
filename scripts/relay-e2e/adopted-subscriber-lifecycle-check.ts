@@ -26,6 +26,7 @@ const EXIT_C = "relay-e2e-exit-1";
 const ENTRY_C = "relay-e2e-entry-1";
 
 const ADOPTED_PANEL_HOST = process.env.ADOPTED_PANEL_HOST ?? "203.0.113.20";
+const ADOPTED_PANEL_PORT = process.env.ADOPTED_PANEL_PORT ?? "22053";
 const HOST_PANEL_DB = join(ROOT, "scripts/relay-e2e/.tmp/adopted-panel-host.db");
 const HOST_PANEL_STATE = join(ROOT, "scripts/relay-e2e/.tmp/adopted-panel-http-state.json");
 const STUB_PY = join(ROOT, "scripts/relay-e2e/docker/adopted-panel-stub.py");
@@ -149,23 +150,16 @@ ping -c1 -W2 '${ADOPTED_PANEL_HOST}' >/dev/null
 }
 
 async function waitForHostPanelStubLogin() {
-  const body = new URLSearchParams({
-    username: "admin",
-    password: "admin",
-    twoFactorCode: "",
-  });
-  for (let i = 0; i < 60; i++) {
-    try {
-      const res = await fetch(`http://${ADOPTED_PANEL_HOST}:2053/login`, {
-        method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded;charset=UTF-8" },
-        body: body.toString(),
-      });
-      const text = await res.text();
-      if (text.includes('"success":true')) return;
-    } catch {
-      /* stub still starting */
-    }
+  const loginUrl = `http://${ADOPTED_PANEL_HOST}:${ADOPTED_PANEL_PORT}/login`;
+  const form = "username=admin&password=admin&twoFactorCode=";
+  for (let i = 0; i < 90; i++) {
+    const proc = Bun.spawn(
+      ["curl", "-fsS", "--max-time", "2", "-X", "POST", "-d", form, loginUrl],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const code = await proc.exited;
+    const out = await new Response(proc.stdout).text();
+    if (code === 0 && out.includes('"success":true')) return;
     await Bun.sleep(500);
   }
   throw new Error("host adopted panel stub did not accept login");
@@ -188,7 +182,7 @@ async function startHostPanelStub() {
       ADOPTED_PANEL_DB: HOST_PANEL_DB,
       ADOPTED_PANEL_STATE: HOST_PANEL_STATE,
       ADOPTED_PANEL_BIND: "0.0.0.0",
-      ADOPTED_PANEL_PORT: "2053",
+      ADOPTED_PANEL_PORT,
     },
     stdout: "pipe",
     stderr: "pipe",
@@ -388,7 +382,7 @@ async function main() {
       panelWebBasePath: "/",
       panelAdminUsername: "admin",
       panelAdminPassword: "admin",
-      panelHttpsPort: 2053,
+      panelHttpsPort: Number(ADOPTED_PANEL_PORT),
     }),
   });
   if (!creds.res.ok) throw new Error(`exit-panel-credentials: ${creds.text}`);
