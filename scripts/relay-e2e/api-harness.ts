@@ -121,7 +121,6 @@ async function main() {
   if (!subRes.res.ok) throw new Error(`create subscriber: ${subRes.text}`);
   const subId = (subRes.json as { id: number }).id;
 
-  db.query("UPDATE relay_pairs SET apply_status = 'idle' WHERE id = ?").run(pairId);
   const applyRes = await api(`/relay-pairs/${pairId}/apply`, { method: "POST" });
   if (!applyRes.res.ok) throw new Error(`apply: ${applyRes.text}`);
 
