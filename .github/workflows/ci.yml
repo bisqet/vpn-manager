@@ -18,5 +18,14 @@ jobs:
         run: bun test apps/server
       - name: Web typecheck
         run: cd apps/web && bunx tsc -b
-      - name: Relay docker e2e
+
+  relay-docker-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: Install dependencies
+        run: bun install
+      - name: Relay strict docker e2e
         run: bash scripts/relay-e2e/run.sh

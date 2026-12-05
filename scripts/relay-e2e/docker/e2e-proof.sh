@@ -12,8 +12,18 @@ TOKEN=$(python3 -c "import json; print(json.load(open('$STATE'))['token'])")
 ENTRY_HTTPS="https://172.30.0.10:8443"
 
 mark_stub_http() {
-  $D exec "$ENTRY" sh -c 'pkill -f "http.server 18880" 2>/dev/null || true; printf "RU_ENTRY_MARKER\n" > /tmp/ru-body && python3 -m http.server 18880 --bind 10.67.67.1 &'
-  $D exec "$EXIT" sh -c 'pkill -f "http.server 18881" 2>/dev/null || true; printf "EXIT_FOREIGN_MARKER\n" > /tmp/for-body && python3 -m http.server 18881 --bind 0.0.0.0 &'
+  $D exec "$ENTRY" timeout 30 sh -c '
+    pkill -f "http.server 18880" 2>/dev/null || true
+    for _ in $(seq 1 60); do ip -4 addr show dev fast0 2>/dev/null | grep -q 10.67.67.1 && break; sleep 1; done
+    ip -4 addr show dev fast0 | grep -q 10.67.67.1
+    printf "RU_ENTRY_MARKER\n" > /tmp/ru-body
+    python3 -m http.server 18880 --bind 10.67.67.1 &
+  '
+  $D exec "$EXIT" timeout 30 sh -c '
+    pkill -f "http.server 18881" 2>/dev/null || true
+    printf "EXIT_FOREIGN_MARKER\n" > /tmp/for-body
+    python3 -m http.server 18881 --bind 0.0.0.0 &
+  '
   sleep 2
 }
 mark_stub_http
