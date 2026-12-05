@@ -27,7 +27,7 @@ import { renderEntryRelayFiles, renderExitRelayFiles } from "../relay/renderRela
 import { decryptRelaySecrets, encryptRelaySecrets } from "../relay/relaySecretsCrypto";
 import { adoptionSummaryForApi } from "../relay/relayDto";
 import type { RelayAdoptionPublicSummary } from "../relay/relayDto";
-import type { RelayPairConfig } from "../relay/types";
+import type { RelayPairConfig, RelayPairSecrets } from "../relay/types";
 import type { SshExecFn } from "../vpn/sshExec";
 
 async function profileConn(db: Database, masterKey: Uint8Array, profileId: number) {
@@ -138,7 +138,26 @@ export async function relayImportLive(opts: {
   config = applyRatholeServiceOrder(config, serverToml);
   const adoption = config.adoption;
 
+  const prevSecretsRow = opts.db
+    .query<{ secrets_ciphertext: Uint8Array; secrets_nonce: Uint8Array }, [number]>(
+      "SELECT secrets_ciphertext, secrets_nonce FROM relay_pairs WHERE id = ?",
+    )
+    .get(opts.relayPairId);
+  let prevSecrets: Partial<RelayPairSecrets> = {};
+  if (prevSecretsRow?.secrets_ciphertext?.length) {
+    try {
+      prevSecrets = await decryptRelaySecrets(
+        opts.masterKey,
+        prevSecretsRow.secrets_ciphertext,
+        prevSecretsRow.secrets_nonce,
+      );
+    } catch {
+      /* ignore corrupt ciphertext */
+    }
+  }
+
   const secrets = mergeImportedSecrets(
+    prevSecrets,
     parseSecretsFromEntryFiles(entryFiles),
     parseSecretsFromExitFiles(exitFiles),
     secretsFromDockerProbe(dockerProbe),
