@@ -125,10 +125,9 @@ cat > /tmp/hy2-client.json <<EOC
     \"tag\": \"hy2\",
     \"server\": \"172.30.0.10\",
     \"server_port\": 25443,
-    \"username\": \"${TOKEN}\",
-    \"password\": \"${TOKEN}\",
+    \"password\": \"${TOKEN}:${TOKEN}\",
     \"obfs\": {\"type\": \"salamander\", \"password\": \"${OBFS}\"},
-    \"tls\": {\"enabled\": true, \"server_name\": \"relay.test\", \"insecure\": true}
+    \"tls\": {\"enabled\": true, \"server_name\": \"relay\", \"insecure\": true}
   }],
   \"route\": {\"final\": \"hy2\"}
 }

@@ -92,8 +92,7 @@ cat > /tmp/hy2-client.json <<EOC
     \"tag\": \"hy2\",
     \"server\": \"172.30.0.10\",
     \"server_port\": 25443,
-    \"username\": \"${TOKEN}\",
-    \"password\": \"${TOKEN}\",
+    \"password\": \"${TOKEN}:${TOKEN}\",
     \"obfs\": {\"type\": \"salamander\", \"password\": \"${OBFS}\"},
     \"tls\": {\"enabled\": true, \"server_name\": \"relay\", \"insecure\": true}
   }],
@@ -113,7 +112,7 @@ done
 if [ "$hy2_ok" != true ]; then
   echo "hysteria2 handshake failed after retries"
   $D exec "$ENTRY" bash -lc 'ss -ulnp | grep -E "25443|rathole" || ss -ulnp' || true
-  $D exec "$EXIT" bash -lc 'ss -ulnp; pgrep -a rathole || true; pgrep -a hysteria || true; cat /tmp/hy2-client.log 2>/dev/null | tail -30 || true' || true
+  $D exec "$EXIT" bash -lc 'ss -ulnp; pgrep -a rathole || true; pgrep -a hysteria || true; echo "--- /tmp/hy2-client.log ---"; cat /tmp/hy2-client.log 2>/dev/null | tail -40 || true; echo "--- /tmp/hy2.log ---"; cat /tmp/hy2.log 2>/dev/null | tail -40 || true' || true
   exit 1
 fi
 echo hy2_handshake_ok
@@ -221,8 +220,7 @@ cat > /tmp/hy2-client.json <<EOC
     \"tag\": \"hy2\",
     \"server\": \"172.30.0.10\",
     \"server_port\": 25443,
-    \"username\": \"${TOKEN}\",
-    \"password\": \"${TOKEN}\",
+    \"password\": \"${TOKEN}:${TOKEN}\",
     \"obfs\": {\"type\": \"salamander\", \"password\": \"${OBFS}\"},
     \"tls\": {\"enabled\": true, \"server_name\": \"relay\", \"insecure\": true}
   }],

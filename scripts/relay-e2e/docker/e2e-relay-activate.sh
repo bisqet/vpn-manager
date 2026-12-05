@@ -77,7 +77,7 @@ if [ "$ROLE" = exit ]; then
       openssl req -x509 -nodes -newkey rsa:2048 \
         -keyout /opt/vpn-manager/test-hy2/tls.key \
         -out /opt/vpn-manager/test-hy2/tls.crt \
-        -days 1 -subj "/CN=relay.test" 2>/dev/null
+        -days 1 -subj "/CN=relay" 2>/dev/null
     fi
     if ! grep -q '^tls:' /opt/vpn-manager/test-hy2/config.yaml; then
       printf '\ntls:\n  cert: /opt/vpn-manager/test-hy2/tls.crt\n  key: /opt/vpn-manager/test-hy2/tls.key\n' \
