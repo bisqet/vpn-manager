@@ -17,6 +17,10 @@ const tests = [
   "apps/server/src/relay/applyPhases.e2eInject.test.ts",
 ];
 
-const res = spawnSync("bun", ["test", ...tests], { cwd: ROOT, stdio: "inherit" });
+const env = { ...process.env };
+delete env.RELAY_E2E_LOCAL_XRAY;
+delete env.RELAY_E2E_FORCE_EXIT_DEPLOY;
+delete env.RELAY_E2E_INJECT_FAIL_PHASE;
+const res = spawnSync("bun", ["test", ...tests], { cwd: ROOT, stdio: "inherit", env });
 if (res.status !== 0) process.exit(res.status ?? 1);
 console.log("seventh-pass-check OK");
