@@ -20,5 +20,17 @@ describe("relayE2eLocalPanel", () => {
     expect(out.panelRealityByTag?.["relay-vision"]).toBeDefined();
     const parsed = JSON.parse(xrayJson) as { inbounds: { tag: string; port: number }[] };
     expect(parsed.inbounds.some((i) => i.tag === "relay-vision" && i.port === 9443)).toBe(true);
+    const forbidden = new Set(["http", "h2", "h3"]);
+    for (const inbound of parsed.inbounds) {
+      const stream = (inbound as { streamSettings?: { network?: string } }).streamSettings;
+      if (stream?.network && forbidden.has(stream.network)) {
+        throw new Error(`forbidden xray network ${stream.network} on ${inbound.tag}`);
+      }
+    }
+    const h3 = parsed.inbounds.find((i) => i.tag === "relay-h3") as {
+      streamSettings?: { network?: string; xhttpSettings?: unknown };
+    };
+    expect(h3?.streamSettings?.network).toBe("xhttp");
+    expect(h3?.streamSettings?.xhttpSettings).toBeDefined();
   });
 });

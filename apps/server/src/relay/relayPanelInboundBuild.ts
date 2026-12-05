@@ -45,12 +45,12 @@ function clientsToSettings(clients: PanelInboundClient[]): string {
 function realityStream(input: {
   material: PanelRealityMaterial;
   destHost: string;
-  network: "tcp" | "xhttp" | "h3";
+  network: "tcp" | "xhttp";
   sniHost: string;
 }): string {
   const target = `${input.destHost}:443`;
   const stream: Record<string, unknown> = {
-    network: input.network === "h3" ? "h3" : input.network === "xhttp" ? "xhttp" : "tcp",
+    network: input.network === "xhttp" ? "xhttp" : "tcp",
     security: "reality",
     externalProxy: [],
     realitySettings: {
@@ -83,9 +83,6 @@ function realityStream(input: {
       mode: "auto",
     };
   }
-  if (input.network === "h3") {
-    stream.h3Settings = {};
-  }
   return JSON.stringify(stream);
 }
 
@@ -117,7 +114,7 @@ export function buildRelayPanelInboundBody(input: {
 
   let destHost = YAHOO_HOST;
   let sniHost = YAHOO_HOST;
-  let network: "tcp" | "xhttp" | "h3" = "tcp";
+  let network: "tcp" | "xhttp" = "tcp";
   switch (input.kind) {
     case "vision-reality-tcp":
     case "xreality-reality-tcp":
@@ -127,9 +124,10 @@ export function buildRelayPanelInboundBody(input: {
       sniHost = YAHOO_HOST;
       break;
     case "yahoo-reality-h3":
+      // Xray v25+ removed legacy `network: h3` (HTTP/3 transport); XHTTP covers H2/H3.
       destHost = YAHOO_HOST;
       sniHost = YAHOO_HOST;
-      network = "h3";
+      network = "xhttp";
       break;
     case "selfsteal-reality-tcp":
       destHost = input.tlsName;
