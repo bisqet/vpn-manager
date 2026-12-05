@@ -28,6 +28,8 @@ xhttp_ob["tag"] = "xhttp"
 vnext = (xhttp_ob.get("settings") or {}).get("vnext") or []
 if vnext:
     vnext[0]["port"] = int("${XHTTP_PORT}")
+    for u in vnext[0].get("users") or []:
+        u.pop("flow", None)
 
 mini = {
     "log": {"loglevel": "warning"},
