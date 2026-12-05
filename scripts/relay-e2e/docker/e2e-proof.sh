@@ -72,6 +72,11 @@ $D exec "$EXIT" bash -lc '
     /docker/e2e-relay-activate.sh exit
   fi
 '
+$D exec "$ENTRY" bash -lc '
+  if ! pgrep -x rathole >/dev/null || ! ss -tlnp 2>/dev/null | grep -qE ":24680\\s"; then
+    /docker/e2e-relay-activate.sh entry
+  fi
+'
 for _ in $(seq 1 60); do
   if $D exec "$ENTRY" bash -lc 'ss -ulnp | grep -qE ":25443\\s"'; then break; fi
   sleep 1
