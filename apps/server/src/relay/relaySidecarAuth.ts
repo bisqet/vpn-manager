@@ -15,6 +15,20 @@ export function hy2UserpassMap(subscribers: SidecarSubscriber[]): Record<string,
   return map;
 }
 
+/** Docker e2e has no xray socks on 10881 — hysteria must not depend on ruexit outbound. */
+function hy2YamlForDockerE2e(yaml: string): string {
+  return yaml.replace(
+    /outbounds:[\s\S]*$/m,
+    `outbounds:
+  - name: direct
+    type: direct
+acl:
+  inline:
+    - direct(all)
+`,
+  );
+}
+
 export function renderHy2ServerYaml(input: {
   listenPort: number;
   obfsPassword: string;
@@ -105,19 +119,22 @@ export function renderExitSidecarAuthFiles(input: {
   const tlsName = input.config.exitAddresses.tlsName ?? "relay.example";
   const certPath = input.secrets.tuicTlsCertPath ?? "/opt/vpn-manager/test-tuic/tuic.crt";
   const keyPath = input.secrets.tuicTlsKeyPath ?? "/opt/vpn-manager/test-tuic/tuic.key";
+  const hy2 = renderHy2ServerYaml({
+    listenPort: 443,
+    obfsPassword: obfs,
+    subscribers: input.subscribers,
+    ruSocksPort: 10881,
+  });
+  const hy2b = renderHy2ServerYaml({
+    listenPort: 16443,
+    obfsPassword: obfsB,
+    subscribers: input.subscribers,
+    ruSocksPort: 10881,
+  });
+  const dockerHy2 = process.env.RELAY_E2E_LOCAL_XRAY === "1";
   return {
-    "/opt/vpn-manager/test-hy2/config.yaml": renderHy2ServerYaml({
-      listenPort: 443,
-      obfsPassword: obfs,
-      subscribers: input.subscribers,
-      ruSocksPort: 10881,
-    }),
-    "/opt/vpn-manager/test-hy2-b/config.yaml": renderHy2ServerYaml({
-      listenPort: 16443,
-      obfsPassword: obfsB,
-      subscribers: input.subscribers,
-      ruSocksPort: 10881,
-    }),
+    "/opt/vpn-manager/test-hy2/config.yaml": dockerHy2 ? hy2YamlForDockerE2e(hy2) : hy2,
+    "/opt/vpn-manager/test-hy2-b/config.yaml": dockerHy2 ? hy2YamlForDockerE2e(hy2b) : hy2b,
     "/opt/vpn-manager/test-tuic/config.json": renderTuicSingboxConfig({
       listenPort: 15831,
       tlsName,

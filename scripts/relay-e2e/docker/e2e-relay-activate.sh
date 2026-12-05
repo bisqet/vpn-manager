@@ -76,6 +76,10 @@ if [ "$ROLE" = exit ]; then
   start_bg rathole rathole -c "${RELAY_ETC}/rathole-client.toml"
   start_bg sing-box-wg sing-box run -c "${RELAY_ETC}/fast.json"
   start_bg hy2 hysteria server -c /opt/vpn-manager/test-hy2/config.yaml
+  for _ in $(seq 1 45); do
+    ss -ulnp 2>/dev/null | grep -qE ':443\s' && break
+    sleep 1
+  done
   start_bg tuic sing-box run -c /opt/vpn-manager/test-tuic/config.json
   if [ -f /usr/local/etc/xray/e2e-config.json ]; then
     start_bg xray xray run -c /usr/local/etc/xray/e2e-config.json
