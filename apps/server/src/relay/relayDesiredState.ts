@@ -77,31 +77,33 @@ export async function buildRelayDesiredState(opts: {
   let exitDesired = { ...renderExitRelayFiles(opts.config, secrets).files };
   if (e2eXrayJson) exitDesired[e2eXrayPath] = e2eXrayJson;
 
-  if (opts.subscriberApply) {
-    if (skipExitSubsPipeline) {
-      const adopted = buildAdoptedSubscriberApplyPatches({
-        db: opts.db,
-        relayPairId: opts.relayPairId,
-        config: opts.config,
-        secrets,
-        onHostFiles: exitActual,
-        mutation: opts.subscriberApply.mutation,
-      });
-      secrets = adopted.secrets;
-      Object.assign(entryDesired, adopted.entry);
-      Object.assign(exitDesired, adopted.exit);
-    } else {
-      const exitDeploy = await buildProvisionSubscriberExitFiles({
-        db: opts.db,
-        relayPairId: opts.relayPairId,
-        config: opts.config,
-        secrets,
-        onHostFiles: exitActual,
-      });
-      secrets = exitDeploy.secrets;
-      exitDesired = { ...exitDesired, ...exitDeploy.files };
+  if (!skipExitSubsPipeline) {
+    const exitDeploy = await buildProvisionSubscriberExitFiles({
+      db: opts.db,
+      relayPairId: opts.relayPairId,
+      config: opts.config,
+      secrets,
+      onHostFiles: exitActual,
+    });
+    secrets = exitDeploy.secrets;
+    exitDesired = { ...exitDesired, ...exitDeploy.files };
+    const missingOnHost = Object.keys(exitDeploy.files).filter((p) => exitActual[p] === undefined);
+    if (missingOnHost.length > 0) {
+      Object.assign(exitActual, await fetchRemoteFiles(opts.sshExec, opts.exitConn, missingOnHost));
     }
-  } else if (skipExitSubsPipeline) {
+  } else if (opts.subscriberApply) {
+    const adopted = buildAdoptedSubscriberApplyPatches({
+      db: opts.db,
+      relayPairId: opts.relayPairId,
+      config: opts.config,
+      secrets,
+      onHostFiles: exitActual,
+      mutation: opts.subscriberApply.mutation,
+    });
+    secrets = adopted.secrets;
+    Object.assign(entryDesired, adopted.entry);
+    Object.assign(exitDesired, adopted.exit);
+  } else {
     for (const p of Object.keys(exitDesired)) {
       if (p.startsWith("/root/vpn-subs/users/")) delete exitDesired[p];
     }
