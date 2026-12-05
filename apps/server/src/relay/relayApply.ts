@@ -334,11 +334,13 @@ done
       remoteScript: `set -euo pipefail
 if [ -f /docker/e2e-mode ]; then
   /docker/e2e-relay-activate.sh exit
-elif [ -x /usr/local/sbin/vpn-relay-reload-sidecars.sh ]; then
-  /usr/local/sbin/vpn-relay-reload-sidecars.sh
-fi
-if [ -x /usr/local/bin/vpn-subs-build-exit ]; then
-  /usr/local/bin/vpn-subs-build-exit
+else
+  if [ -x /usr/local/sbin/vpn-relay-reload-sidecars.sh ]; then
+    /usr/local/sbin/vpn-relay-reload-sidecars.sh
+  fi
+  if [ -x /usr/local/bin/vpn-subs-build-exit ]; then
+    /usr/local/bin/vpn-subs-build-exit
+  fi
 fi
 `,
       timeoutMs: 120_000,
