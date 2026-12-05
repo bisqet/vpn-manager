@@ -11,7 +11,7 @@ describe("applyPhases e2e inject", () => {
       backupStamp: "t",
       backupPaths: [],
       skipExitSubsPipeline: true,
-      changedPaths: new Set(["/root/vpn-subs/subs-users.json"]),
+      changedPaths: new Set(["/root/vpn-subs/users/tok/xray.json"]),
       dockerE2e: true,
     });
     expect(phases.some((p) => p.id === "publish_subs")).toBe(false);

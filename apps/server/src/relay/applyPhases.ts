@@ -241,7 +241,10 @@ ${buildRestartUnitsShell(exitRestartUnits, { daemonReload: false })}`,
       });
     }
   }
-  if (!opts.skipExitSubsPipeline && hasChanged(opts, (p) => p.startsWith("/root/vpn-subs/"))) {
+  const exitSubsUserTreeChanged = [...(opts.changedPaths ?? [])].some((p) =>
+    p.startsWith("/root/vpn-subs/users/"),
+  );
+  if (!opts.skipExitSubsPipeline && exitSubsUserTreeChanged) {
     phases.push({
       id: "publish_subs",
       title: "Build exit subscription bundle tarball",
