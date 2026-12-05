@@ -87,10 +87,21 @@ export async function buildExitSubsSftpFiles(input: {
 
     if (xrayText && input.secrets.panelRealityByTag) {
       try {
-        const x = JSON.parse(xrayText) as { outbounds?: { tag?: string; streamSettings?: { realitySettings?: { publicKey?: string } } }[] };
+        const x = JSON.parse(xrayText) as {
+          outbounds?: {
+            tag?: string;
+            streamSettings?: { network?: string; realitySettings?: { publicKey?: string } };
+          }[];
+        };
         const vision = x.outbounds?.find((o) => o.tag === "vision");
-        const hasReality = Boolean(vision?.streamSettings?.realitySettings?.publicKey);
-        if (!hasReality) xrayText = "";
+        const hasVisionReality = Boolean(vision?.streamSettings?.realitySettings?.publicKey);
+        const xhttp = x.outbounds?.find(
+          (o) => o.tag === "xhttp" || o.streamSettings?.network === "xhttp",
+        );
+        const hasXhttpReality = Boolean(xhttp?.streamSettings?.realitySettings?.publicKey);
+        const materials = input.secrets.panelRealityByTag;
+        const wantsXhttp = Boolean(materials["relay-xhttp"] ?? materials["relay-yahoo_slitok"]);
+        if (!hasVisionReality || (wantsXhttp && !hasXhttpReality)) xrayText = "";
       } catch {
         xrayText = "";
       }
