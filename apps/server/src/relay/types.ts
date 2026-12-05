@@ -76,15 +76,25 @@ export const relayAdoptionStateSchema = z.object({
       geoipCidrs: z.array(z.string()),
     })
     .optional(),
-  /** Full hy2-fast inbound object from entry fast.json when present */
-  entryHy2FastInbound: z.record(z.string(), z.unknown()).optional(),
+  /** Verbatim sing-box route.rules from imported entry fast.json */
+  entryFastRouteRules: z.array(z.record(z.string(), z.unknown())).optional(),
+  /** Verbatim dns block from imported entry fast.json */
+  entryFastDns: z.record(z.string(), z.unknown()).optional(),
+  /** Verbatim outbounds from imported entry fast.json */
+  entryFastOutbounds: z.array(z.record(z.string(), z.unknown())).optional(),
   entryRouteFinal: z.string().optional(),
   defaultDomainResolver: z.string().optional(),
+  /** Do not render geo-refresh systemd units (live hand-built has none) */
+  skipGeoRefreshTimers: z.boolean().optional(),
+  /** Do not run sidecar binary install script on apply */
+  skipSidecarInstallScript: z.boolean().optional(),
   awgIfaceName: z.string().optional(),
   ruNftIpv4Prefixes: z.array(z.string()).optional(),
   /** Adopt existing nginx subs vhost path instead of adding vpn-manager-subs.conf */
   entryNginxSubsConfPath: z.string().optional(),
   subsUsersArrayFormat: z.boolean().optional(),
+  /** Live subs-users.json captured at import for no-op render until DB sync */
+  subsUsersJsonSnapshot: z.string().optional(),
   sidecarAdoptions: z.array(relaySidecarAdoptionSchema).optional(),
   panelInboundAdoptions: z.array(relayPanelInboundAdoptionSchema).optional(),
   panelCatalog: z.array(relayPanelCatalogEntrySchema).optional(),
@@ -145,6 +155,8 @@ export const relayPairSecretsSchema = z.object({
   tuicTlsKeyPath: z.string().optional(),
   /** hy2-fast entry inbound per-user passwords keyed by username */
   hy2EntryUserPasswords: z.record(z.string(), z.string()).optional(),
+  /** Full hy2-fast inbound from live entry (credentials; not exposed in API config) */
+  entryHy2FastInbound: z.record(z.string(), z.unknown()).optional(),
 });
 
 export type RelayPairSecrets = z.infer<typeof relayPairSecretsSchema>;

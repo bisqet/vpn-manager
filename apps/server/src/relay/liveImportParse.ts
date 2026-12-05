@@ -1,6 +1,8 @@
+import type { DockerProbeResult } from "./liveImportDockerProbe";
 import type { ParsedSubsUser } from "./liveImportMerge";
 import type { EntryRoutingLists } from "./singboxFast";
 import type { RelayAdoptionState, RelayPairSecrets } from "./types";
+import { encodeSubTxtBody } from "./subscriptionBuild";
 import { randomToken } from "./keys";
 
 function tomlQuoted(text: string, key: string): string | null {
@@ -23,8 +25,12 @@ function parseEntryFastWgSecrets(j: FastJsonDoc, out: Partial<RelayPairSecrets>)
 }
 
 function parseHy2ObfsFromYaml(yaml: string): string | null {
-  const m = yaml.match(/salamander:\s*\n\s*password:\s*(\S+)/);
-  return m?.[1] ?? null;
+  const direct = yaml.match(/salamander:\s*\n\s*password:\s*(\S+)/);
+  if (direct?.[1]) return direct[1];
+  const nested = yaml.match(
+    /obfs:\s*\n\s*type:\s*salamander\s*\n\s*password:\s*(\S+)/,
+  );
+  return nested?.[1] ?? null;
 }
 
 function parseHy2UserPasswordsFromYaml(yaml: string): Record<string, string> {
@@ -53,7 +59,7 @@ export function parseEntryFastJsonForAdoption(fast: string): {
 
     const hy2 = j.inbounds?.find((i) => i.tag === "hy2-fast" || i.type === "hysteria2");
     if (hy2) {
-      adoption.entryHy2FastInbound = hy2;
+      secrets.entryHy2FastInbound = hy2 as Record<string, unknown>;
       const users = (hy2 as { users?: { name?: string; password?: string }[] }).users ?? [];
       const map: Record<string, string> = {};
       for (const u of users) {
@@ -68,8 +74,12 @@ export function parseEntryFastJsonForAdoption(fast: string): {
         if (rule.ip_cidr?.length) lists.geoipCidrs = rule.ip_cidr;
       }
     }
+    if (j.route?.rules?.length) adoption.entryFastRouteRules = j.route.rules as Record<string, unknown>[];
+    if (j.dns) adoption.entryFastDns = j.dns as Record<string, unknown>;
     if (j.route?.final) adoption.entryRouteFinal = j.route.final;
     if (j.dns?.default_domain_resolver) adoption.defaultDomainResolver = j.dns.default_domain_resolver;
+    const outbounds = (j as { outbounds?: Record<string, unknown>[] }).outbounds;
+    if (outbounds?.length) adoption.entryFastOutbounds = outbounds;
   } catch {
     /* ignore */
   }
@@ -124,6 +134,99 @@ export function parseTuicTlsPaths(tuicJson: string): Pick<RelayPairSecrets, "tui
   } catch {
     return {};
   }
+}
+
+const CATALOG_BY_REMARK: Record<string, { tag: string; kind: string }> = {
+  "vpnmgr-vision": { tag: "relay-vision", kind: "vision-reality-tcp" },
+  "vpnmgr-xreality": { tag: "relay-xreality", kind: "xreality-reality-tcp" },
+  "vpnmgr-yahoo": { tag: "relay-yahoo", kind: "yahoo-reality-tcp" },
+  "vpnmgr-selfsteal": { tag: "relay-selfsteal", kind: "selfsteal-reality-tcp" },
+  "vpnmgr-xhttp": { tag: "relay-xhttp", kind: "vision-reality-xhttp" },
+  "vpnmgr-h3": { tag: "relay-h3", kind: "yahoo-reality-h3" },
+};
+
+function inferPanelKindFromRow(row: Record<string, unknown>): string | undefined {
+  const protocol = String(row.protocol ?? "").toLowerCase();
+  let stream: Record<string, unknown> = {};
+  try {
+    stream = JSON.parse(String(row.stream_settings ?? "{}")) as Record<string, unknown>;
+  } catch {
+    /* ignore */
+  }
+  const network = String(stream.network ?? "tcp").toLowerCase();
+  if (network === "xhttp") return "vision-reality-xhttp";
+  if (network === "h3") return "yahoo-reality-h3";
+  if (protocol === "vless" && stream.security === "reality") return "vision-reality-tcp";
+  return undefined;
+}
+
+export function subTxtBodyFromUserLinks(links: string[]): string {
+  const lines = links.map((l) => {
+    if (/^(vless|hysteria2|tuic):/i.test(l)) return l;
+    try {
+      const decoded = Buffer.from(l, "base64").toString("utf8");
+      if (/^(vless|hysteria2|tuic):/i.test(decoded)) return decoded;
+    } catch {
+      /* keep */
+    }
+    return l;
+  });
+  return encodeSubTxtBody(lines.join("\n"));
+}
+
+export function secretsFromDockerProbe(probe: DockerProbeResult): Partial<RelayPairSecrets> {
+  const out: Partial<RelayPairSecrets> = {};
+  const hy2 = probe.sidecar.hy2?.config;
+  const hy2b = probe.sidecar.hy2b?.config;
+  if (hy2) {
+    const ob = parseHy2ObfsFromYaml(hy2);
+    if (ob) out.hy2ObfsPassword = ob;
+  }
+  if (hy2b) {
+    const ob = parseHy2ObfsFromYaml(hy2b);
+    if (ob) out.hy2ObfsPasswordB = ob;
+  }
+  const tuicCfg = probe.sidecar.tuic?.config;
+  if (tuicCfg) Object.assign(out, parseTuicTlsPaths(tuicCfg));
+  return out;
+}
+
+export function panelAdoptionFromDockerProbe(probe: DockerProbeResult): {
+  panelInboundAdoptions: NonNullable<RelayAdoptionState["panelInboundAdoptions"]>;
+  panelCatalog: NonNullable<RelayAdoptionState["panelCatalog"]>;
+} {
+  if (probe.panel.error && probe.panel.inbounds.length === 0) {
+    throw new Error(`3x-ui panel: ${probe.panel.error}`);
+  }
+  const inbounds = probe.panel.inbounds;
+  const panelInboundAdoptions: NonNullable<RelayAdoptionState["panelInboundAdoptions"]> = [];
+  const panelCatalog: NonNullable<RelayAdoptionState["panelCatalog"]> = [];
+  for (const row of inbounds) {
+    const id = Number(row.id);
+    const port = Number(row.port);
+    const remark = String(row.remark ?? row.Remark ?? "");
+    const inboundTag = String(row.tag ?? remark);
+    const mapped = CATALOG_BY_REMARK[remark];
+    const kind = mapped?.kind ?? inferPanelKindFromRow(row) ?? "vision-reality-tcp";
+    const catalogTag = mapped?.tag ?? inboundTag;
+    if (!id || !port) continue;
+    panelInboundAdoptions.push({
+      catalogTag,
+      existingInboundId: id,
+      existingInboundTag: inboundTag,
+      port,
+      kind,
+    });
+    panelCatalog.push({
+      tag: catalogTag,
+      port,
+      remark: remark || catalogTag,
+      kind,
+      adoptInboundId: id,
+      adoptInboundTag: inboundTag,
+    });
+  }
+  return { panelInboundAdoptions, panelCatalog };
 }
 
 export function parsePanelInboundsJson(raw: string | undefined): RelayAdoptionState["panelInboundAdoptions"] {
@@ -220,14 +323,50 @@ export function buildAdoptionFromLiveFiles(
   }
   const subsRaw = exitFiles["/root/vpn-subs/subs-users.json"];
   if (subsRaw?.trim().startsWith("[")) adoption.subsUsersArrayFormat = true;
+  if (subsRaw?.trim()) adoption.subsUsersJsonSnapshot = subsRaw;
+  const panelProbe = exitFiles["__xui_panel_probe__"];
+  if (panelProbe) {
+    try {
+      const probe = JSON.parse(panelProbe) as DockerProbeResult["panel"];
+      const wrapped: DockerProbeResult = {
+        containers: [],
+        sidecar: {},
+        ss: "",
+        awgSystemd: false,
+        panel: probe,
+        xuiContainer: null,
+      };
+      const { panelCatalog, panelInboundAdoptions } = panelAdoptionFromDockerProbe(wrapped);
+      adoption.panelInboundAdoptions = panelInboundAdoptions;
+      adoption.panelCatalog = panelCatalog;
+    } catch {
+      /* fall back */
+    }
+  }
   const panel = exitFiles["__xui_inbounds_json__"];
   const panelAdopt = parsePanelInboundsJson(panel);
-  if (panelAdopt?.length) adoption.panelInboundAdoptions = panelAdopt;
+  if (panelAdopt?.length && !adoption.panelInboundAdoptions?.length) {
+    adoption.panelInboundAdoptions = panelAdopt;
+  }
+  adoption.skipGeoRefreshTimers = true;
+  adoption.skipSidecarInstallScript = true;
   return adoption;
 }
 
-export function mergeImportedSecrets(a: Partial<RelayPairSecrets>, b: Partial<RelayPairSecrets>): RelayPairSecrets {
-  const m = { ...a, ...b };
+function mergeSecretPartials(
+  a: Partial<RelayPairSecrets>,
+  b: Partial<RelayPairSecrets>,
+): Partial<RelayPairSecrets> {
+  const out: Partial<RelayPairSecrets> = { ...a };
+  for (const [key, value] of Object.entries(b) as [keyof RelayPairSecrets, unknown][]) {
+    if (value !== undefined) out[key] = value as never;
+  }
+  return out;
+}
+
+export function mergeImportedSecrets(...partials: Partial<RelayPairSecrets>[]): RelayPairSecrets {
+  let m: Partial<RelayPairSecrets> = {};
+  for (const p of partials) m = mergeSecretPartials(m, p);
   return {
     ratholeToken: m.ratholeToken ?? randomToken(24),
     noisePrivateKeyB64: m.noisePrivateKeyB64 ?? "",
@@ -247,6 +386,7 @@ export function mergeImportedSecrets(a: Partial<RelayPairSecrets>, b: Partial<Re
     tuicTlsCertPath: m.tuicTlsCertPath,
     tuicTlsKeyPath: m.tuicTlsKeyPath,
     hy2EntryUserPasswords: m.hy2EntryUserPasswords,
+    entryHy2FastInbound: m.entryHy2FastInbound,
   };
 }
 
@@ -261,7 +401,7 @@ export function parseSubsUsersJson(raw: string | undefined): ParsedSubsUser[] {
         .map((u) => ({
           displayName: String(u.name ?? "user"),
           token: u.token as string,
-          linksB64Lines: Array.isArray(u.links) ? (u.links as string[]).join("\n") : "",
+          linksB64Lines: Array.isArray(u.links) ? subTxtBodyFromUserLinks(u.links as string[]) : "",
           emails: Array.isArray(u.emails) ? (u.emails as string[]) : [],
           xrayJson: JSON.stringify(u.xray ?? {}),
           singboxJson: JSON.stringify(u.singbox ?? {}),
@@ -274,7 +414,7 @@ export function parseSubsUsersJson(raw: string | undefined): ParsedSubsUser[] {
       .map((u) => ({
         displayName: String(u.name ?? "user"),
         token: u.token as string,
-        linksB64Lines: Array.isArray(u.links) ? (u.links as string[]).join("\n") : "",
+        linksB64Lines: Array.isArray(u.links) ? subTxtBodyFromUserLinks(u.links as string[]) : "",
         emails: Array.isArray(u.emails) ? (u.emails as string[]) : [],
         xrayJson: JSON.stringify(u.xray ?? {}),
         singboxJson: JSON.stringify(u.singbox ?? {}),
