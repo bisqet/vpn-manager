@@ -18,6 +18,7 @@ describe("renderHy2ServerYaml", () => {
       obfsPassword: "obfs-test",
       subscribers: [{ token: "11111111-1111-4111-8111-111111111111", disabled: true }],
       ruSocksPort: 10881,
+      lockSeed: "test-lock-seed-min-16-chars",
     });
     expect(yaml).not.toContain("11111111-1111-4111-8111-111111111111:");
     expect(yaml).toContain("_vpnmgr_locked:");

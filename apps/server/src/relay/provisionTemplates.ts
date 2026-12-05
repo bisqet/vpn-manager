@@ -143,12 +143,14 @@ export function renderExitProvisionExtras(
       ruSocksPort: 10881,
       tlsCertPath: certPath,
       tlsKeyPath: keyPath,
+      lockSeed: secrets.subscriptionSyncKey,
     }),
     "/opt/vpn-manager/test-hy2-b/config.yaml": renderHy2ServerYaml({
       listenPort: 16443,
       obfsPassword: obfsB,
       subscribers,
       ruSocksPort: 10881,
+      lockSeed: secrets.subscriptionSyncKey,
     }),
     "/opt/vpn-manager/test-tuic/config.json": renderTuicSingboxConfig({
       listenPort: 15831,
@@ -156,6 +158,7 @@ export function renderExitProvisionExtras(
       certPath,
       keyPath,
       subscribers,
+      lockSeed: secrets.subscriptionSyncKey,
     }),
     "/opt/vpn-manager/test-selfsteal/Caddyfile": `${tls} {
   tls internal

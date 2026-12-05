@@ -1,7 +1,24 @@
+import { createHash } from "node:crypto";
 import { normalizeVlessUuid } from "./relayPanelClientMerge";
-import { randomToken } from "./keys";
 import { requireHy2ObfsSecrets, requireTuicTlsPaths } from "./relayRenderGuards";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
+
+/** Deterministic per pair; derived from encrypted sync key, not shipped in the public repo. */
+export function sidecarLockCredentials(syncKey: string): {
+  hy2User: string;
+  hy2Pass: string;
+  tuicUuid: string;
+  tuicPass: string;
+} {
+  const hy2Pass = createHash("sha256").update(`${syncKey}:hy2-lock-v1`).digest("base64url").slice(0, 32);
+  const tuicPass = createHash("sha256").update(`${syncKey}:tuic-lock-v1`).digest("base64url").slice(0, 32);
+  const raw = createHash("sha256").update(`${syncKey}:tuic-uuid-v1`).digest().subarray(0, 16);
+  raw[6] = (raw[6]! & 0x0f) | 0x40;
+  raw[8] = (raw[8]! & 0x3f) | 0x80;
+  const hex = Buffer.from(raw).toString("hex");
+  const tuicUuid = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+  return { hy2User: "_vpnmgr_locked", hy2Pass, tuicUuid, tuicPass };
+}
 
 export type SidecarSubscriber = {
   token: string;
@@ -43,11 +60,16 @@ export function renderHy2ServerYaml(input: {
   ruSocksPort: number;
   tlsCertPath?: string;
   tlsKeyPath?: string;
+  /** When no enabled subscribers, derive non-published lock userpass from this. */
+  lockSeed?: string;
 }): string {
   const userpass = hy2UserpassMap(input.subscribers);
   if (Object.keys(userpass).length === 0) {
-    // Non-published lock cred: hysteria rejects real users; not stored in DB or logs.
-    userpass._vpnmgr_locked = randomToken(24);
+    if (!input.lockSeed) {
+      throw new Error("relay render: hy2 userpass empty but lockSeed (subscriptionSyncKey) missing");
+    }
+    const lock = sidecarLockCredentials(input.lockSeed);
+    userpass[lock.hy2User] = lock.hy2Pass;
   }
   const lines = Object.entries(userpass).map(([u, p]) => `    ${u}: ${p}`);
   const userpassBody = lines.join("\n");
@@ -81,6 +103,7 @@ export function renderTuicSingboxConfig(input: {
   certPath: string;
   keyPath: string;
   subscribers: SidecarSubscriber[];
+  lockSeed?: string;
 }): string {
   let users = input.subscribers
     .filter((s) => !s.disabled)
@@ -89,7 +112,11 @@ export function renderTuicSingboxConfig(input: {
       return { name: s.token, uuid, password: s.token };
     });
   if (users.length === 0) {
-    users = [{ name: "_vpnmgr_locked", uuid: crypto.randomUUID(), password: randomToken(24) }];
+    if (!input.lockSeed) {
+      throw new Error("relay render: tuic users empty but lockSeed (subscriptionSyncKey) missing");
+    }
+    const lock = sidecarLockCredentials(input.lockSeed);
+    users = [{ name: lock.hy2User, uuid: lock.tuicUuid, password: lock.tuicPass }];
   }
   return JSON.stringify(
     {
@@ -133,17 +160,20 @@ export function renderExitSidecarAuthFiles(input: {
   const { obfs, obfsB } = requireHy2ObfsSecrets(input.secrets);
   const tlsName = input.config.exitAddresses.tlsName ?? "relay.example";
   const { certPath, keyPath } = requireTuicTlsPaths(input.secrets);
+  const lockSeed = input.secrets.subscriptionSyncKey;
   const hy2 = renderHy2ServerYaml({
     listenPort: 443,
     obfsPassword: obfs,
     subscribers: input.subscribers,
     ruSocksPort: 10881,
+    lockSeed,
   });
   const hy2b = renderHy2ServerYaml({
     listenPort: 16443,
     obfsPassword: obfsB,
     subscribers: input.subscribers,
     ruSocksPort: 10881,
+    lockSeed,
   });
   const dockerHy2 = process.env.RELAY_E2E_LOCAL_XRAY === "1";
   return {
@@ -155,6 +185,7 @@ export function renderExitSidecarAuthFiles(input: {
       certPath,
       keyPath,
       subscribers: input.subscribers,
+      lockSeed,
     }),
     "/usr/local/sbin/vpn-relay-reload-sidecars.sh": renderSidecarReloadScript(),
   };
