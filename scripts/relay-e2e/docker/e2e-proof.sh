@@ -67,16 +67,9 @@ mark_stub_http
 
 echo "== hysteria2 client auth (must handshake) =="
 OBFS=$($D exec "$EXIT" bash -c "grep -A2 salamander /opt/vpn-manager/test-hy2/config.yaml | grep password | awk '{print \$2}'")
-$D exec "$EXIT" bash -lc '
-  if ! pgrep -x hysteria >/dev/null || ! ss -ulnp 2>/dev/null | grep -qE ":443\\s"; then
-    /docker/e2e-relay-activate.sh exit
-  fi
-'
-$D exec "$ENTRY" bash -lc '
-  if ! pgrep -x rathole >/dev/null || ! ss -tlnp 2>/dev/null | grep -qE ":24680\\s"; then
-    /docker/e2e-relay-activate.sh entry
-  fi
-'
+echo "e2e-proof: synchronizing entry/exit relay stacks before client checks"
+$D exec "$ENTRY" bash -lc '/docker/e2e-relay-activate.sh entry'
+$D exec "$EXIT" bash -lc '/docker/e2e-relay-activate.sh exit'
 for _ in $(seq 1 60); do
   if $D exec "$ENTRY" bash -lc 'ss -ulnp | grep -qE ":25443\\s"'; then break; fi
   sleep 1
