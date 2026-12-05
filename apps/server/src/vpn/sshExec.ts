@@ -10,6 +10,8 @@ export type SshExecArgs = {
   remoteScript: string;
   timeoutMs: number;
   knownHostsFile?: string;
+  /** Max stdout/stderr bytes captured; 0 = unlimited (for large file fetches). */
+  stdoutLimit?: number;
 };
 
 export type SshExecResult = { code: number; stdout: string; stderr: string };
@@ -21,9 +23,17 @@ const MAX_CAPTURE = 16_384;
 /** Handshake timeout; full phase budget is {@link SshExecArgs.timeoutMs}. */
 const SSH_READY_TIMEOUT_MS = 60_000;
 
-function truncate(s: string): string {
-  if (s.length <= MAX_CAPTURE) return s;
-  return `${s.slice(0, MAX_CAPTURE)}\n… [truncated]`;
+function captureLimit(args: SshExecArgs): number | null {
+  if (args.stdoutLimit === 0) return null;
+  return args.stdoutLimit ?? MAX_CAPTURE;
+}
+
+function finalizeCapture(s: string, limit: number | null, stream: "stdout" | "stderr"): string {
+  if (limit === null) return s;
+  if (s.length <= limit) return s;
+  throw new Error(
+    `SSH ${stream} exceeded capture limit (${limit} bytes); raise stdoutLimit or use SFTP for large payloads`,
+  );
 }
 
 /**
@@ -77,10 +87,11 @@ export function buildSshExecUsingSpawn(): SshExecFn {
           function resolveWithCode(code: number) {
             if (exitHandled) return;
             exitHandled = true;
+            const limit = captureLimit(args);
             finish(null, {
               code,
-              stdout: truncate(stdout),
-              stderr: truncate(stderr),
+              stdout: finalizeCapture(stdout, limit, "stdout"),
+              stderr: finalizeCapture(stderr, limit, "stderr"),
             });
           }
 

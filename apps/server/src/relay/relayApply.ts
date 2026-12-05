@@ -2,7 +2,12 @@ import type { Database } from "bun:sqlite";
 import { decryptVpnPassword } from "../crypto/vpnSecret";
 import type { SshExecFn } from "../vpn/sshExec";
 import { buildSftpUploadFn, type SftpUploadFile } from "../vpn/sshSftp";
-import { buildEntryRelayApplyPhases, buildExitRelayApplyPhases } from "./applyPhases";
+import {
+  buildEntryPreflightPhases,
+  buildEntryRelayApplyPhases,
+  buildExitPreflightPhases,
+  buildExitRelayApplyPhases,
+} from "./applyPhases";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
 import { decryptRelaySecrets, encryptRelaySecrets } from "./relaySecretsCrypto";
 import { recordRelayBackupRows } from "./relayHealth";
@@ -12,6 +17,11 @@ import { provisionRelayExitLocalPanel } from "./relayE2eLocalPanel";
 import { provisionRelayExitPanel } from "./relayPanelProvision";
 import { decryptXuiSecretsJson } from "../crypto/xuiSecrets";
 import { buildPanelHttpsUrl } from "../net/panelAddress";
+import { fetchRemoteFiles } from "./relayRemote";
+import {
+  filterChangedFiles,
+  renderedRelayRemotePaths,
+} from "./relayApplyPaths";
 import type { RelayPairConfig } from "./types";
 
 const sftpUpload = buildSftpUploadFn();
@@ -35,12 +45,24 @@ function toSftpFiles(map: Record<string, string>): SftpUploadFile[] {
   }));
 }
 
+async function runPhases(
+  sshExec: SshExecFn,
+  conn: { host: string; port: number; user: string; password: string },
+  phases: { id: string; script: string }[],
+  label: string,
+): Promise<void> {
+  for (const phase of phases) {
+    const r = await sshExec({ ...conn, remoteScript: phase.script, timeoutMs: 300_000 });
+    if (r.code !== 0) throw new Error(`${label} ${phase.id}: ${r.stderr || r.stdout}`);
+  }
+}
+
 export async function applyRelayPair(opts: {
   db: Database;
   masterKey: Uint8Array;
   relayPairId: number;
   sshExec: SshExecFn;
-}): Promise<{ backupStamp: string }> {
+}): Promise<{ backupStamp: string; noop?: boolean }> {
   const row = opts.db
     .query<
       {
@@ -93,32 +115,19 @@ export async function applyRelayPair(opts: {
     port: entryProfile.ssh_port,
     user: entryProfile.ssh_user,
     password: entryPass,
-    timeoutMs: 300_000,
   };
   const exitConn = {
     host: exitProfile.host,
     port: exitProfile.ssh_port,
     user: exitProfile.ssh_user,
     password: exitPass,
-    timeoutMs: 300_000,
   };
 
-  for (const phase of buildEntryRelayApplyPhases({ backupStamp: stamp })) {
-    if (phase.id === "backup" || phase.id === "install_bins") {
-      const r = await opts.sshExec({ ...entryConn, remoteScript: phase.script, timeoutMs: 300_000 });
-      if (r.code !== 0) throw new Error(`entry ${phase.id}: ${r.stderr}`);
-    }
-  }
-  for (const phase of buildExitRelayApplyPhases({ backupStamp: stamp })) {
-    if (phase.id === "backup" || phase.id === "install_bins") {
-      const r = await opts.sshExec({ ...exitConn, remoteScript: phase.script, timeoutMs: 300_000 });
-      if (r.code !== 0) throw new Error(`exit ${phase.id}: ${r.stderr}`);
-    }
-  }
+  const dockerE2e = process.env.RELAY_E2E_LOCAL_XRAY === "1";
+  const pathLists = renderedRelayRemotePaths(config, secrets);
 
-  await sftpUpload(entryConn, toSftpFiles(renderEntryRelayFiles(config, secrets).files), opts.sshExec);
   let e2eXrayJson: string | undefined;
-  if (process.env.RELAY_E2E_LOCAL_XRAY === "1") {
+  if (dockerE2e) {
     const subs = listRelaySubscribers(opts.db, opts.relayPairId).map((s) => ({
       token: s.token,
       displayName: s.display_name,
@@ -128,52 +137,121 @@ export async function applyRelayPair(opts: {
     secrets = local.secrets;
     e2eXrayJson = local.xrayJson;
   }
-  const exitDeploy = await buildExitDeploySftpFiles({
-    db: opts.db,
-    relayPairId: opts.relayPairId,
-    config,
-    secrets,
-  });
-  secrets = exitDeploy.secrets;
-  const exitFiles = {
-    ...renderExitRelayFiles(config, secrets).files,
-    ...exitDeploy.files,
-  };
+
+  const skipExitSubsPipeline = config.adoption?.skipExitSubsPipeline === true;
+
+  const entryDesired = renderEntryRelayFiles(config, secrets).files;
+  let exitDesired = { ...renderExitRelayFiles(config, secrets).files };
   if (e2eXrayJson) {
-    exitFiles["/usr/local/etc/xray/e2e-config.json"] = e2eXrayJson;
+    exitDesired["/usr/local/etc/xray/e2e-config.json"] = e2eXrayJson;
   }
-  await sftpUpload(exitConn, toSftpFiles(exitFiles), opts.sshExec);
 
-  const dockerE2e = process.env.RELAY_E2E_LOCAL_XRAY === "1";
-  if (dockerE2e) {
-    const exitDeploy = buildExitRelayApplyPhases({ backupStamp: stamp }).find((p) => p.id === "deploy_configs");
-    if (exitDeploy) {
-      const r = await opts.sshExec({ ...exitConn, remoteScript: exitDeploy.script, timeoutMs: 300_000 });
-      if (r.code !== 0) throw new Error(`exit deploy_configs: ${r.stderr}`);
-    }
-    await opts.sshExec({
-      ...exitConn,
-      remoteScript: "pkill -x rathole 2>/dev/null || true",
-      timeoutMs: 30_000,
+  const entryActual = await fetchRemoteFiles(opts.sshExec, entryConn, pathLists.entry);
+  const exitActual = await fetchRemoteFiles(opts.sshExec, exitConn, pathLists.exit);
+
+  const entryChanged = filterChangedFiles(entryDesired, entryActual);
+  let exitChanged = filterChangedFiles(exitDesired, exitActual);
+  const entryChangedSet = new Set(Object.keys(entryChanged));
+  const exitChangedSet = new Set(Object.keys(exitChanged));
+
+  if (entryChangedSet.size === 0 && exitChangedSet.size === 0) {
+    return { backupStamp: stamp, noop: true };
+  }
+
+  if (!skipExitSubsPipeline) {
+    const exitDeploy = await buildExitDeploySftpFiles({
+      db: opts.db,
+      relayPairId: opts.relayPairId,
+      config,
+      secrets,
     });
+    secrets = exitDeploy.secrets;
+    const subsChanged = filterChangedFiles(exitDeploy.files, exitActual);
+    for (const [path, content] of Object.entries(subsChanged)) {
+      exitChanged[path] = content;
+      exitChangedSet.add(path);
+    }
+    if (entryChangedSet.size === 0 && exitChangedSet.size === 0) {
+      return { backupStamp: stamp, noop: true };
+    }
   }
 
-  for (const phase of buildEntryRelayApplyPhases({ backupStamp: stamp })) {
-    if (phase.id !== "backup" && phase.id !== "install_bins" && phase.id !== "deploy_configs") {
-      const r = await opts.sshExec({ ...entryConn, remoteScript: phase.script, timeoutMs: 300_000 });
-      if (r.code !== 0) throw new Error(`entry ${phase.id}: ${r.stderr}`);
-    }
+  const phaseOpts = {
+    skipSidecarInstall: config.adoption?.skipSidecarInstallScript === true,
+    skipExitSubsPipeline,
+    dockerE2e,
+  };
+
+  await runPhases(opts.sshExec, entryConn, buildEntryPreflightPhases(phaseOpts), "entry preflight");
+  await runPhases(opts.sshExec, exitConn, buildExitPreflightPhases(phaseOpts), "exit preflight");
+
+  if (entryChangedSet.size > 0) {
+    await runPhases(
+      opts.sshExec,
+      entryConn,
+      buildEntryRelayApplyPhases({
+        backupStamp: stamp,
+        backupPaths: pathLists.entry,
+        changedPaths: entryChangedSet,
+        ...phaseOpts,
+      }).filter((p) => p.id === "backup"),
+      "entry",
+    );
   }
-  for (const phase of buildExitRelayApplyPhases({ backupStamp: stamp })) {
-    if (phase.id === "backup" || phase.id === "install_bins") continue;
-    if (dockerE2e && phase.id === "deploy_configs") continue;
-    if (phase.id === "deploy_configs") {
-      const r = await opts.sshExec({ ...exitConn, remoteScript: phase.script, timeoutMs: 300_000 });
-      if (r.code !== 0) throw new Error(`exit ${phase.id}: ${r.stderr}`);
-      continue;
+  if (exitChangedSet.size > 0) {
+    await runPhases(
+      opts.sshExec,
+      exitConn,
+      buildExitRelayApplyPhases({
+        backupStamp: stamp,
+        backupPaths: pathLists.exit,
+        changedPaths: exitChangedSet,
+        ...phaseOpts,
+      }).filter((p) => p.id === "backup"),
+      "exit",
+    );
+  }
+
+  if (entryChangedSet.size > 0) {
+    await sftpUpload(entryConn, toSftpFiles(entryChanged), opts.sshExec);
+  }
+  if (exitChangedSet.size > 0) {
+    await sftpUpload(exitConn, toSftpFiles(exitChanged), opts.sshExec);
+  }
+
+  if (entryChangedSet.size > 0) {
+    await runPhases(
+      opts.sshExec,
+      entryConn,
+      buildEntryRelayApplyPhases({
+        backupStamp: stamp,
+        backupPaths: pathLists.entry,
+        changedPaths: entryChangedSet,
+        ...phaseOpts,
+      }).filter((p) => p.id !== "backup"),
+      "entry",
+    );
+  }
+  if (exitChangedSet.size > 0) {
+    const exitPhases = buildExitRelayApplyPhases({
+      backupStamp: stamp,
+      backupPaths: pathLists.exit,
+      changedPaths: exitChangedSet,
+      ...phaseOpts,
+    }).filter((p) => p.id !== "backup");
+    if (dockerE2e) {
+      await opts.sshExec({
+        ...exitConn,
+        remoteScript: "pkill -x rathole 2>/dev/null || true",
+        timeoutMs: 30_000,
+      });
     }
-    const r = await opts.sshExec({ ...exitConn, remoteScript: phase.script, timeoutMs: 300_000 });
-    if (r.code !== 0) throw new Error(`exit ${phase.id}: ${r.stderr}`);
+    await runPhases(
+      opts.sshExec,
+      exitConn,
+      exitPhases.filter((p) => !(dockerE2e && p.id === "deploy_configs")),
+      "exit",
+    );
   }
 
   const exitPanel = opts.db
@@ -194,7 +272,7 @@ export async function applyRelayPair(opts: {
     .get(row.exit_profile_id);
 
   if (
-    process.env.RELAY_E2E_LOCAL_XRAY !== "1" &&
+    !dockerE2e &&
     exitPanel &&
     exitPanel.operational_status === "working" &&
     exitPanel.xui_secrets_ciphertext &&
@@ -235,9 +313,10 @@ export async function applyRelayPair(opts: {
     )
     .run(enc.ciphertext, enc.nonce, opts.relayPairId);
 
-  const reload = await opts.sshExec({
-    ...exitConn,
-    remoteScript: `set -euo pipefail
+  if (exitChangedSet.size > 0 && !config.adoption?.skipExitSubsPipeline) {
+    const reload = await opts.sshExec({
+      ...exitConn,
+      remoteScript: `set -euo pipefail
 if [ -f /docker/e2e-mode ]; then
   /docker/e2e-relay-activate.sh exit
 else
@@ -246,10 +325,11 @@ else
   /usr/local/bin/vpn-subs-build-exit 2>/dev/null || true
 fi
 `,
-    timeoutMs: 120_000,
-  });
-  if (reload.code !== 0) {
-    throw new Error(`exit reload sidecars: ${reload.stderr}`);
+      timeoutMs: 120_000,
+    });
+    if (reload.code !== 0) {
+      throw new Error(`exit reload sidecars: ${reload.stderr}`);
+    }
   }
 
   recordRelayBackupRows(opts.db, opts.relayPairId, stamp);

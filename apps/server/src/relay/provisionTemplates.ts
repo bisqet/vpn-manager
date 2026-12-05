@@ -102,8 +102,10 @@ export function renderEntryProvisionExtras(
 ): Record<string, string> {
   const nginxPath = nginxSubsPathsForConfig(config)[0]!;
   const files: Record<string, string> = {
-    [nginxPath]: entryNginxSubsVhost(config),
-    "/usr/local/lib/vpn-subs/server.py": renderSubscriptionServerPy(),
+    [nginxPath]:
+      config.adoption?.entryNginxSubsConfSnapshot?.trim() ?? entryNginxSubsVhost(config),
+    "/usr/local/lib/vpn-subs/server.py":
+      config.adoption?.entryVpnSubsServerPySnapshot?.trim() ?? renderSubscriptionServerPy(),
     "/usr/local/bin/vpn-subs-sync":
       config.adoption?.entryVpnSubsSyncSnapshot?.trim() ?? renderEntrySubsSyncScript(config),
     [`${SYSTEMD}/vpn-subs-http.service`]:

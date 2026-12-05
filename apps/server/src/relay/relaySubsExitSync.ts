@@ -139,9 +139,7 @@ export function renderExitSubsUsersJson(
     return body;
   }
   if (rows.length === 0 && config.adoption?.subsUsersJsonSnapshot?.trim()) {
-    return config.adoption.subsUsersJsonSnapshot.endsWith("\n")
-      ? config.adoption.subsUsersJsonSnapshot
-      : `${config.adoption.subsUsersJsonSnapshot}\n`;
+    return config.adoption.subsUsersJsonSnapshot;
   }
   const useArray = config.adoption?.subsUsersArrayFormat === true;
   if (useArray) {

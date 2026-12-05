@@ -19,6 +19,7 @@ import { withDefaultRelayConfig } from "../relay/defaults";
 import { redactRelayConfigForApi } from "../relay/relayDto";
 import { pickSubscriptionFormat, SUBSCRIPTION_FORMAT_FILES } from "../relay/subscriptionUa";
 import { buildEntryRelayApplyPhases, buildExitRelayApplyPhases, buildRelayTeardownScript } from "../relay/applyPhases";
+import { renderedRelayRemotePaths } from "../relay/relayApplyPaths";
 import { applyRelayPair } from "../relay/relayApply";
 import { refreshRelaySubscriberArtifactsInDb, syncRelayExitSubscribers } from "../relay/relaySubscriberSync";
 import { relayDryRunDiff, relayImportLive } from "./relayImport";
@@ -197,10 +198,28 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     if (id === null) return c.json({ error: "invalid id" }, 400);
     const row = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id);
     if (!row) return c.json({ error: "not found" }, 404);
+    const config = parseConfig(row.config_json);
+    const secrets = await decryptRelaySecrets(opts.masterKey, row.secrets_ciphertext!, row.secrets_nonce!);
+    const paths = renderedRelayRemotePaths(config, secrets);
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const phaseFlags = {
+      skipSidecarInstall: config.adoption?.skipSidecarInstallScript === true,
+      skipExitSubsPipeline: config.adoption?.skipExitSubsPipeline === true,
+      dockerE2e: process.env.RELAY_E2E_LOCAL_XRAY === "1",
+    };
     return c.json({
-      entryPhases: buildEntryRelayApplyPhases({ backupStamp: stamp }),
-      exitPhases: buildExitRelayApplyPhases({ backupStamp: stamp }),
+      entryPhases: buildEntryRelayApplyPhases({
+        backupStamp: stamp,
+        backupPaths: paths.entry,
+        changedPaths: new Set(paths.entry),
+        ...phaseFlags,
+      }),
+      exitPhases: buildExitRelayApplyPhases({
+        backupStamp: stamp,
+        backupPaths: paths.exit,
+        changedPaths: new Set(paths.exit),
+        ...phaseFlags,
+      }),
     });
   });
 

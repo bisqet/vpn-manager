@@ -144,6 +144,9 @@ export function buildRelayPanelInboundBody(input: {
     case "vision-reality-xhttp":
       network = "xhttp";
       break;
+    case "xhttp-tls":
+      network = "xhttp";
+      break;
     default: {
       const _exhaustive: never = input.kind;
       throw new Error(`unknown inbound kind: ${_exhaustive}`);
@@ -161,7 +164,15 @@ export function buildRelayPanelInboundBody(input: {
     expiryTime: 0,
     trafficReset: "never",
     settings: clientsToSettings(clientList, network),
-    streamSettings: realityStream({ material: input.material, destHost, network, sniHost }),
+    streamSettings:
+      input.kind === "xhttp-tls"
+        ? JSON.stringify({
+            network: "xhttp",
+            security: "tls",
+            externalProxy: [],
+            xhttpSettings: { path: "/", host: sniHost, mode: "auto" },
+          })
+        : realityStream({ material: input.material, destHost, network, sniHost }),
     sniffing: SNIFFING,
   };
 }

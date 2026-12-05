@@ -48,8 +48,9 @@ describe("liveImportParse", () => {
         dbPath: "/db",
         error: null,
         inbounds: [],
-        clients: [{ email: "a@example.com", up: 50, down: 99 }],
+        clients: [{ id: 1, email: "a@example.com", up: 50, down: 99 }],
         clientInbounds: [],
+        clientTraffics: [{ client_id: 1, up: 50, down: 99 }],
       },
     } as DockerProbeResult;
     const out = enrichSubsUserTrafficFromPanel(users, probe);
@@ -65,7 +66,7 @@ describe("liveImportParse", () => {
     expect(u[0]!.trafficDownload).toBe(200);
   });
 
-  test("xhttp+tls inbound kind is yahoo-reality-h3 not vision-reality-xhttp", () => {
+  test("xhttp+tls inbound kind is xhttp-tls not vision-reality-xhttp", () => {
     const probe: DockerProbeResult = {
       containers: [],
       sidecar: {},
@@ -78,9 +79,9 @@ describe("liveImportParse", () => {
         inbounds: [
           {
             id: 13,
-            port: 17443,
-            tag: "relay-h3",
-            remark: "vpnmgr-h3",
+            port: 443,
+            tag: "relay-xhttp-tls",
+            remark: "imported-xhttp-tls",
             protocol: "vless",
             stream_settings: JSON.stringify({ network: "xhttp", security: "tls" }),
           },
@@ -90,6 +91,6 @@ describe("liveImportParse", () => {
       },
     };
     const panel = panelAdoptionFromDockerProbe(probe);
-    expect(panel.panelInboundAdoptions[0]?.kind).toBe("yahoo-reality-h3");
+    expect(panel.panelInboundAdoptions[0]?.kind).toBe("xhttp-tls");
   });
 });
