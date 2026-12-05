@@ -57,7 +57,7 @@ export async function buildRelayDesiredState(opts: {
     const onHost = exitActual[e2eXrayPath];
     if (onHost !== undefined && onHost.length > 0) {
       e2eXrayJson = onHost;
-    } else if (!skipExitSubsPipeline && opts.subscriberApply) {
+    } else if (!skipExitSubsPipeline && subsRows.length > 0) {
       const subs = subsRows.map((s) => ({
         token: s.token,
         displayName: s.display_name,
