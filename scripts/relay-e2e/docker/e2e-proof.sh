@@ -120,83 +120,16 @@ fi
 echo hy2_handshake_ok
 
 echo "== sing-box TUIC client check =="
-$D exec "$EXIT" bash -ce "
-set -euo pipefail
-cat > /tmp/tuic-client.json <<EOC
-{
-  \"log\": {\"level\": \"error\"},
-  \"inbounds\": [{\"type\": \"socks\", \"listen\": \"127.0.0.1\", \"listen_port\": 11080, \"tag\": \"in\"}],
-  \"outbounds\": [{
-    \"type\": \"tuic\",
-    \"tag\": \"tuic\",
-    \"server\": \"172.30.0.10\",
-    \"server_port\": 15831,
-    \"uuid\": \"${TOKEN}\",
-    \"password\": \"${TOKEN}\",
-    \"congestion_control\": \"bbr\",
-    \"tls\": {\"enabled\": true, \"server_name\": \"relay\", \"insecure\": true}
-  }]
-}
-EOC
-pkill -f 'sing-box run -c /tmp/tuic-client.json' 2>/dev/null || true
-sing-box run -c /tmp/tuic-client.json >/tmp/tuic-client.log 2>&1 &
-sleep 3
-body=\$(curl -fsS --max-time 12 -x socks5h://127.0.0.1:11080 http://172.30.0.20:18881/ | head -c 40)
-echo \"foreign_body=\$body\"
-echo \"\$body\" | grep -q EXIT_FOREIGN_MARKER
-"
+$D exec "$EXIT" env TUIC_TOKEN="$TOKEN" TUIC_TLS_NAME="relay.test" bash /docker/tuic-proof-client.sh
+echo tuic_foreign_ok
 
 echo "== xray VLESS reality vision client =="
-$D exec "$EXIT" bash -ce "
-set -euo pipefail
-curl -fsSk -A v2rayN/6.42 https://172.30.0.10:8443/sub/${TOKEN} -o /tmp/xray-sub.json
-python3 - <<'PY'
-import json
-cfg=json.load(open('/tmp/xray-sub.json'))
-client=cfg[0] if isinstance(cfg,list) else cfg
-client['inbounds']=[{'tag':'socks-in','port':10808,'listen':'127.0.0.1','protocol':'socks'}]
-# single vision outbound only
-out=[o for o in client.get('outbounds',[]) if o.get('tag')=='vision']
-if not out:
-    raise SystemExit('missing vision outbound')
-client['outbounds']=out+[{"tag":"direct","protocol":"freedom"}]
-client['routing']={'rules':[{'type':'field','network':'tcp,udp','outboundTag':'vision'}]}
-open('/tmp/xray-vision.json','w').write(json.dumps(client))
-PY
-pkill -f 'xray run -c /tmp/xray-vision.json' 2>/dev/null || true
-xray run -c /tmp/xray-vision.json >/tmp/xray-vision.log 2>&1 &
-sleep 3
-timeout 20 curl -fsS --max-time 15 -x socks5h://127.0.0.1:10808 http://172.30.0.20:18881/ | grep -q EXIT_FOREIGN_MARKER
+$D exec "$EXIT" env XRAY_PROOF_TOKEN="$TOKEN" bash /docker/xray-vision-proof.sh
 echo xray_vision_foreign_ok
-"
 
 echo "== xray VLESS reality XHTTP client =="
-$D exec "$EXIT" bash -ce "
-set -euo pipefail
-python3 - <<'PY'
-import json
-cfg=json.load(open('/tmp/xray-sub.json'))
-client=cfg[0] if isinstance(cfg,list) else cfg
-ob=[o for o in client.get('outbounds',[]) if 'xhttp' in json.dumps(o).lower() or o.get('tag')=='vision']
-# prefer dedicated xhttp link config: build minimal outbound from vision template with xhttp network
-for o in client.get('outbounds',[]):
-    ss=o.get('streamSettings') or {}
-    if ss.get('network')=='xhttp':
-        ob=[o]
-        break
-if not ob:
-    raise SystemExit('no xhttp outbound in subscription')
-client['inbounds']=[{'tag':'in','port':10810,'listen':'127.0.0.1','protocol':'socks'}]
-client['outbounds']=ob
-client['routing']={'rules':[{'type':'field','network':'tcp,udp','outboundTag':ob[0]['tag']}]}
-open('/tmp/xray-xhttp.json','w').write(json.dumps(client))
-PY
-pkill -f 'xray run -c /tmp/xray-xhttp.json' 2>/dev/null || true
-xray run -c /tmp/xray-xhttp.json >/tmp/xray-xhttp.log 2>&1 &
-sleep 3
-timeout 20 curl -fsS --max-time 15 -x socks5h://127.0.0.1:10810 http://172.30.0.20:18881/ | grep -q EXIT_FOREIGN_MARKER
+$D exec "$EXIT" bash /docker/xray-xhttp-proof.sh
 echo xray_xhttp_foreign_ok
-"
 
 echo "== disable subscriber: hy2 auth must fail =="
 PAIR_ID=$(python3 -c "import json; print(json.load(open('$STATE'))['pairId'])")
@@ -211,33 +144,12 @@ curl -fsS -X PATCH "http://127.0.0.1:3099/api/relay-pairs/${PAIR_ID}/subscribers
 $D exec "$EXIT" bash -lc '/docker/e2e-relay-activate.sh exit'
 $D exec "$ENTRY" bash -lc '/usr/local/bin/vpn-subs-sync'
 
-if ! $D exec "$EXIT" bash -ce "
-set -euo pipefail
-pkill -f '/tmp/hy2-client.yaml' 2>/dev/null || true
-cat > /tmp/hy2-client.yaml <<EOC
-server: 172.30.0.10:25443
-auth: ${TOKEN}:${TOKEN}
-obfs:
-  type: salamander
-  salamander:
-    password: ${OBFS}
-tls:
-  sni: relay
-  insecure: true
-socks5:
-  listen: 127.0.0.1:11082
-EOC
-hysteria client -c /tmp/hy2-client.yaml >>/tmp/hy2-client.log 2>&1 &
-sleep 3
-if curl -fsS --max-time 12 -x socks5h://127.0.0.1:11082 http://172.30.0.20:18881/ >/dev/null; then
-  echo 'disabled token still works'
-  exit 1
-fi
-echo disabled_hy2_rejected_ok
-"; then
+if ! $D exec "$EXIT" env HY2_SERVER="172.30.0.10:25443" HY2_TOKEN="$TOKEN" HY2_OBFS="$OBFS" \
+  bash /docker/hy2-proof-expect-fail.sh; then
   echo "disable assertion failed"
   exit 1
 fi
+echo disabled_hy2_rejected_ok
 
 echo "== AmneziaWG: skipped in docker (requires AWG image + kernel module); see docs/OPERATOR-RELAY.md =="
 echo "DOCKER_E2E_PROOF_OK"
