@@ -114,21 +114,22 @@ export async function relayImportLive(opts: {
   const entryConn = await profileConn(opts.db, opts.masterKey, row.entry_profile_id);
   const exitConn = await profileConn(opts.db, opts.masterKey, row.exit_profile_id);
   const dockerE2e = process.env.RELAY_E2E_LOCAL_XRAY === "1";
-  const fetchImportSide = async (
-    conn: Awaited<ReturnType<typeof profileConn>>,
-    paths: readonly string[],
-  ): Promise<Record<string, string>> => {
-    if (!dockerE2e) {
-      return fetchRemoteFiles(opts.sshExec, conn, paths);
-    }
-    const out: Record<string, string> = {};
-    for (const p of paths) {
-      Object.assign(out, await fetchRemoteFiles(opts.sshExec, conn, [p]));
-    }
-    return out;
-  };
-  const entryFiles = await fetchImportSide(entryConn, ENTRY_IMPORT_PATHS);
-  const exitFiles = await fetchImportSide(exitConn, EXIT_IMPORT_PATHS);
+  const dockerImportRequirePaths = dockerE2e
+    ? ([
+        "/etc/vpn-relay/rathole-server.toml",
+        "/etc/vpn-relay/fast.json",
+        "/etc/vpn-relay/rathole-client.v4.toml",
+        "/opt/vpn-manager/test-hy2/config.yaml",
+      ] as const)
+    : ([] as const);
+  const entryFiles = await fetchRemoteFiles(opts.sshExec, entryConn, ENTRY_IMPORT_PATHS, 120_000, {
+    requirePaths: dockerImportRequirePaths.filter((p) =>
+      (ENTRY_IMPORT_PATHS as readonly string[]).includes(p),
+    ),
+  });
+  const exitFiles = await fetchRemoteFiles(opts.sshExec, exitConn, EXIT_IMPORT_PATHS, 120_000, {
+    requirePaths: dockerImportRequirePaths.filter((p) => (EXIT_IMPORT_PATHS as readonly string[]).includes(p)),
+  });
   const dockerProbe: DockerProbeResult = dockerE2e
     ? {
         containers: [],

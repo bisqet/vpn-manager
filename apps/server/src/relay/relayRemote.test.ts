@@ -57,6 +57,24 @@ describe("fetchRemoteFiles", () => {
     expect(files["/decoy.txt"]).toBe(decoy);
   });
 
+  test("parses markers with CRLF line endings", async () => {
+    const body = "# synthetic\r\n";
+    const encoded = `___FILE___/crlf___\r\n___BYTES___${Buffer.byteLength(body, "utf8")}___\r\n${body}___END___`;
+    const sshExec: SshExecFn = async () => ({
+      code: 0,
+      stdout: encoded,
+      stderr: "",
+    });
+    const files = await fetchRemoteFiles(
+      sshExec,
+      { host: "h", port: 22, user: "u", password: "p" },
+      ["/crlf"],
+      120_000,
+      { requirePaths: ["/crlf"] },
+    );
+    expect(files["/crlf"]).toBe(body);
+  });
+
   test("throws on byte count mismatch", async () => {
     const sshExec: SshExecFn = async () => ({
       code: 0,

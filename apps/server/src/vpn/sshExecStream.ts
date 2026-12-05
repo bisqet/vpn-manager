@@ -94,8 +94,6 @@ export function collectSshExecStreamOutput(
 
     stream.on("close", () => {
       streamClosed = true;
-      stdoutEnded = true;
-      stderrEnded = true;
       tryResolve();
     });
 

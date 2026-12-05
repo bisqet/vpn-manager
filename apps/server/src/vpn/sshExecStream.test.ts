@@ -25,4 +25,17 @@ describe("collectSshExecStreamOutput", () => {
     expect(result.stdout).toBe("early-late-data");
     expect(result.code).toBe(0);
   });
+
+  test("does not resolve on close before stdout end when more data follows exit", async () => {
+    const stream = mockExecStream();
+    const resultP = collectSshExecStreamOutput(stream, { stdoutLimit: 0 });
+    stream.emit("data", "head");
+    stream.emit("exit", 0);
+    stream.emit("close");
+    stream.emit("data", "-tail");
+    stream.emit("end");
+    stream.stderr.emit("end");
+    const result = await resultP;
+    expect(result.stdout).toBe("head-tail");
+  });
 });
