@@ -134,6 +134,33 @@ function writeStagingDir(files: Record<string, string>, role: "entry" | "exit"):
   return base;
 }
 
+const PRESERVE_RATHOLE_ENTRY = ["/etc/vpn-relay/rathole-server.toml"] as const;
+const PRESERVE_RATHOLE_EXIT = [
+  "/etc/vpn-relay/rathole-client.toml",
+  "/etc/vpn-relay/rathole-client.v4.toml",
+  "/etc/vpn-relay/rathole-client.v6.toml",
+] as const;
+
+async function preserveLiveRatholeFromContainers(
+  entryFiles: Record<string, string>,
+  exitFiles: Record<string, string>,
+) {
+  async function readFromContainer(container: string, path: string, label: string): Promise<string | null> {
+    const q = path.replace(/'/g, "'\\''");
+    const r = await dockerExecTimed(container, `cat '${q}'`, 15_000, label);
+    if (r.code === 0 && r.stdout.trim().length > 0) return r.stdout;
+    return null;
+  }
+  for (const p of PRESERVE_RATHOLE_ENTRY) {
+    const live = await readFromContainer(ENTRY_C, p, `preserve entry ${p}`);
+    if (live) entryFiles[p] = live;
+  }
+  for (const p of PRESERVE_RATHOLE_EXIT) {
+    const live = await readFromContainer(EXIT_C, p, `preserve exit ${p}`);
+    if (live) exitFiles[p] = live;
+  }
+}
+
 async function dockerCpTree(container: string, stagingDir: string, label: string) {
   const proc = Bun.spawn(["docker", "cp", `${stagingDir}/.`, `${container}:/`], {
     stdout: "pipe",
@@ -461,6 +488,8 @@ async function main() {
   exitFiles["/root/test-hy2-b/config.yaml"] = `listen: :16443\nobfs:\n  type: salamander\n  password: ${secrets.hy2ObfsPasswordB ?? "obfs-password-beta"}\n`;
   mkdirSync(join(ROOT, "scripts/relay-e2e/.tmp"), { recursive: true });
 
+  phaseLog("preserve live rathole configs (noise keys)");
+  await preserveLiveRatholeFromContainers(entryFiles, exitFiles);
   phaseLog("seed containers (docker cp)");
   const entryStage = writeStagingDir(entryFiles, "entry");
   const exitStage = writeStagingDir(exitFiles, "exit");
