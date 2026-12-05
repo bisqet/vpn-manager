@@ -11,7 +11,13 @@ NET=relay-e2e-net
 # TEST-NET-3 loopback alias so adopted panel stub is reachable at a valid public panelHostname.
 ADOPTED_PANEL_HOST="${ADOPTED_PANEL_HOST:-203.0.113.20}"
 if command -v ip >/dev/null 2>&1; then
-  sudo ip addr add "${ADOPTED_PANEL_HOST}/32" dev lo 2>/dev/null || ip addr add "${ADOPTED_PANEL_HOST}/32" dev lo 2>/dev/null || true
+  if ! ip addr show dev lo 2>/dev/null | grep -q "${ADOPTED_PANEL_HOST}/"; then
+    sudo ip addr add "${ADOPTED_PANEL_HOST}/32" dev lo 2>/dev/null || ip addr add "${ADOPTED_PANEL_HOST}/32" dev lo
+  fi
+  ping -c1 -W2 "${ADOPTED_PANEL_HOST}" >/dev/null || {
+    echo "adopted panel loopback alias ${ADOPTED_PANEL_HOST} not reachable on lo"
+    exit 1
+  }
 fi
 export ADOPTED_PANEL_HOST
 $D network rm "$NET" 2>/dev/null || true

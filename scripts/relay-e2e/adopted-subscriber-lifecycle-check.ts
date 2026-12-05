@@ -130,13 +130,22 @@ function panelForeignClientsDigestFromState(): string {
       }
     }
   }
-  const digest = Bun.hash(JSON.stringify(rows), "sha256");
-  return digest.toString(16);
+  return createHash("sha256").update(JSON.stringify(rows)).digest("hex");
 }
 
 async function ensureAdoptedPanelLoopback() {
-  const script = `ip addr show dev lo 2>/dev/null | grep -q '${ADOPTED_PANEL_HOST}/' || (sudo ip addr add '${ADOPTED_PANEL_HOST}/32' dev lo 2>/dev/null || ip addr add '${ADOPTED_PANEL_HOST}/32' dev lo)`;
-  await Bun.spawn(["bash", "-lc", script], { stdout: "ignore", stderr: "pipe" }).exited;
+  const script = `set -euo pipefail
+if ! ip addr show dev lo | grep -q '${ADOPTED_PANEL_HOST}/'; then
+  sudo ip addr add '${ADOPTED_PANEL_HOST}/32' dev lo 2>/dev/null || ip addr add '${ADOPTED_PANEL_HOST}/32' dev lo
+fi
+ping -c1 -W2 '${ADOPTED_PANEL_HOST}' >/dev/null
+`;
+  const proc = Bun.spawn(["bash", "-lc", script], { stdout: "pipe", stderr: "pipe" });
+  const code = await proc.exited;
+  if (code !== 0) {
+    const err = await new Response(proc.stderr).text();
+    throw new Error(`loopback alias ${ADOPTED_PANEL_HOST} unavailable: ${err}`);
+  }
 }
 
 async function waitForHostPanelStubLogin() {
@@ -178,13 +187,19 @@ async function startHostPanelStub() {
       ...process.env,
       ADOPTED_PANEL_DB: HOST_PANEL_DB,
       ADOPTED_PANEL_STATE: HOST_PANEL_STATE,
-      ADOPTED_PANEL_BIND: ADOPTED_PANEL_HOST,
+      ADOPTED_PANEL_BIND: "0.0.0.0",
       ADOPTED_PANEL_PORT: "2053",
     },
     stdout: "pipe",
     stderr: "pipe",
   });
-  await waitForHostPanelStubLogin();
+  try {
+    await waitForHostPanelStubLogin();
+  } catch (e) {
+    const stubErr = hostPanelStub.stderr ? await new Response(hostPanelStub.stderr).text() : "";
+    stopHostPanelStub();
+    throw new Error(`${e instanceof Error ? e.message : e}\nstub stderr: ${stubErr}`);
+  }
 }
 
 function stopHostPanelStub() {
