@@ -87,11 +87,11 @@ export function detectSidecarAdoptionsFromDockerProbe(probe: DockerProbeResult):
   for (const slot of ["hy2", "hy2b", "tuic", "selfsteal", "awg"] as const) {
     const info = probe.sidecar[slot];
     if (info?.mode === "systemd") {
-      out.push({ slot, mode: "systemd" });
+      out.push({ slot, mode: "systemd", hostConfigPath: info.configPath });
       continue;
     }
     if (info?.mode === "docker") {
-      out.push({ slot, mode: "docker" });
+      out.push({ slot, mode: "docker", hostConfigPath: info.configPath });
       continue;
     }
     const port = SIDECAR_SLOT_PORTS[slot];

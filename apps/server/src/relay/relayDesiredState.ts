@@ -1,13 +1,16 @@
 import type { Database } from "bun:sqlite";
-import { patchEntryFastJsonForSubscribers } from "./entryFastJsonPatch";
-import { buildExitDeploySftpFiles } from "./relayExitSubsDeploy";
-import { listRelaySubscribers } from "./relaySubscriberDb";
-import { provisionRelayExitLocalPanel } from "./relayE2eLocalPanel";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
 import { fetchRemoteFiles } from "./relayRemote";
 import type { SshExecFn } from "../vpn/sshExec";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { renderedRelayRemotePaths } from "./relayApplyPaths";
+import { provisionRelayExitLocalPanel } from "./relayE2eLocalPanel";
+import { listRelaySubscribers } from "./relaySubscriberDb";
+import {
+  buildAdoptedSubscriberApplyPatches,
+  buildProvisionSubscriberExitFiles,
+  type RelaySubscriberMutation,
+} from "./relaySubscriberDesired";
 
 const e2eXrayPath = "/usr/local/etc/xray/e2e-config.json";
 
@@ -34,6 +37,8 @@ export async function buildRelayDesiredState(opts: {
   sshExec: SshExecFn;
   entryConn: { host: string; port: number; user: string; password: string; timeoutMs?: number };
   exitConn: { host: string; port: number; user: string; password: string; timeoutMs?: number };
+  /** When set, apply subscriber-specific file patches (never for import/diff noop). */
+  subscriberApply?: { mutation?: RelaySubscriberMutation };
 }): Promise<RelayDesiredState> {
   const dockerE2e = process.env.RELAY_E2E_LOCAL_XRAY === "1";
   const skipExitSubsPipeline = opts.config.adoption?.skipExitSubsPipeline === true;
@@ -41,15 +46,10 @@ export async function buildRelayDesiredState(opts: {
   const pathLists = renderedRelayRemotePaths(opts.config, secrets);
 
   const subsRows = listRelaySubscribers(opts.db, opts.relayPairId);
-  const subsUserPaths = subsRows.flatMap((r) =>
-    r.disabled === 1
-      ? []
-      : [`/root/vpn-subs/users/${r.token}/amneziawg.conf`, `/root/vpn-subs/users/${r.token}/xray.json`],
-  );
-  const exitPrefetchPaths = [...new Set([...pathLists.exit, e2eXrayPath, ...subsUserPaths])];
-
   const entryActual = await fetchRemoteFiles(opts.sshExec, opts.entryConn, pathLists.entry);
-  const exitActual = await fetchRemoteFiles(opts.sshExec, opts.exitConn, exitPrefetchPaths);
+  const exitActual = await fetchRemoteFiles(opts.sshExec, opts.exitConn, [
+    ...new Set([...pathLists.exit, e2eXrayPath]),
+  ]);
   const backboneActive = readBackboneActive(exitActual);
 
   let e2eXrayJson: string | undefined;
@@ -57,7 +57,7 @@ export async function buildRelayDesiredState(opts: {
     const onHost = exitActual[e2eXrayPath];
     if (onHost !== undefined && onHost.length > 0) {
       e2eXrayJson = onHost;
-    } else if (!skipExitSubsPipeline || subsRows.length > 0) {
+    } else if (!skipExitSubsPipeline && subsRows.length > 0) {
       const subs = subsRows.map((s) => ({
         token: s.token,
         displayName: s.display_name,
@@ -74,26 +74,32 @@ export async function buildRelayDesiredState(opts: {
   }
 
   let entryDesired = { ...renderEntryRelayFiles(opts.config, secrets).files };
-  if (secrets.entryFastJsonSnapshot && subsRows.length > 0) {
-    const patched = patchEntryFastJsonForSubscribers(
-      secrets.entryFastJsonSnapshot,
-      subsRows.map((s) => ({ token: s.token, disabled: s.disabled === 1 })),
-      secrets,
-    );
-    secrets = patched.secrets;
-    entryDesired["/etc/vpn-relay/fast.json"] = patched.text;
-  }
-
   let exitDesired = { ...renderExitRelayFiles(opts.config, secrets).files };
   if (e2eXrayJson) exitDesired[e2eXrayPath] = e2eXrayJson;
 
-  const manageExitSubs = !skipExitSubsPipeline || subsRows.length > 0;
-  if (!manageExitSubs) {
-    for (const p of Object.keys(exitDesired)) {
-      if (p.startsWith("/root/vpn-subs/")) delete exitDesired[p];
+  if (!skipExitSubsPipeline && subsRows.length > 0) {
+    const prefetch = subsRows.flatMap((s) => {
+      const base = `/root/vpn-subs/users/${s.token}`;
+      return [
+        `${base}/amneziawg.conf`,
+        `${base}/xray.json`,
+        `${base}/sing-box.json`,
+        `${base}/singbox.json`,
+        `${base}/meta.json`,
+        `${base}/sub.txt`,
+        `${base}/links.txt`,
+        `${base}/clash.yaml`,
+      ];
+    });
+    prefetch.push("/root/vpn-subs/subs-users.json");
+    const need = [...new Set(prefetch)].filter((p) => exitActual[p] === undefined);
+    if (need.length > 0) {
+      Object.assign(exitActual, await fetchRemoteFiles(opts.sshExec, opts.exitConn, need));
     }
-  } else {
-    const exitDeploy = await buildExitDeploySftpFiles({
+  }
+
+  if (!skipExitSubsPipeline) {
+    const exitDeploy = await buildProvisionSubscriberExitFiles({
       db: opts.db,
       relayPairId: opts.relayPairId,
       config: opts.config,
@@ -105,6 +111,22 @@ export async function buildRelayDesiredState(opts: {
     const missingOnHost = Object.keys(exitDeploy.files).filter((p) => exitActual[p] === undefined);
     if (missingOnHost.length > 0) {
       Object.assign(exitActual, await fetchRemoteFiles(opts.sshExec, opts.exitConn, missingOnHost));
+    }
+  } else if (opts.subscriberApply) {
+    const adopted = buildAdoptedSubscriberApplyPatches({
+      db: opts.db,
+      relayPairId: opts.relayPairId,
+      config: opts.config,
+      secrets,
+      onHostFiles: exitActual,
+      mutation: opts.subscriberApply.mutation,
+    });
+    secrets = adopted.secrets;
+    Object.assign(entryDesired, adopted.entry);
+    Object.assign(exitDesired, adopted.exit);
+  } else {
+    for (const p of Object.keys(exitDesired)) {
+      if (p.startsWith("/root/vpn-subs/users/")) delete exitDesired[p];
     }
   }
 

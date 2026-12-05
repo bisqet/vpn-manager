@@ -10,6 +10,7 @@ import { buildUserSubscriptionBundle, encodeSubTxtBody } from "./subscriptionBui
 import { renderExitSidecarAuthFiles } from "./relaySidecarAuth";
 import { listRelaySubscribers } from "./relaySubscriberDb";
 import { renderExitSubsUsersJson } from "./relaySubsExitSync";
+import { relayApplyPreferActualContent } from "./fileDiff";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 
 type SubRow = {
@@ -21,6 +22,10 @@ type SubRow = {
   singbox_json: string | null;
   clash_json: string | null;
   amneziawg_config: string | null;
+  traffic_upload: number;
+  traffic_download: number;
+  traffic_total: number;
+  traffic_expire: number;
 };
 
 function decodeLinksB64(lines: string | null): string {
@@ -76,6 +81,10 @@ export async function buildExitDeploySftpFiles(input: {
     subscribers: sidecarSubs,
   });
   Object.assign(files, await buildExitSubsSftpFiles({ ...input, secrets, onHostFiles: input.onHostFiles }));
+  const onHost = input.onHostFiles ?? {};
+  for (const [p, content] of Object.entries(files)) {
+    files[p] = relayApplyPreferActualContent(p, content, onHost[p]);
+  }
   return { files, secrets };
 }
 
@@ -89,7 +98,8 @@ export async function buildExitSubsSftpFiles(input: {
 }): Promise<Record<string, string>> {
   const rows = input.db
     .query<SubRow, [number]>(
-      `SELECT display_name, token, disabled, links_b64_lines, xray_json, singbox_json, clash_json, amneziawg_config
+      `SELECT display_name, token, disabled, links_b64_lines, xray_json, singbox_json, clash_json, amneziawg_config,
+              traffic_upload, traffic_download, traffic_total, traffic_expire
        FROM relay_subscribers WHERE relay_pair_id = ? ORDER BY id`,
     )
     .all(input.relayPairId);
@@ -108,7 +118,8 @@ export async function buildExitSubsSftpFiles(input: {
     let xrayText = row.xray_json ?? "";
     let singText = row.singbox_json ?? "";
     let clashText = row.clash_json ?? "";
-    let awg = row.amneziawg_config;
+    const awgOnHost = input.onHostFiles?.[`${base}/amneziawg.conf`];
+    let awg = awgOnHost?.trim() || row.amneziawg_config || undefined;
 
     if (xrayText && input.secrets.panelRealityByTag) {
       try {
@@ -149,27 +160,26 @@ export async function buildExitSubsSftpFiles(input: {
       if (!clashText && built.clash) clashText = JSON.stringify(built.clash, null, 2);
       if (!awg && built.amneziawgConfig) awg = built.amneziawgConfig;
     }
-    const liveMeta = trafficFromHostMeta(input.onHostFiles, base);
+    const skipAdoptedSubsTree = input.config.adoption?.skipExitSubsPipeline === true;
+    const liveMeta = skipAdoptedSubsTree
+      ? null
+      : trafficFromHostMeta(input.onHostFiles, base);
     const bundle = buildUserSubscriptionBundle({
       name: row.display_name,
       token: row.token,
-      upload: liveMeta?.upload ?? 0,
-      download: liveMeta?.download ?? 0,
-      total: liveMeta?.total ?? 0,
-      expire: liveMeta?.expire ?? 0,
+      upload: liveMeta?.upload ?? row.traffic_upload ?? 0,
+      download: liveMeta?.download ?? row.traffic_download ?? 0,
+      total: liveMeta?.total ?? row.traffic_total ?? 0,
+      expire: liveMeta?.expire ?? row.traffic_expire ?? 0,
       subTxtBody: row.links_b64_lines ?? encodeSubTxtBody(links),
       xray: JSON.parse(xrayText || "{}") as Record<string, unknown>,
       singbox: JSON.parse(singText || "{}") as Record<string, unknown>,
       clash: clashText ? (JSON.parse(clashText) as Record<string, unknown>) : undefined,
     });
     files[`${base}/sub.txt`] = bundle["sub.txt"] + "\n";
-    files[`${base}/meta.json`] = bundle["meta.json"] + "\n";
+    if (!skipAdoptedSubsTree) files[`${base}/meta.json`] = bundle["meta.json"] + "\n";
     files[`${base}/singbox.json`] = bundle["singbox.json"] + "\n";
     if (bundle["clash.yaml"]) files[`${base}/clash.yaml`] = bundle["clash.yaml"] + "\n";
-    const awgOnHost = input.onHostFiles?.[`${base}/amneziawg.conf`];
-    if (!awg && awgOnHost?.trim()) {
-      awg = awgOnHost;
-    }
     if (!awg) {
       const client = await generateAwgClientMaterial();
       const clientIp = `10.8.0.${Math.min(200, 2 + users.length)}`;

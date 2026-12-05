@@ -1,33 +1,56 @@
 import { describe, expect, test } from "bun:test";
-import { patchEntryFastJsonForSubscribers } from "./entryFastJsonPatch";
+import { patchEntryFastJsonHy2Users } from "./entryFastJsonPatch";
 
-describe("patchEntryFastJsonForSubscribers", () => {
-  test("updates hy2-fast users from subscribers preserving other inbounds", () => {
-    const snap = JSON.stringify(
-      {
-        inbounds: [
-          {
-            tag: "hy2-fast",
-            type: "hysteria2",
-            obfs: { type: "salamander", password: "obfs-unchanged" },
-            users: [{ name: "old", password: "old-pass" }],
-          },
-          { tag: "wg", type: "wireguard" },
-        ],
-      },
-      null,
-      2,
-    );
-    const token = "11111111-1111-4111-8111-111111111111";
-    const { text, secrets } = patchEntryFastJsonForSubscribers(
+describe("patchEntryFastJsonHy2Users", () => {
+  test("noop when hy2 users already match by name", () => {
+    const snap = `{
+  "inbounds": [
+    {
+      "tag": "hy2-fast",
+      "type": "hysteria2",
+      "users": [
+        { "name": "user-alpha", "password": "hy2-user-pass-alpha" }
+      ]
+    }
+  ]
+}
+`;
+    const { text, changed } = patchEntryFastJsonHy2Users(
       snap,
-      [{ token, disabled: false }],
-      {},
+      {
+        kind: "sync",
+        subscribers: [{ hy2UserName: "user-alpha", password: "hy2-user-pass-alpha" }],
+      },
+      { hy2EntryUserPasswords: { "user-alpha": "hy2-user-pass-alpha" } },
     );
-    const doc = JSON.parse(text) as { inbounds: { tag: string; obfs?: { password: string }; users?: unknown[] }[] };
-    const hy2 = doc.inbounds.find((i) => i.tag === "hy2-fast")!;
-    expect(hy2.obfs?.password).toBe("obfs-unchanged");
-    expect(hy2.users).toEqual([{ name: token, password: token }]);
-    expect(secrets.hy2EntryUserPasswords?.[token]).toBe(token);
+    expect(changed).toBe(false);
+    expect(text).toBe(snap);
+  });
+
+  test("adds user without reformatting entire document when possible", () => {
+    const snap = `{
+  "inbounds": [
+    {
+      "tag": "hy2-fast",
+      "users": [
+        { "name": "user-alpha", "password": "hy2-user-pass-alpha" }
+      ]
+    }
+  ]
+}
+`;
+    const token = "33333333-3333-4333-8333-333333333333";
+    const { text, changed } = patchEntryFastJsonHy2Users(
+      snap,
+      {
+        kind: "add",
+        subscriber: { hy2UserName: "new-user", password: token },
+      },
+      { hy2EntryUserPasswords: { "user-alpha": "hy2-user-pass-alpha" } },
+    );
+    expect(changed).toBe(true);
+    expect(text).toContain('"name": "new-user"');
+    expect(text).toContain("user-alpha");
+    expect(text).not.toBe(`{\n  "inbounds":`);
   });
 });

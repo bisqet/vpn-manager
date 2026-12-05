@@ -49,6 +49,8 @@ export const relaySidecarSlotSchema = z.enum(["hy2", "hy2b", "tuic", "selfsteal"
 export const relaySidecarAdoptionSchema = z.object({
   slot: relaySidecarSlotSchema,
   mode: z.enum(["docker", "systemd", "external"]),
+  /** Live config path referenced by systemd/docker (import probe). */
+  hostConfigPath: z.string().min(1).optional(),
 });
 
 export const relayPanelInboundAdoptionSchema = z.object({

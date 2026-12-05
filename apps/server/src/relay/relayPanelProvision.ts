@@ -95,16 +95,19 @@ export async function provisionRelayExitPanel(input: {
     fetchFn,
   });
 
-  const bundle = await fetchPanelXrayBundle({ panelBaseUrl: base, cookieHeader, fetchFn });
-  const template = JSON.parse(bundle.xraySettingText) as XrayTemplate;
-  const patched = patchXrayServerRuexit(template, input.secrets.ssRuexitPassword);
-  await updatePanelXraySetting({
-    panelBaseUrl: base,
-    cookieHeader,
-    xraySettingText: JSON.stringify(patched),
-    outboundTestUrl: bundle.outboundTestUrl,
-    fetchFn,
-  });
+  const adoptedPair = Boolean(input.config.adoption?.panelInboundAdoptions?.length);
+  if (!adoptedPair) {
+    const bundle = await fetchPanelXrayBundle({ panelBaseUrl: base, cookieHeader, fetchFn });
+    const template = JSON.parse(bundle.xraySettingText) as XrayTemplate;
+    const patched = patchXrayServerRuexit(template, input.secrets.ssRuexitPassword);
+    await updatePanelXraySetting({
+      panelBaseUrl: base,
+      cookieHeader,
+      xraySettingText: JSON.stringify(patched),
+      outboundTestUrl: bundle.outboundTestUrl,
+      fetchFn,
+    });
+  }
 
   const usedPorts = await fetchInboundUsedPorts({ panelApiBase: base, cookieHeader, fetchFn });
   const ensured: string[] = [];
@@ -205,11 +208,101 @@ export async function provisionRelayExitPanel(input: {
       }
       throw new PanelRequestError(`port ${spec.port} in use but tag ${spec.tag} missing`);
     }
+    if (adoptedPair) {
+      ensured.push(spec.tag);
+      continue;
+    }
     await addInbound({ base, cookieHeader, inboundBody: desiredBody, fetchFn });
     usedPorts.add(spec.port);
     ensured.push(spec.tag);
   }
 
-  await restartPanelXrayService({ panelBaseUrl: base, cookieHeader, fetchFn });
+  if (!adoptedPair) {
+    await restartPanelXrayService({ panelBaseUrl: base, cookieHeader, fetchFn });
+  }
   return { ensuredInbounds: ensured, secrets };
+}
+
+/** Adopted pairs: merge vpnmgr-managed clients only; preserve panel fields and never add inbounds. */
+export async function syncRelayExitPanelSubscribers(input: {
+  panelBaseUrl: string;
+  adminUsername: string;
+  adminPassword: string;
+  config: RelayPairConfig;
+  subscribers: RelaySubscriberForPanel[];
+  fetchFn?: typeof fetch;
+}): Promise<{ restarted: boolean }> {
+  const fetchFn = input.fetchFn ?? fetch;
+  const adoptions = input.config.adoption?.panelInboundAdoptions ?? [];
+  if (adoptions.length === 0) return { restarted: false };
+
+  const desiredClients = subscriberToPanelClients(input.subscribers);
+  const { base, cookieHeader } = await loginCookie({
+    panelBaseUrl: input.panelBaseUrl,
+    adminUsername: input.adminUsername,
+    adminPassword: input.adminPassword,
+    fetchFn,
+  });
+
+  let restarted = false;
+  for (const adopt of adoptions) {
+    const row = await fetchInboundRowByTag({
+      panelApiBase: base,
+      cookieHeader,
+      inboundTag: adopt.existingInboundTag,
+      fetchFn,
+    });
+    if (!row) continue;
+    const merged = mergeInboundClients(
+      typeof row.settings === "string" ? row.settings : undefined,
+      desiredClients,
+    );
+    const existingParsed = parseInboundClients(
+      typeof row.settings === "string" ? row.settings : undefined,
+    );
+    const preservedClients = merged.map((c) => {
+      const prev = existingParsed.find((e) => e.email === c.email);
+      if (!prev || typeof prev !== "object") {
+        return {
+          id: c.id,
+          flow: c.flow,
+          email: c.email,
+          limitIp: 0,
+          totalGB: 0,
+          expiryTime: 0,
+          enable: c.enable,
+          tgId: 0,
+          subId: c.subId,
+          comment: "",
+          reset: 0,
+        };
+      }
+      return {
+        id: c.id,
+        flow: c.flow ?? prev.flow,
+        email: c.email,
+        limitIp: (prev as { limitIp?: number }).limitIp ?? 0,
+        totalGB: (prev as { totalGB?: number }).totalGB ?? 0,
+        expiryTime: (prev as { expiryTime?: number }).expiryTime ?? 0,
+        enable: c.enable,
+        tgId: (prev as { tgId?: number }).tgId ?? 0,
+        subId: typeof prev.subId === "string" ? prev.subId : c.subId,
+        comment: (prev as { comment?: string }).comment ?? "",
+        reset: (prev as { reset?: number }).reset ?? 0,
+      };
+    });
+  const settingsStr = JSON.stringify({ clients: preservedClients });
+    if (settingsStr === row.settings) continue;
+    await updatePanelInbound({
+      panelApiBase: base,
+      cookieHeader,
+      inbound: { ...row, settings: settingsStr },
+      fetchFn,
+    });
+    restarted = true;
+  }
+  if (restarted) {
+    await restartPanelXrayService({ panelBaseUrl: base, cookieHeader, fetchFn });
+  }
+  return { restarted };
 }

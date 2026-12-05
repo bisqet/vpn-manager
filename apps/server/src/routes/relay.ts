@@ -29,6 +29,10 @@ import { refreshRelaySubscriberArtifactsInDb } from "../relay/relaySubscriberSyn
 import { relayDryRunDiff, relayImportLive } from "./relayImport";
 import { rollbackRelayPair } from "./relayOps";
 import { probeRelayPairHealth } from "../relay/relayHealth";
+import type { RelaySubscriberMutation } from "../relay/relaySubscriberDesired";
+import { loginCookie } from "../xui/panelLoginCookie";
+import { buildPanelHttpsUrl, resolvePanelHostname } from "../net/panelAddress";
+import { encryptXuiSecretsJson } from "../crypto/xuiSecrets";
 import type { SshExecFn } from "../vpn/sshExec";
 
 type RelayRoutesOptions = {
@@ -75,6 +79,7 @@ async function deploySubscriberChange(
   opts: RelayRoutesOptions,
   db: Database,
   relayPairId: number,
+  mutation?: RelaySubscriberMutation,
 ): Promise<{ blocked?: string; error?: string }> {
   const pair = db
     .query<{ apply_status: string; config_json: string; exit_profile_id: number }, [number]>(
@@ -97,11 +102,16 @@ async function deploySubscriberChange(
       masterKey: opts.masterKey,
       relayPairId,
       sshExec: opts.sshExec,
+      mutation,
     });
     return {};
   } catch (e) {
     return { error: e instanceof Error ? e.message : String(e) };
   }
+}
+
+function requireConfirm(body: unknown): boolean {
+  return Boolean(body && typeof body === "object" && (body as { confirm?: boolean }).confirm === true);
 }
 
 async function readJson(c: Context) {
@@ -362,6 +372,8 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
   app.post("/:id/teardown", async (c) => {
     const id = parseId(c.req.param("id"));
     if (id === null) return c.json({ error: "invalid id" }, 400);
+    const body = await readJson(c);
+    if (!requireConfirm(body)) return c.json({ error: "confirm:true required" }, 400);
     const row = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id);
     if (!row) return c.json({ error: "not found" }, 404);
     if (opts.sshExec) {
@@ -443,6 +455,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     if (!opts.sshExec) return c.json({ error: "ssh not configured" }, 503);
     const body = await readJson(c);
     if (!body || typeof body !== "object") return c.json({ error: "invalid body" }, 400);
+    if (!requireConfirm(body)) return c.json({ error: "confirm:true required" }, 400);
     const stamp = (body as { stamp?: string }).stamp;
     if (!stamp) return c.json({ error: "stamp required" }, 400);
     const side = (body as { side?: string }).side ?? "both";
@@ -501,6 +514,68 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     });
   });
 
+  app.post("/:id/exit-panel-credentials", async (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) return c.json({ error: "invalid id" }, 400);
+    const body = await readJson(c);
+    if (!body || typeof body !== "object") return c.json({ error: "invalid body" }, 400);
+    const panelHostname = String((body as { panelHostname?: string }).panelHostname ?? "").trim();
+    const adminUsername = String((body as { panelAdminUsername?: string }).panelAdminUsername ?? "").trim();
+    const adminPassword = String((body as { panelAdminPassword?: string }).panelAdminPassword ?? "");
+    const panelWebBasePath =
+      (body as { panelWebBasePath?: string | null }).panelWebBasePath ?? undefined;
+    const panelHttpsPort = (body as { panelHttpsPort?: number | null }).panelHttpsPort;
+    if (!panelHostname || !adminUsername || !adminPassword) {
+      return c.json({ error: "panelHostname, panelAdminUsername, panelAdminPassword required" }, 400);
+    }
+    const row = db
+      .query<{ exit_profile_id: number }, [number]>("SELECT exit_profile_id FROM relay_pairs WHERE id = ?")
+      .get(id);
+    if (!row) return c.json({ error: "not found" }, 404);
+    const profile = db
+      .query<{ host: string; panel_hostname: string }, [number]>(
+        "SELECT host, panel_hostname FROM vpn_profiles WHERE id = ?",
+      )
+      .get(row.exit_profile_id);
+    if (!profile) return c.json({ error: "exit profile not found" }, 404);
+    const resolved = resolvePanelHostname({ host: profile.host, panel: panelHostname });
+    if (!resolved.ok) return c.json({ error: resolved.message }, 400);
+    const panelUrl = buildPanelHttpsUrl(
+      resolved.panel,
+      typeof panelWebBasePath === "string" ? panelWebBasePath : null,
+      panelHttpsPort ?? null,
+    );
+    if (!panelUrl) return c.json({ error: "invalid panel URL" }, 400);
+    try {
+      await loginCookie({
+        panelBaseUrl: panelUrl,
+        adminUsername,
+        adminPassword,
+      });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      return c.json({ error: `panel login failed: ${msg}` }, 400);
+    }
+    const enc = await encryptXuiSecretsJson(opts.masterKey, {
+      v: 1,
+      adminUsername,
+      adminPassword,
+    });
+    db.query(
+      `UPDATE vpn_profiles SET panel_hostname = ?, xui_web_base_path = ?, xui_panel_port = ?,
+        xui_secrets_ciphertext = ?, xui_secrets_nonce = ?, operational_status = 'working',
+        updated_at = datetime('now') WHERE id = ?`,
+    ).run(
+      resolved.panel,
+      typeof panelWebBasePath === "string" ? panelWebBasePath : null,
+      panelHttpsPort ?? null,
+      enc.ciphertext,
+      enc.nonce,
+      row.exit_profile_id,
+    );
+    return c.json({ ok: true });
+  });
+
   app.post("/:id/subscribers", async (c) => {
     const id = parseId(c.req.param("id"));
     if (id === null) return c.json({ error: "invalid id" }, 400);
@@ -508,15 +583,25 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     if (!body || typeof body !== "object") return c.json({ error: "invalid body" }, 400);
     const displayName = (body as { displayName?: string }).displayName;
     if (!displayName) return c.json({ error: "displayName required" }, 400);
+    const pairRow = db.query<
+      { config_json: string; secrets_ciphertext: Uint8Array; secrets_nonce: Uint8Array; exit_profile_id: number; apply_status: string },
+      [number]
+    >("SELECT config_json, secrets_ciphertext, secrets_nonce, exit_profile_id, apply_status FROM relay_pairs WHERE id = ?").get(id);
+    if (!pairRow?.secrets_ciphertext) return c.json({ error: "relay pair has no secrets" }, 409);
+    const pairConfig = parseConfig(pairRow.config_json);
+    if (pairRow.apply_status === "applied") {
+      const blocked = subscriberApplyBlockedReason({
+        config: pairConfig,
+        sshExec: opts.sshExec,
+        exitPanelOperational: exitProfilePanelReady(db, pairRow.exit_profile_id),
+        dockerE2e: process.env.RELAY_E2E_LOCAL_XRAY === "1",
+      });
+      if (blocked) return c.json({ error: blocked }, 409);
+    }
     const token =
       typeof (body as { token?: string }).token === "string"
         ? (body as { token: string }).token
         : crypto.randomUUID();
-    const pairRow = db.query<{ config_json: string; secrets_ciphertext: Uint8Array; secrets_nonce: Uint8Array }, [number]>(
-      "SELECT config_json, secrets_ciphertext, secrets_nonce FROM relay_pairs WHERE id = ?",
-    ).get(id);
-    if (!pairRow?.secrets_ciphertext) return c.json({ error: "relay pair has no secrets" }, 409);
-    const pairConfig = parseConfig(pairRow.config_json);
     const pairSecrets = await decryptRelaySecrets(opts.masterKey, pairRow.secrets_ciphertext, pairRow.secrets_nonce);
     const customXray = (body as { xray?: unknown }).xray;
     const customLinks = (body as { linksB64Lines?: string }).linksB64Lines;
@@ -544,14 +629,27 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     );
     const clashJson = built?.clash ? JSON.stringify(built.clash) : null;
     const awg = built?.amneziawgConfig ?? (body as { amneziawgConfig?: string }).amneziawgConfig ?? null;
-    const r = db
-      .query(`INSERT INTO relay_subscribers (relay_pair_id, display_name, token, links_b64_lines, xray_json, singbox_json, clash_json, amneziawg_config)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`)
-      .get(id, displayName, token, links, xrayJson, singboxJson, clashJson, awg) as { id: number };
-    const deploy = await deploySubscriberChange(opts, db, id);
-    if (deploy.blocked) return c.json({ error: deploy.blocked }, 409);
-    if (deploy.error) return c.json({ error: deploy.error }, 500);
-    return c.json({ id: r.id, token }, 201);
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const r = db
+        .query(`INSERT INTO relay_subscribers (relay_pair_id, display_name, token, links_b64_lines, xray_json, singbox_json, clash_json, amneziawg_config)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`)
+        .get(id, displayName, token, links, xrayJson, singboxJson, clashJson, awg) as { id: number };
+      const deploy = await deploySubscriberChange(opts, db, id, { kind: "add", subId: r.id });
+      if (deploy.blocked) {
+        db.exec("ROLLBACK");
+        return c.json({ error: deploy.blocked }, 409);
+      }
+      if (deploy.error) {
+        db.exec("ROLLBACK");
+        return c.json({ error: deploy.error }, 500);
+      }
+      db.exec("COMMIT");
+      return c.json({ id: r.id, token }, 201);
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
   });
 
   app.patch("/:id/subscribers/:subId", async (c) => {
@@ -565,73 +663,171 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     if (displayName === undefined && disabled === undefined) {
       return c.json({ error: "no fields to update" }, 400);
     }
+    const pairRow = db
+      .query<{ config_json: string; exit_profile_id: number }, [number]>(
+        "SELECT config_json, exit_profile_id FROM relay_pairs WHERE id = ?",
+      )
+      .get(id);
+    if (!pairRow) return c.json({ error: "not found" }, 404);
+    const applyRow = db
+      .query<{ apply_status: string }, [number]>("SELECT apply_status FROM relay_pairs WHERE id = ?")
+      .get(id);
+    if (applyRow?.apply_status === "applied") {
+      const blocked = subscriberApplyBlockedReason({
+        config: parseConfig(pairRow.config_json),
+        sshExec: opts.sshExec,
+        exitPanelOperational: exitProfilePanelReady(db, pairRow.exit_profile_id),
+        dockerE2e: process.env.RELAY_E2E_LOCAL_XRAY === "1",
+      });
+      if (blocked) return c.json({ error: blocked }, 409);
+    }
     const existing = db
       .query<{ id: number }, [number, number]>(
         `SELECT id FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`,
       )
       .get(subId, id);
     if (!existing) return c.json({ error: "not found" }, 404);
-    if (displayName !== undefined) {
-      db.query(`UPDATE relay_subscribers SET display_name = ?, updated_at = datetime('now') WHERE id = ?`).run(
-        displayName,
-        subId,
-      );
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (displayName !== undefined) {
+        db.query(`UPDATE relay_subscribers SET display_name = ?, updated_at = datetime('now') WHERE id = ?`).run(
+          displayName,
+          subId,
+        );
+      }
+      let mutation: RelaySubscriberMutation = { kind: "update", subId };
+      if (disabled !== undefined) {
+        db.query(`UPDATE relay_subscribers SET disabled = ?, updated_at = datetime('now') WHERE id = ?`).run(
+          disabled ? 1 : 0,
+          subId,
+        );
+        mutation = { kind: "disable", subId, enabled: !disabled };
+      }
+      const deploy = await deploySubscriberChange(opts, db, id, mutation);
+      if (deploy.blocked) {
+        db.exec("ROLLBACK");
+        return c.json({ error: deploy.blocked }, 409);
+      }
+      if (deploy.error) {
+        db.exec("ROLLBACK");
+        return c.json({ error: deploy.error }, 500);
+      }
+      db.exec("COMMIT");
+      return c.json({ ok: true });
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
     }
-    if (disabled !== undefined) {
-      db.query(`UPDATE relay_subscribers SET disabled = ?, updated_at = datetime('now') WHERE id = ?`).run(
-        disabled ? 1 : 0,
-        subId,
-      );
-    }
-    const deploy = await deploySubscriberChange(opts, db, id);
-    if (deploy.blocked) return c.json({ error: deploy.blocked }, 409);
-    if (deploy.error) return c.json({ error: deploy.error }, 500);
-    return c.json({ ok: true });
   });
 
   app.delete("/:id/subscribers/:subId", async (c) => {
     const id = parseId(c.req.param("id"));
     const subId = parseId(c.req.param("subId"));
     if (id === null || subId === null) return c.json({ error: "invalid id" }, 400);
-    const r = db
-      .query(`DELETE FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`)
-      .run(subId, id);
-    if (r.changes === 0) return c.json({ error: "not found" }, 404);
-    const deploy = await deploySubscriberChange(opts, db, id);
-    if (deploy.blocked) return c.json({ error: deploy.blocked }, 409);
-    if (deploy.error) return c.json({ error: deploy.error }, 500);
-    return c.json({ ok: true });
+    const pairRow = db
+      .query<{ config_json: string; exit_profile_id: number }, [number]>(
+        "SELECT config_json, exit_profile_id FROM relay_pairs WHERE id = ?",
+      )
+      .get(id);
+    if (!pairRow) return c.json({ error: "not found" }, 404);
+    const applyRow = db
+      .query<{ apply_status: string }, [number]>("SELECT apply_status FROM relay_pairs WHERE id = ?")
+      .get(id);
+    if (applyRow?.apply_status === "applied") {
+      const blocked = subscriberApplyBlockedReason({
+        config: parseConfig(pairRow.config_json),
+        sshExec: opts.sshExec,
+        exitPanelOperational: exitProfilePanelReady(db, pairRow.exit_profile_id),
+        dockerE2e: process.env.RELAY_E2E_LOCAL_XRAY === "1",
+      });
+      if (blocked) return c.json({ error: blocked }, 409);
+    }
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const r = db
+        .query(`DELETE FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`)
+        .run(subId, id);
+      if (r.changes === 0) {
+        db.exec("ROLLBACK");
+        return c.json({ error: "not found" }, 404);
+      }
+      const deploy = await deploySubscriberChange(opts, db, id, { kind: "remove", subId });
+      if (deploy.blocked) {
+        db.exec("ROLLBACK");
+        return c.json({ error: deploy.blocked }, 409);
+      }
+      if (deploy.error) {
+        db.exec("ROLLBACK");
+        return c.json({ error: deploy.error }, 500);
+      }
+      db.exec("COMMIT");
+      return c.json({ ok: true });
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
   });
 
   app.post("/:id/subscribers/:subId/rotate-token", async (c) => {
     const id = parseId(c.req.param("id"));
     const subId = parseId(c.req.param("subId"));
     if (id === null || subId === null) return c.json({ error: "invalid id" }, 400);
+    const pairRow = db.query<
+      { config_json: string; secrets_ciphertext: Uint8Array; secrets_nonce: Uint8Array; exit_profile_id: number },
+      [number]
+    >("SELECT config_json, secrets_ciphertext, secrets_nonce, exit_profile_id FROM relay_pairs WHERE id = ?").get(id);
+    if (!pairRow?.secrets_ciphertext) return c.json({ error: "relay pair has no secrets" }, 409);
+    const applyRow = db
+      .query<{ apply_status: string }, [number]>("SELECT apply_status FROM relay_pairs WHERE id = ?")
+      .get(id);
+    if (applyRow?.apply_status === "applied") {
+      const blocked = subscriberApplyBlockedReason({
+        config: parseConfig(pairRow.config_json),
+        sshExec: opts.sshExec,
+        exitPanelOperational: exitProfilePanelReady(db, pairRow.exit_profile_id),
+        dockerE2e: process.env.RELAY_E2E_LOCAL_XRAY === "1",
+      });
+      if (blocked) return c.json({ error: blocked }, 409);
+    }
     const existing = db
-      .query<{ id: number }, [number, number]>(
-        `SELECT id FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`,
+      .query<{ id: number; token: string }, [number, number]>(
+        `SELECT id, token FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`,
       )
       .get(subId, id);
     if (!existing) return c.json({ error: "not found" }, 404);
-    const pairRow = db.query<{ config_json: string; secrets_ciphertext: Uint8Array; secrets_nonce: Uint8Array }, [number]>(
-      "SELECT config_json, secrets_ciphertext, secrets_nonce FROM relay_pairs WHERE id = ?",
-    ).get(id);
-    if (!pairRow?.secrets_ciphertext) return c.json({ error: "relay pair has no secrets" }, 409);
+    const previousToken = existing.token;
     const token = crypto.randomUUID();
-    db.query(`UPDATE relay_subscribers SET token = ?, updated_at = datetime('now') WHERE id = ?`).run(token, subId);
-    const config = parseConfig(pairRow.config_json);
-    const pairSecrets = await decryptRelaySecrets(opts.masterKey, pairRow.secrets_ciphertext, pairRow.secrets_nonce);
-    refreshRelaySubscriberArtifactsInDb({
-      db,
-      relayPairId: id,
-      subId,
-      config,
-      secrets: pairSecrets,
-    });
-    const deploy = await deploySubscriberChange(opts, db, id);
-    if (deploy.blocked) return c.json({ error: deploy.blocked }, 409);
-    if (deploy.error) return c.json({ error: deploy.error }, 500);
-    return c.json({ token });
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      db.query(`UPDATE relay_subscribers SET token = ?, updated_at = datetime('now') WHERE id = ?`).run(token, subId);
+      const config = parseConfig(pairRow.config_json);
+      const pairSecrets = await decryptRelaySecrets(opts.masterKey, pairRow.secrets_ciphertext, pairRow.secrets_nonce);
+      refreshRelaySubscriberArtifactsInDb({
+        db,
+        relayPairId: id,
+        subId,
+        config,
+        secrets: pairSecrets,
+      });
+      const deploy = await deploySubscriberChange(opts, db, id, {
+        kind: "rotate",
+        subId,
+        previousToken,
+      });
+      if (deploy.blocked) {
+        db.exec("ROLLBACK");
+        return c.json({ error: deploy.blocked }, 409);
+      }
+      if (deploy.error) {
+        db.exec("ROLLBACK");
+        return c.json({ error: deploy.error }, 500);
+      }
+      db.exec("COMMIT");
+      return c.json({ token });
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
   });
 
   app.get("/:id/subscribers/:subId/subscription-url", (c) => {
