@@ -147,6 +147,12 @@ function writeStagingDir(files: Record<string, string>, role: "entry" | "exit"):
 }
 
 const PRESERVE_RATHOLE_ENTRY = ["/etc/vpn-relay/rathole-server.toml"] as const;
+const PRESERVE_ENTRY_SUBS = [
+  "/etc/nginx/conf.d/vpn-subs.conf",
+  "/usr/local/lib/vpn-subs/server.py",
+  "/usr/local/bin/vpn-subs-sync",
+  "/usr/local/bin/vpn-subs-promote",
+] as const;
 const PRESERVE_RATHOLE_EXIT = [
   "/etc/vpn-relay/rathole-client.toml",
   "/etc/vpn-relay/rathole-client.v4.toml",
@@ -165,6 +171,10 @@ async function preserveLiveRatholeFromContainers(
     return null;
   }
   for (const p of PRESERVE_RATHOLE_ENTRY) {
+    const live = await readFromContainer(ENTRY_C, p, `preserve entry ${p}`);
+    if (live) entryFiles[p] = live;
+  }
+  for (const p of PRESERVE_ENTRY_SUBS) {
     const live = await readFromContainer(ENTRY_C, p, `preserve entry ${p}`);
     if (live) entryFiles[p] = live;
   }
