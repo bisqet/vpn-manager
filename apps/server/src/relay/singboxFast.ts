@@ -51,13 +51,6 @@ export const MINIMAL_ENTRY_ROUTING_LISTS: EntryRoutingLists = {
   geoipCidrs: ["77.75.153.0/24"],
 };
 
-function modernDnsServers(): unknown[] {
-  return [
-    { tag: "local", type: "udp", server: "1.1.1.1" },
-    { tag: "yandex", type: "udp", server: "77.88.8.8" },
-  ];
-}
-
 function entryRouteRules(
   lists: EntryRoutingLists,
   entryWgAddress: string,
@@ -162,7 +155,10 @@ function entryFastJson(
   }
 
   const dns: Json = {
-    servers: modernDnsServers(),
+    servers: [
+      { tag: "local", address: "udp://1.1.1.1" },
+      { tag: "yandex", address: "udp://77.88.8.8" },
+    ],
     strategy: "ipv4_only",
     final: "local",
   };
