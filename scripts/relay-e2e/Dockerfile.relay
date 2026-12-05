@@ -25,7 +25,8 @@ COPY scripts/relay-e2e/docker/backbone-watch-docker.sh /docker/backbone-watch-do
 COPY scripts/relay-e2e/docker/start-relay.sh /start-relay.sh
 COPY scripts/relay-e2e/docker/e2e-relay-activate.sh /docker/e2e-relay-activate.sh
 COPY scripts/relay-e2e/docker/stub-marker-http.py /docker/stub-marker-http.py
-RUN chmod +x /docker/*.sh /docker/stub-marker-http.py /start-relay.sh /docker/e2e-relay-activate.sh \
+COPY scripts/relay-e2e/docker/hy2-proof-client.sh /docker/hy2-proof-client.sh
+RUN chmod +x /docker/*.sh /docker/stub-marker-http.py /docker/hy2-proof-client.sh /start-relay.sh /docker/e2e-relay-activate.sh \
   && mkdir -p /var/run/sshd /docker \
   && touch /docker/e2e-mode \
   && sed -i 's/#PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config \

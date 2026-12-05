@@ -82,35 +82,13 @@ $D exec "$ENTRY" bash -lc 'ss -ulnp | grep -E ":25443\\s" || { echo "entry missi
 $D exec "$EXIT" bash -lc 'pgrep -a rathole || { echo "exit rathole client not running"; exit 1; }'
 $D exec "$EXIT" bash -lc 'pgrep -f "hysteria server" >/dev/null && ss -ulnp | grep -qE ":443\\s" || { echo "exit hysteria not on UDP :443"; cat /tmp/hy2.log 2>/dev/null; exit 1; }'
 
-hy2_write_client_config() {
-  local server_addr="$1"
-  $D exec -i "$EXIT" tee /tmp/hy2-client.yaml >/dev/null <<EOF
-logLevel: info
-server: ${server_addr}
-auth: ${TOKEN}:${TOKEN}
-obfs:
-  type: salamander
-  salamander:
-    password: ${OBFS}
-tls:
-  sni: relay
-  insecure: true
-socks5:
-  listen: 127.0.0.1:11082
-EOF
-}
-
 hy2_run_client() {
   local server_addr="$1"
-  hy2_write_client_config "$server_addr"
-  $D exec "$EXIT" sh -ec "
-    pgrep -f 'hysteria server' >/dev/null
-    pkill -f 'hysteria client -c /tmp/hy2-client.yaml' 2>/dev/null || true
-    : > /tmp/hy2-client.log
-    /usr/local/bin/hysteria client -c /tmp/hy2-client.yaml >>/tmp/hy2-client.log 2>&1 &
-    sleep 5
-    curl -fsS --max-time 15 -x socks5h://127.0.0.1:11082 http://172.30.0.20:18881/ | grep -q EXIT_FOREIGN_MARKER
-  "
+  $D exec "$EXIT" env \
+    HY2_SERVER="$server_addr" \
+    HY2_TOKEN="$TOKEN" \
+    HY2_OBFS="$OBFS" \
+    bash /docker/hy2-proof-client.sh
 }
 
 echo "== hysteria2 server auth (exit loopback :443) =="

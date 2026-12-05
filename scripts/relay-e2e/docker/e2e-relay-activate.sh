@@ -59,7 +59,8 @@ if [ "$ROLE" = exit ]; then
   kill_ "sing-box run -c ${RELAY_ETC}/fast.json"
   kill_ "hysteria server"
   kill_ "sing-box run -c /opt/vpn-manager/test-tuic"
-  kill_ "xray run"
+  pkill -x xray 2>/dev/null || true
+  sleep 1
   kill_ "exit-bundle-http.py"
   cur=v6
   if [ -f /docker/e2e-mode ]; then cur=v4; fi
