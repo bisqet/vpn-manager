@@ -110,17 +110,20 @@ export async function applyRelayPair(opts: {
   );
 
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const sshTimeoutMs = 300_000;
   const entryConn = {
     host: entryProfile.host,
     port: entryProfile.ssh_port,
     user: entryProfile.ssh_user,
     password: entryPass,
+    timeoutMs: sshTimeoutMs,
   };
   const exitConn = {
     host: exitProfile.host,
     port: exitProfile.ssh_port,
     user: exitProfile.ssh_user,
     password: exitPass,
+    timeoutMs: sshTimeoutMs,
   };
 
   const dockerE2e = process.env.RELAY_E2E_LOCAL_XRAY === "1";
