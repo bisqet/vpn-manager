@@ -1,26 +1,43 @@
 #!/usr/bin/env bash
 set -euo pipefail
+trap 'echo "--- /tmp/xray-vision.log ---"; tail -60 /tmp/xray-vision.log 2>/dev/null || true' EXIT
+
 TOKEN="${XRAY_PROOF_TOKEN:?}"
 ENTRY_HTTPS="${XRAY_ENTRY_HTTPS:-https://172.30.0.10:8443}"
+ENTRY_TCP="${XRAY_ENTRY_TCP:-172.30.0.10:9443}"
+
+for _ in $(seq 1 45); do
+  (echo >/dev/tcp/${ENTRY_TCP%:*}/${ENTRY_TCP#*:}) 2>/dev/null && break
+  sleep 1
+done
+(echo >/dev/tcp/${ENTRY_TCP%:*}/${ENTRY_TCP#*:}) 2>/dev/null
 
 curl -fsSk -A v2rayN/6.42 "${ENTRY_HTTPS}/sub/${TOKEN}" -o /tmp/xray-sub.json
 export XRAY_PROOF_TOKEN
 python3 - <<'PY'
 import json
-import os
 
-cfg = json.load(open("/tmp/xray-sub.json"))
-client = cfg[0] if isinstance(cfg, list) else cfg
-client["inbounds"] = [{"tag": "socks-in", "port": 10808, "listen": "127.0.0.1", "protocol": "socks"}]
+raw = json.load(open("/tmp/xray-sub.json"))
+client = raw[0] if isinstance(raw, list) else raw
 out = [o for o in client.get("outbounds", []) if o.get("tag") == "vision"]
 if not out:
     raise SystemExit("missing vision outbound")
-client["outbounds"] = out + [{"tag": "direct", "protocol": "freedom"}]
-client["routing"] = {"rules": [{"type": "field", "network": "tcp,udp", "outboundTag": "vision"}]}
+ss = out[0].get("streamSettings") or {}
+if ss.get("security") != "reality" or not (ss.get("realitySettings") or {}).get("publicKey"):
+    raise SystemExit(f"vision outbound missing reality streamSettings: {ss!r}")
+
+client = {
+    "log": {"loglevel": "warning"},
+    "inbounds": [{"tag": "socks-in", "port": 10808, "listen": "127.0.0.1", "protocol": "socks"}],
+    "outbounds": out + [{"tag": "direct", "protocol": "freedom"}],
+    "routing": {"rules": [{"type": "field", "network": "tcp,udp", "outboundTag": "vision"}]},
+}
 open("/tmp/xray-vision.json", "w").write(json.dumps(client))
 PY
 
 pkill -f 'xray run -c /tmp/xray-vision.json' 2>/dev/null || true
-xray run -c /tmp/xray-vision.json >/tmp/xray-vision.log 2>&1 &
-sleep 5
-curl -fsS --max-time 15 -x socks5h://127.0.0.1:10808 http://172.30.0.20:18881/ | grep -q EXIT_FOREIGN_MARKER
+xray run -c /tmp/xray-vision.json -test
+: > /tmp/xray-vision.log
+xray run -c /tmp/xray-vision.json >>/tmp/xray-vision.log 2>&1 &
+sleep 8
+curl -fsS --max-time 20 -x socks5h://127.0.0.1:10808 http://172.30.0.20:18881/ | grep -q EXIT_FOREIGN_MARKER
