@@ -524,6 +524,12 @@ async function main() {
   const exitStage = writeStagingDir(exitFiles, "exit");
   await dockerCpTree(ENTRY_C, entryStage, "entry seed");
   await dockerCpTree(EXIT_C, exitStage, "exit seed");
+  await dockerExecTimed(
+    ENTRY_C,
+    "chmod +x /usr/local/bin/vpn-subs-sync /usr/local/bin/vpn-subs-promote /usr/local/sbin/vpn-relay-fw.sh /usr/local/sbin/vpn-fast-check.sh 2>/dev/null || true",
+    15_000,
+    "entry seed chmod",
+  );
 
   phaseLog("seed exit panel sqlite for import probe");
   await dockerExec("python3 /docker/seed-adopted-panel-db.py");
