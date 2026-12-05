@@ -9,12 +9,20 @@ install_file() {
   [ -f "$src" ] && cp "$src" "$dst"
 }
 
+install_all_fixtures() {
+  for src in "$FIX"/*; do
+    [ -f "$src" ] || continue
+    local rel dst
+    rel="$(basename "$src")"
+    dst="/$(echo "$rel" | tr '_' '/')"
+    mkdir -p "$(dirname "$dst")"
+    cp "$src" "$dst"
+  done
+}
+
 if [ "$ROLE" = entry ]; then
-  install_file "$FIX/etc_vpn-relay_rathole-server.toml" /etc/vpn-relay/rathole-server.toml
-  install_file "$FIX/etc_vpn-relay_fast.json" /etc/vpn-relay/fast.json
-  install_file "$FIX/usr_local_sbin_vpn-relay-fw.sh" /usr/local/sbin/vpn-relay-fw.sh
-  install_file "$FIX/usr_local_sbin_vpn-fast-check.sh" /usr/local/sbin/vpn-fast-check.sh
-  chmod +x /usr/local/sbin/*.sh 2>/dev/null || true
+  install_all_fixtures
+  chmod +x /usr/local/sbin/*.sh /usr/local/bin/* 2>/dev/null || true
   sysctl -w net.ipv4.ip_forward=1 >/dev/null
   sysctl -w net.ipv6.conf.all.disable_ipv6=0 2>/dev/null || true
   bash /docker/seventh-pass-seed.sh 2>/dev/null || true
@@ -28,13 +36,8 @@ if [ "$ROLE" = entry ]; then
   done
   python3 /docker/stub-marker-http.py RU_ENTRY_MARKER 18880 10.67.67.1 &
 else
-  install_file "$FIX/etc_vpn-relay_rathole-client.v6.toml" /etc/vpn-relay/rathole-client.v6.toml
-  install_file "$FIX/etc_vpn-relay_rathole-client.v4.toml" /etc/vpn-relay/rathole-client.v4.toml
-  install_file "$FIX/etc_vpn-relay_fast.v6.json" /etc/vpn-relay/fast.v6.json
-  install_file "$FIX/etc_vpn-relay_fast.v4.json" /etc/vpn-relay/fast.v4.json
-  install_file "$FIX/usr_local_sbin_vpn-fast-nat.sh" /usr/local/sbin/vpn-fast-nat.sh
-  install_file "$FIX/etc_vpn-relay_ruexit-awg.nft" /etc/vpn-relay/ruexit-awg.nft
-  chmod +x /usr/local/sbin/vpn-fast-nat.sh 2>/dev/null || true
+  install_all_fixtures
+  chmod +x /usr/local/sbin/*.sh /usr/local/bin/* 2>/dev/null || true
   sysctl -w net.ipv4.ip_forward=1 >/dev/null
   export RU4=172.30.0.10 RU6=fd90::10 PORT=24680 INTERVAL=1 FAIL_LIMIT=2 BACK_LIMIT=5
   mkdir -p /opt/vpn-manager/test-hy2

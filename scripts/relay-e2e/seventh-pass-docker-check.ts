@@ -115,17 +115,6 @@ async function main() {
     importSubscribers: false,
   });
 
-  const importedRow = db
-    .query<{ config_json: string }, [number]>("SELECT config_json FROM relay_pairs WHERE id = ?")
-    .get(pair.id)!;
-  const importedCfg = JSON.parse(importedRow.config_json) as RelayPairConfig;
-  importedCfg.adoption = {
-    ...importedCfg.adoption,
-    skipExitSubsPipeline: true,
-    skipSidecarInstallScript: true,
-  };
-  db.query("UPDATE relay_pairs SET config_json = ? WHERE id = ?").run(JSON.stringify(importedCfg), pair.id);
-
   restarts = 0;
   uploadCount = 0;
   const applyResult = await applyRelayPair({
