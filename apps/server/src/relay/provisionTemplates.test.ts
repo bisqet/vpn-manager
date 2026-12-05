@@ -13,6 +13,10 @@ const secrets = {
   wgExitPublicKeyB64: "f",
   ssRuexitPassword: "g",
   subscriptionSyncKey: "sync-key-abcdefghijkl",
+  hy2ObfsPassword: "obfs-a-secret-1234",
+  hy2ObfsPasswordB: "obfs-b-secret-5678",
+  tuicTlsCertPath: "/opt/vpn-manager/test-tuic/tuic.crt",
+  tuicTlsKeyPath: "/opt/vpn-manager/test-tuic/tuic.key",
 } satisfies RelayPairSecrets;
 
 describe("provisionTemplates", () => {
@@ -23,7 +27,7 @@ describe("provisionTemplates", () => {
       exitAddresses: { ipv4: "203.0.113.2" },
     });
     const nginx = renderEntryProvisionExtras(config, secrets)["/etc/nginx/conf.d/vpn-manager-subs.conf"]!;
-    expect(nginx).toContain("vpn-manager");
+    expect(nginx).toContain("/sub/");
     expect(nginx).toContain("8443");
     expect(nginx).not.toContain("listen 80");
   });

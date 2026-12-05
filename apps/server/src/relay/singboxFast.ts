@@ -95,16 +95,34 @@ function entryFastJson(
   lists: EntryRoutingLists,
 ): Json {
   const userspace = config.entryUserspaceWireguard;
+  const dns: Json = {
+    servers: [
+      { tag: "local", address: "udp://1.1.1.1" },
+      { tag: "yandex", address: "udp://77.88.8.8" },
+    ],
+    strategy: "ipv4_only",
+    final: "local",
+  };
+  if (config.adoption?.defaultDomainResolver) {
+    dns.default_domain_resolver = config.adoption.defaultDomainResolver;
+  }
+  const inbounds: unknown[] = [
+    {
+      type: "shadowsocks",
+      tag: "ss-ruexit",
+      listen: backbone.ruExitListen,
+      listen_port: backbone.ssRuexitPort,
+      method: "2022-blake3-aes-128-gcm",
+      password: secrets.ssRuexitPassword,
+    },
+  ];
+  if (config.adoption?.entryHy2FastInbound) {
+    inbounds.push(config.adoption.entryHy2FastInbound);
+  }
+  const routeFinal = config.adoption?.entryRouteFinal ?? "direct-wan";
   return {
     log: { level: "info", timestamp: true },
-    dns: {
-      servers: [
-        { tag: "local", address: "udp://1.1.1.1" },
-        { tag: "yandex", address: "udp://77.88.8.8" },
-      ],
-      strategy: "ipv4_only",
-      final: "local",
-    },
+    dns,
     endpoints: [
       {
         type: "wireguard",
@@ -125,16 +143,7 @@ function entryFastJson(
         ],
       },
     ],
-    inbounds: [
-      {
-        type: "shadowsocks",
-        tag: "ss-ruexit",
-        listen: backbone.ruExitListen,
-        listen_port: backbone.ssRuexitPort,
-        method: "2022-blake3-aes-128-gcm",
-        password: secrets.ssRuexitPassword,
-      },
-    ],
+    inbounds,
     outbounds: [
       {
         type: "direct",
@@ -153,7 +162,7 @@ function entryFastJson(
     ],
     route: {
       rules: entryRouteRules(lists, backbone.entryWgAddress, backbone.ssRuexitPort),
-      final: "direct-wan",
+      final: routeFinal,
       auto_detect_interface: false,
       default_interface: config.entryAddresses.wanInterface ?? "eth0",
     },

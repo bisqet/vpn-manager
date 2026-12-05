@@ -1,3 +1,6 @@
+import type { RelayPairConfig } from "./types";
+import { subsUsersJsonShape } from "./liveImportMerge";
+
 /** Exit-side subscription tree builder + tarball for rathole subs forwarding. */
 export function renderExitSubsHttpServerPy(syncKey: string): string {
   return `#!/usr/bin/env python3
@@ -29,14 +32,42 @@ export function renderExitSubsPromoteScript(): string {
   return `#!/bin/bash
 set -euo pipefail
 inc=/var/lib/vpn-subs/incoming
+rel=/var/lib/vpn-subs/releases
 cur=/var/lib/vpn-subs/current
-mkdir -p "$inc" "$cur"
+users_json=/root/vpn-subs/subs-users.json
+mkdir -p "$inc" "$rel" "$cur"
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+dest="$rel/$stamp"
+mkdir -p "$dest"
 shopt -s nullglob
 for d in "$inc"/*/ ; do
   name=$(basename "$d")
-  rm -rf "$cur/$name"
-  cp -a "$d" "$cur/"
+  rm -rf "$dest/$name"
+  cp -a "$d" "$dest/"
 done
+active_tokens=""
+if [ -f "$users_json" ]; then
+  active_tokens=$(python3 - <<'PY'
+import json,sys
+raw=open(sys.argv[1]).read()
+try:
+  doc=json.loads(raw)
+except json.JSONDecodeError:
+  print(""); raise SystemExit(0)
+users=doc if isinstance(doc,list) else doc.get("users") or []
+print(" ".join(u.get("token","") for u in users if u.get("token")))
+PY
+"$users_json")
+fi
+rm -rf "$cur"
+ln -sfn "$dest" "$cur"
+for old in "$cur"/*/; do
+  tok=$(basename "$old")
+  if [ -n "$active_tokens" ] && ! echo "$active_tokens" | grep -qw "$tok"; then
+    rm -rf "$old"
+  fi
+done
+rm -rf "$inc"/*
 `;
 }
 
@@ -52,7 +83,9 @@ if [ -f "$ROOT/subs-users.json" ]; then
   python3 - <<'PY'
 import json, os, shutil, tarfile
 root = "/root/vpn-subs"
-users = json.load(open(os.path.join(root, "subs-users.json"))).get("users", [])
+raw = open(os.path.join(root, "subs-users.json")).read()
+doc = json.loads(raw)
+users = doc if isinstance(doc, list) else doc.get("users", [])
 stage = os.path.join(root, "staging")
 for u in users:
     tok = u.get("token")
@@ -71,7 +104,23 @@ fi
 }
 
 export function renderExitSubsUsersJson(
+  config: RelayPairConfig,
   rows: { displayName: string; token: string }[],
+  rawExisting?: string,
 ): string {
-  return JSON.stringify({ users: rows.map((r) => ({ name: r.displayName, token: r.token })) }, null, 2);
+  if (rawExisting?.trim()) {
+    const { body } = subsUsersJsonShape(config, rawExisting);
+    return body;
+  }
+  const useArray = config.adoption?.subsUsersArrayFormat === true;
+  if (useArray) {
+    return (
+      JSON.stringify(
+        rows.map((r) => ({ name: r.displayName, token: r.token, emails: [], links: [] })),
+        null,
+        2,
+      ) + "\n"
+    );
+  }
+  return JSON.stringify({ users: rows.map((r) => ({ name: r.displayName, token: r.token })) }, null, 2) + "\n";
 }

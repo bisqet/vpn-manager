@@ -33,11 +33,12 @@ export async function probeRelayPairHealth(opts: {
   sshExec: SshExecFn;
 }): Promise<RelayHealthSnapshot> {
   const row = opts.db
-    .query<{ entry_profile_id: number; exit_profile_id: number }, [number]>(
-      "SELECT entry_profile_id, exit_profile_id FROM relay_pairs WHERE id = ?",
+    .query<{ entry_profile_id: number; exit_profile_id: number; config_json: string }, [number]>(
+      "SELECT entry_profile_id, exit_profile_id, config_json FROM relay_pairs WHERE id = ?",
     )
     .get(opts.relayPairId);
   if (!row) throw new Error("not found");
+  const config = JSON.parse(row.config_json) as import("./types").RelayPairConfig;
   const checkedAt = new Date().toISOString();
   const entryConn = await profileConn(opts.db, opts.masterKey, row.entry_profile_id);
   const exitConn = await profileConn(opts.db, opts.masterKey, row.exit_profile_id);
@@ -48,7 +49,11 @@ export async function probeRelayPairHealth(opts: {
   });
   const exitRes = await opts.sshExec({
     ...exitConn,
-    remoteScript: buildExitHealthProbeScript(),
+    remoteScript: buildExitHealthProbeScript({
+      entryIpv4: config.entryAddresses.ipv4,
+      entryIpv6: config.entryAddresses.ipv6,
+      controlPort: config.backbone?.ratholeControlPort ?? 24680,
+    }),
     timeoutMs: 60_000,
   });
   const exitProbe = parseExitHealthProbeOutput(exitRes.stdout);

@@ -1,8 +1,14 @@
 import type { Database } from "bun:sqlite";
 import { decryptVpnPassword } from "../crypto/vpnSecret";
 import { diffFileMaps, diffHasChanges } from "../relay/fileDiff";
-import { ENTRY_IMPORT_PATHS, EXIT_IMPORT_PATHS } from "../relay/liveImportPaths";
 import {
+  applyRatholeServiceOrder,
+  detectSidecarAdoptionsFromProbe,
+  mergeConfigAdoption,
+} from "../relay/liveImportMerge";
+import { ENTRY_IMPORT_PATHS, EXIT_IMPORT_PATHS, renderedPathLists } from "../relay/liveImportPaths";
+import {
+  buildAdoptionFromLiveFiles,
   mergeImportedSecrets,
   parseSecretsFromEntryFiles,
   parseSecretsFromExitFiles,
@@ -31,6 +37,21 @@ async function profileConn(db: Database, masterKey: Uint8Array, profileId: numbe
   return { host: p.host, port: p.ssh_port, user: p.ssh_user, password };
 }
 
+async function fetchSidecarProbe(sshExec: SshExecFn, conn: { host: string; port: number; user: string; password: string }) {
+  const script = `(docker ps 2>/dev/null || true; ss -lun 2>/dev/null || true)`;
+  const res = await sshExec({ ...conn, remoteScript: script, timeoutMs: 60_000 });
+  return res.stdout;
+}
+
+async function fetchPanelInboundsJson(
+  sshExec: SshExecFn,
+  conn: { host: string; port: number; user: string; password: string },
+): Promise<string> {
+  const script = `command -v sqlite3 >/dev/null && sqlite3 -json /etc/x-ui/x-ui.db "SELECT id, port, tag, remark, protocol FROM inbounds" 2>/dev/null || echo "[]"`;
+  const res = await sshExec({ ...conn, remoteScript: script, timeoutMs: 60_000 });
+  return res.stdout.trim();
+}
+
 export async function relayDryRunDiff(opts: {
   db: Database;
   masterKey: Uint8Array;
@@ -47,8 +68,9 @@ export async function relayDryRunDiff(opts: {
   const secrets = await decryptRelaySecrets(opts.masterKey, row.secrets_ciphertext, row.secrets_nonce);
   const entryConn = await profileConn(opts.db, opts.masterKey, row.entry_profile_id);
   const exitConn = await profileConn(opts.db, opts.masterKey, row.exit_profile_id);
-  const entryActual = await fetchRemoteFiles(opts.sshExec, entryConn, ENTRY_IMPORT_PATHS);
-  const exitActual = await fetchRemoteFiles(opts.sshExec, exitConn, EXIT_IMPORT_PATHS);
+  const { entry: entryPaths, exit: exitPaths } = renderedPathLists(config, secrets);
+  const entryActual = await fetchRemoteFiles(opts.sshExec, entryConn, entryPaths);
+  const exitActual = await fetchRemoteFiles(opts.sshExec, exitConn, exitPaths);
   const entryDiff = diffFileMaps(renderEntryRelayFiles(config, secrets).files, entryActual);
   const exitDiff = diffFileMaps(renderExitRelayFiles(config, secrets).files, exitActual);
   return { entry: entryDiff, exit: exitDiff, wouldChange: diffHasChanges(entryDiff) || diffHasChanges(exitDiff) };
@@ -62,33 +84,51 @@ export async function relayImportLive(opts: {
   importSubscribers?: boolean;
 }) {
   const row = opts.db
-    .query<{ entry_profile_id: number; exit_profile_id: number }, [number]>(
-      "SELECT entry_profile_id, exit_profile_id FROM relay_pairs WHERE id = ?",
+    .query<{ entry_profile_id: number; exit_profile_id: number; config_json: string }, [number]>(
+      "SELECT entry_profile_id, exit_profile_id, config_json FROM relay_pairs WHERE id = ?",
     )
     .get(opts.relayPairId);
   if (!row) throw new Error("not found");
+  let config = JSON.parse(row.config_json) as RelayPairConfig;
   const entryConn = await profileConn(opts.db, opts.masterKey, row.entry_profile_id);
   const exitConn = await profileConn(opts.db, opts.masterKey, row.exit_profile_id);
-  const entryFiles = await fetchRemoteFiles(opts.sshExec, entryConn, ENTRY_IMPORT_PATHS);
-  const exitFiles = await fetchRemoteFiles(opts.sshExec, exitConn, EXIT_IMPORT_PATHS);
+  const entryFiles = await fetchRemoteFiles(opts.sshExec, entryConn, [...ENTRY_IMPORT_PATHS]);
+  const exitFiles = await fetchRemoteFiles(opts.sshExec, exitConn, [...EXIT_IMPORT_PATHS]);
+  exitFiles["__xui_inbounds_json__"] = await fetchPanelInboundsJson(opts.sshExec, exitConn);
+  const sidecarProbe = await fetchSidecarProbe(opts.sshExec, exitConn);
+  config = mergeConfigAdoption(config, {
+    ...buildAdoptionFromLiveFiles(entryFiles, exitFiles),
+    sidecarAdoptions: detectSidecarAdoptionsFromProbe(sidecarProbe),
+  });
+  const serverToml = entryFiles["/etc/vpn-relay/rathole-server.toml"] ?? "";
+  config = applyRatholeServiceOrder(config, serverToml);
   const secrets = mergeImportedSecrets(
     parseSecretsFromEntryFiles(entryFiles),
     parseSecretsFromExitFiles(exitFiles),
   );
   const enc = await encryptRelaySecrets(opts.masterKey, secrets);
   opts.db
-    .query(`UPDATE relay_pairs SET secrets_ciphertext = ?, secrets_nonce = ?, updated_at = datetime('now') WHERE id = ?`)
-    .run(enc.ciphertext, enc.nonce, opts.relayPairId);
+    .query(`UPDATE relay_pairs SET config_json = ?, secrets_ciphertext = ?, secrets_nonce = ?, updated_at = datetime('now') WHERE id = ?`)
+    .run(JSON.stringify(config), enc.ciphertext, enc.nonce, opts.relayPairId);
   let imported = 0;
   if (opts.importSubscribers) {
     for (const s of parseSubsUsersJson(exitFiles["/root/vpn-subs/subs-users.json"])) {
       opts.db
         .query(
-          `INSERT OR IGNORE INTO relay_subscribers (relay_pair_id, display_name, token) VALUES (?, ?, ?)`,
+          `INSERT OR IGNORE INTO relay_subscribers (relay_pair_id, display_name, token, links_b64_lines, xray_json, singbox_json, clash_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(opts.relayPairId, s.displayName, s.token);
+        .run(
+          opts.relayPairId,
+          s.displayName,
+          s.token,
+          s.linksB64Lines ? Buffer.from(s.linksB64Lines).toString("base64") : "",
+          s.xrayJson,
+          s.singboxJson,
+          s.clashJson,
+        );
       imported += 1;
     }
   }
-  return { imported };
+  return { imported, adoption };
 }

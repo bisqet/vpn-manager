@@ -4,6 +4,7 @@ export function renderSubscriptionServerPy(): string {
 import json,os,re,base64
 from http.server import ThreadingHTTPServer,BaseHTTPRequestHandler
 ROOT="/var/lib/vpn-subs/current"
+RELEASES="/var/lib/vpn-subs/releases"
 TOK=re.compile(r"^/sub/([A-Za-z0-9_-]{16,64})(?:/(json|singbox|clash|raw|b64|links))?/?$")
 UA_RULES=[
   ("singbox", re.compile(r"^(SFA|SFI|SFM|SFT)/|sing-box|singbox", re.I)),
@@ -32,6 +33,7 @@ class H(BaseHTTPRequestHandler):
         meta=json.load(open(os.path.join(d,"meta.json"))); name=meta["name"]
         self.send_response(200)
         self.send_header("Content-Type",ct); self.send_header("Content-Length",str(len(body)))
+        self.send_header("Content-Disposition",f'attachment; filename="{f}"')
         self.send_header("Cache-Control","no-store"); self.send_header("Vary","User-Agent")
         self.send_header("X-Sub-Format",kind)
         self.send_header("profile-title","base64:"+base64.b64encode(name.encode()).decode())

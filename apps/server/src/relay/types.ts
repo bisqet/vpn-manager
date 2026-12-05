@@ -44,6 +44,59 @@ export const relayBackboneParamsSchema = z.object({
 
 export type RelayBackboneParams = z.infer<typeof relayBackboneParamsSchema>;
 
+export const relaySidecarSlotSchema = z.enum(["hy2", "hy2b", "tuic", "selfsteal", "awg"]);
+
+export const relaySidecarAdoptionSchema = z.object({
+  slot: relaySidecarSlotSchema,
+  mode: z.enum(["docker", "systemd", "external"]),
+});
+
+export const relayPanelInboundAdoptionSchema = z.object({
+  catalogTag: z.string().min(1),
+  existingInboundId: z.number().int().positive(),
+  existingInboundTag: z.string().min(1),
+  port: z.number().int().positive(),
+  kind: z.string().optional(),
+});
+
+export const relayPanelCatalogEntrySchema = z.object({
+  tag: z.string().min(1),
+  port: z.number().int().positive(),
+  remark: z.string().min(1),
+  kind: z.string().min(1),
+  adoptInboundId: z.number().int().positive().optional(),
+  adoptInboundTag: z.string().optional(),
+});
+
+/** Captured from a live pair during import so first apply is a no-op. */
+export const relayAdoptionStateSchema = z.object({
+  entryRoutingLists: z
+    .object({
+      domainSuffixes: z.array(z.string()),
+      geoipCidrs: z.array(z.string()),
+    })
+    .optional(),
+  /** Full hy2-fast inbound object from entry fast.json when present */
+  entryHy2FastInbound: z.record(z.string(), z.unknown()).optional(),
+  entryRouteFinal: z.string().optional(),
+  defaultDomainResolver: z.string().optional(),
+  awgIfaceName: z.string().optional(),
+  ruNftIpv4Prefixes: z.array(z.string()).optional(),
+  /** Adopt existing nginx subs vhost path instead of adding vpn-manager-subs.conf */
+  entryNginxSubsConfPath: z.string().optional(),
+  subsUsersArrayFormat: z.boolean().optional(),
+  sidecarAdoptions: z.array(relaySidecarAdoptionSchema).optional(),
+  panelInboundAdoptions: z.array(relayPanelInboundAdoptionSchema).optional(),
+  panelCatalog: z.array(relayPanelCatalogEntrySchema).optional(),
+  /** Preserves live rathole `[server.services.*]` block order */
+  ratholeServiceNames: z.array(z.string()).optional(),
+  /** When set, entry subs sync fetches bundle from exit IP (docker e2e labs only) */
+  subsSyncE2eBundleHost: z.string().optional(),
+  skipRenderedPaths: z.array(z.string()).optional(),
+});
+
+export type RelayAdoptionState = z.infer<typeof relayAdoptionStateSchema>;
+
 export const relayPairConfigSchema = z.object({
   name: z.string().min(1),
   entryAddresses: relayNodeAddressesSchema,
@@ -55,6 +108,9 @@ export const relayPairConfigSchema = z.object({
   /** Entry uses userspace WireGuard (OpenVZ) */
   entryUserspaceWireguard: z.boolean().default(true),
   profileNamePrefix: z.string().default("De-frankfurt"),
+  adoption: relayAdoptionStateSchema.optional(),
+  /** Lab/docker e2e: enables subs sync bundle host override in rendered scripts */
+  relayE2eDockerMode: z.boolean().optional(),
 });
 
 export type RelayPairConfig = z.infer<typeof relayPairConfigSchema>;
@@ -87,6 +143,8 @@ export const relayPairSecretsSchema = z.object({
   awgServerPublicKeyB64: z.string().optional(),
   tuicTlsCertPath: z.string().optional(),
   tuicTlsKeyPath: z.string().optional(),
+  /** hy2-fast entry inbound per-user passwords keyed by username */
+  hy2EntryUserPasswords: z.record(z.string(), z.string()).optional(),
 });
 
 export type RelayPairSecrets = z.infer<typeof relayPairSecretsSchema>;

@@ -41,8 +41,6 @@ export async function buildExitDeploySftpFiles(input: {
     ...secrets,
     awgServerPrivateKeyB64: awgKeys.serverPrivateKeyB64,
     awgServerPublicKeyB64: awgKeys.serverPublicKeyB64,
-    tuicTlsCertPath: secrets.tuicTlsCertPath ?? "/opt/vpn-manager/test-tuic/tuic.crt",
-    tuicTlsKeyPath: secrets.tuicTlsKeyPath ?? "/opt/vpn-manager/test-tuic/tuic.key",
   };
   const subsList = listRelaySubscribers(input.db, input.relayPairId);
   const sidecarSubs = subsList.map((s) => ({ token: s.token, disabled: s.disabled === 1 }));
@@ -160,6 +158,6 @@ export async function buildExitSubsSftpFiles(input: {
     if (awg) files[`${base}/amneziawg.conf`] = awg + (awg.endsWith("\n") ? "" : "\n");
   }
 
-  files["/root/vpn-subs/subs-users.json"] = renderExitSubsUsersJson(users);
+  files["/root/vpn-subs/subs-users.json"] = renderExitSubsUsersJson(input.config, users);
   return files;
 }

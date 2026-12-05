@@ -105,7 +105,10 @@ export function enrichRelaySubscriberArtifacts(
 
   const hy2Port = 25443;
   const tuicPort = 15831;
-  const obfs = secrets.hy2ObfsPassword ?? "placeholder";
+  const obfs = secrets.hy2ObfsPassword?.trim();
+  if (!obfs) {
+    throw new Error("subscriber enrich: missing hy2ObfsPassword in pair secrets");
+  }
   const hy2Auth = `${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}`;
   lines.push(
     `hysteria2://${hy2Auth}@${host}:${hy2Port}/?obfs=salamander&obfs-password=${encodeURIComponent(obfs)}&sni=relay`,

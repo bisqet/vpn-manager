@@ -36,12 +36,22 @@ Subscription format negotiation matches production nginx `server.py` (`User-Agen
 
 ## Adoption checklist (existing hand-built pair)
 
-1. Create pair; run **Import live** with `importSubscribers: true` if `/root/vpn-subs/subs-users.json` exists on exit.
-2. **Dry-run diff** — expect drift on paths you have not yet rendered from the app.
-3. Apply **exit** during low traffic if diff is large; confirm `vpn-backbone-watch` and current `backbone.active`.
-4. Apply **entry**; confirm firewall allows 24680/24681 only from exit IPs.
-5. Align Xray RU-exit template with `ssRuexitPassword` from imported/generated secrets.
-6. Point users at new subscription URLs only after `vpn-subs-sync` timer has populated `/var/lib/vpn-subs/current/`.
+Goal: **import captures live state** so the first **dry-run diff is empty** (no unintended secret rotation, no spurious “added” files) and **apply** is safe.
+
+1. Create VPN profiles and a relay pair (entry/exit addresses from live `ip -4` / `ip -6`).
+2. **`POST /api/relay-pairs/:id/import`** with `{ "importSubscribers": true }` when exit has `/root/vpn-subs/subs-users.json` (supports **top-level array** or `{ "users": [...] }`). Import over SSH also pulls:
+   - Rathole Noise token/keys, WireGuard keys **and PSK**, SS ruexit password, subscription sync key
+   - Entry `fast.json` hy2-fast inbound (per-user passwords), RU geo rule lists, route `final`, `default_domain_resolver`
+   - Exit hy2 salamander obfs passwords, TUIC TLS paths, AWG nft prefix set and iface name
+   - Existing nginx subs vhost path (`vpn-subs.conf` vs `vpn-manager-subs.conf`), docker sidecars on standard ports (marked **adopted** — conflicting systemd units are not rendered)
+   - 3x-ui inbound rows via on-host `sqlite3` (port/tag → catalog adoption mapping)
+   - Rathole **service block order** from live server toml
+3. **`GET /api/relay-pairs/:id/diff`** compares **every rendered path** to on-disk content (unified, redacted preview per changed file).
+4. When diff is clean, apply **exit** then **entry** during a maintenance window if you still need to hand ownership to VPN Manager units.
+5. Confirm health: exit probes use the same **TCP control-port probes** as `vpn-backbone-watch` for `V4_OK` / `V6_OK`.
+6. Subscribers keep the same tokens; entry `vpn-subs-sync` reads `/etc/vpn-subs/synckey` and promotes bundles via atomic `releases/` + `current` symlink.
+
+Lab test: `bun test apps/server/src/relay/relayAdoptExistingPair.test.ts`. Docker fixtures: `bun scripts/relay-e2e/import-noop-check.ts` after `bun scripts/relay-e2e/render-fixtures.ts`.
 
 ## CI and lab validation
 
