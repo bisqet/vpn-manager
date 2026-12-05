@@ -24,6 +24,8 @@ const EXIT = { host: "127.0.0.1", port: 10023, user: "root", password: "e2e" };
 const EXIT_C = "relay-e2e-exit-1";
 const ENTRY_C = "relay-e2e-entry-1";
 
+const ADOPTED_PANEL_HOST = process.env.ADOPTED_PANEL_HOST ?? "203.0.113.20";
+
 const ORIG_TOKEN = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const ORIG_HY2_USER = "user-alpha";
 const ORIG_HY2_PASS = "hy2-user-pass-alpha";
@@ -308,7 +310,8 @@ async function main() {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
-      panelHostname: "172.30.0.20",
+      panelHostname: ADOPTED_PANEL_HOST,
+      panelWebBasePath: "/",
       panelAdminUsername: "admin",
       panelAdminPassword: "admin",
       panelHttpsPort: 2053,

@@ -8,6 +8,12 @@ if ! $D info >/dev/null 2>&1; then
 fi
 export DOCKER="$D"
 NET=relay-e2e-net
+# TEST-NET-3 loopback alias so adopted panel stub is reachable at a valid public panelHostname.
+ADOPTED_PANEL_HOST="${ADOPTED_PANEL_HOST:-203.0.113.20}"
+if command -v ip >/dev/null 2>&1; then
+  sudo ip addr add "${ADOPTED_PANEL_HOST}/32" dev lo 2>/dev/null || ip addr add "${ADOPTED_PANEL_HOST}/32" dev lo 2>/dev/null || true
+fi
+export ADOPTED_PANEL_HOST
 $D network rm "$NET" 2>/dev/null || true
 $D network create \
   --subnet=172.30.0.0/24 \
@@ -28,6 +34,7 @@ sleep 12
 $D run -d --name relay-e2e-exit-1 \
   --network "$NET" --ip 172.30.0.20 --ip6 fd90::20 \
   -p 127.0.0.1:10023:22 \
+  -p "${ADOPTED_PANEL_HOST}:2053:2053" \
   --cap-add NET_ADMIN --device /dev/net/tun \
   --sysctl net.ipv4.ip_forward=1 \
   --sysctl net.ipv6.conf.all.disable_ipv6=0 \
