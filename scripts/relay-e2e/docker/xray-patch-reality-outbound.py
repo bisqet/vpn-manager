@@ -29,8 +29,10 @@ def _reality_client_settings(inbound: dict) -> dict:
         },
     }
     if network == "xhttp":
-        # Plain HTTP over SOCKS needs a streaming xHTTP mode (auto can stall on simple GET).
-        out["xhttpSettings"] = {"path": "/", "host": sni, "mode": "stream-one"}
+        out["xhttpSettings"] = dict(ss.get("xhttpSettings") or {})
+        out["xhttpSettings"].setdefault("path", "/")
+        out["xhttpSettings"].setdefault("host", sni)
+        out["xhttpSettings"].setdefault("mode", "auto")
     return out
 
 
@@ -60,7 +62,13 @@ def main() -> None:
                     break
         if not ob:
             raise SystemExit(f"no outbound {outbound_tag!r} in client config")
-    ob["streamSettings"] = _reality_client_settings(inbound)
+    stream = _reality_client_settings(inbound)
+    ob["streamSettings"] = stream
+    if stream.get("network") == "xhttp":
+        vn = ((ob.get("settings") or {}).get("vnext") or [{}])[0]
+        addr, port = vn.get("address"), vn.get("port")
+        if addr and port:
+            ob["downloadSettings"] = {"address": addr, "port": port, **stream}
     open(client_path, "w").write(json.dumps(client))
 
 
