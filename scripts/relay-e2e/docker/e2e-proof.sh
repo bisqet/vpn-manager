@@ -82,12 +82,9 @@ $D exec "$ENTRY" bash -lc 'ss -ulnp | grep -E ":25443\\s" || { echo "entry missi
 $D exec "$EXIT" bash -lc 'pgrep -a rathole || { echo "exit rathole client not running"; exit 1; }'
 $D exec "$EXIT" bash -lc 'pgrep -f "hysteria server" >/dev/null && ss -ulnp | grep -qE ":443\\s" || { echo "exit hysteria not on UDP :443"; cat /tmp/hy2.log 2>/dev/null; exit 1; }'
 
-hy2_run_client() {
+hy2_write_client_config() {
   local server_addr="$1"
-  $D exec "$EXIT" bash -ce "
-set -euo pipefail
-pgrep -f 'hysteria server' >/dev/null
-cat > /tmp/hy2-client.yaml <<EOC
+  $D exec -i "$EXIT" tee /tmp/hy2-client.yaml >/dev/null <<EOF
 logLevel: info
 server: ${server_addr}
 auth: ${TOKEN}:${TOKEN}
@@ -100,17 +97,25 @@ tls:
   insecure: true
 socks5:
   listen: 127.0.0.1:11082
-EOC
-pkill -f '/tmp/hy2-client.yaml' 2>/dev/null || true
-: > /tmp/hy2-client.log
-hysteria client -c /tmp/hy2-client.yaml >>/tmp/hy2-client.log 2>&1 &
-for _ in \$(seq 1 25); do
-  grep -qiE 'connected to server|listening on|SOCKS' /tmp/hy2-client.log 2>/dev/null && break
-  sleep 0.2
-done
-curl -fsS --max-time 15 -x socks5h://127.0.0.1:11082 http://172.30.0.20:18881/ | grep -q EXIT_FOREIGN_MARKER
-"
+EOF
 }
+
+hy2_run_client() {
+  local server_addr="$1"
+  hy2_write_client_config "$server_addr"
+  $D exec "$EXIT" sh -ec "
+    pgrep -f 'hysteria server' >/dev/null
+    pkill -f 'hysteria client -c /tmp/hy2-client.yaml' 2>/dev/null || true
+    : > /tmp/hy2-client.log
+    /usr/local/bin/hysteria client -c /tmp/hy2-client.yaml >>/tmp/hy2-client.log 2>&1 &
+    sleep 5
+    curl -fsS --max-time 15 -x socks5h://127.0.0.1:11082 http://172.30.0.20:18881/ | grep -q EXIT_FOREIGN_MARKER
+  "
+}
+
+echo "== hysteria2 server auth (exit loopback :443) =="
+hy2_run_client "127.0.0.1:443"
+echo hy2_server_auth_ok
 
 hy2_ok=false
 for attempt in $(seq 1 45); do
