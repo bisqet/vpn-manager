@@ -20,6 +20,7 @@ describe("renderHy2ServerYaml", () => {
       ruSocksPort: 10881,
     });
     expect(yaml).not.toContain("11111111-1111-4111-8111-111111111111:");
-    expect(yaml).toMatch(/userpass:\s*\n\s*\{\}/);
+    expect(yaml).toContain("_vpnmgr_locked:");
+    expect(yaml).not.toContain("11111111-1111-4111-8111-111111111111");
   });
 });

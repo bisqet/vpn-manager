@@ -1,4 +1,5 @@
 import { normalizeVlessUuid } from "./relayPanelClientMerge";
+import { randomToken } from "./keys";
 import { requireHy2ObfsSecrets, requireTuicTlsPaths } from "./relayRenderGuards";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 
@@ -44,8 +45,12 @@ export function renderHy2ServerYaml(input: {
   tlsKeyPath?: string;
 }): string {
   const userpass = hy2UserpassMap(input.subscribers);
+  if (Object.keys(userpass).length === 0) {
+    // Non-published lock cred: hysteria rejects real users; not stored in DB or logs.
+    userpass._vpnmgr_locked = randomToken(24);
+  }
   const lines = Object.entries(userpass).map(([u, p]) => `    ${u}: ${p}`);
-  const userpassBody = lines.length > 0 ? lines.join("\n") : "    {}";
+  const userpassBody = lines.join("\n");
   return `listen: :${input.listenPort}
 obfs:
   type: salamander
@@ -77,12 +82,15 @@ export function renderTuicSingboxConfig(input: {
   keyPath: string;
   subscribers: SidecarSubscriber[];
 }): string {
-  const users = input.subscribers
+  let users = input.subscribers
     .filter((s) => !s.disabled)
     .map((s) => {
       const uuid = normalizeVlessUuid(s.token);
       return { name: s.token, uuid, password: s.token };
     });
+  if (users.length === 0) {
+    users = [{ name: "_vpnmgr_locked", uuid: crypto.randomUUID(), password: randomToken(24) }];
+  }
   return JSON.stringify(
     {
       inbounds: [
