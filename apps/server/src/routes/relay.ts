@@ -242,10 +242,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       });
     }
     const prevStatus = row.apply_status;
-    db.query("UPDATE relay_pairs SET apply_status = ?, updated_at = datetime('now') WHERE id = ?").run(
-      "applying",
-      id,
-    );
+    db.query("UPDATE relay_pairs SET apply_status = ? WHERE id = ?").run("applying", id);
     try {
       const { backupStamp, noop } = await applyRelayPair({
         db,
@@ -255,7 +252,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       });
       if (noop) {
         db.query(
-          `UPDATE relay_pairs SET apply_status = ?, last_apply_checked_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`,
+          `UPDATE relay_pairs SET apply_status = ?, last_apply_checked_at = datetime('now') WHERE id = ?`,
         ).run(prevStatus ?? "applied", id);
       } else {
         db.query(
@@ -272,6 +269,13 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
         id,
       );
       return c.json({ error: msg }, 500);
+    } finally {
+      const stuck = db.query<{ apply_status: string }, [number]>("SELECT apply_status FROM relay_pairs WHERE id = ?").get(
+        id,
+      );
+      if (stuck?.apply_status === "applying") {
+        db.query("UPDATE relay_pairs SET apply_status = ? WHERE id = ?").run(prevStatus ?? "applied", id);
+      }
     }
   });
 

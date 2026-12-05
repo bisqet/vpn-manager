@@ -58,6 +58,39 @@ describe("liveImportParse", () => {
     expect(out[0]!.trafficDownload).toBe(99);
   });
 
+  test("enrichSubsUserTrafficFromPanel sums traffic across all subscriber emails", () => {
+    const users = parseSubsUsersJson(
+      JSON.stringify([
+        {
+          name: "u",
+          token: "t".repeat(24),
+          emails: ["one@test.invalid", "two@test.invalid"],
+        },
+      ]),
+    );
+    const probe = {
+      containers: [],
+      sidecar: {},
+      ss: "",
+      awgSystemd: false,
+      xuiContainer: null,
+      panel: {
+        dbPath: "/db",
+        error: null,
+        inbounds: [],
+        clients: [],
+        clientInbounds: [],
+        clientTraffics: [
+          { email: "one@test.invalid", up: 10, down: 20 },
+          { email: "two@test.invalid", up: 3, down: 4 },
+        ],
+      },
+    } as DockerProbeResult;
+    const out = enrichSubsUserTrafficFromPanel(users, probe);
+    expect(out[0]!.trafficUpload).toBe(13);
+    expect(out[0]!.trafficDownload).toBe(24);
+  });
+
   test("enrichSubsUserTrafficFromPanel prefers client_traffics email not client id order", () => {
     const users = parseSubsUsersJson(
       JSON.stringify([{ name: "u", token: "t".repeat(24), emails: ["user@test.invalid"] }]),

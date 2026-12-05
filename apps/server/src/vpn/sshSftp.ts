@@ -62,9 +62,19 @@ function mkdirP(sftp: SftpSession, dir: string): Promise<void> {
   );
 }
 
-function writeFile(sftp: SftpSession, path: string, buf: Buffer): Promise<void> {
+function writeFile(sftp: SftpSession, path: string, buf: Buffer, mode: number): Promise<void> {
   return new Promise((resolve, reject) => {
-    sftp.open(path, "w", (err, handle) => {
+    const openFlags = "w";
+    const attrs = { mode };
+    const opener = sftp as SftpSession & {
+      open: (
+        path: string,
+        flags: string,
+        attrs: { mode: number },
+        cb: (err: Error | undefined, handle: Buffer) => void,
+      ) => void;
+    };
+    opener.open(path, openFlags, attrs, (err, handle) => {
       if (err) {
         reject(err);
         return;
@@ -78,6 +88,17 @@ function writeFile(sftp: SftpSession, path: string, buf: Buffer): Promise<void> 
       });
     });
   });
+}
+
+async function sshExecChecked(
+  sshExec: SshExecFn,
+  args: Parameters<SshExecFn>[0],
+  label: string,
+): Promise<void> {
+  const res = await sshExec(args);
+  if (res.code !== 0) {
+    throw new Error(`${label}: ${res.stderr || res.stdout}`);
+  }
 }
 
 /**
@@ -121,44 +142,32 @@ export function buildSftpUploadFn(): (
               const digest = sha256Hex(body);
               const dir = file.remotePath.replace(/\/[^/]+$/, "") || "/";
               const tmp = `${file.remotePath}.vpnmgr-tmp-${Date.now()}`;
+              const finalMode = file.mode ?? 0o600;
+              const remoteQ = file.remotePath.replace(/'/g, "'\\''");
+              const tmpQ = tmp.replace(/'/g, "'\\''");
               await mkdirP(sftp, dir);
-              await writeFile(sftp, tmp, body);
+              await writeFile(sftp, tmp, body, finalMode);
+              const ownerLine = file.owner
+                ? `chown '${file.owner.replace(/'/g, "'\\''")}' '${tmpQ}'\n`
+                : "";
               const verifyScript = `set -euo pipefail
-got=$(sha256sum '${tmp}' | awk '{print $1}')
+got=$(sha256sum '${tmpQ}' | awk '{print $1}')
 test "$got" = '${digest}'
-mv -f '${tmp}' '${file.remotePath}'
+${ownerLine}chmod ${finalMode.toString(8)} '${tmpQ}'
+mv -f '${tmpQ}' '${remoteQ}'
 `;
-              const verify = await sshExec({
-                host: args.host,
-                port: args.port,
-                user: args.user,
-                password: args.password,
-                remoteScript: verifyScript,
-                timeoutMs: args.timeoutMs,
-              });
-              if (verify.code !== 0) {
-                throw new Error(`verify/mv failed for ${file.remotePath}: ${verify.stderr}`);
-              }
-              if (file.owner) {
-                await sshExec({
+              await sshExecChecked(
+                sshExec,
+                {
                   host: args.host,
                   port: args.port,
                   user: args.user,
                   password: args.password,
-                  remoteScript: `chown '${file.owner.replace(/'/g, "'\\''")}' '${file.remotePath.replace(/'/g, "'\\''")}'`,
+                  remoteScript: verifyScript,
                   timeoutMs: args.timeoutMs,
-                });
-              }
-              if (file.mode != null) {
-                await sshExec({
-                  host: args.host,
-                  port: args.port,
-                  user: args.user,
-                  password: args.password,
-                  remoteScript: `chmod ${file.mode!.toString(8)} '${file.remotePath.replace(/'/g, "'\\''")}'`,
-                  timeoutMs: args.timeoutMs,
-                });
-              }
+                },
+                `verify/mv for ${file.remotePath}`,
+              );
             }
             finish();
           })().catch((e) => finish(e instanceof Error ? e : new Error(String(e))));

@@ -95,14 +95,35 @@ done
   done < "$base/CREATED"
 fi
 `;
+  const removeAbsentNowPresent = `while read -r status path; do
+  [ "$status" = "absent" ] || continue
+  [ -n "$path" ] || continue
+  if [ -e "$path" ]; then rm -f "$path"; fi
+done < "$manifest"
+`;
   const restoreUnits =
     units.length > 0
       ? `if [ -f "$base/unit-enablement.txt" ]; then
   while read -r u state; do
     [ -n "$u" ] || continue
     case "$state" in
-      enabled|static) systemctl enable "$u" 2>/dev/null || true ;;
-      disabled|masked) systemctl disable "$u" 2>/dev/null || true ;;
+      enabled|static)
+        if systemctl list-unit-files "$u" 2>/dev/null | grep -qE '^[^[:space:]]'; then
+          systemctl unmask "$u" 2>/dev/null || true
+          systemctl enable "$u" 2>/dev/null || true
+        fi
+        ;;
+      disabled)
+        if systemctl list-unit-files "$u" 2>/dev/null | grep -qE '^[^[:space:]]'; then
+          systemctl disable "$u" 2>/dev/null || true
+        fi
+        ;;
+      masked)
+        if systemctl list-unit-files "$u" 2>/dev/null | grep -qE '^[^[:space:]]'; then
+          systemctl mask "$u" 2>/dev/null || true
+        fi
+        ;;
+      not-found|unknown|*) ;;
     esac
   done < "$base/unit-enablement.txt"
 fi
@@ -119,7 +140,14 @@ for f in ${quoted}; do
   mkdir -p "$(dirname "$f")"
   cp -a "$src" "$f"
 done
-${removeCreated}${removeCreatedFile}${restoreUnits}${nginxBlock}${restartUnits}
+${removeCreated}${removeCreatedFile}${removeAbsentNowPresent}${restoreUnits}${nginxBlock}${restartUnits}
+`;
+}
+
+export function buildRestartUnitsShell(units: string[]): string {
+  if (units.length === 0) return "";
+  return `systemctl daemon-reload
+${units.map((u) => `systemctl restart ${u} 2>/dev/null || true`).join("\n")}
 `;
 }
 
@@ -167,10 +195,12 @@ export function entryRestartUnitsForChangedPaths(changed: Set<string>): string[]
       add("vpn-fast.service");
     }
     if (p === "/usr/local/sbin/vpn-relay-fw.sh") add("vpn-relay-fw.service");
-    if (p.includes("vpn-subs") || p.includes("nginx")) {
+    if (p.includes("vpn-subs") && !(p.includes("nginx") && p.endsWith(".conf"))) {
       add("vpn-subs-http.service");
       add("vpn-subs-sync.timer");
     }
+    const um = p.match(/^\/etc\/systemd\/system\/(.+)\.(service|timer)$/);
+    if (um) add(`${um[1]}.${um[2]}`);
   }
   return [...units];
 }
@@ -178,18 +208,34 @@ export function entryRestartUnitsForChangedPaths(changed: Set<string>): string[]
 export function exitRestartUnitsForChangedPaths(changed: Set<string>): string[] {
   const units = new Set<string>();
   for (const p of changed) {
-    if (p.startsWith("/etc/vpn-relay/") || EXIT_DEPLOY_ACTIVE_PATHS.some((ap) => ap === p)) {
+    const relayEtc =
+      p.startsWith("/etc/vpn-relay/") &&
+      (p.endsWith(".toml") || p.endsWith(".json") || p.endsWith(".nft"));
+    if (relayEtc || EXIT_DEPLOY_ACTIVE_PATHS.some((ap) => ap === p)) {
       units.add("vpn-relay.service");
       units.add("vpn-fast.service");
     }
     if (p === "/usr/local/sbin/vpn-backbone-watch.sh") units.add("vpn-backbone-watch.service");
     if (p === "/usr/local/sbin/vpn-fast-nat.sh") units.add("vpn-fast.service");
-    if (p.includes("ruexit") || p.includes("ruexit-awg")) units.add("vpn-ruexit-fw.service");
-    if (p.startsWith("/opt/vpn-manager/test-hy2")) units.add("test-hy2.service");
+    if (p === "/usr/local/sbin/vpn-ruexit-fw.sh" || p === "/etc/vpn-relay/ruexit-awg.nft") {
+      units.add("vpn-ruexit-fw.service");
+    }
     if (p.startsWith("/opt/vpn-manager/test-hy2-b")) units.add("test-hy2-b.service");
+    else if (p.startsWith("/opt/vpn-manager/test-hy2")) units.add("test-hy2.service");
     if (p.startsWith("/opt/vpn-manager/test-tuic")) units.add("test-tuic.service");
     if (p.startsWith("/opt/vpn-manager/test-selfsteal")) units.add("test-selfsteal-caddy.service");
-    if (p.startsWith("/root/vpn-subs/")) units.add("vpn-relay.service");
+    const um = p.match(/^\/etc\/systemd\/system\/(.+)\.(service|timer)$/);
+    if (um) units.add(`${um[1]}.${um[2]}`);
   }
   return [...units];
+}
+
+export function systemdEnableNowShell(changed: Set<string>): string {
+  const units = new Set<string>();
+  for (const p of changed) {
+    const m = p.match(/^\/etc\/systemd\/system\/(.+)\.(service|timer)$/);
+    if (m) units.add(`${m[1]}.${m[2]}`);
+  }
+  if (units.size === 0) return "";
+  return [...units].map((u) => `systemctl enable --now ${u} 2>/dev/null || true`).join("\n");
 }

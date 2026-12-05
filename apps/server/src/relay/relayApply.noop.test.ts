@@ -106,6 +106,7 @@ describe("applyRelayPair idempotent", () => {
     phaseScripts = [];
     const result = await applyRelayPair({ db, masterKey, relayPairId: 1, sshExec });
     expect(result.noop).toBe(true);
+    expect(result.backupStamp).toBeNull();
     expect(uploadCount).toBe(0);
     expect(phaseScripts.some((s) => s.includes("systemctl restart"))).toBe(false);
   });

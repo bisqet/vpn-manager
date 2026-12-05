@@ -15,5 +15,8 @@ describe("relay rollback scripts", () => {
     expect(exitScript).toContain("unit-enablement.txt");
     const entryScript = buildRelayRollbackScript("stamp-1", "entry", config, secrets);
     expect(entryScript).toContain("nginx -t");
+    expect(exitScript).toContain('status path');
+    expect(exitScript).toContain("absent");
+    expect(exitScript).toContain('systemctl mask');
   });
 });

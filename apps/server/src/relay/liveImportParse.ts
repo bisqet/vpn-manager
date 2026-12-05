@@ -523,9 +523,14 @@ export function enrichSubsUserTrafficFromPanel(
     const down = trafficNum(row.down ?? row.download ?? row.Download);
     const total = trafficNum(row.total ?? row.totalGB ?? row.traffic_total);
     const expire = trafficNum(row.expiryTime ?? row.expire ?? row.traffic_expire);
-    if (up || down || total || expire) {
-      byEmail.set(email, { up, down, total, expire });
-    }
+    if (!up && !down && !total && !expire) continue;
+    const prev = byEmail.get(email);
+    byEmail.set(email, {
+      up: (prev?.up ?? 0) + up,
+      down: (prev?.down ?? 0) + down,
+      total: Math.max(prev?.total ?? 0, total),
+      expire: Math.max(prev?.expire ?? 0, expire),
+    });
   }
   for (const row of probe.panel.clients) {
     const email = String(row.email ?? row.Email ?? "")
@@ -542,18 +547,26 @@ export function enrichSubsUserTrafficFromPanel(
   }
   return users.map((u) => {
     if (u.trafficUpload > 0 || u.trafficDownload > 0) return u;
+    let up = 0;
+    let down = 0;
+    let total = u.trafficTotal;
+    let expire = u.trafficExpire;
     for (const em of u.emails) {
       const hit = byEmail.get(em.toLowerCase());
       if (!hit) continue;
-      return {
-        ...u,
-        trafficUpload: hit.up,
-        trafficDownload: hit.down,
-        trafficTotal: u.trafficTotal > 0 ? u.trafficTotal : hit.total,
-        trafficExpire: u.trafficExpire > 0 ? u.trafficExpire : hit.expire,
-      };
+      up += hit.up;
+      down += hit.down;
+      if (total <= 0 && hit.total > 0) total = hit.total;
+      if (expire <= 0 && hit.expire > 0) expire = hit.expire;
     }
-    return u;
+    if (up === 0 && down === 0) return u;
+    return {
+      ...u,
+      trafficUpload: up,
+      trafficDownload: down,
+      trafficTotal: total,
+      trafficExpire: expire,
+    };
   });
 }
 

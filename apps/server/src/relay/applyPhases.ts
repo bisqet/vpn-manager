@@ -1,5 +1,13 @@
 import { RELAY_ETC_DIR } from "./defaults";
-import { buildBackupScript, entryRelayUnitNames, exitRelayUnitNames } from "./relayApplyPaths";
+import {
+  buildBackupScript,
+  buildRestartUnitsShell,
+  entryRelayUnitNames,
+  entryRestartUnitsForChangedPaths,
+  exitRelayUnitNames,
+  exitRestartUnitsForChangedPaths,
+  systemdEnableNowShell,
+} from "./relayApplyPaths";
 
 export type RelayApplyPhase = {
   id: string;
@@ -74,33 +82,27 @@ chmod +x /usr/local/sbin/vpn-relay-fw.sh
 `,
     });
   }
-  if (
-    hasChanged(
-      opts,
-      (p) =>
-        p.startsWith("/etc/vpn-relay/") ||
-        p === "/usr/local/sbin/vpn-relay-fw.sh" ||
-        p.includes("vpn-subs") ||
-        p.includes("nginx"),
-    )
-  ) {
+  const entryChanged = opts.changedPaths ?? new Set<string>();
+  const entryRestartUnits = entryRestartUnitsForChangedPaths(entryChanged);
+  const entryEnable = systemdEnableNowShell(entryChanged);
+  if (opts.dockerE2e) {
+    if (entryRestartUnits.length > 0 || entryEnable.length > 0) {
+      phases.push({
+        id: "systemd",
+        title: "Activate entry relay stack (docker e2e)",
+        script: `set -euo pipefail
+if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh entry; fi
+`,
+      });
+    }
+  } else if (entryRestartUnits.length > 0 || entryEnable.length > 0) {
     phases.push({
       id: "systemd",
-      title: "Enable vpn-relay and vpn-fast units",
-      script: opts.dockerE2e
-        ? `set -euo pipefail
-if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh entry; fi
-`
-        : `set -euo pipefail
-if [ -f /docker/e2e-mode ]; then
-  /docker/e2e-relay-activate.sh entry
-else
-  systemctl daemon-reload
-  systemctl enable --now vpn-relay.service vpn-fast.service vpn-relay-fw.service vpn-subs-http.service vpn-subs-sync.timer 2>/dev/null || true
-  systemctl restart vpn-relay.service vpn-fast.service 2>/dev/null || true
-  systemctl restart vpn-relay-fw.service vpn-subs-http.service 2>/dev/null || true
-fi
-`,
+      title: "Reload systemd and restart affected entry units",
+      script: `set -euo pipefail
+systemctl daemon-reload
+${entryEnable}
+${buildRestartUnitsShell(entryRestartUnits)}`,
     });
   }
   if (hasChanged(opts, (p) => p.includes("nginx") && p.endsWith(".conf"))) {
@@ -184,35 +186,40 @@ fi
 `,
     });
   }
-  if (
-    hasChanged(
-      opts,
-      (p) =>
-        p.startsWith("/etc/vpn-relay/") ||
-        p.startsWith("/opt/vpn-manager/") ||
-        p.includes("ruexit") ||
-        p.startsWith("/usr/local/sbin/vpn-"),
-    )
-  ) {
-    phases.push({
-      id: "systemd",
-      title: "Enable exit relay stack",
-      script: opts.dockerE2e
-        ? `set -euo pipefail
-chmod +x /usr/local/sbin/vpn-fast-nat.sh /usr/local/sbin/vpn-backbone-watch.sh
+  const exitChanged = opts.changedPaths ?? new Set<string>();
+  const exitRestartUnits = exitRestartUnitsForChangedPaths(exitChanged);
+  const exitEnable = systemdEnableNowShell(exitChanged);
+  const exitChmodLines = [
+    exitChanged.has("/usr/local/sbin/vpn-fast-nat.sh") ? "chmod +x /usr/local/sbin/vpn-fast-nat.sh" : "",
+    exitChanged.has("/usr/local/sbin/vpn-backbone-watch.sh")
+      ? "chmod +x /usr/local/sbin/vpn-backbone-watch.sh"
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+  if (opts.dockerE2e) {
+    if (exitRestartUnits.length > 0 || exitEnable.length > 0 || exitChmodLines.length > 0) {
+      phases.push({
+        id: "systemd",
+        title: "Activate exit relay stack (docker e2e)",
+        script: `set -euo pipefail
+${exitChmodLines}
 if [ -f /docker/e2e-mode ]; then
   /docker/e2e-relay-activate.sh exit
   bash /docker/backbone-watch-docker.sh &
 fi
-`
-        : `set -euo pipefail
-chmod +x /usr/local/sbin/vpn-fast-nat.sh /usr/local/sbin/vpn-backbone-watch.sh
-systemctl daemon-reload
-systemctl enable --now vpn-relay.service vpn-fast.service vpn-backbone-watch.service \\
-  test-hy2.service test-hy2-b.service test-tuic.service test-selfsteal-caddy.service vpn-ruexit-fw.service 2>/dev/null || true
-systemctl restart vpn-relay.service vpn-fast.service vpn-backbone-watch.service 2>/dev/null || true
-systemctl restart test-hy2.service test-hy2-b.service test-tuic.service test-selfsteal-caddy.service vpn-ruexit-fw.service 2>/dev/null || true
 `,
+      });
+    }
+  } else if (exitRestartUnits.length > 0 || exitEnable.length > 0 || exitChmodLines.length > 0) {
+    phases.push({
+      id: "systemd",
+      title: "Reload systemd and restart affected exit units",
+      script: `set -euo pipefail
+${exitChmodLines}
+systemctl daemon-reload
+${exitEnable}
+${buildRestartUnitsShell(exitRestartUnits)}`,
     });
   }
   if (!opts.skipExitSubsPipeline && hasChanged(opts, (p) => p.startsWith("/root/vpn-subs/"))) {
