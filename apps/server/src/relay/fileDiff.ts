@@ -6,22 +6,24 @@ export type FileDiffEntry = {
   preview?: string;
 };
 
-const REDACT_PATTERNS: RegExp[] = [
-  /"password"\s*:\s*"[^"]+"/g,
-  /"private_key"\s*:\s*"[^"]+"/g,
-  /"pre_shared_key"\s*:\s*"[^"]+"/g,
-  /default_token\s*=\s*"[^"]+"/g,
-  /local_private_key\s*=\s*"[^"]+"/g,
-  /remote_public_key\s*=\s*"[^"]+"/g,
-  /KEY='[^']+'/g,
-  /password:\s*\S+/g,
-];
+/** Base64-ish strings (incl. padding) long enough to be key material. */
+const BASE64_BLOB = /[A-Za-z0-9+/]{16,}={0,2}/g;
 
-function redactForDiff(text: string): string {
+export function redactForDiff(text: string): string {
   let out = text;
-  for (const re of REDACT_PATTERNS) {
-    out = out.replace(re, (m) => m.replace(/[^:=\s]+$/u, "***"));
-  }
+  out = out.replace(
+    /"((?:private_key|pre_shared_key|password|[^"]*(?:obfs|token|psk|uuid|shortId|short_id|secret|synckey)[^"]*))"\s*:\s*"([A-Za-z0-9+/]+={0,2})"/gi,
+    '"$1": "***"',
+  );
+  out = out.replace(
+    /([a-zA-Z0-9_-]*(?:private_key|pre_shared_key|password|obfs|token|psk|uuid|shortId|short_id)[a-zA-Z0-9_-]*)\s*=\s*("(?:[^"\\]|\\.)*"|'[^']*'|\S+)/gi,
+    "$1=***",
+  );
+  out = out.replace(/(password:\s*)(\S+)/gi, "$1***");
+  out = out.replace(BASE64_BLOB, (m) => {
+    if (m.length >= 20 && /^[A-Za-z0-9+/]+=*$/.test(m)) return "***";
+    return m;
+  });
   return out;
 }
 
@@ -37,20 +39,77 @@ function stripShellComments(text: string): string {
     .join("\n");
 }
 
+function stableJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stableJsonValue);
+  if (value && typeof value === "object") {
+    const o = value as Record<string, unknown>;
+    const keys = Object.keys(o).sort();
+    const out: Record<string, unknown> = {};
+    for (const k of keys) out[k] = stableJsonValue(o[k]);
+    return out;
+  }
+  return value;
+}
+
+function stableJsonStringify(text: string): string | null {
+  try {
+    return JSON.stringify(stableJsonValue(JSON.parse(text)));
+  } catch {
+    return null;
+  }
+}
+
+function normalizeSystemdUnit(text: string): string {
+  return text
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .filter((line) => !line.startsWith("Description="))
+    .map((line) => line.trimEnd())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trimEnd();
+}
+
 /** Normalize file bodies so adoption dry-run ignores formatting-only drift. */
 export function normalizeFileContentForDiff(path: string, content: string): string {
   let c = content.replace(/\r\n/g, "\n");
   if (path.endsWith(".json")) {
-    try {
-      return `${JSON.stringify(JSON.parse(c), null, 2)}\n`;
-    } catch {
-      /* keep raw */
-    }
+    const stable = stableJsonStringify(c);
+    if (stable) return `${JSON.stringify(JSON.parse(stable), null, 2)}\n`;
   }
   if (path.endsWith(".sh") || path.includes(".service") || path.endsWith(".nft")) {
     c = stripShellComments(c);
   }
+  if (path.endsWith(".service")) {
+    return `${normalizeSystemdUnit(c)}\n`;
+  }
   return c.trimEnd() + "\n";
+}
+
+function semanticallyEqual(path: string, a: string, b: string): boolean {
+  const na = normalizeFileContentForDiff(path, a);
+  const nb = normalizeFileContentForDiff(path, b);
+  if (na === nb) return true;
+  if (path.endsWith(".json")) {
+    const sa = stableJsonStringify(na);
+    const sb = stableJsonStringify(nb);
+    if (sa && sb && sa === sb) return true;
+  }
+  if (path.endsWith(".service")) {
+    return normalizeSystemdUnit(na) === normalizeSystemdUnit(nb);
+  }
+  if (path.endsWith(".toml")) {
+    const sortToml = (t: string) =>
+      t
+        .split("\n")
+        .map((l) => l.trimEnd())
+        .filter((l) => l.trim().length > 0 && !l.trim().startsWith("#"))
+        .sort()
+        .join("\n");
+    return sortToml(na) === sortToml(nb);
+  }
+  const collapse = (t: string) => t.replace(/\s+/g, " ").trim();
+  return collapse(na) === collapse(nb);
 }
 
 function lcsLength(a: string[], b: string[]): number[][] {
@@ -124,7 +183,7 @@ export function diffFileMaps(
       out.push({ path, status: "same" });
       continue;
     }
-    const cosmeticOnly = false;
+    const cosmeticOnly = semanticallyEqual(path, d, a);
     out.push({
       path,
       status: "changed",
