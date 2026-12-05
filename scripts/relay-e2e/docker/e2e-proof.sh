@@ -12,21 +12,21 @@ TOKEN=$(python3 -c "import json; print(json.load(open('$STATE'))['token'])")
 ENTRY_HTTPS="https://172.30.0.10:8443"
 
 mark_stub_http() {
-  $D exec "$ENTRY" timeout 30 sh -c '
-    pkill -f "http.server 18880" 2>/dev/null || true
-    for _ in $(seq 1 60); do ip -4 addr show dev fast0 2>/dev/null | grep -q 10.67.67.1 && break; sleep 1; done
+  echo "e2e-proof: starting RU/foreign HTTP stubs"
+  $D exec "$ENTRY" sh -c '
+    for _ in $(seq 1 90); do ip -4 addr show dev fast0 2>/dev/null | grep -q 10.67.67.1 && break; sleep 1; done
     ip -4 addr show dev fast0 | grep -q 10.67.67.1
+    fuser -k 18880/tcp 2>/dev/null || true
     printf "RU_ENTRY_MARKER\n" > /tmp/ru-body
     python3 -m http.server 18880 --bind 10.67.67.1 &
   '
-  $D exec "$EXIT" timeout 30 sh -c '
-    pkill -f "http.server 18881" 2>/dev/null || true
+  $D exec "$EXIT" sh -c '
+    fuser -k 18881/tcp 2>/dev/null || true
     printf "EXIT_FOREIGN_MARKER\n" > /tmp/for-body
     python3 -m http.server 18881 --bind 0.0.0.0 &
   '
   sleep 2
 }
-mark_stub_http
 
 echo "== subscription fetch + parse (entry nginx :8443) =="
 fetch_sub() {
@@ -56,6 +56,8 @@ if "hysteria2://" not in decoded and "vless://" not in decoded:
 assert "hysteria2://" in decoded or "vless://" in decoded, decoded[:200]
 print("subscription_format_parse_ok")
 PY
+
+mark_stub_http
 
 echo "== hysteria2 client auth (must handshake) =="
 OBFS=$($D exec "$EXIT" bash -c "grep -A2 salamander /opt/vpn-manager/test-hy2/config.yaml | grep password | awk '{print \$2}'")
