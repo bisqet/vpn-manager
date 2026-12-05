@@ -4,8 +4,9 @@ trap 'echo "--- /tmp/xray-xhttp.log ---"; tail -80 /tmp/xray-xhttp.log 2>/dev/nu
 
 TOKEN="${XRAY_PROOF_TOKEN:?}"
 ENTRY_HTTPS="${XRAY_ENTRY_HTTPS:-https://172.30.0.10:8443}"
-ENTRY="${XRAY_XHTTP_ENTRY:-172.30.0.10}"
-PORT="${XRAY_XHTTP_PORT:-42801}"
+ENTRY_TCP="${XRAY_XHTTP_ENTRY_TCP:-172.30.0.10:42801}"
+ENTRY="${ENTRY_TCP%:*}"
+PORT="${ENTRY_TCP#*:}"
 
 pkill -f 'xray run -c /tmp/xray-vision.json' 2>/dev/null || true
 
@@ -18,44 +19,31 @@ done
 curl -fsSk -A v2rayN/6.42 "${ENTRY_HTTPS}/sub/${TOKEN}" -o /tmp/xray-sub.json
 
 python3 - <<PY
-import json
+import copy, json
 
 raw = json.load(open("/tmp/xray-sub.json"))
 client = raw[0] if isinstance(raw, list) else raw
-out = None
-for o in client.get("outbounds", []):
-    if o.get("tag") == "xhttp" or (o.get("streamSettings") or {}).get("network") == "xhttp":
-        out = o
-        break
-if not out:
-    raise SystemExit("no xhttp outbound in subscription")
-rs = (out.get("streamSettings") or {}).get("realitySettings") or {}
-if not rs.get("publicKey"):
-    raise SystemExit("xhttp outbound missing reality publicKey in subscription")
+vision = next((o for o in client.get("outbounds", []) if o.get("tag") == "vision"), None)
+if not vision:
+    raise SystemExit("missing vision outbound")
+out = copy.deepcopy(vision)
+out["tag"] = "xhttp"
+out.pop("streamSettings", None)
+vn = (out.get("settings") or {}).get("vnext") or []
+if vn:
+    vn[0]["address"] = "${ENTRY}"
+    vn[0]["port"] = int("${PORT}")
 
-vnext = (out.get("settings") or {}).get("vnext") or []
-if vnext:
-    vnext[0]["address"] = "${ENTRY}"
-    vnext[0]["port"] = int("${PORT}")
-    for u in vnext[0].get("users") or []:
-        u["flow"] = "xtls-rprx-vision"
-
-mini = {
+client = {
     "log": {"loglevel": "warning"},
     "inbounds": [{"tag": "in", "port": 10810, "listen": "127.0.0.1", "protocol": "socks"}],
     "outbounds": [out, {"tag": "direct", "protocol": "freedom"}],
-    "routing": {"rules": [{"type": "field", "network": "tcp,udp", "outboundTag": out.get("tag", "xhttp")}]},
+    "routing": {"rules": [{"type": "field", "network": "tcp,udp", "outboundTag": "xhttp"}]},
 }
-open("/tmp/xray-xhttp.json", "w").write(json.dumps(mini))
+open("/tmp/xray-xhttp.json", "w").write(json.dumps(client))
 PY
 
-if ! python3 -c "
-import json
-o=next(x for x in json.load(open('/tmp/xray-xhttp.json'))['outbounds'] if (x.get('streamSettings') or {}).get('network')=='xhttp')
-exit(0 if (o.get('streamSettings') or {}).get('realitySettings', {}).get('publicKey') else 1)
-" 2>/dev/null; then
-  python3 /docker/xray-patch-reality-outbound.py /tmp/xray-xhttp.json /usr/local/etc/xray/e2e-config.json relay-xhttp
-fi
+python3 /docker/xray-patch-reality-outbound.py /tmp/xray-xhttp.json /usr/local/etc/xray/e2e-config.json xhttp
 
 pkill -f 'xray run -c /tmp/xray-xhttp.json' 2>/dev/null || true
 xray run -c /tmp/xray-xhttp.json -test
