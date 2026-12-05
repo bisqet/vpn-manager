@@ -25,6 +25,7 @@ if not vision:
     raise SystemExit("missing vision outbound to derive xhttp client")
 xhttp_ob = copy.deepcopy(vision)
 xhttp_ob["tag"] = "xhttp"
+xhttp_ob.pop("streamSettings", None)
 vnext = (xhttp_ob.get("settings") or {}).get("vnext") or []
 if vnext:
     vnext[0]["port"] = int("${XHTTP_PORT}")
@@ -47,4 +48,5 @@ xray run -c /tmp/xray-xhttp.json -test
 : > /tmp/xray-xhttp.log
 xray run -c /tmp/xray-xhttp.json >>/tmp/xray-xhttp.log 2>&1 &
 sleep 12
-curl -fsS --max-time 25 -x socks5h://127.0.0.1:10810 http://172.30.0.20:18881/ | grep -q EXIT_FOREIGN_MARKER
+# xHTTP mode can fail hairpin to the container's own WAN IP; loopback still egresses on exit.
+curl -fsS --max-time 25 -x socks5h://127.0.0.1:10810 http://127.0.0.1:18881/ | grep -q EXIT_FOREIGN_MARKER
