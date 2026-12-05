@@ -37,13 +37,22 @@ describe("apply phase targeted restarts", () => {
     expect(systemd).not.toContain("test-hy2.service");
   });
 
-  test("exit subs-only change does not add systemd restart phase", () => {
+  test("exit subs-users.json alone does not publish or restart stack", () => {
     const phases = buildExitRelayApplyPhases({
       backupStamp: "t",
       backupPaths: [],
       changedPaths: new Set(["/root/vpn-subs/subs-users.json"]),
     });
     expect(phases.some((p) => p.id === "systemd")).toBe(false);
+    expect(phases.some((p) => p.id === "publish_subs")).toBe(false);
+  });
+
+  test("exit subs user tree change publishes bundle", () => {
+    const phases = buildExitRelayApplyPhases({
+      backupStamp: "t",
+      backupPaths: [],
+      changedPaths: new Set(["/root/vpn-subs/users/tok/xray.json"]),
+    });
     expect(phases.some((p) => p.id === "publish_subs")).toBe(true);
   });
 });

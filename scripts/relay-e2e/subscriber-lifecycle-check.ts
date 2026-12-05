@@ -80,7 +80,7 @@ async function main() {
   const obfs = await hy2Obfs();
   if (!obfs) throw new Error("missing hy2 obfs on exit");
 
-  const originalOk = await hy2Proof(state.token, obfs);
+  const originalOk = await hy2ProofViaEntry(state.token, obfs);
   if (!originalOk) throw new Error("original subscriber hy2 proof failed before lifecycle");
 
   const addToken = "33333333-3333-4333-8333-333333333333";
@@ -91,8 +91,8 @@ async function main() {
   });
   if (!add.res.ok) throw new Error(`add subscriber: ${add.text}`);
 
-  if (!(await hy2Proof(addToken, obfs))) throw new Error("hy2 proof failed for added subscriber");
-  if (!(await hy2Proof(state.token, obfs))) throw new Error("original subscriber lost access after add");
+  if (!(await hy2ProofViaEntry(addToken, obfs))) throw new Error("hy2 proof failed for added subscriber");
+  if (!(await hy2ProofViaEntry(state.token, obfs))) throw new Error("original subscriber lost access after add");
 
   const subRow = await api(`/relay-pairs/${state.pairId}/subscribers`);
   if (!subRow.res.ok) throw new Error(`list subscribers: ${subRow.text}`);
@@ -106,15 +106,15 @@ async function main() {
   if (!rotate.res.ok) throw new Error(`rotate: ${rotate.text}`);
   const newToken = (rotate.json as { token: string }).token;
 
-  if (await hy2Proof(addToken, obfs)) throw new Error("old token still works after rotate");
-  if (!(await hy2Proof(newToken, obfs))) throw new Error("rotated token hy2 proof failed");
-  if (!(await hy2Proof(state.token, obfs))) throw new Error("original subscriber lost access after rotate");
+  if (await hy2ProofViaEntry(addToken, obfs)) throw new Error("old token still works after rotate");
+  if (!(await hy2ProofViaEntry(newToken, obfs))) throw new Error("rotated token hy2 proof failed");
+  if (!(await hy2ProofViaEntry(state.token, obfs))) throw new Error("original subscriber lost access after rotate");
 
   const del = await api(`/relay-pairs/${state.pairId}/subscribers/${added.id}`, { method: "DELETE" });
   if (!del.res.ok) throw new Error(`delete: ${del.text}`);
 
-  if (await hy2Proof(newToken, obfs)) throw new Error("deleted subscriber token still works");
-  if (!(await hy2Proof(state.token, obfs))) throw new Error("original subscriber lost access after delete");
+  if (await hy2ProofViaEntry(newToken, obfs)) throw new Error("deleted subscriber token still works");
+  if (!(await hy2ProofViaEntry(state.token, obfs))) throw new Error("original subscriber lost access after delete");
 
   console.log("subscriber-lifecycle-check OK");
 }
