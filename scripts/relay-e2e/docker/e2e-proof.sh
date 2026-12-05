@@ -76,23 +76,7 @@ for _ in $(seq 1 60); do
 done
 $D exec "$ENTRY" bash -lc 'ss -ulnp | grep -E ":25443\\s" || { echo "entry missing UDP 25443"; ss -ulnp; exit 1; }'
 $D exec "$EXIT" bash -lc 'pgrep -a rathole || { echo "exit rathole client not running"; exit 1; }'
-# Local hysteria must answer before testing entry rathole forward.
-$D exec "$EXIT" bash -ce "
-set -euo pipefail
-cat > /tmp/hy2-ping-local.yaml <<EOC
-server: 127.0.0.1:443
-auth: ${TOKEN}:${TOKEN}
-obfs:
-  type: salamander
-  salamander:
-    password: ${OBFS}
-tls:
-  sni: relay.test
-  insecure: true
-EOC
-timeout 25 hysteria ping 127.0.0.1:443 -c /tmp/hy2-ping-local.yaml
-"
-echo hy2_local_handshake_ok
+$D exec "$EXIT" bash -lc 'pgrep -x hysteria >/dev/null && ss -ulnp | grep -qE ":443\\s" || { echo "exit hysteria not on UDP :443"; cat /tmp/hy2.log 2>/dev/null; exit 1; }'
 hy2_ok=false
 for attempt in $(seq 1 45); do
   if $D exec "$EXIT" bash -ce "

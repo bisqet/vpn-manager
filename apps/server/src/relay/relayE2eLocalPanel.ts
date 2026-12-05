@@ -56,6 +56,15 @@ export async function provisionRelayExitLocalPanel(input: {
     routing: { rules: [{ type: "field", inboundTag: "api", outboundTag: "api" }] },
   };
   const patched = patchXrayServerRuexit(template, secrets.ssRuexitPassword);
+  if (process.env.RELAY_E2E_LOCAL_XRAY === "1") {
+    patched.routing ??= { rules: [] };
+    patched.routing.rules = (patched.routing.rules ?? []).filter((rule) => {
+      const r = rule as { domain?: string[]; ip?: string[] };
+      if (r.domain?.some((d) => d.startsWith("geosite:"))) return false;
+      if (r.ip?.some((i) => i.startsWith("geoip:"))) return false;
+      return true;
+    });
+  }
 
   for (const spec of catalog) {
     let material = secrets.panelRealityByTag?.[spec.tag];
