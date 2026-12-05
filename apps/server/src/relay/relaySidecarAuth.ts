@@ -39,6 +39,8 @@ export function renderHy2ServerYaml(input: {
   obfsPassword: string;
   subscribers: SidecarSubscriber[];
   ruSocksPort: number;
+  tlsCertPath?: string;
+  tlsKeyPath?: string;
 }): string {
   const userpass = hy2UserpassMap(input.subscribers);
   const lines = Object.entries(userpass).map(([u, p]) => `    ${u}: ${p}`);
@@ -64,7 +66,7 @@ acl:
     - ruexit(suffix:ru)
     - ruexit(geoip:ru)
     - direct(all)
-`;
+${input.tlsCertPath && input.tlsKeyPath ? `tls:\n  cert: ${input.tlsCertPath}\n  key: ${input.tlsKeyPath}\n` : ""}`;
 }
 
 export function renderTuicSingboxConfig(input: {

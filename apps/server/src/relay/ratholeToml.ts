@@ -10,6 +10,33 @@ function formatRemoteAddr(stack: BackboneStack, entry: RelayPairConfig["entryAdd
   return `${hostPart}:${port}`;
 }
 
+/** Live import: preserve `[server.services.*]` declaration order for byte-stable renders. */
+export function parseRatholeServiceNamesFromToml(toml: string): string[] {
+  const names: string[] = [];
+  for (const line of toml.split("\n")) {
+    const m = line.match(/^\[server\.services\.([^\]]+)\]/);
+    if (m) names.push(m[1]!);
+  }
+  return names;
+}
+
+export function reorderRatholeServices(
+  services: RatholeServiceDef[],
+  order: string[],
+): RatholeServiceDef[] {
+  if (order.length === 0) return services;
+  const byName = new Map(services.map((s) => [s.name, s]));
+  const out: RatholeServiceDef[] = [];
+  for (const name of order) {
+    const svc = byName.get(name);
+    if (svc) out.push(svc);
+  }
+  for (const svc of services) {
+    if (!order.includes(svc.name)) out.push(svc);
+  }
+  return out;
+}
+
 function serviceBlock(
   services: RatholeServiceDef[],
   side: "server" | "client",
@@ -40,7 +67,9 @@ export function renderRatholeServerToml(
   secrets: RelayPairSecrets,
   backbone: RelayBackboneParams,
 ): string {
-  const services = config.ratholeServices ?? [];
+  const base = config.ratholeServices ?? [];
+  const order = config.adoption?.ratholeServiceNames;
+  const services = order?.length ? reorderRatholeServices(base, order) : base;
   const controlBind =
     process.env.RELAY_E2E_LOCAL_XRAY === "1"
       ? `0.0.0.0:${backbone.ratholeControlPort}`
@@ -71,7 +100,9 @@ export function renderRatholeClientToml(
   backbone: RelayBackboneParams,
   stack: BackboneStack,
 ): string {
-  const services = config.ratholeServices ?? [];
+  const base = config.ratholeServices ?? [];
+  const order = config.adoption?.ratholeServiceNames;
+  const services = order?.length ? reorderRatholeServices(base, order) : base;
   const remote = formatRemoteAddr(stack, config.entryAddresses, backbone.ratholeControlPort);
   return `[client]
 remote_addr = "${remote}"

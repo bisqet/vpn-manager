@@ -1,0 +1,119 @@
+import { DEFAULT_RATHOLE_SERVICES } from "./defaults";
+import { parseRatholeServiceNamesFromToml, reorderRatholeServices } from "./ratholeToml";
+import type { EntryRoutingLists } from "./singboxFast";
+import type { RelayAdoptionState, RelayPairConfig, RatholeServiceDef } from "./types";
+
+const SIDECAR_SLOT_PORTS: Record<string, number> = {
+  hy2: 443,
+  hy2b: 16443,
+  tuic: 15831,
+  selfsteal: 8443,
+  awg: 14723,
+};
+
+export type ParsedSubsUser = {
+  displayName: string;
+  token: string;
+  linksB64Lines: string;
+  emails: string[];
+  xrayJson: string;
+  singboxJson: string;
+  clashJson: string | null;
+};
+
+export function nginxSubsPathsForConfig(config: RelayPairConfig): string[] {
+  const adopted = config.adoption?.entryNginxSubsConfPath;
+  if (adopted) return [adopted];
+  return ["/etc/nginx/conf.d/vpn-manager-subs.conf"];
+}
+
+export function sidecarSlotForRenderedPath(path: string): keyof typeof SIDECAR_SLOT_PORTS | null {
+  if (path.startsWith("/opt/vpn-manager/test-hy2/") && !path.includes("hy2-b")) return "hy2";
+  if (path.startsWith("/opt/vpn-manager/test-hy2-b/")) return "hy2b";
+  if (path.startsWith("/opt/vpn-manager/test-tuic/")) return "tuic";
+  if (path.startsWith("/opt/vpn-manager/test-selfsteal/")) return "selfsteal";
+  if (path === "/etc/vpn-relay/ruexit-awg.nft") return "awg";
+  if (path.startsWith("/etc/systemd/system/test-hy2")) return "hy2";
+  if (path.startsWith("/etc/systemd/system/test-hy2-b")) return "hy2b";
+  if (path.startsWith("/etc/systemd/system/test-tuic")) return "tuic";
+  if (path.startsWith("/etc/systemd/system/test-selfsteal")) return "selfsteal";
+  return null;
+}
+
+export function isSidecarPathSkipped(config: RelayPairConfig, path: string): boolean {
+  const skip = config.adoption?.skipRenderedPaths ?? [];
+  if (skip.includes(path)) return true;
+  const slot = sidecarSlotForRenderedPath(path);
+  if (!slot) return false;
+  const adopted = config.adoption?.sidecarAdoptions ?? [];
+  return adopted.some((a) => a.slot === slot && a.mode !== "systemd");
+}
+
+export function entryRoutingListsFromConfig(config: RelayPairConfig): EntryRoutingLists {
+  const lists = config.adoption?.entryRoutingLists;
+  if (lists) return lists;
+  return { domainSuffixes: [], geoipCidrs: [] };
+}
+
+export function applyRatholeServiceOrder(config: RelayPairConfig, serverToml: string): RelayPairConfig {
+  const names = parseRatholeServiceNamesFromToml(serverToml);
+  const base = config.ratholeServices ?? DEFAULT_RATHOLE_SERVICES;
+  const ordered = reorderRatholeServices(base, names);
+  return {
+    ...config,
+    ratholeServices: ordered,
+    adoption: {
+      ...config.adoption,
+      ratholeServiceNames: names.length > 0 ? names : config.adoption?.ratholeServiceNames,
+    },
+  };
+}
+
+export function detectSidecarAdoptionsFromProbe(stdout: string): RelayAdoptionState["sidecarAdoptions"] {
+  const out: NonNullable<RelayAdoptionState["sidecarAdoptions"]> = [];
+  for (const [slot, port] of Object.entries(SIDECAR_SLOT_PORTS)) {
+    if (new RegExp(`:${port}\\b`).test(stdout) && /docker/i.test(stdout)) {
+      out.push({ slot: slot as "hy2", mode: "docker" });
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+export function mergeConfigAdoption(
+  config: RelayPairConfig,
+  patch: RelayAdoptionState,
+): RelayPairConfig {
+  return {
+    ...config,
+    adoption: {
+      ...config.adoption,
+      ...patch,
+      entryRoutingLists: patch.entryRoutingLists ?? config.adoption?.entryRoutingLists,
+      sidecarAdoptions: patch.sidecarAdoptions ?? config.adoption?.sidecarAdoptions,
+      panelInboundAdoptions: patch.panelInboundAdoptions ?? config.adoption?.panelInboundAdoptions,
+      panelCatalog: patch.panelCatalog ?? config.adoption?.panelCatalog,
+    },
+  };
+}
+
+export function subsUsersJsonShape(
+  config: RelayPairConfig,
+  raw: string | undefined,
+): { format: "array" | "object"; body: string } {
+  if (!raw?.trim()) {
+    const useArray = config.adoption?.subsUsersArrayFormat === true;
+    return {
+      format: useArray ? "array" : "object",
+      body: useArray ? "[]" : JSON.stringify({ users: [] }, null, 2),
+    };
+  }
+  try {
+    const doc = JSON.parse(raw) as unknown;
+    if (Array.isArray(doc)) {
+      return { format: "array", body: JSON.stringify(doc, null, 2) + "\n" };
+    }
+  } catch {
+    /* fall through */
+  }
+  return { format: "object", body: raw.endsWith("\n") ? raw : `${raw}\n` };
+}

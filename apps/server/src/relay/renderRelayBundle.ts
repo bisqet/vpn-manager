@@ -3,6 +3,7 @@ import { renderEntryProvisionExtras, renderExitProvisionExtras } from "./provisi
 import { renderBackboneWatchShell } from "./backboneWatch";
 import { renderEntryRelayFirewallScript } from "./entryRelayFirewall";
 import { renderRatholeClientToml, renderRatholeServerToml, validateRatholeServicePorts } from "./ratholeToml";
+import { entryRoutingListsFromConfig, isSidecarPathSkipped } from "./liveImportMerge";
 import { renderEntryFastJson, renderExitFastJson, type EntryRoutingLists } from "./singboxFast";
 import type { RelayBackboneParams, RelayPairConfig, RelayPairSecrets } from "./types";
 
@@ -18,15 +19,17 @@ function bb(config: RelayPairConfig): RelayBackboneParams {
 export function renderEntryRelayFiles(
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
-  entryLists: EntryRoutingLists = { domainSuffixes: [], geoipCidrs: [] },
+  entryLists?: EntryRoutingLists,
 ): RelayRenderedBundle {
+  const lists = entryLists ?? entryRoutingListsFromConfig(config);
   const backbone = bb(config);
   const reserved = config.reserved?.entryReservedTcp ?? [80, 443];
   validateRatholeServicePorts(config.ratholeServices ?? [], reserved);
 
   const files: Record<string, string> = {};
   files[`${RELAY_ETC_DIR}/rathole-server.toml`] = renderRatholeServerToml(config, secrets, backbone);
-  files[`${RELAY_ETC_DIR}/fast.json`] = renderEntryFastJson(config, secrets, backbone, entryLists);
+  files[`${RELAY_ETC_DIR}/fast.json`] = renderEntryFastJson(config, secrets, backbone, lists);
+  files["/etc/vpn-subs/synckey"] = `${secrets.subscriptionSyncKey}\n`;
   files["/usr/local/sbin/vpn-relay-fw.sh"] = renderEntryRelayFirewallScript({
     exitIpv4: config.exitAddresses.ipv4,
     exitIpv6: config.exitAddresses.ipv6,
@@ -34,7 +37,7 @@ export function renderEntryRelayFiles(
     wireguardPort: backbone.wireguardPort,
   });
   files["/usr/local/sbin/vpn-fast-check.sh"] = renderEntryFastBindCheck(backbone.wireguardPort);
-  Object.assign(files, renderEntryProvisionExtras(config, secrets));
+  Object.assign(files, filterSkippedPaths(config, renderEntryProvisionExtras(config, secrets)));
   return { files };
 }
 
@@ -63,8 +66,18 @@ export function renderExitRelayFiles(config: RelayPairConfig, secrets: RelayPair
     controlPort: backbone.ratholeControlPort,
   });
   files["/usr/local/sbin/vpn-fast-nat.sh"] = renderExitFastNatScript(config);
-  Object.assign(files, renderExitProvisionExtras(config, secrets));
+  files["/root/vpn-subs/synckey"] = `${secrets.subscriptionSyncKey}\n`;
+  Object.assign(files, filterSkippedPaths(config, renderExitProvisionExtras(config, secrets)));
   return { files };
+}
+
+function filterSkippedPaths(config: RelayPairConfig, files: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [p, c] of Object.entries(files)) {
+    if (isSidecarPathSkipped(config, p)) continue;
+    out[p] = c;
+  }
+  return out;
 }
 
 /** Combined map for dry-run previews and tests. */
@@ -86,9 +99,11 @@ function renderExitFastNatScript(config: RelayPairConfig): string {
   return `#!/bin/bash
 set -euo pipefail
 for i in $(seq 1 15); do ip link show fast0 >/dev/null 2>&1 && break; sleep 1; done
-iptables -C FORWARD -i fast0 -j ACCEPT 2>/dev/null || iptables -A FORWARD -i fast0 -j ACCEPT
-iptables -C FORWARD -o fast0 -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || iptables -A FORWARD -o fast0 -m state --state RELATED,ESTABLISHED -j ACCEPT
+iptables -C FORWARD -i fast0 -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -i fast0 -j ACCEPT
+iptables -C FORWARD -o fast0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -o fast0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
 iptables -t nat -C POSTROUTING -s 10.67.67.0/24 -o ${wan} -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s 10.67.67.0/24 -o ${wan} -j MASQUERADE
+iptables -t mangle -C FORWARD -o ${wan} -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || \\
+  iptables -t mangle -A FORWARD -o ${wan} -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
 sysctl -w net.ipv4.ip_forward=1
 `;
 }

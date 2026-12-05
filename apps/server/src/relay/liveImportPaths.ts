@@ -1,7 +1,12 @@
+import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
+import type { RelayPairConfig, RelayPairSecrets } from "./types";
+
 export const ENTRY_IMPORT_PATHS = [
   "/etc/vpn-relay/rathole-server.toml",
   "/etc/vpn-relay/fast.json",
   "/etc/vpn-subs/synckey",
+  "/etc/nginx/conf.d/vpn-subs.conf",
+  "/etc/nginx/conf.d/vpn-manager-subs.conf",
 ] as const;
 
 export const EXIT_IMPORT_PATHS = [
@@ -11,4 +16,20 @@ export const EXIT_IMPORT_PATHS = [
   "/etc/vpn-relay/backbone.active",
   "/root/vpn-subs/subs-users.json",
   "/root/vpn-subs/synckey",
+  "/opt/vpn-manager/test-hy2/config.yaml",
+  "/opt/vpn-manager/test-hy2-b/config.yaml",
+  "/opt/vpn-manager/test-tuic/config.json",
+  "/etc/vpn-relay/ruexit-awg.nft",
+  "/usr/local/sbin/vpn-ruexit-fw.sh",
 ] as const;
+
+/** Paths compared in dry-run diff: every file the renderer would manage. */
+export function renderedPathLists(
+  config: RelayPairConfig,
+  secrets: RelayPairSecrets,
+): { entry: string[]; exit: string[] } {
+  return {
+    entry: Object.keys(renderEntryRelayFiles(config, secrets).files),
+    exit: Object.keys(renderExitRelayFiles(config, secrets).files),
+  };
+}

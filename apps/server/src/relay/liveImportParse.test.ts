@@ -17,8 +17,14 @@ describe("liveImportParse", () => {
     expect(sec.subscriptionSyncKey).toBe("synckey123456789012");
   });
 
-  test("subs users json", () => {
+  test("subs users json object shape", () => {
     const u = parseSubsUsersJson(JSON.stringify({ users: [{ name: "a", token: "t".repeat(20) }] }));
-    expect(u).toEqual([{ displayName: "a", token: "t".repeat(20) }]);
+    expect(u[0]!.displayName).toBe("a");
+    expect(u[0]!.token).toBe("t".repeat(20));
+  });
+
+  test("subs users json array shape", () => {
+    const u = parseSubsUsersJson(JSON.stringify([{ name: "b", token: "u".repeat(20), emails: [] }]));
+    expect(u[0]!.displayName).toBe("b");
   });
 });

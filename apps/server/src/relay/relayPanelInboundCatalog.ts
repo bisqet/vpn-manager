@@ -17,6 +17,15 @@ export type RelayPanelInboundDef = {
 
 /** Full TCP/QUIC exit listener set forwarded via rathole (reference parity). */
 export function relayExitPanelInboundCatalog(config: RelayPairConfig): RelayPanelInboundDef[] {
+  const custom = config.adoption?.panelCatalog;
+  if (custom?.length) {
+    return custom.map((c) => ({
+      tag: c.tag,
+      port: c.port,
+      remark: c.remark,
+      kind: c.kind as PanelInboundKind,
+    }));
+  }
   const tlsName = config.exitAddresses.tlsName ?? "relay.example";
   void tlsName;
   return [

@@ -23,7 +23,7 @@ describe("provisionTemplates", () => {
       exitAddresses: { ipv4: "203.0.113.2" },
     });
     const nginx = renderEntryProvisionExtras(config, secrets)["/etc/nginx/conf.d/vpn-manager-subs.conf"]!;
-    expect(nginx).toContain("vpn-manager");
+    expect(nginx).toContain("/sub/");
     expect(nginx).toContain("8443");
     expect(nginx).not.toContain("listen 80");
   });

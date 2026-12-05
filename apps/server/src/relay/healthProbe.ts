@@ -1,4 +1,5 @@
 import type { BackboneStack, RelayHealthSnapshot } from "./types";
+import { BACKBONE_WATCH_DEFAULTS } from "./backboneWatch";
 
 export type ParsedHealthProbe = {
   backboneActive: BackboneStack | null;
@@ -45,27 +46,42 @@ export function mergeHealthSnapshot(
   };
 }
 
-export function buildExitHealthProbeScript(): string {
+export function buildExitHealthProbeScript(opts?: {
+  entryIpv4: string;
+  entryIpv6?: string;
+  controlPort: number;
+}): string {
+  const entryIpv4 = opts?.entryIpv4 ?? "ENTRY_IPV4";
+  const entryIpv6 = opts?.entryIpv6 ?? "";
+  const port = opts?.controlPort ?? 24680;
+  const { probeSuccessMin, probeTimeoutSec } = BACKBONE_WATCH_DEFAULTS;
   return `set -euo pipefail
 RELAY=/etc/vpn-relay
+RU4='${entryIpv4}'
+RU6='${entryIpv6}'
+PORT=${port}
 cur=v6
 [ -f "$RELAY/backbone.active" ] && cur=$(cat "$RELAY/backbone.active" | tr -d '[:space:]')
-v6_ok=0
-v4_ok=0
+probe_stack() {
+  local stack=$1 host=$RU4
+  [ "$stack" = v6 ] && host=$RU6
+  [ -z "$host" ] && return 1
+  local ok=0 pids=() p
+  for i in 1 2 3; do timeout ${probeTimeoutSec} bash -c "echo >/dev/tcp/$host/$PORT" 2>/dev/null & pids+=($!); done
+  for p in "\${pids[@]}"; do wait $p && ok=$((ok+1)); done
+  [ $ok -ge ${probeSuccessMin} ]
+}
+v6_ok=0; v4_ok=0
+probe_stack v6 && v6_ok=1 || true
+probe_stack v4 && v4_ok=1 || true
 relay_ok=0
 fast_ok=0
 systemctl is-active --quiet vpn-relay.service && relay_ok=1 || true
 systemctl is-active --quiet vpn-fast.service && fast_ok=1 || true
-if [ -f "$RELAY/fast.v6.json" ] && [ "$relay_ok" = 1 ] && [ "$fast_ok" = 1 ]; then
-  if [ "$cur" = v6 ]; then v6_ok=1; fi
-  if [ -f "$RELAY/fast.v4.json" ] && [ "$cur" = v4 ]; then v4_ok=1; fi
-  if [ "$cur" = v6 ] && [ -f "$RELAY/fast.v4.json" ]; then v4_ok=1; fi
-  if [ "$cur" = v4 ]; then v6_ok=0; fi
-fi
 echo BACKBONE=$cur
 echo V6_OK=$v6_ok
 echo V4_OK=$v4_ok
-echo DETAIL=relay:$relay_ok fast:$fast_ok
+echo DETAIL=relay:$relay_ok fast:$fast_ok probes:v6=$v6_ok,v4=$v4_ok
 `;
 }
 

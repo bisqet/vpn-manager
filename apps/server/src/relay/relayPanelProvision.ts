@@ -132,10 +132,12 @@ export async function provisionRelayExitPanel(input: {
       clients: mergedClients,
     });
 
+    const inboundAdopt = input.config.adoption?.panelInboundAdoptions?.find((a) => a.catalogTag === spec.tag);
+    const lookupTag = inboundAdopt?.existingInboundTag ?? spec.tag;
     const existingRow = await fetchInboundRowByTag({
       panelApiBase: base,
       cookieHeader,
-      inboundTag: spec.tag,
+      inboundTag: lookupTag,
       fetchFn,
     });
 
@@ -186,6 +188,21 @@ export async function provisionRelayExitPanel(input: {
     }
 
     if (usedPorts.has(spec.port)) {
+      const portAdopt =
+        inboundAdopt ??
+        input.config.adoption?.panelInboundAdoptions?.find((a) => a.port === spec.port);
+      if (portAdopt) {
+        const adoptedRow = await fetchInboundRowByTag({
+          panelApiBase: base,
+          cookieHeader,
+          inboundTag: portAdopt.existingInboundTag,
+          fetchFn,
+        });
+        if (adoptedRow != null) {
+          ensured.push(spec.tag);
+          continue;
+        }
+      }
       throw new PanelRequestError(`port ${spec.port} in use but tag ${spec.tag} missing`);
     }
     await addInbound({ base, cookieHeader, inboundBody: desiredBody, fetchFn });
