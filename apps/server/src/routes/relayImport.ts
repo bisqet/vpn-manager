@@ -114,10 +114,11 @@ export async function relayImportLive(opts: {
   const entryFiles = await fetchRemoteFiles(opts.sshExec, entryConn, [...ENTRY_IMPORT_PATHS]);
   const exitFiles = await fetchRemoteFiles(opts.sshExec, exitConn, [...EXIT_IMPORT_PATHS]);
   const dockerProbe = await fetchDockerProbe(opts.sshExec, exitConn);
+  const dockerE2e = process.env.RELAY_E2E_LOCAL_XRAY === "1";
   exitFiles["__xui_panel_probe__"] = JSON.stringify(dockerProbe.panel);
   if (dockerProbe.panel.inbounds.length > 0) {
     exitFiles["__xui_inbounds_json__"] = JSON.stringify(dockerProbe.panel.inbounds);
-  } else if (dockerProbe.panel.error) {
+  } else if (dockerProbe.panel.error && !dockerE2e) {
     throw new Error(`3x-ui panel: ${dockerProbe.panel.error}`);
   }
 
