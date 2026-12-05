@@ -81,18 +81,27 @@ hy2_ok=false
 for attempt in $(seq 1 45); do
   if $D exec "$EXIT" bash -ce "
 set -euo pipefail
-cat > /tmp/hy2-ping.yaml <<EOC
-server: 172.30.0.10:25443
-auth: ${TOKEN}:${TOKEN}
-obfs:
-  type: salamander
-  salamander:
-    password: ${OBFS}
-tls:
-  sni: relay.test
-  insecure: true
+cat > /tmp/hy2-client.json <<EOC
+{
+  \"log\": {\"level\": \"error\"},
+  \"inbounds\": [{\"type\": \"socks\", \"listen\": \"127.0.0.1\", \"listen_port\": 11082, \"tag\": \"in\"}],
+  \"outbounds\": [{
+    \"type\": \"hysteria2\",
+    \"tag\": \"hy2\",
+    \"server\": \"172.30.0.10\",
+    \"server_port\": 25443,
+    \"username\": \"${TOKEN}\",
+    \"password\": \"${TOKEN}\",
+    \"obfs\": {\"type\": \"salamander\", \"password\": \"${OBFS}\"},
+    \"tls\": {\"enabled\": true, \"server_name\": \"relay.test\", \"insecure\": true}
+  }],
+  \"route\": {\"final\": \"hy2\"}
+}
 EOC
-timeout 25 hysteria ping 172.30.0.10:25443 -c /tmp/hy2-ping.yaml
+pkill -f 'sing-box run -c /tmp/hy2-client.json' 2>/dev/null || true
+sing-box run -c /tmp/hy2-client.json >/tmp/hy2-client.log 2>&1 &
+sleep 3
+curl -fsS --max-time 15 -x socks5h://127.0.0.1:11082 http://172.30.0.20:18881/ | grep -q EXIT_FOREIGN_MARKER
 "; then
     hy2_ok=true
     break
@@ -200,18 +209,28 @@ $D exec "$EXIT" bash -lc '/docker/e2e-relay-activate.sh exit'
 $D exec "$ENTRY" bash -lc '/usr/local/bin/vpn-subs-sync'
 
 if ! $D exec "$EXIT" bash -ce "
-cat > /tmp/hy2-ping.yaml <<EOC
-server: 172.30.0.10:25443
-auth: ${TOKEN}:${TOKEN}
-obfs:
-  type: salamander
-  salamander:
-    password: ${OBFS}
-tls:
-  sni: relay.test
-  insecure: true
+set -euo pipefail
+cat > /tmp/hy2-client.json <<EOC
+{
+  \"log\": {\"level\": \"error\"},
+  \"inbounds\": [{\"type\": \"socks\", \"listen\": \"127.0.0.1\", \"listen_port\": 11082, \"tag\": \"in\"}],
+  \"outbounds\": [{
+    \"type\": \"hysteria2\",
+    \"tag\": \"hy2\",
+    \"server\": \"172.30.0.10\",
+    \"server_port\": 25443,
+    \"username\": \"${TOKEN}\",
+    \"password\": \"${TOKEN}\",
+    \"obfs\": {\"type\": \"salamander\", \"password\": \"${OBFS}\"},
+    \"tls\": {\"enabled\": true, \"server_name\": \"relay.test\", \"insecure\": true}
+  }],
+  \"route\": {\"final\": \"hy2\"}
+}
 EOC
-if timeout 20 hysteria ping 172.30.0.10:25443 -c /tmp/hy2-ping.yaml; then
+pkill -f 'sing-box run -c /tmp/hy2-client.json' 2>/dev/null || true
+sing-box run -c /tmp/hy2-client.json >/tmp/hy2-client.log 2>&1 &
+sleep 3
+if curl -fsS --max-time 12 -x socks5h://127.0.0.1:11082 http://172.30.0.20:18881/ >/dev/null; then
   echo 'disabled token still works'
   exit 1
 fi

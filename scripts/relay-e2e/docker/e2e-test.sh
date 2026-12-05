@@ -112,24 +112,31 @@ else
 fi
 OBFS=$(tr -d '[:space:]' < "$ROOT/fixtures/e2e-hy2-obfs.txt" 2>/dev/null || $D exec "$EXIT" bash -c "grep -A2 salamander /opt/vpn-manager/test-hy2/config.yaml | grep password | awk '{print \$2}'")
 $D exec "$EXIT" bash -ce "
-write_hy2_ping_cfg() {
-  cat > \"\$1\" <<EOC
-server: \$2
-auth: ${TOKEN}:${TOKEN}
-obfs:
-  type: salamander
-  salamander:
-    password: ${OBFS}
-tls:
-  sni: relay.test
-  insecure: true
-EOC
-}
+set -euo pipefail
 pgrep -a hysteria || { echo 'hysteria server not running on exit'; cat /tmp/hy2.log 2>/dev/null || true; exit 1; }
 grep -q \"${TOKEN}\" /opt/vpn-manager/test-hy2/config.yaml
 ss -ulnp | grep -E ':443\\s' | grep hysteria
-write_hy2_ping_cfg /tmp/hy2-ping-entry.yaml 172.30.0.10:25443
-timeout 35 hysteria ping 172.30.0.10:25443 -c /tmp/hy2-ping-entry.yaml
+cat > /tmp/hy2-client.json <<EOC
+{
+  \"log\": {\"level\": \"error\"},
+  \"inbounds\": [{\"type\": \"socks\", \"listen\": \"127.0.0.1\", \"listen_port\": 11082, \"tag\": \"in\"}],
+  \"outbounds\": [{
+    \"type\": \"hysteria2\",
+    \"tag\": \"hy2\",
+    \"server\": \"172.30.0.10\",
+    \"server_port\": 25443,
+    \"username\": \"${TOKEN}\",
+    \"password\": \"${TOKEN}\",
+    \"obfs\": {\"type\": \"salamander\", \"password\": \"${OBFS}\"},
+    \"tls\": {\"enabled\": true, \"server_name\": \"relay.test\", \"insecure\": true}
+  }],
+  \"route\": {\"final\": \"hy2\"}
+}
+EOC
+pkill -f 'sing-box run -c /tmp/hy2-client.json' 2>/dev/null || true
+sing-box run -c /tmp/hy2-client.json >/tmp/hy2-client.log 2>&1 &
+sleep 3
+curl -fsS --max-time 20 -x socks5h://127.0.0.1:11082 http://172.30.0.20:18881/ | head -c 20 | grep -q EXIT_FOREIGN
 echo hy2_subscriber_ping_ok
 "
 
