@@ -50,8 +50,10 @@ const ORIG_TOKEN = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const ORIG_HY2_USER = "user-alpha";
 const ORIG_HY2_PASS = "hy2-user-pass-alpha";
 const ENTRY_HY2_OBFS = "entry-hy2-fast-obfs-not-exit-sidecar";
-/** Adopted entry sing-box hy2-fast inbound (not rathole UDP 25443 → exit sidecar). */
-const ENTRY_HY2_FAST_PORT = 24443;
+/** Rathole forwards entry UDP 25443 to exit hysteria sidecar in docker e2e. */
+const ENTRY_HY2_RATHOLE_PORT = 25443;
+
+let hy2ProofObfs = "";
 
 function phaseLog(phase: string) {
   console.log(`adopted-subscriber-lifecycle: ${phase}`);
@@ -345,13 +347,13 @@ async function activateRelayStack(role: "entry" | "exit") {
 async function waitForHy2RelayReady() {
   const deadline = Date.now() + HY2_RELAY_READY_MS;
   let lastDiag = "";
-  const portRe = `:${ENTRY_HY2_FAST_PORT}\\\\s`;
+  const portRe = `:${ENTRY_HY2_RATHOLE_PORT}\\\\s`;
   while (Date.now() < deadline) {
     const port = await dockerExecTimed(
       ENTRY_C,
       `bash -lc 'ss -ulnp | grep -qE "${portRe}"'`,
       15_000,
-      "wait entry hy2-fast port",
+      "wait entry hy2 rathole port",
     );
     const exitHy2 = await dockerExecTimed(
       EXIT_C,
@@ -369,7 +371,7 @@ async function waitForHy2RelayReady() {
       return;
     }
     lastDiag = [
-      `entry:hy2-fast:${ENTRY_HY2_FAST_PORT}=${port.code}`,
+      `entry:hy2-rathole:${ENTRY_HY2_RATHOLE_PORT}=${port.code}`,
       `exit:hysteria=${exitHy2.code}`,
       `marker=${marker.code}:${marker.stdout.slice(0, 40)}`,
     ].join(" ");
@@ -384,8 +386,9 @@ async function waitForHy2RelayReady() {
 
 async function hy2ProofOnce(authUser: string, authPass: string): Promise<boolean> {
   const auth = `${authUser}:${authPass}`.replace(/'/g, "'\\''");
-  const obfs = ENTRY_HY2_OBFS.replace(/'/g, "'\\''");
-  const server = `172.30.0.10:${ENTRY_HY2_FAST_PORT}`;
+  if (!hy2ProofObfs) throw new Error("hy2ProofObfs not set");
+  const obfs = hy2ProofObfs.replace(/'/g, "'\\''");
+  const server = `172.30.0.10:${ENTRY_HY2_RATHOLE_PORT}`;
   const script = `HY2_SERVER='${server}' HY2_AUTH='${auth}' HY2_OBFS='${obfs}' bash /docker/hy2-proof-client.sh`;
   const { code } = await dockerExecTimed(EXIT_C, script, HY2_PROOF_DOCKER_TIMEOUT_MS, `hy2 proof ${authUser}`);
   return code === 0;
@@ -494,6 +497,7 @@ async function main() {
   const exitFiles = { ...fixture.exitFiles };
 
   const obfsA = secrets.hy2ObfsPassword ?? "obfs-password-alpha";
+  hy2ProofObfs = obfsA;
   exitFiles["/root/test-hy2/config.yaml"] = hy2SidecarYaml(obfsA, { [ORIG_HY2_USER]: ORIG_HY2_PASS });
   exitFiles["/root/test-hy2-b/config.yaml"] = `listen: :16443\nobfs:\n  type: salamander\n  password: ${secrets.hy2ObfsPasswordB ?? "obfs-password-beta"}\n`;
   mkdirSync(join(ROOT, "scripts/relay-e2e/.tmp"), { recursive: true });
@@ -556,6 +560,15 @@ async function main() {
   await waitImportPathsReady(sshExec);
 
   phaseLog("relayImportLive");
+  const entryFastObfs = ENTRY_HY2_OBFS.replace(/'/g, "'\\''");
+  const obfsMarker = await sshExec({
+    ...ENTRY,
+    remoteScript: `grep -q '${entryFastObfs}' /etc/vpn-relay/fast.json`,
+    timeoutMs: 15_000,
+  });
+  if (obfsMarker.code !== 0) {
+    throw new Error(`adopted entry fast.json missing entry-side hy2 obfs marker (${ENTRY_HY2_OBFS})`);
+  }
   await withTimeout(
     relayImportLive({
       db,
