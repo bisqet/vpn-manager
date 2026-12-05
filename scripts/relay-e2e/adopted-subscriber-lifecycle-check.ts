@@ -123,6 +123,16 @@ async function dockerExecEntry(script: string) {
   return dockerExecTimed(ENTRY_C, script, DOCKER_EXEC_TIMEOUT_MS, "entry docker exec");
 }
 
+/** Fixture uses TEST-NET-3 entry IP; docker e2e entry container is 172.30.0.10. */
+function remapDockerEntryPaths(entryFiles: Record<string, string>, dockerEntryIpv4: string) {
+  const fixtureIp = "203.0.113.10";
+  for (const key of Object.keys(entryFiles)) {
+    if (entryFiles[key]!.includes(fixtureIp)) {
+      entryFiles[key] = entryFiles[key]!.replaceAll(fixtureIp, dockerEntryIpv4);
+    }
+  }
+}
+
 function writeStagingDir(files: Record<string, string>, role: "entry" | "exit"): string {
   const base = join(ROOT, "scripts/relay-e2e/.tmp", `adopted-staging-${role}`);
   rmSync(base, { recursive: true, force: true });
@@ -487,6 +497,7 @@ async function main() {
   exitFiles["/root/test-hy2/config.yaml"] = hy2SidecarYaml(obfsA, { [ORIG_HY2_USER]: ORIG_HY2_PASS });
   exitFiles["/root/test-hy2-b/config.yaml"] = `listen: :16443\nobfs:\n  type: salamander\n  password: ${secrets.hy2ObfsPasswordB ?? "obfs-password-beta"}\n`;
   mkdirSync(join(ROOT, "scripts/relay-e2e/.tmp"), { recursive: true });
+  remapDockerEntryPaths(entryFiles, config.entryAddresses.ipv4);
 
   phaseLog("preserve live rathole configs (noise keys)");
   await preserveLiveRatholeFromContainers(entryFiles, exitFiles);
