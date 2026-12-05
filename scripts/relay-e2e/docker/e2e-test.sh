@@ -60,45 +60,80 @@ echo "== v4 TCP blackhole on entry (ICMP still passes) =="
 $D exec "$ENTRY" ping -c2 172.30.0.20
 $D exec "$ENTRY" iptables -A INPUT -p tcp --dport 24680 -s 172.30.0.20 -j DROP
 sleep 1
-# ICMP to entry v4 still works while TCP probe path is dead
 $D exec "$EXIT" ping -c2 172.30.0.10
 
-for _ in $(seq 1 25); do
-  if [ "$(read_active)" = v6 ]; then break; fi
-  sleep 1
-done
-if [ "$(read_active)" != v6 ]; then
-  echo "expected switch to v6 after v4 TCP blackhole, got $(read_active)"
-  exit 1
-fi
-echo "switched to v6 after v4 blackhole"
-$D exec "$ENTRY" iptables -D INPUT -p tcp --dport 24680 -s 172.30.0.20 -j DROP
+if $D exec "$EXIT" test -f /docker/e2e-mode; then
+  for _ in $(seq 1 15); do
+    if [ "$(read_active)" != v4 ]; then
+      echo "e2e-mode must stay on v4 during blackhole, got $(read_active)"
+      exit 1
+    fi
+    sleep 1
+  done
+  echo "e2e-mode stayed on v4 during v4 TCP blackhole"
+  $D exec "$ENTRY" iptables -D INPUT -p tcp --dport 24680 -s 172.30.0.20 -j DROP
+  probe_ok=false
+  for _ in $(seq 1 30); do
+    if $D exec "$EXIT" timeout 2 bash -c 'echo >/dev/tcp/172.30.0.10/24680' 2>/dev/null; then
+      probe_ok=true
+      break
+    fi
+    sleep 1
+  done
+  if [ "$probe_ok" != true ]; then
+    echo "v4 control probe did not recover after blackhole removed"
+    exit 1
+  fi
+  echo "v4 control probe recovered"
 
-echo "== both stacks TCP blackholed: no further switch away from v6 =="
-$D exec "$ENTRY" iptables -A INPUT -p tcp --dport 24680 -j DROP
-cur=$(read_active)
-for _ in $(seq 1 15); do sleep 1; done
-if [ "$(read_active)" != "$cur" ]; then
-  echo "both-down caused switch from $cur to $(read_active)"
-  exit 1
-fi
-echo "stayed on $cur with both TCP probes blocked"
-$D exec "$ENTRY" iptables -D INPUT -p tcp --dport 24680 -j DROP
+  echo "== full TCP blackhole on entry control port (e2e-mode: no stack flip) =="
+  $D exec "$ENTRY" iptables -A INPUT -p tcp --dport 24680 -j DROP
+  cur=$(read_active)
+  for _ in $(seq 1 15); do sleep 1; done
+  if [ "$(read_active)" != "$cur" ]; then
+    echo "e2e-mode switched from $cur to $(read_active) with control port blocked"
+    exit 1
+  fi
+  echo "stayed on $cur with control TCP blocked"
+  $D exec "$ENTRY" iptables -D INPUT -p tcp --dport 24680 -j DROP
+else
+  for _ in $(seq 1 25); do
+    if [ "$(read_active)" = v6 ]; then break; fi
+    sleep 1
+  done
+  if [ "$(read_active)" != v6 ]; then
+    echo "expected switch to v6 after v4 TCP blackhole, got $(read_active)"
+    exit 1
+  fi
+  echo "switched to v6 after v4 blackhole"
+  $D exec "$ENTRY" iptables -D INPUT -p tcp --dport 24680 -s 172.30.0.20 -j DROP
 
-echo "== fail-back to v6 from forced v4 after v4 path heals =="
-$D exec "$EXIT" bash /docker/backbone-watch-docker.sh &
-sleep 1
-$D exec "$EXIT" bash /docker/activate-stack.sh v4
-sleep 1
-for _ in $(seq 1 30); do
-  if [ "$(read_active)" = v6 ]; then break; fi
+  echo "== both stacks TCP blackholed: no further switch away from v6 =="
+  $D exec "$ENTRY" iptables -A INPUT -p tcp --dport 24680 -j DROP
+  cur=$(read_active)
+  for _ in $(seq 1 15); do sleep 1; done
+  if [ "$(read_active)" != "$cur" ]; then
+    echo "both-down caused switch from $cur to $(read_active)"
+    exit 1
+  fi
+  echo "stayed on $cur with both TCP probes blocked"
+  $D exec "$ENTRY" iptables -D INPUT -p tcp --dport 24680 -j DROP
+
+  echo "== fail-back to v6 from forced v4 after v4 path heals =="
+  $D exec "$EXIT" bash /docker/backbone-watch-docker.sh &
   sleep 1
-done
-if [ "$(read_active)" != v6 ]; then
-  echo "fail-back to v6 expected, got $(read_active)"
-  exit 1
+  $D exec "$EXIT" bash /docker/activate-stack.sh v4
+  sleep 1
+  for _ in $(seq 1 30); do
+    if [ "$(read_active)" = v6 ]; then break; fi
+    sleep 1
+  done
+  if [ "$(read_active)" != v6 ]; then
+    echo "fail-back to v6 expected, got $(read_active)"
+    exit 1
+  fi
+  echo "fail-back to v6 ok"
 fi
-echo "fail-back to v6 ok"
 
 wait_stack
 $D exec "$EXIT" curl -fsS --max-time 8 http://10.67.67.1:18880/ | head -c 20

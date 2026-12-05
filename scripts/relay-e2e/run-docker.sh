@@ -66,8 +66,8 @@ if ! test -f "$HARNESS_STATE"; then
   kill "$HARNESS_PID" 2>/dev/null || true
   exit 1
 fi
-DOCKER="$D" bash scripts/relay-e2e/docker/e2e-proof.sh
 DOCKER="$D" bash scripts/relay-e2e/docker/e2e-test.sh
+DOCKER="$D" bash scripts/relay-e2e/docker/e2e-proof.sh
 kill "$HARNESS_PID" 2>/dev/null || true
 $D rm -f relay-e2e-entry-1 relay-e2e-exit-1
 $D network rm "$NET"
