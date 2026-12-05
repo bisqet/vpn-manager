@@ -154,12 +154,18 @@ PAIR_ID=$(python3 -c "import json; print(json.load(open('$STATE'))['pairId'])")
 SUB_ID=$(python3 -c "import json; print(json.load(open('$STATE'))['subId'])")
 # shellcheck disable=SC2016
 COOKIE=$(tr -d '\n' < "$ROOT/.tmp/e2e-cookie.txt")
-curl -fsS -X PATCH "http://127.0.0.1:3099/api/relay-pairs/${PAIR_ID}/subscribers/${SUB_ID}" \
+PATCH_OUT=$(mktemp)
+HTTP_CODE=$(curl -sS -o "$PATCH_OUT" -w '%{http_code}' -X PATCH \
+  "http://127.0.0.1:3099/api/relay-pairs/${PAIR_ID}/subscribers/${SUB_ID}" \
   -H 'content-type: application/json' \
   -H "cookie: ${COOKIE}" \
-  -d '{"disabled":true}' >/dev/null
-# refresh sidecars + subs on exit
-$D exec "$EXIT" bash -lc '/docker/e2e-relay-activate.sh exit'
+  -d '{"disabled":true}')
+test "$HTTP_CODE" = "200"
+python3 -c "import json,sys; d=json.load(open('$PATCH_OUT')); sys.exit(0 if d.get('ok') and not d.get('syncWarning') else 1)" \
+  || { echo "subscriber disable sync failed:"; cat "$PATCH_OUT"; exit 1; }
+rm -f "$PATCH_OUT"
+$D exec "$EXIT" bash -c "! grep -q '${TOKEN}' /opt/vpn-manager/test-hy2/config.yaml" \
+  || { echo "disabled token still present in hy2 config"; $D exec "$EXIT" cat /opt/vpn-manager/test-hy2/config.yaml; exit 1; }
 $D exec "$ENTRY" bash -lc '/usr/local/bin/vpn-subs-sync'
 
 if ! $D exec "$EXIT" env HY2_SERVER="172.30.0.10:25443" HY2_TOKEN="$TOKEN" HY2_OBFS="$OBFS" \

@@ -132,6 +132,9 @@ async function main() {
     relayPairId: pairId,
     sshExec,
   });
+  db.query(
+    `UPDATE relay_pairs SET apply_status = ?, last_apply_error = NULL, last_apply_at = datetime('now') WHERE id = ?`,
+  ).run("applied", pairId);
 
   const pairSecretsRow = db
     .query<{ secrets_ciphertext: Uint8Array; secrets_nonce: Uint8Array; config_json: string }, [number]>(
