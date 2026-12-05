@@ -116,6 +116,21 @@ async function main() {
     id: number;
   };
 
+  const waitForPath = async (conn: typeof ENTRY, remotePath: string) => {
+    for (let i = 0; i < 90; i++) {
+      const r = await sshExec({
+        ...conn,
+        remoteScript: `test -f '${remotePath.replace(/'/g, "'\\''")}'`,
+        timeoutMs: 15_000,
+      });
+      if (r.code === 0) return;
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+    throw new Error(`timeout waiting for ${remotePath} on ${conn.port}`);
+  };
+  await waitForPath(ENTRY, "/etc/vpn-relay/rathole-server.toml");
+  await waitForPath(EXIT, "/etc/vpn-relay/rathole-client.v4.toml");
+
   const importResult = await relayImportLive({
     db,
     masterKey: env.masterKey,
