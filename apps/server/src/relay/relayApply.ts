@@ -182,6 +182,13 @@ export async function applyRelayPair(opts: {
     return { backupStamp: stamp, noop: true };
   }
 
+  if (process.env.RELAY_APPLY_LOG_CHANGES === "1") {
+    console.error(
+      "[relay-apply] changed paths",
+      JSON.stringify({ entry: [...entryChangedSet], exit: [...exitChangedSet] }),
+    );
+  }
+
   const phaseOpts = {
     skipSidecarInstall: config.adoption?.skipSidecarInstallScript === true,
     skipExitSubsPipeline,
