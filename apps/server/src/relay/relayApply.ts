@@ -333,6 +333,7 @@ done
             title: "Rollback entry",
             script: buildRelayRollbackScript(stamp, "entry", config, secrets, {
               createdPaths: entryCreated,
+              dockerE2e,
             }),
           },
         ],
@@ -349,6 +350,7 @@ done
             title: "Rollback exit",
             script: buildRelayRollbackScript(stamp, "exit", config, secrets, {
               createdPaths: exitCreated,
+              dockerE2e,
             }),
           },
         ],

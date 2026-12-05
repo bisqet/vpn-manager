@@ -72,7 +72,11 @@ export function buildRollbackScript(
   const created = (opts?.createdPaths ?? []).map((p) => `'${p.replace(/'/g, "'\\''")}'`).join(" ");
   const units = (opts?.unitNames ?? []).map((u) => `'${u.replace(/'/g, "'\\''")}'`).join(" ");
   const nginxBlock = opts?.nginxReload
-    ? `if command -v nginx >/dev/null 2>&1; then nginx -t && systemctl reload nginx 2>/dev/null || true; fi
+    ? `if command -v nginx >/dev/null 2>&1; then
+  if nginx -t >/dev/null 2>&1; then
+    (command -v systemctl >/dev/null 2>&1 && systemctl reload nginx) || true
+  fi
+fi
 `
     : "";
   const removeCreated =
