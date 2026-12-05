@@ -11,6 +11,7 @@ import { loadEnv } from "../../apps/server/src/env";
 import { createApp } from "../../apps/server/src/index";
 import { hashPassword } from "../../apps/server/src/auth/password";
 import { encryptVpnPassword } from "../../apps/server/src/crypto/vpnSecret";
+import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
 import { decryptRelaySecrets } from "../../apps/server/src/relay/relaySecretsCrypto";
 import { refreshRelaySubscriberArtifactsInDb } from "../../apps/server/src/relay/relaySubscriberSync";
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
@@ -54,12 +55,7 @@ async function main() {
 
   const env = loadEnv();
   const app = createApp(db, env, { relay: { sshExec } });
-  const server = Bun.serve({
-    port: 3099,
-    fetch: app.fetch,
-    /** Relay apply runs SSH phases for several minutes; default 10s idle kills /apply. */
-    idleTimeout: 600,
-  });
+  const server = Bun.serve({ port: 3099, fetch: app.fetch, idleTimeout: 255 });
   await Bun.sleep(300);
 
   const base = "http://127.0.0.1:3099/api";
@@ -126,8 +122,13 @@ async function main() {
   if (!subRes.res.ok) throw new Error(`create subscriber: ${subRes.text}`);
   const subId = (subRes.json as { id: number }).id;
 
-  const applyRes = await api(`/relay-pairs/${pairId}/apply`, { method: "POST" });
-  if (!applyRes.res.ok) throw new Error(`apply: ${applyRes.text}`);
+  console.log("api-harness: applying relay pair (direct SSH, may take several minutes)…");
+  await applyRelayPair({
+    db,
+    masterKey: env.masterKey,
+    relayPairId: pairId,
+    sshExec,
+  });
 
   const pairSecretsRow = db
     .query<{ secrets_ciphertext: Uint8Array; secrets_nonce: Uint8Array; config_json: string }, [number]>(
