@@ -56,7 +56,7 @@ curl -fsSL "http://\${BUNDLE_HOST}:8445/$KEY/bundle.tar.gz" | tar -xzf - -C /var
 function renderRuexitAwgNft(config: RelayPairConfig): string {
   const snap = config.adoption?.ruexitAwgNftSnapshot?.trim();
   if (snap) return snap.endsWith("\n") ? snap : `${snap}\n`;
-  if (config.adoption) {
+  if (config.adoption && !config.relayE2eDockerMode) {
     throw new Error("relay render: adopted exit missing ruexitAwgNftSnapshot (re-import pair)");
   }
   const iface = config.adoption?.awgIfaceName ?? "awg0";
