@@ -136,8 +136,14 @@ async function dockerCpTree(container: string, stagingDir: string, label: string
     stdout: "pipe",
     stderr: "pipe",
   });
-  const code = await proc.exited;
-  const stderr = await new Response(proc.stderr).text();
+  let code: number;
+  try {
+    code = await withTimeout(proc.exited, 120_000, `${label} docker cp`);
+  } catch (e) {
+    proc.kill();
+    throw e;
+  }
+  const stderr = await withTimeout(new Response(proc.stderr).text(), 5_000, `${label} docker cp stderr`);
   if (code !== 0) throw new Error(`${label}: docker cp failed: ${stderr}`);
 }
 
@@ -189,10 +195,28 @@ fi
 ping -c1 -W2 '${ADOPTED_PANEL_HOST}' >/dev/null
 `;
   const proc = Bun.spawn(["bash", "-lc", script], { stdout: "pipe", stderr: "pipe" });
-  const code = await withTimeout(proc.exited, 15_000, "ensureAdoptedPanelLoopback");
+  let code: number;
+  try {
+    code = await withTimeout(proc.exited, 15_000, "ensureAdoptedPanelLoopback");
+  } catch (e) {
+    proc.kill();
+    throw e;
+  }
   if (code !== 0) {
-    const err = await new Response(proc.stderr).text();
+    const err = await withTimeout(
+      new Response(proc.stderr).text(),
+      3_000,
+      "ensureAdoptedPanelLoopback stderr",
+    );
     throw new Error(`loopback alias ${ADOPTED_PANEL_HOST} unavailable: ${err}`);
+  }
+}
+
+function curlLoginSuccess(body: string): boolean {
+  try {
+    return (JSON.parse(body) as { success?: boolean }).success === true;
+  } catch {
+    return /"success"\s*:\s*true/.test(body);
   }
 }
 
@@ -203,13 +227,21 @@ async function waitForHostPanelStubLogin() {
   let lastErr = "";
   while (Date.now() < deadline) {
     const proc = Bun.spawn(
-      ["curl", "-fsS", "--max-time", "2", "-X", "POST", "-d", form, loginUrl],
+      ["curl", "-4", "-fsS", "--max-time", "2", "-X", "POST", "-d", form, loginUrl],
       { stdout: "pipe", stderr: "pipe" },
     );
-    const code = await withTimeout(proc.exited, 5_000, "panel stub curl");
-    const out = await new Response(proc.stdout).text();
-    const err = await new Response(proc.stderr).text();
-    if (code === 0 && out.includes('"success":true')) return;
+    let code: number;
+    try {
+      code = await withTimeout(proc.exited, 5_000, "panel stub curl");
+    } catch (e) {
+      proc.kill();
+      lastErr = e instanceof Error ? e.message : String(e);
+      await Bun.sleep(500);
+      continue;
+    }
+    const out = await withTimeout(new Response(proc.stdout).text(), 3_000, "panel stub curl stdout");
+    const err = await withTimeout(new Response(proc.stderr).text(), 3_000, "panel stub curl stderr");
+    if (code === 0 && curlLoginSuccess(out)) return;
     lastErr = err || out || `exit ${code}`;
     await Bun.sleep(500);
   }
@@ -237,16 +269,16 @@ async function startHostPanelStub() {
       ADOPTED_PANEL_BIND: "0.0.0.0",
       ADOPTED_PANEL_PORT,
     },
-    stdout: "pipe",
-    stderr: "pipe",
+    stdout: "inherit",
+    stderr: "inherit",
   });
   try {
     await waitForHostPanelStubLogin();
   } catch (e) {
-    const stubErr = hostPanelStub.stderr ? await new Response(hostPanelStub.stderr).text() : "";
     stopHostPanelStub();
-    throw new Error(`${e instanceof Error ? e.message : e}\nstub stderr: ${stubErr}`);
+    throw e;
   }
+  phaseLog(`host panel stub ready on ${ADOPTED_PANEL_HOST}:${ADOPTED_PANEL_PORT}`);
 }
 
 function stopHostPanelStub() {
