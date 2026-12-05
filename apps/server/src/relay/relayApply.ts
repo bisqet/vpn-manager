@@ -16,11 +16,22 @@ import type { RelayPairConfig } from "./types";
 
 const sftpUpload = buildSftpUploadFn();
 
+function sftpFileMode(remotePath: string, content: string): number {
+  if (remotePath.endsWith(".sh") || remotePath.endsWith(".py")) return 0o755;
+  if (
+    (remotePath.startsWith("/usr/local/bin/") || remotePath.startsWith("/usr/local/sbin/")) &&
+    content.startsWith("#!")
+  ) {
+    return 0o755;
+  }
+  return 0o644;
+}
+
 function toSftpFiles(map: Record<string, string>): SftpUploadFile[] {
   return Object.entries(map).map(([remotePath, content]) => ({
     remotePath,
     content,
-    mode: remotePath.endsWith(".sh") || remotePath.endsWith(".py") ? 0o755 : 0o644,
+    mode: sftpFileMode(remotePath, content),
   }));
 }
 
