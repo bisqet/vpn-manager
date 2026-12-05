@@ -498,8 +498,10 @@ async function main() {
 
   const obfsA = secrets.hy2ObfsPassword ?? "obfs-password-alpha";
   hy2ProofObfs = obfsA;
-  exitFiles["/root/test-hy2/config.yaml"] = hy2SidecarYaml(obfsA, { [ORIG_HY2_USER]: ORIG_HY2_PASS });
-  exitFiles["/root/test-hy2-b/config.yaml"] = `listen: :16443\nobfs:\n  type: salamander\n  password: ${secrets.hy2ObfsPasswordB ?? "obfs-password-beta"}\n`;
+  exitFiles["/opt/vpn-manager/test-hy2/config.yaml"] = hy2SidecarYaml(obfsA, {
+    [ORIG_HY2_USER]: ORIG_HY2_PASS,
+  });
+  exitFiles["/opt/vpn-manager/test-hy2-b/config.yaml"] = `listen: :16443\nobfs:\n  type: salamander\n  password: ${secrets.hy2ObfsPasswordB ?? "obfs-password-beta"}\n`;
   mkdirSync(join(ROOT, "scripts/relay-e2e/.tmp"), { recursive: true });
   remapDockerEntryPaths(entryFiles, config.entryAddresses.ipv4);
 
