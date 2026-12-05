@@ -20,7 +20,7 @@ if [ "$ROLE" = entry ]; then
   kill_ "sing-box run -c ${RELAY_ETC}/fast.json"
   kill_ "nginx:"
   kill_ "vpn-subs/server.py"
-  sysctl -w net.ipv4.ip_forward=1 >/dev/null
+  sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
   chmod +x /usr/local/sbin/vpn-relay-fw.sh 2>/dev/null || true
   /usr/local/sbin/vpn-relay-fw.sh || true
   start_bg rathole rathole -s "${RELAY_ETC}/rathole-server.toml"
@@ -55,7 +55,7 @@ if [ "$ROLE" = exit ]; then
   cp -f "${RELAY_ETC}/rathole-client.${cur}.toml" "${RELAY_ETC}/rathole-client.toml"
   cp -f "${RELAY_ETC}/fast.${cur}.json" "${RELAY_ETC}/fast.json"
   echo "$cur" > "${RELAY_ETC}/backbone.active"
-  sysctl -w net.ipv4.ip_forward=1 >/dev/null
+  sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
   chmod +x /usr/local/sbin/vpn-fast-nat.sh /usr/local/sbin/vpn-backbone-watch.sh 2>/dev/null || true
   if [ -f /opt/vpn-manager/test-hy2/config.yaml ] && ! grep -q '^tls:' /opt/vpn-manager/test-hy2/config.yaml; then
     openssl req -x509 -nodes -newkey rsa:2048 \
