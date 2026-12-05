@@ -106,6 +106,10 @@ export const relayAdoptionStateSchema = z.object({
   entryVpnSubsSyncTimerSnapshot: z.string().optional(),
   /** Live /usr/local/sbin/vpn-fast-check.sh */
   entryVpnFastCheckScriptSnapshot: z.string().optional(),
+  /** Live entry nginx subs vhost (e.g. vpn-subs.conf) */
+  entryNginxSubsConfSnapshot: z.string().optional(),
+  /** Live /usr/local/lib/vpn-subs/server.py */
+  entryVpnSubsServerPySnapshot: z.string().optional(),
   exitVpnBackboneWatchScriptSnapshot: z.string().optional(),
   exitVpnFastNatScriptSnapshot: z.string().optional(),
   exitVpnRuexitFwScriptSnapshot: z.string().optional(),

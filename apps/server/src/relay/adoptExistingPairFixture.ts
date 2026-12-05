@@ -216,18 +216,23 @@ WantedBy=multi-user.target
     entryVpnSubsSyncServiceSnapshot: entrySyncService,
     entryVpnSubsSyncTimerSnapshot: entrySyncTimer,
     entryVpnFastCheckScriptSnapshot: liveFastCheck,
+    entryNginxSubsConfSnapshot: draftEntry["/etc/nginx/conf.d/vpn-subs.conf"]!,
+    entryVpnSubsServerPySnapshot: draftEntry["/usr/local/lib/vpn-subs/server.py"]!,
     skipExitSubsPipeline: true,
     exitVpnBackboneWatchScriptSnapshot: draftExit["/usr/local/sbin/vpn-backbone-watch.sh"]!,
     exitVpnFastNatScriptSnapshot: draftExit["/usr/local/sbin/vpn-fast-nat.sh"]!,
     exitVpnRuexitFwScriptSnapshot: draftExit["/usr/local/sbin/vpn-ruexit-fw.sh"]!,
   });
 
+  const entryRendered = renderEntryRelayFiles(config, secrets).files;
   const entryFiles = {
-    ...renderEntryRelayFiles(config, secrets).files,
+    ...entryRendered,
     "/etc/vpn-relay/fast.json": liveFastJson,
     "/usr/local/sbin/vpn-fast-check.sh": liveFastCheck,
     "/etc/systemd/system/vpn-subs-sync.service": entrySyncService,
     "/etc/systemd/system/vpn-subs-sync.timer": entrySyncTimer,
+    "/etc/nginx/conf.d/vpn-subs.conf": entryRendered["/etc/nginx/conf.d/vpn-subs.conf"]!,
+    "/usr/local/lib/vpn-subs/server.py": entryRendered["/usr/local/lib/vpn-subs/server.py"]!,
   };
   const exitFiles = {
     ...renderExitRelayFiles(config, secrets).files,

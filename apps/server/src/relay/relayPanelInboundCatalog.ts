@@ -6,7 +6,8 @@ export type PanelInboundKind =
   | "yahoo-reality-tcp"
   | "selfsteal-reality-tcp"
   | "vision-reality-xhttp"
-  | "yahoo-reality-h3";
+  | "yahoo-reality-h3"
+  | "xhttp-tls";
 
 export type RelayPanelInboundDef = {
   tag: string;

@@ -128,7 +128,7 @@ if not panel_db_paths:
         if os.path.isfile(p):
             panel_db_paths.append(p)
 
-panel = {"dbPath": None, "inbounds": [], "clients": [], "clientInbounds": [], "error": None}
+panel = {"dbPath": None, "inbounds": [], "clients": [], "clientInbounds": [], "clientTraffics": [], "error": None}
 for p in panel_db_paths:
     try:
         con = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
@@ -148,6 +148,12 @@ for p in panel_db_paths:
         try:
             for row in cur.execute("SELECT * FROM client_inbounds").fetchall():
                 panel["clientInbounds"].append(dict(zip([d[0] for d in cur.description], row)))
+        except sqlite3.Error:
+            pass
+        try:
+            tcols = [r[1] for r in cur.execute("pragma table_info(client_traffics)").fetchall()]
+            for row in cur.execute("SELECT * FROM client_traffics").fetchall():
+                panel["clientTraffics"].append(dict(zip(tcols, row)))
         except sqlite3.Error:
             pass
         con.close()
@@ -187,6 +193,7 @@ export type DockerProbeResult = {
     inbounds: Record<string, unknown>[];
     clients: Record<string, unknown>[];
     clientInbounds: Record<string, unknown>[];
+    clientTraffics: Record<string, unknown>[];
     error: string | null;
   };
   xuiContainer: string | null;

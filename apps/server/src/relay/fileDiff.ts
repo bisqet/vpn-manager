@@ -200,9 +200,13 @@ function semanticallyEqual(path: string, a: string, b: string): boolean {
     return normalizeNginxConf(na) === normalizeNginxConf(nb);
   }
   if (path.endsWith(".sh")) {
-    const sa = stripOptionalShebang(joinShellContinuations(stripShellComments(na)));
-    const sb = stripOptionalShebang(joinShellContinuations(stripShellComments(nb)));
-    return sa === sb;
+    const normShell = (t: string) =>
+      stripOptionalShebang(joinShellContinuations(stripShellComments(t)))
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l.length > 0)
+        .join("\n");
+    return normShell(na) === normShell(nb);
   }
   if (path.endsWith(".toml")) {
     const sortToml = (t: string) =>

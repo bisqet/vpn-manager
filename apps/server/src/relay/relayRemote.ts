@@ -12,7 +12,7 @@ export async function fetchRemoteFiles(
         `if [ -f '${p}' ]; then echo "___FILE___${p}___"; cat '${p}'; echo "___END___"; fi`,
     )
     .join("\n");
-  const res = await sshExec({ ...conn, remoteScript: script, timeoutMs });
+  const res = await sshExec({ ...conn, remoteScript: script, timeoutMs, stdoutLimit: 0 });
   const out: Record<string, string> = {};
   for (const p of paths) {
     const start = `___FILE___${p}___`;
@@ -20,7 +20,9 @@ export async function fetchRemoteFiles(
     if (i < 0) continue;
     const j = res.stdout.indexOf("___END___", i);
     if (j < 0) continue;
-    out[p] = res.stdout.slice(i + start.length, j).trimStart();
+    let body = res.stdout.slice(i + start.length, j);
+    if (body.startsWith("\n")) body = body.slice(1);
+    out[p] = body;
   }
   return out;
 }
