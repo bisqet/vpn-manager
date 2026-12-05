@@ -57,6 +57,10 @@ function entryRouteRules(
   ssRuexitPort: number,
 ): unknown[] {
   const rules: unknown[] = [];
+  rules.push({
+    inbound: "ss-ruexit",
+    outbound: "ru-exit-direct",
+  });
   if (lists.domainSuffixes.length > 0) {
     rules.push({
       domain_suffix: lists.domainSuffixes,
@@ -81,9 +85,10 @@ function entryRouteRules(
     port: [ssRuexitPort],
     outbound: "direct-lo",
   });
+  rules.push({ action: "sniff" });
   rules.push({
     inbound: "wg-fra",
-    outbound: "block",
+    action: "reject",
   });
   return rules;
 }
@@ -95,6 +100,60 @@ function entryFastJson(
   lists: EntryRoutingLists,
 ): Json {
   const userspace = config.entryUserspaceWireguard;
+  const adopt = config.adoption;
+
+  if (adopt?.entryFastRouteRules?.length && adopt.entryFastOutbounds?.length && adopt.entryFastDns) {
+    const dns = { ...adopt.entryFastDns } as Json;
+    const inbounds: unknown[] = [
+      {
+        type: "shadowsocks",
+        tag: "ss-ruexit",
+        listen: backbone.ruExitListen,
+        listen_port: backbone.ssRuexitPort,
+        method: "2022-blake3-aes-128-gcm",
+        password: secrets.ssRuexitPassword,
+      },
+    ];
+    if (secrets.entryHy2FastInbound) {
+      inbounds.push(secrets.entryHy2FastInbound);
+    }
+    return {
+      log: { level: "info", timestamp: true },
+      dns,
+      endpoints: [
+        {
+          type: "wireguard",
+          tag: "wg-fra",
+          system: !userspace,
+          name: "fast0",
+          mtu: backbone.mtu,
+          address: [backbone.entryWgAddress],
+          private_key: secrets.wgEntryPrivateKeyB64,
+          listen_port: backbone.wireguardPort,
+          udp_timeout: "5m",
+          peers: [
+            {
+              public_key: secrets.wgExitPublicKeyB64,
+              ...(secrets.wgPresharedKeyB64 ? { pre_shared_key: secrets.wgPresharedKeyB64 } : {}),
+              allowed_ips: ["0.0.0.0/0"],
+            },
+          ],
+        },
+      ],
+      inbounds,
+      outbounds: adopt.entryFastOutbounds,
+      route: {
+        rules: adopt.entryFastRouteRules,
+        final: adopt.entryRouteFinal ?? "direct",
+        auto_detect_interface: false,
+        default_interface: config.entryAddresses.wanInterface ?? "eth0",
+        ...(adopt.defaultDomainResolver
+          ? { default_domain_resolver: adopt.defaultDomainResolver }
+          : {}),
+      },
+    };
+  }
+
   const dns: Json = {
     servers: [
       { tag: "local", address: "udp://1.1.1.1" },
@@ -103,8 +162,8 @@ function entryFastJson(
     strategy: "ipv4_only",
     final: "local",
   };
-  if (config.adoption?.defaultDomainResolver) {
-    dns.default_domain_resolver = config.adoption.defaultDomainResolver;
+  if (adopt?.defaultDomainResolver) {
+    dns.default_domain_resolver = adopt.defaultDomainResolver;
   }
   const inbounds: unknown[] = [
     {
@@ -116,10 +175,30 @@ function entryFastJson(
       password: secrets.ssRuexitPassword,
     },
   ];
-  if (config.adoption?.entryHy2FastInbound) {
-    inbounds.push(config.adoption.entryHy2FastInbound);
+  if (secrets.entryHy2FastInbound) {
+    inbounds.push(secrets.entryHy2FastInbound);
   }
-  const routeFinal = config.adoption?.entryRouteFinal ?? "direct-wan";
+  const routeFinal = adopt?.entryRouteFinal ?? "direct-wan";
+  const outbounds: unknown[] = [
+    {
+      type: "direct",
+      tag: "direct-wan",
+      bind_interface: userspace ? undefined : "fast0",
+    },
+    { type: "direct", tag: "direct-local" },
+    {
+      type: "direct",
+      tag: "direct-lo",
+      bind_interface: "lo",
+      override_address: "127.0.0.1",
+    },
+    {
+      type: "direct",
+      tag: "ru-exit-direct",
+      domain_resolver: adopt?.defaultDomainResolver === "yandex" ? "yandex" : undefined,
+    },
+  ];
+
   return {
     log: { level: "info", timestamp: true },
     dns,
@@ -144,27 +223,13 @@ function entryFastJson(
       },
     ],
     inbounds,
-    outbounds: [
-      {
-        type: "direct",
-        tag: "direct-wan",
-        bind_interface: userspace ? undefined : "fast0",
-      },
-      { type: "direct", tag: "direct-local" },
-      {
-        type: "direct",
-        tag: "direct-lo",
-        bind_interface: "lo",
-        override_address: "127.0.0.1",
-      },
-      { type: "direct", tag: "ru-exit-direct" },
-      { type: "block", tag: "block" },
-    ],
+    outbounds,
     route: {
       rules: entryRouteRules(lists, backbone.entryWgAddress, backbone.ssRuexitPort),
       final: routeFinal,
       auto_detect_interface: false,
       default_interface: config.entryAddresses.wanInterface ?? "eth0",
+      ...(adopt?.defaultDomainResolver ? { default_domain_resolver: adopt.defaultDomainResolver } : {}),
     },
   };
 }

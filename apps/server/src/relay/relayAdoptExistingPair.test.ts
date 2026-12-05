@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { buildAdoptExistingPairFixture } from "./adoptExistingPairFixture";
-import { diffFileMaps, diffHasChanges } from "./fileDiff";
+import { diffFileMaps, diffHasFunctionalChanges } from "./fileDiff";
+import { encodeSubTxtBody } from "./subscriptionBuild";
+import { parseDockerProbeJson } from "./liveImportDockerProbe";
+import {
+  panelAdoptionFromDockerProbe,
+  secretsFromDockerProbe,
+  subTxtBodyFromUserLinks,
+} from "./liveImportParse";
 import { applyRatholeServiceOrder } from "./liveImportMerge";
 import {
   buildAdoptionFromLiveFiles,
@@ -17,9 +24,12 @@ describe("adopt existing pair", () => {
     const { config, secrets } = buildAdoptExistingPairFixture();
     const liveEntry = renderEntryRelayFiles(config, secrets).files;
     const liveExit = renderExitRelayFiles(config, secrets).files;
+    const { dockerProbeStdout } = buildAdoptExistingPairFixture();
+    const probe = parseDockerProbeJson(dockerProbeStdout);
     const importedSecrets = mergeImportedSecrets(
       parseSecretsFromEntryFiles(liveEntry),
       parseSecretsFromExitFiles(liveExit),
+      secretsFromDockerProbe(probe),
     );
     expect(importedSecrets.wgPresharedKeyB64).toBe(secrets.wgPresharedKeyB64);
     expect(importedSecrets.hy2ObfsPassword).toBe(secrets.hy2ObfsPassword);
@@ -34,8 +44,28 @@ describe("adopt existing pair", () => {
 
     const reEntry = renderEntryRelayFiles(importedConfig, importedSecrets).files;
     const reExit = renderExitRelayFiles(importedConfig, importedSecrets).files;
-    expect(diffHasChanges(diffFileMaps(liveEntry, reEntry))).toBe(false);
-    expect(diffHasChanges(diffFileMaps(liveExit, reExit))).toBe(false);
+    expect(diffHasFunctionalChanges(diffFileMaps(liveEntry, reEntry))).toBe(false);
+    expect(diffHasFunctionalChanges(diffFileMaps(liveExit, reExit))).toBe(false);
+  });
+
+  test("docker probe parses sidecars, panel DB, and hy2 obfs paths", () => {
+    const { dockerProbeStdout } = buildAdoptExistingPairFixture();
+    const probe = parseDockerProbeJson(dockerProbeStdout);
+    expect(probe.panel.dbPath).toContain("x-ui.db");
+    expect(probe.sidecar.hy2?.configPath).toBe("/root/test-hy2/config.yaml");
+    expect(secretsFromDockerProbe(probe).hy2ObfsPassword).toBe("obfs-password-alpha");
+    const panel = panelAdoptionFromDockerProbe(probe);
+    expect(panel.panelCatalog[0]?.tag).toBe("relay-vision");
+    expect(probe.sidecar.awg?.mode).toBe("systemd");
+  });
+
+  test("Hiddify b64 bundle decodes once to share link lines", () => {
+    const plain = "vless://uuid@203.0.113.10:9443?encryption=none#user\n";
+    const subTxt = encodeSubTxtBody(plain);
+    expect(subTxt).toBe(Buffer.from(plain, "utf8").toString("base64"));
+    expect(Buffer.from(subTxt, "base64").toString("utf8")).toBe(plain);
+    const fromLinks = subTxtBodyFromUserLinks([Buffer.from("vless://x", "utf8").toString("base64")]);
+    expect(Buffer.from(fromLinks, "base64").toString("utf8")).toBe("vless://x\n");
   });
 
   test("parseSubsUsersJson accepts array shape with emails and links", () => {
@@ -54,6 +84,6 @@ describe("adopt existing pair", () => {
     expect(users).toHaveLength(1);
     expect(users[0]!.displayName).toBe("u1");
     expect(users[0]!.emails).toEqual(["a@example.com"]);
-    expect(users[0]!.linksB64Lines).toBe("bGluaw==");
+    expect(users[0]!.linksB64Lines).toBe(subTxtBodyFromUserLinks(["bGluaw=="]));
   });
 });

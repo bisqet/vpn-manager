@@ -1,6 +1,7 @@
 import { DEFAULT_RATHOLE_SERVICES } from "./defaults";
 import { parseRatholeServiceNamesFromToml, reorderRatholeServices } from "./ratholeToml";
 import type { EntryRoutingLists } from "./singboxFast";
+import type { DockerProbeResult } from "./liveImportDockerProbe";
 import type { RelayAdoptionState, RelayPairConfig, RatholeServiceDef } from "./types";
 
 const SIDECAR_SLOT_PORTS: Record<string, number> = {
@@ -40,6 +41,13 @@ export function sidecarSlotForRenderedPath(path: string): keyof typeof SIDECAR_S
   return null;
 }
 
+export function isSidecarSlotAdopted(
+  config: RelayPairConfig,
+  slot: keyof typeof SIDECAR_SLOT_PORTS,
+): boolean {
+  return (config.adoption?.sidecarAdoptions ?? []).some((a) => a.slot === slot);
+}
+
 export function isSidecarPathSkipped(config: RelayPairConfig, path: string): boolean {
   const skip = config.adoption?.skipRenderedPaths ?? [];
   if (skip.includes(path)) return true;
@@ -69,14 +77,37 @@ export function applyRatholeServiceOrder(config: RelayPairConfig, serverToml: st
   };
 }
 
-export function detectSidecarAdoptionsFromProbe(stdout: string): RelayAdoptionState["sidecarAdoptions"] {
+export function detectSidecarAdoptionsFromDockerProbe(probe: DockerProbeResult): RelayAdoptionState["sidecarAdoptions"] {
   const out: NonNullable<RelayAdoptionState["sidecarAdoptions"]> = [];
-  for (const [slot, port] of Object.entries(SIDECAR_SLOT_PORTS)) {
-    if (new RegExp(`:${port}\\b`).test(stdout) && /docker/i.test(stdout)) {
-      out.push({ slot: slot as "hy2", mode: "docker" });
+  const ss = probe.ss;
+  for (const slot of ["hy2", "hy2b", "tuic", "selfsteal", "awg"] as const) {
+    const info = probe.sidecar[slot];
+    if (info?.mode === "systemd") {
+      out.push({ slot, mode: "systemd" });
+      continue;
+    }
+    if (info?.mode === "docker") {
+      out.push({ slot, mode: "docker" });
+      continue;
+    }
+    const port = SIDECAR_SLOT_PORTS[slot];
+    const proto = slot === "selfsteal" ? "tcp" : "udp";
+    if (port && new RegExp(`:${port}\\b`).test(ss)) {
+      if (slot === "awg" && probe.awgSystemd) {
+        out.push({ slot, mode: "systemd" });
+      } else if (slot === "selfsteal") {
+        const caddy = probe.containers.some((c) => /caddy/i.test(c.image) || /selfsteal/i.test(c.name));
+        if (caddy) out.push({ slot, mode: "docker" });
+      }
     }
   }
   return out.length > 0 ? out : undefined;
+}
+
+/** @deprecated Use detectSidecarAdoptionsFromDockerProbe */
+export function detectSidecarAdoptionsFromProbe(stdout: string): RelayAdoptionState["sidecarAdoptions"] {
+  void stdout;
+  return undefined;
 }
 
 export function mergeConfigAdoption(

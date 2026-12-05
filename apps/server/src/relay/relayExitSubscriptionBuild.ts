@@ -1,6 +1,6 @@
 import { normalizeVlessUuid } from "./relayPanelClientMerge";
 import { pickSubscriptionFormat } from "./subscriptionUa";
-import { buildUserSubscriptionBundle } from "./subscriptionBuild";
+import { buildUserSubscriptionBundle, encodeSubTxtBody } from "./subscriptionBuild";
 import { patchClashRuDirect, patchSingboxRuDirect, patchXrayRuDirect } from "./routingPatch";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 
@@ -50,7 +50,7 @@ export function buildRelaySubscriberArtifacts(
     `tuic://${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}@${host}:${tuicPort}/?sni=${config.exitAddresses.tlsName ?? "relay.test"}&congestion_control=bbr`,
     `vless://${vlessId}@${host}:${visionPort}?encryption=none&security=reality&type=tcp&flow=xtls-rprx-vision#${encodeURIComponent(input.displayName)}`,
   ];
-  const linksB64Lines = Buffer.from(shareLines.join("\n") + "\n", "utf8").toString("base64");
+  const linksB64Lines = encodeSubTxtBody(shareLines.join("\n"));
 
   const xray = {
     log: {},
@@ -133,7 +133,7 @@ export function buildRelaySubscriberArtifacts(
     download: input.trafficDownload ?? 0,
     total: input.trafficTotal ?? 0,
     expire: input.trafficExpire ?? 0,
-    linksB64Lines,
+    subTxtBody: linksB64Lines,
     xray: patchedXray,
     singbox: patchedSing,
     clash: patchedClash,

@@ -1,6 +1,6 @@
 import { normalizeVlessUuid } from "./relayPanelClientMerge";
 import type { RelaySubscriberArtifacts } from "./relayExitSubscriptionBuild";
-import { buildUserSubscriptionBundle } from "./subscriptionBuild";
+import { buildUserSubscriptionBundle, encodeSubTxtBody } from "./subscriptionBuild";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 
 export const E2E_STUB_RU_DOMAIN = "stub-ru.e2e";
@@ -115,7 +115,7 @@ export function enrichRelaySubscriberArtifacts(
     `tuic://${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}@${host}:${tuicPort}/?sni=${config.exitAddresses.tlsName ?? "relay.test"}&congestion_control=bbr`,
   );
 
-  const linksB64Lines = Buffer.from(lines.join("\n") + "\n", "utf8").toString("base64");
+  const linksB64Lines = encodeSubTxtBody(lines.join("\n"));
 
   const xray = structuredClone(built.xray) as Record<string, unknown>;
   const singbox = structuredClone(built.singbox) as Record<string, unknown>;
@@ -175,7 +175,7 @@ export function enrichRelaySubscriberArtifacts(
     download: 0,
     total: 0,
     expire: 0,
-    linksB64Lines,
+    subTxtBody: linksB64Lines,
     xray,
     singbox,
     clash: built.clash as Record<string, unknown>,

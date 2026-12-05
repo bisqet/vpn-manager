@@ -35,16 +35,23 @@ inc=/var/lib/vpn-subs/incoming
 rel=/var/lib/vpn-subs/releases
 cur=/var/lib/vpn-subs/current
 users_json=/root/vpn-subs/subs-users.json
-mkdir -p "$inc" "$rel" "$cur"
+keep=5
+mkdir -p "$inc" "$rel"
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 dest="$rel/$stamp"
 mkdir -p "$dest"
 shopt -s nullglob
+has=0
 for d in "$inc"/*/ ; do
+  has=1
   name=$(basename "$d")
   rm -rf "$dest/$name"
   cp -a "$d" "$dest/"
 done
+if [ "$has" -eq 0 ]; then
+  echo "vpn-subs-promote: empty incoming bundle, skipping" >&2
+  exit 0
+fi
 active_tokens=""
 if [ -f "$users_json" ]; then
   active_tokens=$(python3 - <<'PY'
@@ -59,14 +66,20 @@ print(" ".join(u.get("token","") for u in users if u.get("token")))
 PY
 "$users_json")
 fi
-rm -rf "$cur"
-ln -sfn "$dest" "$cur"
-for old in "$cur"/*/; do
+# Legacy labs created current/ as a real directory; releases layout needs a symlink.
+if [ -d "$cur" ] && [ ! -L "$cur" ]; then
+  rm -rf "$cur"
+fi
+tmp_link="$rel/.current-swap"
+ln -sfn "$dest" "$tmp_link"
+mv -Tf "$tmp_link" "$cur"
+for old in "$dest"/*/; do
   tok=$(basename "$old")
   if [ -n "$active_tokens" ] && ! echo "$active_tokens" | grep -qw "$tok"; then
     rm -rf "$old"
   fi
 done
+ls -1dt "$rel"/*/ 2>/dev/null | tail -n +$((keep+1)) | xargs -r rm -rf
 rm -rf "$inc"/*
 `;
 }
@@ -94,29 +107,55 @@ for u in users:
         continue
     dst = os.path.join(stage, tok)
     shutil.copytree(src, dst)
+if not os.listdir(stage):
+    raise SystemExit("vpn-subs-build-exit: no subscriber dirs staged")
 with tarfile.open(os.path.join(root, "bundle.tar.gz"), "w:gz") as tf:
     tf.add(stage, arcname=".")
 PY
 else
-  tar -czf "$OUT" -C "$STAGE" .
+  echo "vpn-subs-build-exit: missing subs-users.json" >&2
+  exit 1
 fi
 `;
 }
 
+export type SubsUsersJsonRow = {
+  displayName: string;
+  token: string;
+  emails?: string[];
+  links?: string[];
+  xrayJson?: string;
+  singboxJson?: string;
+  clashJson?: string | null;
+};
+
 export function renderExitSubsUsersJson(
   config: RelayPairConfig,
-  rows: { displayName: string; token: string }[],
+  rows: SubsUsersJsonRow[],
   rawExisting?: string,
 ): string {
   if (rawExisting?.trim()) {
     const { body } = subsUsersJsonShape(config, rawExisting);
     return body;
   }
+  if (rows.length === 0 && config.adoption?.subsUsersJsonSnapshot?.trim()) {
+    return config.adoption.subsUsersJsonSnapshot.endsWith("\n")
+      ? config.adoption.subsUsersJsonSnapshot
+      : `${config.adoption.subsUsersJsonSnapshot}\n`;
+  }
   const useArray = config.adoption?.subsUsersArrayFormat === true;
   if (useArray) {
     return (
       JSON.stringify(
-        rows.map((r) => ({ name: r.displayName, token: r.token, emails: [], links: [] })),
+        rows.map((r) => ({
+          name: r.displayName,
+          token: r.token,
+          emails: r.emails ?? [],
+          links: r.links ?? [],
+          xray: r.xrayJson ? JSON.parse(r.xrayJson) : {},
+          singbox: r.singboxJson ? JSON.parse(r.singboxJson) : {},
+          clash: r.clashJson ? JSON.parse(r.clashJson) : null,
+        })),
         null,
         2,
       ) + "\n"

@@ -46,7 +46,7 @@ describe("simulated entry/exit provision", () => {
       download: 0,
       total: 0,
       expire: 0,
-      linksB64Lines: "bGluazE=\n",
+      subTxtBody: Buffer.from("link1\n", "utf8").toString("base64"),
       xray: { routing: { rules: [{ balancerTag: "auto" }] } },
       singbox: { dns: {}, route: { rules: [{ ip_is_private: true }] } },
     });

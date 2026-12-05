@@ -1,4 +1,5 @@
-import type { RelayPairSecrets } from "./types";
+import { isSidecarSlotAdopted } from "./liveImportMerge";
+import type { RelayPairConfig, RelayPairSecrets } from "./types";
 
 /** Substrings that must not appear in host render output (public repo safety). */
 export const FORBIDDEN_HOST_RENDER_LITERALS = [
@@ -23,25 +24,34 @@ export function scanHostRenderForForbiddenLiterals(files: Record<string, string>
   return hits;
 }
 
-export function requireHy2ObfsSecrets(secrets: RelayPairSecrets): {
-  obfs: string;
-  obfsB: string;
-} {
-  const obfs = secrets.hy2ObfsPassword?.trim();
-  const obfsB = secrets.hy2ObfsPasswordB?.trim();
+export function requireHy2ObfsSecrets(
+  secrets: RelayPairSecrets,
+  config: RelayPairConfig,
+  slot: "hy2" | "hy2b",
+): string {
+  if (isSidecarSlotAdopted(config, slot)) {
+    return secrets.hy2ObfsPassword ?? "";
+  }
+  const obfs = slot === "hy2" ? secrets.hy2ObfsPassword?.trim() : secrets.hy2ObfsPasswordB?.trim();
   if (!obfs) {
-    throw new Error("relay render: missing hy2ObfsPassword in pair secrets (create or import pair first)");
+    throw new Error(`relay render: missing hy2ObfsPassword${slot === "hy2b" ? "B" : ""} (import or create pair)`);
   }
-  if (!obfsB) {
-    throw new Error("relay render: missing hy2ObfsPasswordB in pair secrets (create or import pair first)");
-  }
-  return { obfs, obfsB };
+  return obfs;
 }
 
-export function requireTuicTlsPaths(secrets: RelayPairSecrets): {
+export function requireTuicTlsPaths(
+  secrets: RelayPairSecrets,
+  config: RelayPairConfig,
+): {
   certPath: string;
   keyPath: string;
 } {
+  if (isSidecarSlotAdopted(config, "tuic")) {
+    return {
+      certPath: secrets.tuicTlsCertPath ?? "",
+      keyPath: secrets.tuicTlsKeyPath ?? "",
+    };
+  }
   const certPath = secrets.tuicTlsCertPath?.trim();
   const keyPath = secrets.tuicTlsKeyPath?.trim();
   if (!certPath || !keyPath) {

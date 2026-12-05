@@ -33,7 +33,8 @@ class H(BaseHTTPRequestHandler):
         meta=json.load(open(os.path.join(d,"meta.json"))); name=meta["name"]
         self.send_response(200)
         self.send_header("Content-Type",ct); self.send_header("Content-Length",str(len(body)))
-        self.send_header("Content-Disposition",f'attachment; filename="{f}"')
+        disp_name=name.replace('"',"") or "subscription"
+        self.send_header("Content-Disposition",f'attachment; filename="{disp_name}"')
         self.send_header("Cache-Control","no-store"); self.send_header("Vary","User-Agent")
         self.send_header("X-Sub-Format",kind)
         self.send_header("profile-title","base64:"+base64.b64encode(name.encode()).decode())

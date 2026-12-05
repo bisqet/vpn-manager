@@ -6,7 +6,7 @@ import {
 } from "./relayAmneziaWg";
 import { buildRelaySubscriberArtifacts } from "./relayExitSubscriptionBuild";
 import { enrichRelaySubscriberArtifacts } from "./relaySubscriberRealityEnrich";
-import { buildUserSubscriptionBundle } from "./subscriptionBuild";
+import { buildUserSubscriptionBundle, encodeSubTxtBody } from "./subscriptionBuild";
 import { renderExitSidecarAuthFiles } from "./relaySidecarAuth";
 import { listRelaySubscribers } from "./relaySubscriberDb";
 import { renderExitSubsUsersJson } from "./relaySubsExitSync";
@@ -129,8 +129,7 @@ export async function buildExitSubsSftpFiles(input: {
       download: 0,
       total: 0,
       expire: 0,
-      linksB64Lines:
-        row.links_b64_lines ?? Buffer.from(links.endsWith("\n") ? links : `${links}\n`, "utf8").toString("base64"),
+      subTxtBody: row.links_b64_lines ?? encodeSubTxtBody(links),
       xray: JSON.parse(xrayText || "{}") as Record<string, unknown>,
       singbox: JSON.parse(singText || "{}") as Record<string, unknown>,
       clash: clashText ? (JSON.parse(clashText) as Record<string, unknown>) : undefined,
