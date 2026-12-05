@@ -36,7 +36,12 @@ server {
     "/usr/local/bin/vpn-subs-sync": `#!/bin/bash
 set -euo pipefail
 KEY='${secrets.subscriptionSyncKey}'
-curl -fsSL "http://127.0.0.1:8445/$KEY/bundle.tar.gz" | tar -xzf - -C /var/lib/vpn-subs/incoming
+if [ -f /docker/e2e-mode ]; then
+  BUNDLE_HOST='${config.exitAddresses.ipv4}'
+else
+  BUNDLE_HOST=127.0.0.1
+fi
+curl -fsSL "http://\${BUNDLE_HOST}:8445/$KEY/bundle.tar.gz" | tar -xzf - -C /var/lib/vpn-subs/incoming
 /usr/local/bin/vpn-subs-promote
 `,
     "/usr/local/bin/vpn-subs-promote": renderExitSubsPromoteScript(),

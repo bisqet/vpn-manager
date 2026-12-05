@@ -81,7 +81,7 @@ if [ "$ROLE" = exit ]; then
     start_bg xray xray run -c /usr/local/etc/xray/e2e-config.json
   fi
   chmod +x /usr/local/lib/vpn-subs/exit-bundle-http.py 2>/dev/null || true
-  start_bg subs-bundle python3 /usr/local/lib/vpn-subs/exit-bundle-http.py
+  VPN_SUBS_HTTP_BIND=0.0.0.0 start_bg subs-bundle python3 /usr/local/lib/vpn-subs/exit-bundle-http.py
   /usr/local/sbin/vpn-fast-nat.sh || true
   /usr/local/bin/vpn-subs-build-exit 2>/dev/null || true
   exit 0

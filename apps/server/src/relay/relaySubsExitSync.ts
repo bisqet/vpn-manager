@@ -20,7 +20,8 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 if __name__=="__main__":
-    ThreadingHTTPServer(("127.0.0.1",8445),H).serve_forever()
+    bind=os.environ.get("VPN_SUBS_HTTP_BIND","127.0.0.1")
+    ThreadingHTTPServer((bind,8445),H).serve_forever()
 `;
 }
 
