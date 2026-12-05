@@ -152,6 +152,13 @@ async function main() {
     secrets: secretsAfterApply,
   });
 
+  await applyRelayPair({
+    db,
+    masterKey: env.masterKey,
+    relayPairId: pairId,
+    sshExec,
+  });
+
   let entrySyncErr = "";
   for (let attempt = 0; attempt < 90; attempt++) {
     const sync = await sshExec({
