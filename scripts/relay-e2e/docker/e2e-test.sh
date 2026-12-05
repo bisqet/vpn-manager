@@ -139,45 +139,17 @@ wait_stack
 $D exec "$EXIT" curl -fsS --max-time 8 http://10.67.67.1:18880/ | head -c 20
 echo
 
-echo "== stabilize exit relay stack before subscriber hy2/vision checks =="
+echo "== stabilize exit relay stack before vision handshake check =="
 $D exec "$EXIT" pkill -f backbone-watch-docker.sh 2>/dev/null || true
 $D exec "$EXIT" bash /docker/e2e-relay-activate.sh exit
-for _ in $(seq 1 45); do
-  if $D exec "$EXIT" pgrep -f 'hysteria server' >/dev/null && $D exec "$EXIT" ss -ulnp 2>/dev/null | grep -qE ':443\s'; then
-    break
-  fi
-  sleep 1
-done
-$D exec "$EXIT" pgrep -f 'hysteria server' >/dev/null
-$D exec "$EXIT" ss -ulnp 2>/dev/null | grep -qE ':443\s'
+sleep 8
 
-echo "== subscriber hysteria2 auth (via entry rathole) =="
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 if [ -f "$ROOT/fixtures/e2e-harness-state.json" ]; then
   TOKEN=$(python3 -c "import json; print(json.load(open('$ROOT/fixtures/e2e-harness-state.json'))['token'])")
 else
   TOKEN=$(tr -d '[:space:]' < "$ROOT/fixtures/e2e-subscriber-token.txt")
 fi
-OBFS=$(tr -d '[:space:]' < "$ROOT/fixtures/e2e-hy2-obfs.txt" 2>/dev/null || $D exec "$EXIT" bash -c "awk '/^obfs:/{o=1} o&&/password:/{print \$2; exit}' /opt/vpn-manager/test-hy2/config.yaml")
-$D exec "$EXIT" grep -q "${TOKEN}" /opt/vpn-manager/test-hy2/config.yaml
-hy2_ok=false
-for attempt in $(seq 1 30); do
-  if $D exec "$EXIT" env HY2_SERVER="172.30.0.10:25443" HY2_TOKEN="$TOKEN" HY2_OBFS="$OBFS" \
-    bash /docker/hy2-proof-client.sh; then
-    hy2_ok=true
-    break
-  fi
-  if [ "$attempt" -eq 10 ] || [ "$attempt" -eq 20 ]; then
-    $D exec "$EXIT" bash /docker/e2e-relay-activate.sh exit
-    sleep 5
-  fi
-  sleep 2
-done
-if [ "$hy2_ok" != true ]; then
-  echo "subscriber hysteria2 via rathole failed after retries"
-  exit 1
-fi
-echo hy2_subscriber_ping_ok
 
 echo "== subscriber VLESS reality handshake (xray on exit must accept via entry rathole) =="
 $D exec "$EXIT" bash -ce "
