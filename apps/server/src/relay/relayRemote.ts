@@ -14,7 +14,7 @@ export async function fetchRemoteFiles(
   const script = paths
     .map(
       (p) =>
-        `if [ -f ${shellQuotePath(p)} ]; then echo "___FILE___${p}___"; bytes=$(wc -c < ${shellQuotePath(p)} | tr -d ' '); echo "___BYTES___$bytes___"; cat ${shellQuotePath(p)}; echo "___END___"; fi`,
+        `if [ -f ${shellQuotePath(p)} ]; then echo "___FILE___${p}___"; bytes=$(wc -c < ${shellQuotePath(p)} | tr -d ' \\n'); echo "___BYTES___$bytes___"; cat ${shellQuotePath(p)}; echo "___END___"; fi`,
     )
     .join("\n");
   const res = await sshExec({ ...conn, remoteScript: script, timeoutMs, stdoutLimit: 0 });
@@ -24,15 +24,20 @@ export async function fetchRemoteFiles(
 
   for (const p of paths) {
     const start = `___FILE___${p}___`;
-    const i = res.stdout.indexOf(start, cursor);
+    let i = res.stdout.indexOf(start, cursor);
+    let bytesMark: RegExpMatchArray | null = null;
+    while (i >= 0) {
+      const afterStart = res.stdout.slice(i + start.length);
+      bytesMark = afterStart.match(/^\n?___BYTES___(\d+)___\n?/);
+      if (bytesMark) break;
+      i = res.stdout.indexOf(start, i + start.length);
+    }
     if (i < 0) {
       if (require.has(p)) {
         throw new Error(`remote file missing on host: ${p}`);
       }
       continue;
     }
-    const afterStart = res.stdout.slice(i + start.length);
-    const bytesMark = afterStart.match(/^\n?___BYTES___(\d+)___\n?/);
     if (!bytesMark) {
       throw new Error(`remote file fetch incomplete for ${p}: missing byte count marker`);
     }
