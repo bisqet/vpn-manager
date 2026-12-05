@@ -77,6 +77,27 @@ export async function buildRelayDesiredState(opts: {
   let exitDesired = { ...renderExitRelayFiles(opts.config, secrets).files };
   if (e2eXrayJson) exitDesired[e2eXrayPath] = e2eXrayJson;
 
+  if (!skipExitSubsPipeline && subsRows.length > 0) {
+    const prefetch = subsRows.flatMap((s) => {
+      const base = `/root/vpn-subs/users/${s.token}`;
+      return [
+        `${base}/amneziawg.conf`,
+        `${base}/xray.json`,
+        `${base}/sing-box.json`,
+        `${base}/singbox.json`,
+        `${base}/meta.json`,
+        `${base}/sub.txt`,
+        `${base}/links.txt`,
+        `${base}/clash.yaml`,
+      ];
+    });
+    prefetch.push("/root/vpn-subs/subs-users.json");
+    const need = [...new Set(prefetch)].filter((p) => exitActual[p] === undefined);
+    if (need.length > 0) {
+      Object.assign(exitActual, await fetchRemoteFiles(opts.sshExec, opts.exitConn, need));
+    }
+  }
+
   if (!skipExitSubsPipeline) {
     const exitDeploy = await buildProvisionSubscriberExitFiles({
       db: opts.db,
