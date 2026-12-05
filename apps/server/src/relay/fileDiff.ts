@@ -27,16 +27,31 @@ export function redactForDiff(text: string): string {
   return out;
 }
 
-function stripShellComments(text: string): string {
+function collapseBlankLines(text: string): string {
   return text
-    .split("\n")
-    .map((line) => {
-      const trimmed = line.trimStart();
-      if (trimmed.startsWith("#")) return "";
-      const hash = line.indexOf(" #");
-      return hash >= 0 ? line.slice(0, hash).trimEnd() : line;
-    })
-    .join("\n");
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/^\n+/, "")
+    .trimEnd();
+}
+
+function stripShellComments(text: string): string {
+  return collapseBlankLines(
+    text
+      .split("\n")
+      .map((line) => {
+        const trimmed = line.trimStart();
+        if (trimmed.startsWith("#") && !trimmed.startsWith("#!")) return "";
+        const hash = line.indexOf(" #");
+        return hash >= 0 ? line.slice(0, hash).trimEnd() : line;
+      })
+      .join("\n"),
+  );
+}
+
+function stripOptionalShebang(text: string): string {
+  const lines = text.split("\n");
+  if (lines[0]?.startsWith("#!")) return lines.slice(1).join("\n").trim();
+  return text.trim();
 }
 
 function stableJsonValue(value: unknown): unknown {
@@ -83,15 +98,59 @@ function joinShellContinuations(text: string): string {
   return out.join("\n");
 }
 
+function findMatchingBrace(text: string, openBrace: number): number {
+  let depth = 1;
+  for (let i = openBrace + 1; i < text.length; i++) {
+    if (text[i] === "{") depth++;
+    else if (text[i] === "}") {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return text.length - 1;
+}
+
+function collapseDirectiveWhitespace(directive: string): string {
+  return directive.replace(/\s+/g, " ").trim();
+}
+
+function normalizeNginxBlockInner(inner: string): string {
+  const parts: string[] = [];
+  let i = 0;
+  while (i < inner.length) {
+    while (i < inner.length && /\s/.test(inner[i]!)) i++;
+    if (i >= inner.length) break;
+    if (inner.slice(i).match(/^location\s/)) {
+      const open = inner.indexOf("{", i);
+      const close = findMatchingBrace(inner, open);
+      parts.push(collapseDirectiveWhitespace(inner.slice(i, close + 1)));
+      i = close + 1;
+      continue;
+    }
+    const semi = inner.indexOf(";", i);
+    if (semi < 0) break;
+    parts.push(collapseDirectiveWhitespace(inner.slice(i, semi + 1)));
+    i = semi + 1;
+  }
+  parts.sort();
+  return parts.map((p) => `  ${p}`).join("\n");
+}
+
 function normalizeNginxConf(text: string): string {
-  return text.replace(/server\s*\{([^}]*)\}/gs, (_full, inner: string) => {
-    const directives = inner
-      .split("\n")
-      .map((l) => l.trim())
-      .filter((l) => l.length > 0 && !l.startsWith("#") && l !== "{" && l !== "}");
-    directives.sort();
-    return `server {\n  ${directives.join("\n  ")}\n}`;
-  });
+  const noComments = text.replace(/\r\n/g, "\n").replace(/#.*$/gm, "");
+  const blocks: string[] = [];
+  let pos = 0;
+  while (pos < noComments.length) {
+    const idx = noComments.indexOf("server", pos);
+    if (idx < 0) break;
+    const open = noComments.indexOf("{", idx);
+    if (open < 0) break;
+    const close = findMatchingBrace(noComments, open);
+    const inner = noComments.slice(open + 1, close);
+    blocks.push(`server {\n${normalizeNginxBlockInner(inner)}\n}`);
+    pos = close + 1;
+  }
+  return blocks.join("\n");
 }
 
 function normalizeSystemdUnit(text: string): string {
@@ -141,7 +200,9 @@ function semanticallyEqual(path: string, a: string, b: string): boolean {
     return normalizeNginxConf(na) === normalizeNginxConf(nb);
   }
   if (path.endsWith(".sh")) {
-    return joinShellContinuations(na) === joinShellContinuations(nb);
+    const sa = stripOptionalShebang(joinShellContinuations(stripShellComments(na)));
+    const sb = stripOptionalShebang(joinShellContinuations(stripShellComments(nb)));
+    return sa === sb;
   }
   if (path.endsWith(".toml")) {
     const sortToml = (t: string) =>

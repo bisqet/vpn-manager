@@ -406,6 +406,12 @@ export function buildAdoptionFromLiveFiles(
   if (entryFastCheck?.trim()) adoption.entryVpnFastCheckScriptSnapshot = entryFastCheck;
   const ruexitUnit = exitFiles["/etc/systemd/system/vpn-ruexit-fw.service"];
   if (ruexitUnit?.trim()) adoption.vpnRuexitFwServiceSnapshot = ruexitUnit;
+  const exitRuexitFw = exitFiles["/usr/local/sbin/vpn-ruexit-fw.sh"];
+  if (exitRuexitFw?.trim()) adoption.exitVpnRuexitFwScriptSnapshot = exitRuexitFw;
+  const exitBbWatch = exitFiles["/usr/local/sbin/vpn-backbone-watch.sh"];
+  if (exitBbWatch?.trim()) adoption.exitVpnBackboneWatchScriptSnapshot = exitBbWatch;
+  const exitNat = exitFiles["/usr/local/sbin/vpn-fast-nat.sh"];
+  if (exitNat?.trim()) adoption.exitVpnFastNatScriptSnapshot = exitNat;
   adoption.skipGeoRefreshTimers = true;
   adoption.skipSidecarInstallScript = true;
   if (adoption.subsUsersJsonSnapshot?.trim()) adoption.skipExitSubsPipeline = true;
@@ -451,19 +457,70 @@ export function mergeImportedSecrets(...partials: Partial<RelayPairSecrets>[]): 
   };
 }
 
+function trafficNum(v: unknown): number {
+  return typeof v === "number" && Number.isFinite(v) ? v : Number(v) || 0;
+}
+
 function trafficFromSubsUserRow(u: Record<string, unknown>): {
   trafficUpload: number;
   trafficDownload: number;
   trafficTotal: number;
   trafficExpire: number;
 } {
-  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : Number(v) || 0);
+  const traffic =
+    u.traffic && typeof u.traffic === "object" ? (u.traffic as Record<string, unknown>) : undefined;
+  const stats = u.stats && typeof u.stats === "object" ? (u.stats as Record<string, unknown>) : undefined;
   return {
-    trafficUpload: num(u.upload ?? u.traffic_upload ?? u.up),
-    trafficDownload: num(u.download ?? u.traffic_download ?? u.down),
-    trafficTotal: num(u.total ?? u.traffic_total),
-    trafficExpire: num(u.expire ?? u.traffic_expire),
+    trafficUpload: trafficNum(
+      u.upload ?? u.traffic_upload ?? u.up ?? u.totalUp ?? traffic?.upload ?? traffic?.up ?? stats?.upload,
+    ),
+    trafficDownload: trafficNum(
+      u.download ??
+        u.traffic_download ??
+        u.down ??
+        u.totalDown ??
+        traffic?.download ??
+        traffic?.down ??
+        stats?.download,
+    ),
+    trafficTotal: trafficNum(u.total ?? u.traffic_total ?? traffic?.total),
+    trafficExpire: trafficNum(u.expire ?? u.traffic_expire ?? u.expiryTime ?? traffic?.expire),
   };
+}
+
+export function enrichSubsUserTrafficFromPanel(
+  users: ParsedSubsUser[],
+  probe: DockerProbeResult,
+): ParsedSubsUser[] {
+  const byEmail = new Map<string, { up: number; down: number; total: number; expire: number }>();
+  for (const row of probe.panel.clients) {
+    const email = String(row.email ?? row.Email ?? "")
+      .trim()
+      .toLowerCase();
+    if (!email) continue;
+    const up = trafficNum(row.up ?? row.upload ?? row.totalUp ?? row.total_up);
+    const down = trafficNum(row.down ?? row.download ?? row.totalDown ?? row.total_down);
+    const total = trafficNum(row.total ?? row.totalGB ?? row.traffic_total);
+    const expire = trafficNum(row.expiryTime ?? row.expire ?? row.traffic_expire);
+    if (up || down || total || expire) {
+      byEmail.set(email, { up, down, total, expire });
+    }
+  }
+  return users.map((u) => {
+    if (u.trafficUpload > 0 || u.trafficDownload > 0) return u;
+    for (const em of u.emails) {
+      const hit = byEmail.get(em.toLowerCase());
+      if (!hit) continue;
+      return {
+        ...u,
+        trafficUpload: hit.up,
+        trafficDownload: hit.down,
+        trafficTotal: u.trafficTotal > 0 ? u.trafficTotal : hit.total,
+        trafficExpire: u.trafficExpire > 0 ? u.trafficExpire : hit.expire,
+      };
+    }
+    return u;
+  });
 }
 
 export function parseSubsUsersJson(raw: string | undefined): ParsedSubsUser[] {
