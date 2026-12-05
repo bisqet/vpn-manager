@@ -54,7 +54,12 @@ async function main() {
 
   const env = loadEnv();
   const app = createApp(db, env, { relay: { sshExec } });
-  const server = Bun.serve({ port: 3099, fetch: app.fetch });
+  const server = Bun.serve({
+    port: 3099,
+    fetch: app.fetch,
+    /** Relay apply runs SSH phases for several minutes; default 10s idle kills /apply. */
+    idleTimeout: 600,
+  });
   await Bun.sleep(300);
 
   const base = "http://127.0.0.1:3099/api";
