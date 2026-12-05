@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite";
 import { migrate } from "../db/migrate";
 import { encryptVpnPassword } from "../crypto/vpnSecret";
 import { buildAdoptExistingPairFixture } from "./adoptExistingPairFixture";
+import { mockRemoteFetchStdout } from "./relayRemoteMock";
 import {
   applyRatholeServiceOrder,
   mergeConfigAdoption,
@@ -119,19 +120,7 @@ ExecStart=/usr/local/bin/hysteria server -c /root/test-hy2/config.yaml
       ...liveExit,
     };
 
-    const mockFetchStdout = (script: string, files: Record<string, string>) => {
-      const out: string[] = [];
-      for (const line of script.split("\n")) {
-        const m = line.match(/if \[ -f '([^']+)' \]/);
-        if (!m) continue;
-        const p = m[1]!;
-        const body = files[p];
-        if (body === undefined) continue;
-        const bytes = Buffer.byteLength(body, "utf8");
-        out.push(`___FILE___${p}___\n___BYTES___${bytes}___\n${body}___END___`);
-      }
-      return out.join("");
-    };
+    const mockFetchStdout = mockRemoteFetchStdout;
 
     sshExec = async ({ remoteScript }) => {
       phaseScripts.push(remoteScript);
