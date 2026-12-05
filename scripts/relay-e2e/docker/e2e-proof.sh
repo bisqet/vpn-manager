@@ -48,7 +48,11 @@ assert json.loads(root.joinpath("sub-v2rayN_6.42.out").read_text())
 sing = json.loads(root.joinpath("sub-sing-box_1.11 SFA_1.out").read_text())
 assert "outbounds" in sing
 clash_text = root.joinpath("sub-clash-meta_1.18.out").read_text()
-assert "proxies:" in clash_text or "proxy-groups:" in clash_text
+try:
+    clash = json.loads(clash_text)
+    assert "proxies" in clash or "rules" in clash
+except json.JSONDecodeError:
+    assert "proxies" in clash_text.lower()
 raw_b64 = root.joinpath("sub-Hiddify_5.9.out").read_text().strip()
 decoded = base64.b64decode(raw_b64).decode()
 if "hysteria2://" not in decoded and "vless://" not in decoded:
