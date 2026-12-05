@@ -115,6 +115,11 @@ export const relayAdoptionStateSchema = z.object({
   exitVpnBackboneWatchScriptSnapshot: z.string().optional(),
   exitVpnFastNatScriptSnapshot: z.string().optional(),
   exitVpnRuexitFwScriptSnapshot: z.string().optional(),
+  /** Live exit stack files captured at import for verbatim apply until re-render */
+  exitRatholeClientV4TomlSnapshot: z.string().optional(),
+  exitRatholeClientV6TomlSnapshot: z.string().optional(),
+  exitFastV4JsonSnapshot: z.string().optional(),
+  exitFastV6JsonSnapshot: z.string().optional(),
   /** Do not render exit subs build / bundle HTTP (live pair uses external tooling). */
   skipExitSubsPipeline: z.boolean().optional(),
   /** Adopt existing nginx subs vhost path instead of adding vpn-manager-subs.conf */

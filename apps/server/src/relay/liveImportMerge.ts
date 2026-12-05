@@ -125,6 +125,9 @@ export function detectSidecarAdoptionsFromImportFiles(
   if (exitFiles["/etc/vpn-relay/ruexit-awg.nft"]?.trim()) {
     out.push({ slot: "awg", mode: "external" });
   }
+  if (exitFiles["/opt/vpn-manager/test-selfsteal/Caddyfile"]?.trim()) {
+    out.push({ slot: "selfsteal", mode: "external" });
+  }
   return out.length > 0 ? out : undefined;
 }
 

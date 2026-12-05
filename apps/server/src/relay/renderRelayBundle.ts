@@ -53,15 +53,23 @@ export function renderExitRelayFiles(config: RelayPairConfig, secrets: RelayPair
   const backbone = bb(config);
   const files: Record<string, string> = {};
 
+  const exitRatholeSnap: Record<"v4" | "v6", string | undefined> = {
+    v4: config.adoption?.exitRatholeClientV4TomlSnapshot?.trim(),
+    v6: config.adoption?.exitRatholeClientV6TomlSnapshot?.trim(),
+  };
+  const exitFastSnap: Record<"v4" | "v6", string | undefined> = {
+    v4: config.adoption?.exitFastV4JsonSnapshot?.trim(),
+    v6: config.adoption?.exitFastV6JsonSnapshot?.trim(),
+  };
   for (const stack of ["v4", "v6"] as const) {
     try {
-      files[`${RELAY_ETC_DIR}/rathole-client.${stack}.toml`] = renderRatholeClientToml(
-        config,
-        secrets,
-        backbone,
-        stack,
-      );
-      files[`${RELAY_ETC_DIR}/fast.${stack}.json`] = renderExitFastJson(config, secrets, backbone, stack);
+      const ratholeSnap = exitRatholeSnap[stack];
+      files[`${RELAY_ETC_DIR}/rathole-client.${stack}.toml`] =
+        ratholeSnap ??
+        renderRatholeClientToml(config, secrets, backbone, stack);
+      const fastSnap = exitFastSnap[stack];
+      files[`${RELAY_ETC_DIR}/fast.${stack}.json`] =
+        fastSnap ?? renderExitFastJson(config, secrets, backbone, stack);
     } catch {
       if (stack === "v6" && !config.entryAddresses.ipv6) continue;
       throw new Error(`render failed for stack ${stack}`);
