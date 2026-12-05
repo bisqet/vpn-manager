@@ -3,7 +3,6 @@ set -uo pipefail
 ROLE="${ROLE:-entry}"
 FIX="/fixtures/${ROLE}"
 mkdir -p /etc/vpn-relay /usr/local/sbin /var/lib/vpn-subs/incoming /var/lib/vpn-subs/current
-/usr/sbin/sshd
 install_file() {
   local src="$1" dst="$2"
   [ -f "$src" ] && cp "$src" "$dst"
@@ -60,5 +59,6 @@ else
   python3 /docker/stub-marker-http.py EXIT_FOREIGN_MARKER 18881 0.0.0.0 &
   /usr/local/sbin/vpn-fast-nat.sh || true
 fi
+/usr/sbin/sshd
 sleep 8
 exec sleep infinity
