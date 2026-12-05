@@ -110,30 +110,27 @@ if [ -f "$ROOT/fixtures/e2e-harness-state.json" ]; then
 else
   TOKEN=$(tr -d '[:space:]' < "$ROOT/fixtures/e2e-subscriber-token.txt")
 fi
-OBFS=$(tr -d '[:space:]' < "$ROOT/fixtures/e2e-hy2-obfs.txt" 2>/dev/null || $D exec "$EXIT" bash -c "grep -A2 salamander /opt/vpn-manager/test-hy2/config.yaml | grep password | awk '{print \$2}'")
+OBFS=$(tr -d '[:space:]' < "$ROOT/fixtures/e2e-hy2-obfs.txt" 2>/dev/null || $D exec "$EXIT" bash -c "awk '/^obfs:/{o=1} o&&/password:/{print \$2; exit}' /opt/vpn-manager/test-hy2/config.yaml")
 $D exec "$EXIT" bash -ce "
 set -euo pipefail
-pgrep -a hysteria || { echo 'hysteria server not running on exit'; cat /tmp/hy2.log 2>/dev/null || true; exit 1; }
+pgrep -f 'hysteria server' || { echo 'hysteria server not running on exit'; cat /tmp/hy2.log 2>/dev/null || true; exit 1; }
 grep -q \"${TOKEN}\" /opt/vpn-manager/test-hy2/config.yaml
 ss -ulnp | grep -E ':443\\s' | grep hysteria
-cat > /tmp/hy2-client.json <<EOC
-{
-  \"log\": {\"level\": \"error\"},
-  \"inbounds\": [{\"type\": \"socks\", \"listen\": \"127.0.0.1\", \"listen_port\": 11082, \"tag\": \"in\"}],
-  \"outbounds\": [{
-    \"type\": \"hysteria2\",
-    \"tag\": \"hy2\",
-    \"server\": \"172.30.0.10\",
-    \"server_port\": 25443,
-    \"password\": \"${TOKEN}:${TOKEN}\",
-    \"obfs\": {\"type\": \"salamander\", \"password\": \"${OBFS}\"},
-    \"tls\": {\"enabled\": true, \"server_name\": \"relay\", \"insecure\": true}
-  }],
-  \"route\": {\"final\": \"hy2\"}
-}
+cat > /tmp/hy2-client.yaml <<EOC
+server: 172.30.0.10:25443
+auth: ${TOKEN}:${TOKEN}
+obfs:
+  type: salamander
+  salamander:
+    password: ${OBFS}
+tls:
+  sni: relay
+  insecure: true
+socks5:
+  listen: 127.0.0.1:11082
 EOC
-pkill -f 'sing-box run -c /tmp/hy2-client.json' 2>/dev/null || true
-sing-box run -c /tmp/hy2-client.json >/tmp/hy2-client.log 2>&1 &
+pkill -f '/tmp/hy2-client.yaml' 2>/dev/null || true
+hysteria -c /tmp/hy2-client.yaml >>/tmp/hy2-client.log 2>&1 &
 sleep 3
 curl -fsS --max-time 20 -x socks5h://127.0.0.1:11082 http://172.30.0.20:18881/ | head -c 20 | grep -q EXIT_FOREIGN
 echo hy2_subscriber_ping_ok

@@ -67,7 +67,8 @@ PY
 mark_stub_http
 
 echo "== hysteria2 client auth (must handshake) =="
-OBFS=$($D exec "$EXIT" bash -c "grep -A2 salamander /opt/vpn-manager/test-hy2/config.yaml | grep password | awk '{print \$2}'")
+OBFS=$($D exec "$EXIT" bash -c "awk '/^obfs:/{o=1} o&&/password:/{print \$2; exit}' /opt/vpn-manager/test-hy2/config.yaml")
+$D exec "$EXIT" grep -q "${TOKEN}" /opt/vpn-manager/test-hy2/config.yaml
 echo "e2e-proof: synchronizing entry/exit relay stacks before client checks"
 $D exec "$ENTRY" bash -lc '/docker/e2e-relay-activate.sh entry'
 $D exec "$EXIT" bash -lc '/docker/e2e-relay-activate.sh exit'
@@ -77,33 +78,44 @@ for _ in $(seq 1 60); do
 done
 $D exec "$ENTRY" bash -lc 'ss -ulnp | grep -E ":25443\\s" || { echo "entry missing UDP 25443"; ss -ulnp; exit 1; }'
 $D exec "$EXIT" bash -lc 'pgrep -a rathole || { echo "exit rathole client not running"; exit 1; }'
-$D exec "$EXIT" bash -lc 'pgrep -x hysteria >/dev/null && ss -ulnp | grep -qE ":443\\s" || { echo "exit hysteria not on UDP :443"; cat /tmp/hy2.log 2>/dev/null; exit 1; }'
+$D exec "$EXIT" bash -lc 'pgrep -f "hysteria server" >/dev/null && ss -ulnp | grep -qE ":443\\s" || { echo "exit hysteria not on UDP :443"; cat /tmp/hy2.log 2>/dev/null; exit 1; }'
+
+hy2_run_client() {
+  local server_addr="$1"
+  $D exec "$EXIT" bash -ce "
+set -euo pipefail
+pgrep -f 'hysteria server' >/dev/null || /docker/e2e-relay-activate.sh exit
+cat > /tmp/hy2-client.yaml <<EOC
+server: ${server_addr}
+auth: ${TOKEN}:${TOKEN}
+obfs:
+  type: salamander
+  salamander:
+    password: ${OBFS}
+tls:
+  sni: relay
+  insecure: true
+socks5:
+  listen: 127.0.0.1:11082
+EOC
+pkill -f '/tmp/hy2-client.yaml' 2>/dev/null || true
+hysteria -c /tmp/hy2-client.yaml >>/tmp/hy2-client.log 2>&1 &
+for _ in \$(seq 1 30); do
+  nc -z 127.0.0.1 11082 2>/dev/null && break
+  sleep 0.2
+done
+nc -z 127.0.0.1 11082
+curl -fsS --max-time 15 -x socks5h://127.0.0.1:11082 http://172.30.0.20:18881/ | grep -q EXIT_FOREIGN_MARKER
+"
+}
+
+echo "== hysteria2 local on exit UDP :443 (baseline) =="
+hy2_run_client "127.0.0.1:443"
+echo hy2_local_ok
+
 hy2_ok=false
 for attempt in $(seq 1 45); do
-  if $D exec "$EXIT" bash -ce "
-set -euo pipefail
-pgrep -x hysteria >/dev/null || /docker/e2e-relay-activate.sh exit
-cat > /tmp/hy2-client.json <<EOC
-{
-  \"log\": {\"level\": \"error\"},
-  \"inbounds\": [{\"type\": \"socks\", \"listen\": \"127.0.0.1\", \"listen_port\": 11082, \"tag\": \"in\"}],
-  \"outbounds\": [{
-    \"type\": \"hysteria2\",
-    \"tag\": \"hy2\",
-    \"server\": \"172.30.0.10\",
-    \"server_port\": 25443,
-    \"password\": \"${TOKEN}:${TOKEN}\",
-    \"obfs\": {\"type\": \"salamander\", \"password\": \"${OBFS}\"},
-    \"tls\": {\"enabled\": true, \"server_name\": \"relay\", \"insecure\": true}
-  }],
-  \"route\": {\"final\": \"hy2\"}
-}
-EOC
-pkill -f 'sing-box run -c /tmp/hy2-client.json' 2>/dev/null || true
-sing-box run -c /tmp/hy2-client.json >/tmp/hy2-client.log 2>&1 &
-sleep 3
-curl -fsS --max-time 15 -x socks5h://127.0.0.1:11082 http://172.30.0.20:18881/ | grep -q EXIT_FOREIGN_MARKER
-"; then
+  if hy2_run_client "172.30.0.10:25443"; then
     hy2_ok=true
     break
   fi
@@ -211,24 +223,21 @@ $D exec "$ENTRY" bash -lc '/usr/local/bin/vpn-subs-sync'
 
 if ! $D exec "$EXIT" bash -ce "
 set -euo pipefail
-cat > /tmp/hy2-client.json <<EOC
-{
-  \"log\": {\"level\": \"error\"},
-  \"inbounds\": [{\"type\": \"socks\", \"listen\": \"127.0.0.1\", \"listen_port\": 11082, \"tag\": \"in\"}],
-  \"outbounds\": [{
-    \"type\": \"hysteria2\",
-    \"tag\": \"hy2\",
-    \"server\": \"172.30.0.10\",
-    \"server_port\": 25443,
-    \"password\": \"${TOKEN}:${TOKEN}\",
-    \"obfs\": {\"type\": \"salamander\", \"password\": \"${OBFS}\"},
-    \"tls\": {\"enabled\": true, \"server_name\": \"relay\", \"insecure\": true}
-  }],
-  \"route\": {\"final\": \"hy2\"}
-}
+pkill -f '/tmp/hy2-client.yaml' 2>/dev/null || true
+cat > /tmp/hy2-client.yaml <<EOC
+server: 172.30.0.10:25443
+auth: ${TOKEN}:${TOKEN}
+obfs:
+  type: salamander
+  salamander:
+    password: ${OBFS}
+tls:
+  sni: relay
+  insecure: true
+socks5:
+  listen: 127.0.0.1:11082
 EOC
-pkill -f 'sing-box run -c /tmp/hy2-client.json' 2>/dev/null || true
-sing-box run -c /tmp/hy2-client.json >/tmp/hy2-client.log 2>&1 &
+hysteria -c /tmp/hy2-client.yaml >>/tmp/hy2-client.log 2>&1 &
 sleep 3
 if curl -fsS --max-time 12 -x socks5h://127.0.0.1:11082 http://172.30.0.20:18881/ >/dev/null; then
   echo 'disabled token still works'
