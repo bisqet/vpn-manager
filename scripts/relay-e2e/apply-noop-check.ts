@@ -63,12 +63,15 @@ async function main() {
   });
   db.close();
 
-  if (!result.noop) {
-    console.error("apply-noop-check FAILED: expected noop result");
-    process.exit(1);
-  }
   if (uploadVerifies > 0 || restarts > 0) {
     console.error("apply-noop-check FAILED: uploads/restarts", { uploadVerifies, restarts });
+    process.exit(1);
+  }
+  if (!result.noop) {
+    console.error("apply-noop-check FAILED: expected noop result (drift without uploads is unexpected)", {
+      uploadVerifies,
+      restarts,
+    });
     process.exit(1);
   }
   console.log("apply-noop-check OK");

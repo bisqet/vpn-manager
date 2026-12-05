@@ -11,6 +11,7 @@ import { provisionRelayExitPanel } from "./relayPanelProvision";
 import { enrichRelaySubscriberArtifacts } from "./relaySubscriberRealityEnrich";
 import { listRelaySubscribers } from "./relaySubscriberDb";
 import { decryptRelaySecrets, encryptRelaySecrets } from "./relaySecretsCrypto";
+import { fetchRemoteFiles } from "./relayRemote";
 import type { RelayPairConfig } from "./types";
 
 const sftpUpload = buildSftpUploadFn();
@@ -88,16 +89,23 @@ export async function syncRelayExitSubscribers(opts: {
   let secrets = await decryptRelaySecrets(opts.masterKey, row.secrets_ciphertext, row.secrets_nonce);
   const exitConn = await exitSshConn(opts.db, opts.masterKey, row.exit_profile_id);
 
+  const e2eXrayPath = "/usr/local/etc/xray/e2e-config.json";
   let e2eXrayJson: string | undefined;
   if (process.env.RELAY_E2E_LOCAL_XRAY === "1") {
-    const subs = listRelaySubscribers(opts.db, opts.relayPairId).map((s) => ({
-      token: s.token,
-      displayName: s.display_name,
-      disabled: s.disabled === 1,
-    }));
-    const local = await provisionRelayExitLocalPanel({ config, secrets, subscribers: subs });
-    secrets = local.secrets;
-    e2eXrayJson = local.xrayJson;
+    const existingE2e = await fetchRemoteFiles(opts.sshExec, exitConn, [e2eXrayPath]);
+    const onHost = existingE2e[e2eXrayPath];
+    if (onHost !== undefined && onHost.length > 0) {
+      e2eXrayJson = onHost;
+    } else {
+      const subs = listRelaySubscribers(opts.db, opts.relayPairId).map((s) => ({
+        token: s.token,
+        displayName: s.display_name,
+        disabled: s.disabled === 1,
+      }));
+      const local = await provisionRelayExitLocalPanel({ config, secrets, subscribers: subs });
+      secrets = local.secrets;
+      e2eXrayJson = local.xrayJson;
+    }
   }
 
   const exitDeploy = await buildExitDeploySftpFiles({
