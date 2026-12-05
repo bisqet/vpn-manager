@@ -102,6 +102,12 @@ export const relayAdoptionStateSchema = z.object({
   entryVpnSubsSyncSnapshot: z.string().optional(),
   /** Live entry vpn-subs-http.service unit */
   entryVpnSubsHttpServiceSnapshot: z.string().optional(),
+  entryVpnSubsSyncServiceSnapshot: z.string().optional(),
+  entryVpnSubsSyncTimerSnapshot: z.string().optional(),
+  /** Live /usr/local/sbin/vpn-fast-check.sh */
+  entryVpnFastCheckScriptSnapshot: z.string().optional(),
+  /** Do not render exit subs build / bundle HTTP (live pair uses external tooling). */
+  skipExitSubsPipeline: z.boolean().optional(),
   /** Adopt existing nginx subs vhost path instead of adding vpn-manager-subs.conf */
   entryNginxSubsConfPath: z.string().optional(),
   subsUsersArrayFormat: z.boolean().optional(),
@@ -169,6 +175,8 @@ export const relayPairSecretsSchema = z.object({
   hy2EntryUserPasswords: z.record(z.string(), z.string()).optional(),
   /** Full hy2-fast inbound from live entry (credentials; not exposed in API config) */
   entryHy2FastInbound: z.record(z.string(), z.unknown()).optional(),
+  /** Verbatim imported entry /etc/vpn-relay/fast.json (secrets refreshed on render). */
+  entryFastJsonSnapshot: z.string().optional(),
   panelImportedClients: z
     .array(
       z.object({

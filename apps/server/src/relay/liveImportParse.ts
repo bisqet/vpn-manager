@@ -164,7 +164,10 @@ function inferPanelKindFromRow(row: Record<string, unknown>): string | undefined
   }
   const network = String(stream.network ?? "tcp").toLowerCase();
   const security = String(stream.security ?? "").toLowerCase();
-  if (network === "xhttp") return "vision-reality-xhttp";
+  if (network === "xhttp") {
+    if (security === "tls") return "yahoo-reality-h3";
+    return "vision-reality-xhttp";
+  }
   if (network === "h3") return "yahoo-reality-h3";
   if (protocol === "vless" && security === "reality" && network === "tcp") return "vision-reality-tcp";
   return undefined;
@@ -299,6 +302,7 @@ export function parseSecretsFromEntryFiles(files: Record<string, string>): Parti
   if (noise) out.noisePrivateKeyB64 = noise;
   const fast = files["/etc/vpn-relay/fast.json"];
   if (fast) {
+    out.entryFastJsonSnapshot = fast;
     const parsed = parseEntryFastJsonForAdoption(fast);
     Object.assign(out, parsed.secrets);
   }
@@ -394,10 +398,17 @@ export function buildAdoptionFromLiveFiles(
   if (entrySync?.trim()) adoption.entryVpnSubsSyncSnapshot = entrySync;
   const entryHttpUnit = entryFiles["/etc/systemd/system/vpn-subs-http.service"];
   if (entryHttpUnit?.trim()) adoption.entryVpnSubsHttpServiceSnapshot = entryHttpUnit;
+  const entrySyncUnit = entryFiles["/etc/systemd/system/vpn-subs-sync.service"];
+  if (entrySyncUnit?.trim()) adoption.entryVpnSubsSyncServiceSnapshot = entrySyncUnit;
+  const entrySyncTimer = entryFiles["/etc/systemd/system/vpn-subs-sync.timer"];
+  if (entrySyncTimer?.trim()) adoption.entryVpnSubsSyncTimerSnapshot = entrySyncTimer;
+  const entryFastCheck = entryFiles["/usr/local/sbin/vpn-fast-check.sh"];
+  if (entryFastCheck?.trim()) adoption.entryVpnFastCheckScriptSnapshot = entryFastCheck;
   const ruexitUnit = exitFiles["/etc/systemd/system/vpn-ruexit-fw.service"];
   if (ruexitUnit?.trim()) adoption.vpnRuexitFwServiceSnapshot = ruexitUnit;
   adoption.skipGeoRefreshTimers = true;
   adoption.skipSidecarInstallScript = true;
+  if (adoption.subsUsersJsonSnapshot?.trim()) adoption.skipExitSubsPipeline = true;
   return adoption;
 }
 
@@ -436,6 +447,22 @@ export function mergeImportedSecrets(...partials: Partial<RelayPairSecrets>[]): 
     hy2EntryUserPasswords: m.hy2EntryUserPasswords,
     entryHy2FastInbound: m.entryHy2FastInbound,
     panelImportedClients: m.panelImportedClients,
+    entryFastJsonSnapshot: m.entryFastJsonSnapshot,
+  };
+}
+
+function trafficFromSubsUserRow(u: Record<string, unknown>): {
+  trafficUpload: number;
+  trafficDownload: number;
+  trafficTotal: number;
+  trafficExpire: number;
+} {
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : Number(v) || 0);
+  return {
+    trafficUpload: num(u.upload ?? u.traffic_upload ?? u.up),
+    trafficDownload: num(u.download ?? u.traffic_download ?? u.down),
+    trafficTotal: num(u.total ?? u.traffic_total),
+    trafficExpire: num(u.expire ?? u.traffic_expire),
   };
 }
 
@@ -455,6 +482,7 @@ export function parseSubsUsersJson(raw: string | undefined): ParsedSubsUser[] {
           xrayJson: JSON.stringify(u.xray ?? {}),
           singboxJson: JSON.stringify(u.singbox ?? {}),
           clashJson: u.clash != null ? JSON.stringify(u.clash) : null,
+          ...trafficFromSubsUserRow(u),
         }));
     }
     const wrapped = doc as { users?: Record<string, unknown>[] };
@@ -468,6 +496,7 @@ export function parseSubsUsersJson(raw: string | undefined): ParsedSubsUser[] {
         xrayJson: JSON.stringify(u.xray ?? {}),
         singboxJson: JSON.stringify(u.singbox ?? {}),
         clashJson: u.clash != null ? JSON.stringify(u.clash) : null,
+        ...trafficFromSubsUserRow(u),
       }));
   } catch {
     return [];

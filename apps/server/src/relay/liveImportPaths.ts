@@ -10,6 +10,9 @@ export const ENTRY_IMPORT_PATHS = [
   "/usr/local/bin/vpn-subs-promote",
   "/usr/local/bin/vpn-subs-sync",
   "/etc/systemd/system/vpn-subs-http.service",
+  "/etc/systemd/system/vpn-subs-sync.service",
+  "/etc/systemd/system/vpn-subs-sync.timer",
+  "/usr/local/sbin/vpn-fast-check.sh",
 ] as const;
 
 export const EXIT_IMPORT_PATHS = [

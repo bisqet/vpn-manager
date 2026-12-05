@@ -20,6 +20,10 @@ export type ParsedSubsUser = {
   xrayJson: string;
   singboxJson: string;
   clashJson: string | null;
+  trafficUpload: number;
+  trafficDownload: number;
+  trafficTotal: number;
+  trafficExpire: number;
 };
 
 export function nginxSubsPathsForConfig(config: RelayPairConfig): string[] {

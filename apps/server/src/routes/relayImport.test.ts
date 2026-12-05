@@ -62,7 +62,15 @@ describe("relay import live", () => {
       },
     });
     expect(res.status).toBe(200);
-    const body = (await res.json()) as { adoption?: { skipSidecarInstallScript?: boolean } };
+    const body = (await res.json()) as {
+      adoption?: { skipSidecarInstallScript?: boolean; hasSubsUsersSnapshot?: boolean };
+      imported?: number;
+    };
     expect(body.adoption?.skipSidecarInstallScript).toBe(true);
+    expect(body.adoption?.hasSubsUsersSnapshot).toBe(true);
+    const raw = JSON.stringify(body);
+    expect(raw).not.toContain("subsUsersJsonSnapshot");
+    expect(raw).not.toContain("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    expect(raw).not.toContain("wgEntryPriv");
   });
 });
