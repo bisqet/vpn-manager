@@ -51,11 +51,21 @@ for _ in $(seq 1 60); do
 done
 bun scripts/relay-e2e/api-harness.ts --keep-server &
 HARNESS_PID=$!
-for _ in $(seq 1 120); do
-  test -f scripts/relay-e2e/fixtures/e2e-harness-state.json && break
+HARNESS_STATE=scripts/relay-e2e/fixtures/e2e-harness-state.json
+for _ in $(seq 1 900); do
+  if test -f "$HARNESS_STATE"; then break; fi
+  if ! kill -0 "$HARNESS_PID" 2>/dev/null; then
+    echo "api-harness exited before writing $HARNESS_STATE"
+    wait "$HARNESS_PID" || true
+    exit 1
+  fi
   sleep 1
 done
-test -f scripts/relay-e2e/fixtures/e2e-harness-state.json
+if ! test -f "$HARNESS_STATE"; then
+  echo "timeout waiting for api-harness ($HARNESS_STATE)"
+  kill "$HARNESS_PID" 2>/dev/null || true
+  exit 1
+fi
 DOCKER="$D" bash scripts/relay-e2e/docker/e2e-proof.sh
 DOCKER="$D" bash scripts/relay-e2e/docker/e2e-test.sh
 kill "$HARNESS_PID" 2>/dev/null || true
