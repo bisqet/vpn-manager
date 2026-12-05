@@ -12,7 +12,7 @@ pad_file() {
 from pathlib import Path
 p = Path("$f")
 chunk = "# ${tag} synthetic padding line\\n"
-p.write_text(p.read_text() + "\\n# ${tag}\\n" + chunk * 5000)
+p.write_text(p.read_text() + "\\n# ${tag}\\n" + chunk * 2500)
 PY
 }
 

@@ -29,7 +29,7 @@ export function buildRelayRollbackScript(
 
 function entryRestartUnitsScript(dockerE2e: boolean): string {
   if (dockerE2e) {
-    return `if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh entry; fi
+    return `# docker e2e: restore files only (stack left to proof harness)
 `;
   }
   return `systemctl daemon-reload
@@ -39,7 +39,7 @@ systemctl restart vpn-relay.service vpn-fast.service vpn-relay-fw.service vpn-su
 
 function exitRestartUnitsScript(dockerE2e: boolean): string {
   if (dockerE2e) {
-    return `if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh exit; fi
+    return `# docker e2e: restore files only (stack left to proof harness)
 `;
   }
   return `systemctl daemon-reload
