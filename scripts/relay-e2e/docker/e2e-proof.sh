@@ -67,6 +67,10 @@ mark_stub_http
 
 echo "== hysteria2 client auth (must handshake) =="
 OBFS=$($D exec "$EXIT" bash -c "grep -A2 salamander /opt/vpn-manager/test-hy2/config.yaml | grep password | awk '{print \$2}'")
+for _ in $(seq 1 60); do
+  if $D exec "$ENTRY" bash -lc 'ss -ulnp | grep -qE ":25443\\s"'; then break; fi
+  sleep 1
+done
 $D exec "$ENTRY" bash -lc 'ss -ulnp | grep -E ":25443\\s" || { echo "entry missing UDP 25443"; ss -ulnp; exit 1; }'
 $D exec "$EXIT" bash -lc 'pgrep -a rathole || { echo "exit rathole client not running"; exit 1; }'
 # Local hysteria must answer before testing entry rathole forward.

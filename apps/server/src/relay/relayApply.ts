@@ -140,6 +140,20 @@ export async function applyRelayPair(opts: {
   }
   await sftpUpload(exitConn, toSftpFiles(exitFiles), opts.sshExec);
 
+  const dockerE2e = process.env.RELAY_E2E_LOCAL_XRAY === "1";
+  if (dockerE2e) {
+    const exitDeploy = buildExitRelayApplyPhases({ backupStamp: stamp }).find((p) => p.id === "deploy_configs");
+    if (exitDeploy) {
+      const r = await opts.sshExec({ ...exitConn, remoteScript: exitDeploy.script, timeoutMs: 300_000 });
+      if (r.code !== 0) throw new Error(`exit deploy_configs: ${r.stderr}`);
+    }
+    await opts.sshExec({
+      ...exitConn,
+      remoteScript: "pkill -x rathole 2>/dev/null || true",
+      timeoutMs: 30_000,
+    });
+  }
+
   for (const phase of buildEntryRelayApplyPhases({ backupStamp: stamp })) {
     if (phase.id !== "backup" && phase.id !== "install_bins" && phase.id !== "deploy_configs") {
       const r = await opts.sshExec({ ...entryConn, remoteScript: phase.script, timeoutMs: 300_000 });
@@ -148,6 +162,7 @@ export async function applyRelayPair(opts: {
   }
   for (const phase of buildExitRelayApplyPhases({ backupStamp: stamp })) {
     if (phase.id === "backup" || phase.id === "install_bins") continue;
+    if (dockerE2e && phase.id === "deploy_configs") continue;
     if (phase.id === "deploy_configs") {
       const r = await opts.sshExec({ ...exitConn, remoteScript: phase.script, timeoutMs: 300_000 });
       if (r.code !== 0) throw new Error(`exit ${phase.id}: ${r.stderr}`);

@@ -26,10 +26,10 @@ if [ "$ROLE" = entry ]; then
   rathole -s "${RELAY_ETC}/rathole-server.toml" >>/tmp/rathole-entry.log 2>&1 &
   echo "started rathole-entry pid=$!"
   for _ in $(seq 1 45); do
-    pgrep -x rathole >/dev/null && ss -ulnp 2>/dev/null | grep -qE ':25443\s' && break
+    pgrep -x rathole >/dev/null && ss -tlnp 2>/dev/null | grep -qE ':24680\s' && break
     sleep 1
   done
-  if ! pgrep -x rathole >/dev/null || ! ss -ulnp 2>/dev/null | grep -qE ':25443\s'; then
+  if ! pgrep -x rathole >/dev/null || ! ss -tlnp 2>/dev/null | grep -qE ':24680\s'; then
     echo "entry rathole failed; log and config:" >&2
     cat /tmp/rathole-entry.log >&2 || true
     cat "${RELAY_ETC}/rathole-server.toml" >&2 || true
