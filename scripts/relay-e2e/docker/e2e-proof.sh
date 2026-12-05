@@ -11,8 +11,8 @@ TOKEN=$(python3 -c "import json; print(json.load(open('$STATE'))['token'])")
 ENTRY_HTTPS="https://172.30.0.10:8443"
 
 mark_stub_http() {
-  $D exec "$ENTRY" sh -c 'printf "RU_ENTRY_MARKER\n" > /tmp/ru-body && python3 -m http.server 18880 --bind 10.67.67.1 &'
-  $D exec "$EXIT" sh -c 'printf "EXIT_FOREIGN_MARKER\n" > /tmp/for-body && python3 -m http.server 18881 --bind 0.0.0.0 &'
+  $D exec "$ENTRY" sh -c 'pkill -f "http.server 18880" 2>/dev/null || true; printf "RU_ENTRY_MARKER\n" > /tmp/ru-body && python3 -m http.server 18880 --bind 10.67.67.1 &'
+  $D exec "$EXIT" sh -c 'pkill -f "http.server 18881" 2>/dev/null || true; printf "EXIT_FOREIGN_MARKER\n" > /tmp/for-body && python3 -m http.server 18881 --bind 0.0.0.0 &'
   sleep 2
 }
 mark_stub_http
@@ -28,17 +28,21 @@ fetch_sub "clash-meta/1.18"
 fetch_sub "Hiddify/5.9"
 
 python3 - <<'PY'
-import json, pathlib
+import base64
+import json
+import pathlib
+
 root = pathlib.Path("/tmp")
 assert json.loads(root.joinpath("sub-v2rayN_6.42.out").read_text())
 sing = json.loads(root.joinpath("sub-sing-box_1.11 SFA_1.out").read_text())
 assert "outbounds" in sing
-clash = json.loads(root.joinpath("sub-clash-meta_1.18.out").read_text())
-assert "proxies" in clash or "rules" in clash
-import base64
-b64 = root.joinpath("sub-Hiddify_5.9.out").read_text()
-decoded = base64.b64decode(b64).decode()
-assert "hysteria2://" in decoded or "vless://" in decoded
+clash_text = root.joinpath("sub-clash-meta_1.18.out").read_text()
+assert "proxies:" in clash_text or "proxy-groups:" in clash_text
+raw_b64 = root.joinpath("sub-Hiddify_5.9.out").read_text().strip()
+decoded = base64.b64decode(raw_b64).decode()
+if "hysteria2://" not in decoded and "vless://" not in decoded:
+    decoded = base64.b64decode(decoded).decode()
+assert "hysteria2://" in decoded or "vless://" in decoded, decoded[:200]
 print("subscription_format_parse_ok")
 PY
 
