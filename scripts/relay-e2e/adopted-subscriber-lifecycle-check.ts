@@ -39,6 +39,7 @@ const RELAY_IMPORT_TIMEOUT_MS = 6 * 60_000;
 const APPLY_TIMEOUT_MS = 8 * 60_000;
 const SUBS_SYNC_TOTAL_MS = 4 * 60_000;
 const SUBS_SYNC_SSH_TIMEOUT_MS = 45_000;
+const HY2_RELAY_READY_MS = 90_000;
 const HY2_PROOF_ATTEMPTS = 45;
 const HY2_PROOF_DOCKER_TIMEOUT_MS = 35_000;
 const XRAY_PROOF_DOCKER_TIMEOUT_MS = 120_000;
@@ -288,34 +289,50 @@ function stopHostPanelStub() {
   }
 }
 
-async function hy2ProofOnce(authUser: string, authPass: string): Promise<boolean> {
-  const script = `HY2_SERVER='172.30.0.10:25443' HY2_TOKEN='${authUser}:${authPass}' HY2_OBFS='${ENTRY_HY2_OBFS}' bash -lc '
-set -eu
-cat > /tmp/hy2-adopted-client.yaml <<EOF
-logLevel: info
-server: \${HY2_SERVER}
-auth: \${HY2_TOKEN}
-obfs:
-  type: salamander
-  salamander:
-    password: \${HY2_OBFS}
-tls:
-  sni: relay
-  insecure: true
-socks5:
-  listen: 127.0.0.1:11083
-EOF
-pkill -f hy2-adopted-client.yaml 2>/dev/null || true
-/usr/local/bin/hysteria client -c /tmp/hy2-adopted-client.yaml >/tmp/hy2-adopted-client.log 2>&1 &
-sleep 5
-curl -fsS --max-time 15 -x socks5h://127.0.0.1:11083 http://172.30.0.20:18881/ | grep -q EXIT_FOREIGN_MARKER
-'`;
-  const { code } = await dockerExecTimed(
-    ENTRY_C,
-    script,
-    HY2_PROOF_DOCKER_TIMEOUT_MS,
-    `hy2 proof ${authUser}`,
+async function waitForHy2RelayReady() {
+  const deadline = Date.now() + HY2_RELAY_READY_MS;
+  let lastDiag = "";
+  while (Date.now() < deadline) {
+    const port = await dockerExecTimed(
+      ENTRY_C,
+      "bash -lc 'ss -ulnp | grep -qE \":25443\\\\s\"'",
+      15_000,
+      "wait entry hy2 port",
+    );
+    const exitHy2 = await dockerExecTimed(
+      EXIT_C,
+      "bash -lc 'pgrep -f \"hysteria server\" >/dev/null && ss -ulnp | grep -qE \":443\\\\s\"'",
+      15_000,
+      "wait exit hysteria",
+    );
+    const marker = await dockerExecTimed(
+      EXIT_C,
+      "bash -lc 'curl -fsS --max-time 2 http://127.0.0.1:18881/ | head -c 24'",
+      15_000,
+      "wait exit foreign marker",
+    );
+    if (port.code === 0 && exitHy2.code === 0 && marker.code === 0 && marker.stdout.includes("EXIT")) {
+      return;
+    }
+    lastDiag = [
+      `entry:25443=${port.code}`,
+      `exit:hysteria=${exitHy2.code}`,
+      `marker=${marker.code}:${marker.stdout.slice(0, 40)}`,
+    ].join(" ");
+    await Bun.sleep(1000);
+  }
+  const entrySs = await dockerExecTimed(ENTRY_C, "ss -ulnp", 15_000, "diag entry ss");
+  const exitSs = await dockerExecTimed(EXIT_C, "ss -ulnp; pgrep -a rathole || true", 15_000, "diag exit ss");
+  throw new Error(
+    `hy2 relay not ready within ${HY2_RELAY_READY_MS}ms (last: ${lastDiag})\nentry:\n${entrySs.stdout.slice(0, 800)}\nexit:\n${exitSs.stdout.slice(0, 800)}`,
   );
+}
+
+async function hy2ProofOnce(authUser: string, authPass: string): Promise<boolean> {
+  const auth = `${authUser}:${authPass}`.replace(/'/g, "'\\''");
+  const obfs = ENTRY_HY2_OBFS.replace(/'/g, "'\\''");
+  const script = `HY2_SERVER='172.30.0.10:25443' HY2_AUTH='${auth}' HY2_OBFS='${obfs}' bash /docker/hy2-proof-client.sh`;
+  const { code } = await dockerExecTimed(EXIT_C, script, HY2_PROOF_DOCKER_TIMEOUT_MS, `hy2 proof ${authUser}`);
   return code === 0;
 }
 
@@ -324,7 +341,15 @@ async function hy2Proof(authUser: string, authPass: string, label: string) {
     if (await hy2ProofOnce(authUser, authPass)) return;
     await Bun.sleep(1000);
   }
-  throw new Error(`${label}: hy2 proof failed after ${HY2_PROOF_ATTEMPTS} attempts`);
+  const tail = await dockerExecTimed(
+    EXIT_C,
+    "tail -30 /tmp/hy2-client.log 2>/dev/null || true",
+    10_000,
+    "hy2 client log tail",
+  );
+  throw new Error(
+    `${label}: hy2 proof failed after ${HY2_PROOF_ATTEMPTS} attempts\n${tail.stdout}`,
+  );
 }
 
 async function hy2ProofMustFail(authUser: string, authPass: string, label: string) {
@@ -550,6 +575,10 @@ async function main() {
   const baselinePanelForeign = panelForeignClientsDigestFromState();
   const baselineFastEntry = await remoteSha(sshExec, ENTRY, "/etc/vpn-relay/fast.json");
 
+  phaseLog("reactivate exit stack before hy2 baseline");
+  await dockerExec("/docker/e2e-relay-activate.sh exit");
+  phaseLog("wait hy2 relay ready");
+  await waitForHy2RelayReady();
   phaseLog("baseline hy2 + vision proof");
   await hy2Proof(ORIG_HY2_USER, ORIG_HY2_PASS, "before lifecycle");
   await syncEntrySubs(sshExec);
