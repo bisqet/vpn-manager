@@ -116,13 +116,28 @@ async function main() {
     id: number;
   };
 
-  await relayImportLive({
+  const importResult = await relayImportLive({
     db,
     masterKey: env.masterKey,
     relayPairId: pair.id,
     sshExec,
     importSubscribers: false,
   });
+  const postImportRow = db
+    .query<{ config_json: string }, [number]>("SELECT config_json FROM relay_pairs WHERE id = ?")
+    .get(pair.id)!;
+  const postImportCfg = JSON.parse(postImportRow.config_json) as RelayPairConfig;
+  if (
+    !postImportCfg.adoption?.exitRatholeClientV4TomlSnapshot?.trim() ||
+    !postImportCfg.adoption?.sidecarAdoptions?.length
+  ) {
+    console.error("seventh-pass-docker: import did not capture adoption snapshots", {
+      importResult,
+      adoptionKeys: Object.keys(postImportCfg.adoption ?? {}),
+      sidecarSlots: postImportCfg.adoption?.sidecarAdoptions?.map((s) => s.slot),
+    });
+    process.exit(1);
+  }
 
   restarts = 0;
   uploadCount = 0;
