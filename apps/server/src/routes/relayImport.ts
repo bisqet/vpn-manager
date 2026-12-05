@@ -15,6 +15,7 @@ import {
   buildAdoptionFromLiveFiles,
   mergeImportedSecrets,
   panelAdoptionFromDockerProbe,
+  enrichSubsUserTrafficFromPanel,
   panelClientsFromDockerProbe,
   parseSecretsFromEntryFiles,
   parseSecretsFromExitFiles,
@@ -152,7 +153,11 @@ export async function relayImportLive(opts: {
 
   let imported = 0;
   if (opts.importSubscribers) {
-    for (const s of parseSubsUsersJson(exitFiles["/root/vpn-subs/subs-users.json"])) {
+    const subs = enrichSubsUserTrafficFromPanel(
+      parseSubsUsersJson(exitFiles["/root/vpn-subs/subs-users.json"]),
+      dockerProbe,
+    );
+    for (const s of subs) {
       opts.db
         .query(
           `INSERT INTO relay_subscribers (

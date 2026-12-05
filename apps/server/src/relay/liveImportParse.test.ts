@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  enrichSubsUserTrafficFromPanel,
   panelAdoptionFromDockerProbe,
   parseSecretsFromEntryFiles,
   parseSubsUsersJson,
@@ -31,6 +32,29 @@ describe("liveImportParse", () => {
   test("subs users json array shape", () => {
     const u = parseSubsUsersJson(JSON.stringify([{ name: "b", token: "u".repeat(20), emails: [] }]));
     expect(u[0]!.displayName).toBe("b");
+  });
+
+  test("enrichSubsUserTrafficFromPanel fills zero traffic from x-ui clients", () => {
+    const users = parseSubsUsersJson(
+      JSON.stringify([{ name: "u", token: "t".repeat(24), emails: ["a@example.com"] }]),
+    );
+    const probe = {
+      containers: [],
+      sidecar: {},
+      ss: "",
+      awgSystemd: false,
+      xuiContainer: null,
+      panel: {
+        dbPath: "/db",
+        error: null,
+        inbounds: [],
+        clients: [{ email: "a@example.com", up: 50, down: 99 }],
+        clientInbounds: [],
+      },
+    } as DockerProbeResult;
+    const out = enrichSubsUserTrafficFromPanel(users, probe);
+    expect(out[0]!.trafficUpload).toBe(50);
+    expect(out[0]!.trafficDownload).toBe(99);
   });
 
   test("subs users json carries traffic counters", () => {

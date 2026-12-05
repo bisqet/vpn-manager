@@ -106,6 +106,9 @@ export const relayAdoptionStateSchema = z.object({
   entryVpnSubsSyncTimerSnapshot: z.string().optional(),
   /** Live /usr/local/sbin/vpn-fast-check.sh */
   entryVpnFastCheckScriptSnapshot: z.string().optional(),
+  exitVpnBackboneWatchScriptSnapshot: z.string().optional(),
+  exitVpnFastNatScriptSnapshot: z.string().optional(),
+  exitVpnRuexitFwScriptSnapshot: z.string().optional(),
   /** Do not render exit subs build / bundle HTTP (live pair uses external tooling). */
   skipExitSubsPipeline: z.boolean().optional(),
   /** Adopt existing nginx subs vhost path instead of adding vpn-manager-subs.conf */

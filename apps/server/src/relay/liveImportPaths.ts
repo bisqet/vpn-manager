@@ -27,6 +27,8 @@ export const EXIT_IMPORT_PATHS = [
   "/opt/vpn-manager/test-tuic/config.json",
   "/etc/vpn-relay/ruexit-awg.nft",
   "/usr/local/sbin/vpn-ruexit-fw.sh",
+  "/usr/local/sbin/vpn-backbone-watch.sh",
+  "/usr/local/sbin/vpn-fast-nat.sh",
   "/etc/systemd/system/vpn-ruexit-fw.service",
 ] as const;
 

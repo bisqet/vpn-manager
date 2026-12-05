@@ -73,6 +73,8 @@ function renderRuexitAwgNft(config: RelayPairConfig): string {
 }
 
 function renderRuexitFwScript(config: RelayPairConfig): string {
+  const snap = config.adoption?.exitVpnRuexitFwScriptSnapshot?.trim();
+  if (snap) return snap.endsWith("\n") ? snap : `${snap}\n`;
   const iface = config.adoption?.awgIfaceName ?? "awg0";
   return `#!/bin/bash
 set -euo pipefail
@@ -104,8 +106,6 @@ export function renderEntryProvisionExtras(
     "/usr/local/lib/vpn-subs/server.py": renderSubscriptionServerPy(),
     "/usr/local/bin/vpn-subs-sync":
       config.adoption?.entryVpnSubsSyncSnapshot?.trim() ?? renderEntrySubsSyncScript(config),
-    "/usr/local/bin/vpn-subs-promote":
-      config.adoption?.entryVpnSubsPromoteSnapshot?.trim() ?? renderExitSubsPromoteScript(),
     [`${SYSTEMD}/vpn-subs-http.service`]:
       config.adoption?.entryVpnSubsHttpServiceSnapshot?.trim() ??
       systemdUnitAfterNetwork(
@@ -142,6 +142,12 @@ ExecStart=/usr/local/bin/vpn-subs-sync
 `,
       ),
   };
+  const promoteSnap = config.adoption?.entryVpnSubsPromoteSnapshot?.trim();
+  if (promoteSnap) {
+    files["/usr/local/bin/vpn-subs-promote"] = promoteSnap;
+  } else if (!config.adoption) {
+    files["/usr/local/bin/vpn-subs-promote"] = renderExitSubsPromoteScript();
+  }
   if (!config.adoption?.skipGeoRefreshTimers) {
     files["/usr/local/sbin/vpn-geo-refresh-entry.sh"] = renderGeoRefreshScript("entry");
     files[`${SYSTEMD}/vpn-geo-refresh-entry.timer`] = renderGeoRefreshTimerUnit();

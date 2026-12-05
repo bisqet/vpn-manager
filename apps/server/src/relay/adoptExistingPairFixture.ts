@@ -129,8 +129,12 @@ export function buildAdoptExistingPairFixture(): {
     const [ss] = inbounds.splice(ssIdx, 1);
     inbounds.unshift(ss!);
   }
+  const entryHy2Obfs = "entry-hy2-fast-obfs-not-exit-sidecar";
   for (const ib of inbounds) {
     if (ib.tag === "ss-ruexit") ib.network = ["tcp", "udp"];
+    if (ib.tag === "hy2-fast") {
+      ib.obfs = { type: "salamander", password: entryHy2Obfs };
+    }
   }
   const liveFastJson = `${JSON.stringify(fastDoc, null, 2)}\n`;
   secrets.entryFastJsonSnapshot = liveFastJson;
@@ -190,6 +194,14 @@ ExecStart=/usr/local/sbin/vpn-ruexit-fw.sh
 WantedBy=multi-user.target
 `;
   config = mergeConfigAdoption(config, {
+    ruexitAwgNftSnapshot: ruexitNft,
+    vpnRuexitFwServiceSnapshot: vpnRuexitFwUnit,
+    skipGeoRefreshTimers: true,
+    skipSidecarInstallScript: true,
+    skipExitSubsPipeline: true,
+  });
+  const draftExit = renderExitRelayFiles(config, secrets).files;
+  config = mergeConfigAdoption(config, {
     entryFastRouteRules: rules as Record<string, unknown>[],
     entryFastRouteMeta: { ...routeMeta, default_domain_resolver: "yandex" },
     entryFastDns: fastDoc.dns,
@@ -205,6 +217,9 @@ WantedBy=multi-user.target
     entryVpnSubsSyncTimerSnapshot: entrySyncTimer,
     entryVpnFastCheckScriptSnapshot: liveFastCheck,
     skipExitSubsPipeline: true,
+    exitVpnBackboneWatchScriptSnapshot: draftExit["/usr/local/sbin/vpn-backbone-watch.sh"]!,
+    exitVpnFastNatScriptSnapshot: draftExit["/usr/local/sbin/vpn-fast-nat.sh"]!,
+    exitVpnRuexitFwScriptSnapshot: draftExit["/usr/local/sbin/vpn-ruexit-fw.sh"]!,
   });
 
   const entryFiles = {

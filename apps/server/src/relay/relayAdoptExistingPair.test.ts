@@ -49,6 +49,8 @@ describe("adopt existing pair", () => {
     const exitDiff = diffFileMaps(reExit, liveExit, { includePreview: true });
     expect(diffHasFunctionalChanges(entryDiff)).toBe(false);
     expect(diffHasFunctionalChanges(exitDiff)).toBe(false);
+    expect(entryDiff.every((e) => e.status === "same")).toBe(true);
+    expect(exitDiff.every((e) => e.status === "same")).toBe(true);
     const structural = [...entryDiff, ...exitDiff].filter(
       (e) => e.status === "added" || e.status === "removed",
     );

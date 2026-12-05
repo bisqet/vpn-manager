@@ -4,7 +4,7 @@ import { renderBackboneWatchShell } from "./backboneWatch";
 import { renderEntryRelayFirewallScript } from "./entryRelayFirewall";
 import { renderRatholeClientToml, renderRatholeServerToml, validateRatholeServicePorts } from "./ratholeToml";
 import { entryRoutingListsFromConfig, isSidecarPathSkipped } from "./liveImportMerge";
-import { applySecretsToEntryFastJsonSnapshot } from "./entryFastJsonSnapshot";
+import { entryFastJsonFromSnapshot } from "./entryFastJsonSnapshot";
 import { renderEntryFastJson, renderExitFastJson, type EntryRoutingLists } from "./singboxFast";
 import type { RelayBackboneParams, RelayPairConfig, RelayPairSecrets } from "./types";
 
@@ -31,7 +31,7 @@ export function renderEntryRelayFiles(
   files[`${RELAY_ETC_DIR}/rathole-server.toml`] = renderRatholeServerToml(config, secrets, backbone);
   files[`${RELAY_ETC_DIR}/fast.json`] =
     config.adoption && secrets.entryFastJsonSnapshot
-      ? applySecretsToEntryFastJsonSnapshot(secrets.entryFastJsonSnapshot, secrets)
+      ? entryFastJsonFromSnapshot(secrets.entryFastJsonSnapshot)
       : renderEntryFastJson(config, secrets, backbone, lists);
   const fastCheckSnap = config.adoption?.entryVpnFastCheckScriptSnapshot?.trim();
   files["/usr/local/sbin/vpn-fast-check.sh"] = fastCheckSnap ?? renderEntryFastBindCheck(backbone.wireguardPort);
@@ -65,12 +65,16 @@ export function renderExitRelayFiles(config: RelayPairConfig, secrets: RelayPair
     }
   }
 
-  files["/usr/local/sbin/vpn-backbone-watch.sh"] = renderBackboneWatchShell({
-    entryIpv4: config.entryAddresses.ipv4,
-    entryIpv6: config.entryAddresses.ipv6,
-    controlPort: backbone.ratholeControlPort,
-  });
-  files["/usr/local/sbin/vpn-fast-nat.sh"] = renderExitFastNatScript(config);
+  const bbWatch = config.adoption?.exitVpnBackboneWatchScriptSnapshot?.trim();
+  files["/usr/local/sbin/vpn-backbone-watch.sh"] =
+    bbWatch ??
+    renderBackboneWatchShell({
+      entryIpv4: config.entryAddresses.ipv4,
+      entryIpv6: config.entryAddresses.ipv6,
+      controlPort: backbone.ratholeControlPort,
+    });
+  const natSnap = config.adoption?.exitVpnFastNatScriptSnapshot?.trim();
+  files["/usr/local/sbin/vpn-fast-nat.sh"] = natSnap ?? renderExitFastNatScript(config);
   files["/root/vpn-subs/synckey"] = `${secrets.subscriptionSyncKey}\n`;
   Object.assign(files, filterSkippedPaths(config, renderExitProvisionExtras(config, secrets)));
   return { files };
@@ -103,7 +107,10 @@ function renderExitFastNatScript(config: RelayPairConfig): string {
   const wan = config.exitAddresses.wanInterface ?? "eth0";
   return `#!/bin/bash
 set -euo pipefail
-for i in $(seq 1 15); do ip link show fast0 >/dev/null 2>&1 && break; sleep 1; done
+if ! ip link show fast0 >/dev/null 2>&1; then
+  for i in $(seq 1 15); do ip link show fast0 >/dev/null 2>&1 && break; sleep 1; done
+fi
+if ! ip link show fast0 >/dev/null 2>&1; then exit 0; fi
 iptables -C FORWARD -i fast0 -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -i fast0 -j ACCEPT
 iptables -C FORWARD -o fast0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -o fast0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
 iptables -t nat -C POSTROUTING -s 10.67.67.0/24 -o ${wan} -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s 10.67.67.0/24 -o ${wan} -j MASQUERADE
