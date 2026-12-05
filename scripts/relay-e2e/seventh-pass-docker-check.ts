@@ -71,8 +71,10 @@ async function main() {
 
   const base = buildSshExecUsingSpawn();
   let restarts = 0;
+  let uploadCount = 0;
   const sshExec: SshExecFn = async (args) => {
     if (/systemctl (restart|try-restart|reload)/.test(args.remoteScript)) restarts += 1;
+    if (args.remoteScript.includes("sha256sum")) uploadCount += 1;
     return base(args);
   };
 
@@ -125,14 +127,19 @@ async function main() {
   db.query("UPDATE relay_pairs SET config_json = ? WHERE id = ?").run(JSON.stringify(importedCfg), pair.id);
 
   restarts = 0;
-  const noop = await applyRelayPair({
+  uploadCount = 0;
+  const applyResult = await applyRelayPair({
     db,
     masterKey: env.masterKey,
     relayPairId: pair.id,
     sshExec,
   });
-  if (!noop.noop || restarts > 0) {
-    console.error("seventh-pass-docker: expected import-first apply noop", { noop, restarts });
+  if (!applyResult.noop || restarts > 0 || uploadCount > 0) {
+    console.error("seventh-pass-docker: expected import-first apply noop", {
+      applyResult,
+      restarts,
+      uploadCount,
+    });
     process.exit(1);
   }
 

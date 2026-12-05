@@ -13,6 +13,7 @@ export const ENTRY_IMPORT_PATHS = [
   "/etc/systemd/system/vpn-subs-sync.service",
   "/etc/systemd/system/vpn-subs-sync.timer",
   "/usr/local/sbin/vpn-fast-check.sh",
+  "/usr/local/sbin/vpn-relay-fw.sh",
   "/usr/local/lib/vpn-subs/server.py",
 ] as const;
 
