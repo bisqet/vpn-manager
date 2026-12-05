@@ -149,18 +149,7 @@ export async function applyRelayPair(opts: {
     exitDesired["/usr/local/etc/xray/e2e-config.json"] = e2eXrayJson;
   }
 
-  const entryActual = await fetchRemoteFiles(opts.sshExec, entryConn, pathLists.entry);
-  const exitActual = await fetchRemoteFiles(opts.sshExec, exitConn, pathLists.exit);
-
-  const entryChanged = filterChangedFiles(entryDesired, entryActual);
-  let exitChanged = filterChangedFiles(exitDesired, exitActual);
-  const entryChangedSet = new Set(Object.keys(entryChanged));
-  const exitChangedSet = new Set(Object.keys(exitChanged));
-
-  if (entryChangedSet.size === 0 && exitChangedSet.size === 0) {
-    return { backupStamp: stamp, noop: true };
-  }
-
+  let exitDeployFiles: Record<string, string> = {};
   if (!skipExitSubsPipeline) {
     const exitDeploy = await buildExitDeploySftpFiles({
       db: opts.db,
@@ -169,14 +158,21 @@ export async function applyRelayPair(opts: {
       secrets,
     });
     secrets = exitDeploy.secrets;
-    const subsChanged = filterChangedFiles(exitDeploy.files, exitActual);
-    for (const [path, content] of Object.entries(subsChanged)) {
-      exitChanged[path] = content;
-      exitChangedSet.add(path);
-    }
-    if (entryChangedSet.size === 0 && exitChangedSet.size === 0) {
-      return { backupStamp: stamp, noop: true };
-    }
+    exitDeployFiles = exitDeploy.files;
+    exitDesired = { ...exitDesired, ...exitDeployFiles };
+  }
+
+  const exitFetchPaths = [...new Set([...pathLists.exit, ...Object.keys(exitDeployFiles)])];
+  const entryActual = await fetchRemoteFiles(opts.sshExec, entryConn, pathLists.entry);
+  const exitActual = await fetchRemoteFiles(opts.sshExec, exitConn, exitFetchPaths);
+
+  const entryChanged = filterChangedFiles(entryDesired, entryActual);
+  const exitChanged = filterChangedFiles(exitDesired, exitActual);
+  const entryChangedSet = new Set(Object.keys(entryChanged));
+  const exitChangedSet = new Set(Object.keys(exitChanged));
+
+  if (entryChangedSet.size === 0 && exitChangedSet.size === 0) {
+    return { backupStamp: stamp, noop: true };
   }
 
   const phaseOpts = {
@@ -207,7 +203,7 @@ export async function applyRelayPair(opts: {
       exitConn,
       buildExitRelayApplyPhases({
         backupStamp: stamp,
-        backupPaths: pathLists.exit,
+        backupPaths: exitFetchPaths,
         changedPaths: exitChangedSet,
         ...phaseOpts,
       }).filter((p) => p.id === "backup"),
@@ -238,7 +234,7 @@ export async function applyRelayPair(opts: {
   if (exitChangedSet.size > 0) {
     const exitPhases = buildExitRelayApplyPhases({
       backupStamp: stamp,
-      backupPaths: pathLists.exit,
+      backupPaths: exitFetchPaths,
       changedPaths: exitChangedSet,
       ...phaseOpts,
     }).filter((p) => p.id !== "backup");
