@@ -215,6 +215,17 @@ export async function applyRelayPair(opts: {
     return { backupStamp: stamp, noop: true };
   }
 
+  if (process.env.RELAY_E2E_LOG_APPLY_DRIFT === "1") {
+    console.error(
+      JSON.stringify({
+        relayApplyDrift: {
+          entry: [...entryChangedSet].sort(),
+          exit: [...exitChangedSet].sort(),
+        },
+      }),
+    );
+  }
+
   const phaseOpts = {
     skipSidecarInstall: config.adoption?.skipSidecarInstallScript === true,
     skipExitSubsPipeline,

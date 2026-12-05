@@ -68,6 +68,7 @@ async function main() {
   loadServerDotenv();
   process.env.RELAY_E2E_LOCAL_XRAY = "1";
   process.env.VPN_SSH_ENABLED = "1";
+  process.env.RELAY_E2E_LOG_APPLY_DRIFT = "1";
 
   const base = buildSshExecUsingSpawn();
   let restarts = 0;
