@@ -25,7 +25,7 @@ describe("production host render secrets", () => {
         ...renderExitRelayFiles(config, secrets).files,
         ...renderExitSidecarAuthFiles({ config, secrets, subscribers }).files,
       };
-      const hits = scanHostRenderForForbiddenLiterals(files);
+      const hits = scanHostRenderForForbiddenLiterals(files, config);
       expect(hits).toEqual([]);
     }
   });

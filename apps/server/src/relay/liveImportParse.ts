@@ -74,9 +74,18 @@ export function parseEntryFastJsonForAdoption(fast: string): {
         if (rule.ip_cidr?.length) lists.geoipCidrs = rule.ip_cidr;
       }
     }
-    if (j.route?.rules?.length) adoption.entryFastRouteRules = j.route.rules as Record<string, unknown>[];
+    if (j.route) {
+      const routeObj = j.route as Record<string, unknown>;
+      const { rules, ...routeMeta } = routeObj;
+      if (Array.isArray(rules) && rules.length > 0) {
+        adoption.entryFastRouteRules = rules as Record<string, unknown>[];
+      }
+      const meta = { ...routeMeta };
+      delete meta.rules;
+      if (Object.keys(meta).length > 0) adoption.entryFastRouteMeta = meta;
+      if (typeof routeObj.final === "string") adoption.entryRouteFinal = routeObj.final;
+    }
     if (j.dns) adoption.entryFastDns = j.dns as Record<string, unknown>;
-    if (j.route?.final) adoption.entryRouteFinal = j.route.final;
     if (j.dns?.default_domain_resolver) adoption.defaultDomainResolver = j.dns.default_domain_resolver;
     const outbounds = (j as { outbounds?: Record<string, unknown>[] }).outbounds;
     if (outbounds?.length) adoption.entryFastOutbounds = outbounds;
@@ -154,10 +163,38 @@ function inferPanelKindFromRow(row: Record<string, unknown>): string | undefined
     /* ignore */
   }
   const network = String(stream.network ?? "tcp").toLowerCase();
+  const security = String(stream.security ?? "").toLowerCase();
   if (network === "xhttp") return "vision-reality-xhttp";
   if (network === "h3") return "yahoo-reality-h3";
-  if (protocol === "vless" && stream.security === "reality") return "vision-reality-tcp";
+  if (protocol === "vless" && security === "reality" && network === "tcp") return "vision-reality-tcp";
   return undefined;
+}
+
+export function panelClientsFromDockerProbe(
+  probe: DockerProbeResult,
+): NonNullable<RelayPairSecrets["panelImportedClients"]> {
+  const inboundByClientId = new Map<number, number>();
+  for (const link of probe.panel.clientInbounds) {
+    const clientId = Number(link.clientId ?? link.client_id);
+    const inboundId = Number(link.inboundId ?? link.inbound_id);
+    if (clientId && inboundId) inboundByClientId.set(clientId, inboundId);
+  }
+  const out: NonNullable<RelayPairSecrets["panelImportedClients"]> = [];
+  for (const row of probe.panel.clients) {
+    const id = Number(row.id);
+    const email = String(row.email ?? row.Email ?? "").trim();
+    if (!id || !email) continue;
+    const enableRaw = row.enable ?? row.Enable ?? true;
+    out.push({
+      email,
+      inboundId: inboundByClientId.get(id) ?? Math.max(1, Number(row.inboundId ?? row.inbound_id ?? 1)),
+      enable: enableRaw === true || enableRaw === 1 || enableRaw === "true",
+      uuid: row.uuid ? String(row.uuid) : row.id ? String(row.id) : undefined,
+      password: row.password ? String(row.password) : undefined,
+      subId: row.subId ? String(row.subId) : row.sub_id ? String(row.sub_id) : undefined,
+    });
+  }
+  return out;
 }
 
 export function subTxtBodyFromUserLinks(links: string[]): string {
@@ -315,7 +352,10 @@ export function buildAdoptionFromLiveFiles(
     adoption.entryNginxSubsConfPath = "/etc/nginx/conf.d/vpn-subs.conf";
   }
   const nft = exitFiles["/etc/vpn-relay/ruexit-awg.nft"];
-  if (nft) Object.assign(adoption, parseRuexitNftForAdoption(nft));
+  if (nft) {
+    adoption.ruexitAwgNftSnapshot = nft;
+    Object.assign(adoption, parseRuexitNftForAdoption(nft));
+  }
   const fw = exitFiles["/usr/local/sbin/vpn-ruexit-fw.sh"];
   if (fw) {
     const iface = parseRuexitFwIface(fw);
@@ -348,6 +388,14 @@ export function buildAdoptionFromLiveFiles(
   if (panelAdopt?.length && !adoption.panelInboundAdoptions?.length) {
     adoption.panelInboundAdoptions = panelAdopt;
   }
+  const entryPromote = entryFiles["/usr/local/bin/vpn-subs-promote"];
+  if (entryPromote?.trim()) adoption.entryVpnSubsPromoteSnapshot = entryPromote;
+  const entrySync = entryFiles["/usr/local/bin/vpn-subs-sync"];
+  if (entrySync?.trim()) adoption.entryVpnSubsSyncSnapshot = entrySync;
+  const entryHttpUnit = entryFiles["/etc/systemd/system/vpn-subs-http.service"];
+  if (entryHttpUnit?.trim()) adoption.entryVpnSubsHttpServiceSnapshot = entryHttpUnit;
+  const ruexitUnit = exitFiles["/etc/systemd/system/vpn-ruexit-fw.service"];
+  if (ruexitUnit?.trim()) adoption.vpnRuexitFwServiceSnapshot = ruexitUnit;
   adoption.skipGeoRefreshTimers = true;
   adoption.skipSidecarInstallScript = true;
   return adoption;
@@ -387,6 +435,7 @@ export function mergeImportedSecrets(...partials: Partial<RelayPairSecrets>[]): 
     tuicTlsKeyPath: m.tuicTlsKeyPath,
     hy2EntryUserPasswords: m.hy2EntryUserPasswords,
     entryHy2FastInbound: m.entryHy2FastInbound,
+    panelImportedClients: m.panelImportedClients,
   };
 }
 

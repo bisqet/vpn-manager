@@ -15,6 +15,7 @@ import {
   buildAdoptionFromLiveFiles,
   mergeImportedSecrets,
   panelAdoptionFromDockerProbe,
+  panelClientsFromDockerProbe,
   parseSecretsFromEntryFiles,
   parseSecretsFromExitFiles,
   parseSubsUsersJson,
@@ -136,6 +137,9 @@ export async function relayImportLive(opts: {
     parseSecretsFromEntryFiles(entryFiles),
     parseSecretsFromExitFiles(exitFiles),
     secretsFromDockerProbe(dockerProbe),
+    dockerProbe.panel.clients.length > 0
+      ? { panelImportedClients: panelClientsFromDockerProbe(dockerProbe) }
+      : {},
   );
   const enc = await encryptRelaySecrets(opts.masterKey, secrets);
   opts.db
