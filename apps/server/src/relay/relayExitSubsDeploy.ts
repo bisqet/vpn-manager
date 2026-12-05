@@ -34,6 +34,8 @@ export async function buildExitDeploySftpFiles(input: {
   relayPairId: number;
   config: RelayPairConfig;
   secrets: RelayPairSecrets;
+  /** When DB subscriber artifacts are empty, reuse on-host files for idempotent apply. */
+  onHostFiles?: Record<string, string>;
 }): Promise<{ files: Record<string, string>; secrets: RelayPairSecrets }> {
   let secrets = { ...input.secrets };
   const awgKeys = await ensureAwgServerKeys(secrets);
@@ -49,7 +51,7 @@ export async function buildExitDeploySftpFiles(input: {
     secrets,
     subscribers: sidecarSubs,
   });
-  Object.assign(files, await buildExitSubsSftpFiles({ ...input, secrets }));
+  Object.assign(files, await buildExitSubsSftpFiles({ ...input, secrets, onHostFiles: input.onHostFiles }));
   return { files, secrets };
 }
 
@@ -59,6 +61,7 @@ export async function buildExitSubsSftpFiles(input: {
   relayPairId: number;
   config: RelayPairConfig;
   secrets: RelayPairSecrets;
+  onHostFiles?: Record<string, string>;
 }): Promise<Record<string, string>> {
   const rows = input.db
     .query<SubRow, [number]>(
@@ -138,6 +141,10 @@ export async function buildExitSubsSftpFiles(input: {
     files[`${base}/meta.json`] = bundle["meta.json"] + "\n";
     files[`${base}/singbox.json`] = bundle["singbox.json"] + "\n";
     if (bundle["clash.yaml"]) files[`${base}/clash.yaml`] = bundle["clash.yaml"] + "\n";
+    const awgOnHost = input.onHostFiles?.[`${base}/amneziawg.conf`];
+    if (!awg && awgOnHost?.trim()) {
+      awg = awgOnHost;
+    }
     if (!awg) {
       const client = await generateAwgClientMaterial();
       const clientIp = `10.8.0.${Math.min(200, 2 + users.length)}`;

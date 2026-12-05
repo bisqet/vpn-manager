@@ -33,7 +33,6 @@ async function main() {
   loadServerDotenv();
   process.env.RELAY_E2E_LOCAL_XRAY = "1";
   process.env.VPN_SSH_ENABLED = "1";
-  process.env.RELAY_APPLY_LOG_CHANGES = "1";
   if (!existsSync(ARTIFACT)) {
     console.error("apply-noop-check: missing harness state", ARTIFACT);
     process.exit(1);

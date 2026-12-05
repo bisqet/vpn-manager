@@ -130,14 +130,25 @@ export async function applyRelayPair(opts: {
   const pathLists = renderedRelayRemotePaths(config, secrets);
 
   const e2eXrayPath = "/usr/local/etc/xray/e2e-config.json";
+  const skipExitSubsPipeline = config.adoption?.skipExitSubsPipeline === true;
+
+  const subsRows = listRelaySubscribers(opts.db, opts.relayPairId);
+  const subsUserPaths = subsRows.flatMap((r) =>
+    r.disabled === 1
+      ? []
+      : [`/root/vpn-subs/users/${r.token}/amneziawg.conf`, `/root/vpn-subs/users/${r.token}/xray.json`],
+  );
+  const exitPrefetchPaths = [...new Set([...pathLists.exit, e2eXrayPath, ...subsUserPaths])];
+  const entryActual = await fetchRemoteFiles(opts.sshExec, entryConn, pathLists.entry);
+  const exitActual = await fetchRemoteFiles(opts.sshExec, exitConn, exitPrefetchPaths);
+
   let e2eXrayJson: string | undefined;
   if (dockerE2e) {
-    const existingE2e = await fetchRemoteFiles(opts.sshExec, exitConn, [e2eXrayPath]);
-    const onHost = existingE2e[e2eXrayPath];
+    const onHost = exitActual[e2eXrayPath];
     if (onHost !== undefined && onHost.length > 0) {
       e2eXrayJson = onHost;
     } else {
-      const subs = listRelaySubscribers(opts.db, opts.relayPairId).map((s) => ({
+      const subs = subsRows.map((s) => ({
         token: s.token,
         displayName: s.display_name,
         disabled: s.disabled === 1,
@@ -147,8 +158,6 @@ export async function applyRelayPair(opts: {
       e2eXrayJson = local.xrayJson;
     }
   }
-
-  const skipExitSubsPipeline = config.adoption?.skipExitSubsPipeline === true;
 
   const entryDesired = renderEntryRelayFiles(config, secrets).files;
   let exitDesired = { ...renderExitRelayFiles(config, secrets).files };
@@ -163,15 +172,21 @@ export async function applyRelayPair(opts: {
       relayPairId: opts.relayPairId,
       config,
       secrets,
+      onHostFiles: exitActual,
     });
     secrets = exitDeploy.secrets;
     exitDeployFiles = exitDeploy.files;
     exitDesired = { ...exitDesired, ...exitDeployFiles };
+    const missingOnHost = Object.keys(exitDeployFiles).filter((p) => exitActual[p] === undefined);
+    if (missingOnHost.length > 0) {
+      Object.assign(
+        exitActual,
+        await fetchRemoteFiles(opts.sshExec, exitConn, missingOnHost),
+      );
+    }
   }
 
-  const exitFetchPaths = [...new Set([...pathLists.exit, ...Object.keys(exitDeployFiles)])];
-  const entryActual = await fetchRemoteFiles(opts.sshExec, entryConn, pathLists.entry);
-  const exitActual = await fetchRemoteFiles(opts.sshExec, exitConn, exitFetchPaths);
+  const exitFetchPaths = [...new Set([...exitPrefetchPaths, ...Object.keys(exitDeployFiles)])];
 
   const entryChanged = filterChangedFiles(entryDesired, entryActual);
   const exitChanged = filterChangedFiles(exitDesired, exitActual);
@@ -180,13 +195,6 @@ export async function applyRelayPair(opts: {
 
   if (entryChangedSet.size === 0 && exitChangedSet.size === 0) {
     return { backupStamp: stamp, noop: true };
-  }
-
-  if (process.env.RELAY_APPLY_LOG_CHANGES === "1") {
-    console.error(
-      "[relay-apply] changed paths",
-      JSON.stringify({ entry: [...entryChangedSet], exit: [...exitChangedSet] }),
-    );
   }
 
   const phaseOpts = {
