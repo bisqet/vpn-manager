@@ -13,7 +13,10 @@ import { hashPassword } from "../../apps/server/src/auth/password";
 import { encryptVpnPassword } from "../../apps/server/src/crypto/vpnSecret";
 import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
 import { decryptRelaySecrets } from "../../apps/server/src/relay/relaySecretsCrypto";
-import { refreshRelaySubscriberArtifactsInDb } from "../../apps/server/src/relay/relaySubscriberSync";
+import {
+  refreshRelaySubscriberArtifactsInDb,
+  syncRelayExitSubscribers,
+} from "../../apps/server/src/relay/relaySubscriberSync";
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
 import { e2eRelayConfig } from "./render-fixtures";
 
@@ -140,30 +143,40 @@ async function main() {
     pairSecretsRow.secrets_ciphertext,
     pairSecretsRow.secrets_nonce,
   );
+  const pairConfig = JSON.parse(pairSecretsRow.config_json) as ReturnType<typeof e2eRelayConfig>;
   refreshRelaySubscriberArtifactsInDb({
     db,
     relayPairId: pairId,
     subId,
-    config: JSON.parse(pairSecretsRow.config_json),
+    config: pairConfig,
     secrets: secretsAfterApply,
   });
 
-  const patchRes = await api(`/relay-pairs/${pairId}/subscribers/${subId}`, {
-    method: "PATCH",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ displayName: "E2E-Proof" }),
+  await syncRelayExitSubscribers({
+    db,
+    masterKey: env.masterKey,
+    relayPairId: pairId,
+    sshExec,
   });
-  if (!patchRes.res.ok) throw new Error(`subscriber sync: ${patchRes.text}`);
 
-  const sync = await sshExec({
-    host: ENTRY_SSH_HOST,
-    port: ENTRY_SSH_PORT,
-    user: "root",
-    password: "e2e",
-    remoteScript: "/usr/local/bin/vpn-subs-sync",
-    timeoutMs: 120_000,
-  });
-  if (sync.code !== 0) throw new Error(`entry subs sync: ${sync.stderr}`);
+  let entrySyncErr = "";
+  for (let attempt = 0; attempt < 90; attempt++) {
+    const sync = await sshExec({
+      host: ENTRY_SSH_HOST,
+      port: ENTRY_SSH_PORT,
+      user: "root",
+      password: "e2e",
+      remoteScript: "/usr/local/bin/vpn-subs-sync",
+      timeoutMs: 120_000,
+    });
+    if (sync.code === 0) {
+      entrySyncErr = "";
+      break;
+    }
+    entrySyncErr = sync.stderr || sync.stdout;
+    await Bun.sleep(2_000);
+  }
+  if (entrySyncErr) throw new Error(`entry subs sync: ${entrySyncErr}`);
 
   writeFileSync(
     ARTIFACT,
