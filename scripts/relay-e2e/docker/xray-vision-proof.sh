@@ -6,7 +6,8 @@ TOKEN="${XRAY_PROOF_TOKEN:?}"
 ENTRY_HTTPS="${XRAY_ENTRY_HTTPS:-https://172.30.0.10:8443}"
 ENTRY_TCP="${XRAY_ENTRY_TCP:-172.30.0.10:9443}"
 
-for _ in $(seq 1 45); do
+PORT_WAIT_LOOPS="${XRAY_PORT_WAIT_LOOPS:-45}"
+for _ in $(seq 1 "$PORT_WAIT_LOOPS"); do
   (echo >/dev/tcp/${ENTRY_TCP%:*}/${ENTRY_TCP#*:}) 2>/dev/null && break
   sleep 1
 done

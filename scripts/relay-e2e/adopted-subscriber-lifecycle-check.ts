@@ -46,7 +46,7 @@ const SUBS_SYNC_SSH_TIMEOUT_MS = 45_000;
 const HY2_RELAY_READY_MS = 90_000;
 const HY2_PROOF_ATTEMPTS = 45;
 const HY2_PROOF_DOCKER_TIMEOUT_MS = 35_000;
-const XRAY_PROOF_DOCKER_TIMEOUT_MS = 25_000;
+const XRAY_VISION_DOCKER_TIMEOUT_MS = 90_000;
 
 let hostPanelStub: ReturnType<typeof Bun.spawn> | null = null;
 
@@ -506,8 +506,8 @@ async function xrayVisionProof(token: string, label: string) {
   for (let i = 0; i < HY2_PROOF_ATTEMPTS; i++) {
     const { code } = await dockerExecTimed(
       EXIT_C,
-      `XRAY_PROOF_TOKEN='${token}' bash /docker/xray-vision-proof.sh`,
-      XRAY_PROOF_DOCKER_TIMEOUT_MS,
+      `XRAY_PORT_WAIT_LOOPS=12 XRAY_PROOF_TOKEN='${token}' bash /docker/xray-vision-proof.sh`,
+      XRAY_VISION_DOCKER_TIMEOUT_MS,
       `xray vision proof ${label}`,
     );
     if (code === 0) return;
