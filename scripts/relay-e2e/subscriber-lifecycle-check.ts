@@ -28,11 +28,19 @@ async function hy2Obfs(): Promise<string> {
   return stdout.trim();
 }
 
-async function hy2Proof(token: string, obfs: string): Promise<boolean> {
+async function hy2ProofOnce(token: string, obfs: string, server: string): Promise<boolean> {
   const { code } = await dockerExec(
-    `HY2_SERVER=172.30.0.20:20808 HY2_TOKEN='${token}' HY2_OBFS='${obfs}' bash /docker/hy2-proof-client.sh`,
+    `HY2_SERVER='${server}' HY2_TOKEN='${token}' HY2_OBFS='${obfs}' bash /docker/hy2-proof-client.sh`,
   );
   return code === 0;
+}
+
+async function hy2ProofViaEntry(token: string, obfs: string): Promise<boolean> {
+  for (let attempt = 0; attempt < 45; attempt++) {
+    if (await hy2ProofOnce(token, obfs, "172.30.0.10:25443")) return true;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  return false;
 }
 
 async function main() {
@@ -59,7 +67,16 @@ async function main() {
   }
 
   await dockerExec("/docker/e2e-relay-activate.sh exit");
-  await new Promise((r) => setTimeout(r, 8000));
+  for (let i = 0; i < 60; i++) {
+    const port = await dockerExec("bash -lc 'ss -ulnp | grep -qE \":25443\\\\s\"'");
+    if (port.code === 0) break;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  for (let i = 0; i < 30; i++) {
+    const m = await dockerExec("curl -fsS --max-time 2 http://127.0.0.1:18881/ | head -c 20");
+    if (m.code === 0 && m.stdout.includes("EXIT")) break;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
   const obfs = await hy2Obfs();
   if (!obfs) throw new Error("missing hy2 obfs on exit");
 
