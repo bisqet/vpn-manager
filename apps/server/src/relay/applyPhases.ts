@@ -173,7 +173,10 @@ fi
       script: opts.dockerE2e
         ? `set -euo pipefail
 chmod +x /usr/local/sbin/vpn-fast-nat.sh /usr/local/sbin/vpn-backbone-watch.sh
-if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh exit; bash /docker/backbone-watch-docker.sh &; fi
+if [ -f /docker/e2e-mode ]; then
+  /docker/e2e-relay-activate.sh exit
+  bash /docker/backbone-watch-docker.sh &
+fi
 `
         : `set -euo pipefail
 chmod +x /usr/local/sbin/vpn-fast-nat.sh /usr/local/sbin/vpn-backbone-watch.sh
