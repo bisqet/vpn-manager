@@ -20,10 +20,11 @@ export async function fetchRemoteFiles(
   const res = await sshExec({ ...conn, remoteScript: script, timeoutMs, stdoutLimit: 0 });
   const out: Record<string, string> = {};
   const require = new Set(opts?.requirePaths ?? []);
+  let cursor = 0;
 
   for (const p of paths) {
     const start = `___FILE___${p}___`;
-    const i = res.stdout.indexOf(start);
+    const i = res.stdout.indexOf(start, cursor);
     if (i < 0) {
       if (require.has(p)) {
         throw new Error(`remote file missing on host: ${p}`);
@@ -53,6 +54,7 @@ export async function fetchRemoteFiles(
       );
     }
     out[p] = body;
+    cursor = j + "___END___".length;
   }
   return out;
 }
