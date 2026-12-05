@@ -107,7 +107,11 @@ fi
     phases.push({
       id: "nginx_validate_reload",
       title: "Validate and reload nginx",
-      script: `set -euo pipefail
+      script: opts.dockerE2e
+        ? `set -euo pipefail
+if command -v nginx >/dev/null 2>&1; then nginx -t >/dev/null 2>&1; fi
+`
+        : `set -euo pipefail
 nginx -t
 systemctl reload nginx
 `,
