@@ -25,7 +25,7 @@ if [ "$ROLE" = entry ]; then
     if ip -4 addr show dev fast0 2>/dev/null | grep -q 10.67.67.1; then break; fi
     sleep 1
   done
-  python3 -m http.server 18880 --bind 10.67.67.1 &
+  python3 /docker/stub-marker-http.py RU_ENTRY_MARKER 18880 10.67.67.1 &
 else
   install_file "$FIX/etc_vpn-relay_rathole-client.v6.toml" /etc/vpn-relay/rathole-client.v6.toml
   install_file "$FIX/etc_vpn-relay_rathole-client.v4.toml" /etc/vpn-relay/rathole-client.v4.toml
@@ -51,7 +51,7 @@ else
   fi
   /usr/local/bin/hysteria server -c /opt/vpn-manager/test-hy2/config.yaml >/tmp/hy2.log 2>&1 &
   sleep 2
-  python3 -m http.server 18881 --bind 0.0.0.0 &
+  python3 /docker/stub-marker-http.py EXIT_FOREIGN_MARKER 18881 0.0.0.0 &
   /usr/local/sbin/vpn-fast-nat.sh || true
 fi
 sleep 8
