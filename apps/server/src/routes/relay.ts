@@ -16,6 +16,7 @@ import {
   type RelayPairConfig,
 } from "../relay/types";
 import { withDefaultRelayConfig } from "../relay/defaults";
+import { redactRelayConfigForApi } from "../relay/relayDto";
 import { pickSubscriptionFormat, SUBSCRIPTION_FORMAT_FILES } from "../relay/subscriptionUa";
 import { buildEntryRelayApplyPhases, buildExitRelayApplyPhases, buildRelayTeardownScript } from "../relay/applyPhases";
 import { applyRelayPair } from "../relay/relayApply";
@@ -94,7 +95,7 @@ function healthFromRow(row: RelayPairRow): RelayHealthSnapshot {
 }
 
 function toDto(row: RelayPairRow) {
-  const config = parseConfig(row.config_json);
+  const config = redactRelayConfigForApi(parseConfig(row.config_json));
   return {
     id: row.id,
     name: row.name,
@@ -632,7 +633,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       download: row.traffic_download,
       total: row.traffic_total,
       expire: row.traffic_expire,
-      linksB64Lines: row.links_b64_lines,
+      subTxtBody: row.links_b64_lines,
       xray: JSON.parse(row.xray_json),
       singbox: JSON.parse(row.singbox_json),
       clash: row.clash_json ? JSON.parse(row.clash_json) : undefined,

@@ -157,9 +157,10 @@ export function renderExitSidecarAuthFiles(input: {
   secrets: RelayPairSecrets;
   subscribers: SidecarSubscriber[];
 }): Record<string, string> {
-  const { obfs, obfsB } = requireHy2ObfsSecrets(input.secrets);
+  const obfs = requireHy2ObfsSecrets(input.secrets, input.config, "hy2");
+  const obfsB = requireHy2ObfsSecrets(input.secrets, input.config, "hy2b");
   const tlsName = input.config.exitAddresses.tlsName ?? "relay.example";
-  const { certPath, keyPath } = requireTuicTlsPaths(input.secrets);
+  const { certPath, keyPath } = requireTuicTlsPaths(input.secrets, input.config);
   const lockSeed = input.secrets.subscriptionSyncKey;
   const hy2 = renderHy2ServerYaml({
     listenPort: 443,

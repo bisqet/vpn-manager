@@ -22,6 +22,9 @@ server {
   listen ${httpsPort} ssl http2;
   listen [::]:${httpsPort} ssl http2;
   server_name _;
+  access_log off;
+  server_tokens off;
+  ssl_protocols TLSv1.2 TLSv1.3;
   ssl_certificate /etc/letsencrypt/live/${ip}/fullchain.pem;
   ssl_certificate_key /etc/letsencrypt/live/${ip}/privkey.pem;
   location /sub/ {
@@ -68,15 +71,20 @@ function renderRuexitFwScript(config: RelayPairConfig): string {
   const iface = config.adoption?.awgIfaceName ?? "awg0";
   return `#!/bin/bash
 set -euo pipefail
-iptables -C INPUT -p tcp --dport 10882 ! -i ${iface} -j DROP 2>/dev/null || iptables -A INPUT -p tcp --dport 10882 ! -i ${iface} -j DROP
-nft -f /etc/vpn-relay/ruexit-awg.nft 2>/dev/null || true
+iptables -C INPUT -p tcp --dport 10882 ! -i ${iface} -j DROP 2>/dev/null || \\
+  iptables -I INPUT 1 -p tcp --dport 10882 ! -i ${iface} -j DROP
+ip6tables -C INPUT -p tcp --dport 10882 -j DROP 2>/dev/null || \\
+  ip6tables -I INPUT 1 -p tcp --dport 10882 -j DROP
+nft -f /etc/vpn-relay/ruexit-awg.nft
 `;
 }
 
-function systemdUnitAfterRelay(name: string, body: string): string {
+function systemdUnitAfterRelay(name: string, body: string, opts?: { wantsOnly?: boolean }): string {
+  const relayDep = opts?.wantsOnly ? "Wants=vpn-relay.service" : "Requires=vpn-relay.service";
   return `[Unit]
 Description=${name}
 After=network-online.target vpn-relay.service
+${relayDep}
 Wants=network-online.target
 
 ${body.trim()}
@@ -97,6 +105,13 @@ export function renderEntryProvisionExtras(
     [`${SYSTEMD}/vpn-subs-http.service`]: systemdUnitAfterRelay(
       "vpn-subs HTTP",
       `[Service]
+Type=simple
+DynamicUser=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/vpn-subs
 ExecStart=/usr/bin/python3 /usr/local/lib/vpn-subs/server.py
 Restart=always
 [Install]
@@ -116,9 +131,11 @@ Type=oneshot
 ExecStart=/usr/local/bin/vpn-subs-sync
 `,
     ),
-    [`${SYSTEMD}/vpn-geo-refresh-entry.timer`]: renderGeoRefreshTimerUnit(),
-    [`${SYSTEMD}/vpn-geo-refresh-entry.service`]: renderGeoRefreshServiceUnit("entry"),
   };
+  if (!config.adoption?.skipGeoRefreshTimers) {
+    files[`${SYSTEMD}/vpn-geo-refresh-entry.timer`] = renderGeoRefreshTimerUnit();
+    files[`${SYSTEMD}/vpn-geo-refresh-entry.service`] = renderGeoRefreshServiceUnit("entry");
+  }
   if (nginxPath !== "/etc/nginx/conf.d/vpn-manager-subs.conf") {
     // Adopted live nginx path — do not render a second default server file.
     delete files["/etc/nginx/conf.d/vpn-manager-subs.conf"];
@@ -132,8 +149,9 @@ export function renderExitProvisionExtras(
   subscribers: { token: string; disabled: boolean }[] = [],
 ): Record<string, string> {
   const tls = config.exitAddresses.tlsName ?? "example.com";
-  const { obfs, obfsB } = requireHy2ObfsSecrets(secrets);
-  const { certPath, keyPath } = requireTuicTlsPaths(secrets);
+  const obfs = requireHy2ObfsSecrets(secrets, config, "hy2");
+  const obfsB = requireHy2ObfsSecrets(secrets, config, "hy2b");
+  const { certPath, keyPath } = requireTuicTlsPaths(secrets, config);
 
   const files: Record<string, string> = {
     "/opt/vpn-manager/test-hy2/config.yaml": renderHy2ServerYaml({
@@ -188,15 +206,21 @@ Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/local/sbin/vpn-ruexit-fw.sh
 ExecStop=/usr/sbin/iptables -D INPUT -p tcp --dport 10882 ! -i ${config.adoption?.awgIfaceName ?? "awg0"} -j DROP
+ExecStop=/usr/sbin/ip6tables -D INPUT -p tcp --dport 10882 -j DROP
+ExecStop=/usr/sbin/nft delete table ip ruexit_awg
+[Install]
+WantedBy=multi-user.target
 `,
     ),
-    [`${SYSTEMD}/vpn-geo-refresh-exit.timer`]: renderGeoRefreshTimerUnit(),
-    [`${SYSTEMD}/vpn-geo-refresh-exit.service`]: renderGeoRefreshServiceUnit("exit"),
-    "/usr/local/sbin/vpn-relay-install-sidecars.sh": renderExitSidecarInstallScript(),
+    "/usr/local/sbin/vpn-relay-install-sidecars.sh": renderExitSidecarInstallScript(config),
     "/usr/local/bin/vpn-subs-build-exit": renderExitSubsBuildScript(),
     "/usr/local/lib/vpn-subs/exit-bundle-http.py": renderExitSubsHttpServerPy(secrets.subscriptionSyncKey),
     "/root/vpn-subs/subs-users.json": renderExitSubsUsersJson(config, []),
   };
+  if (!config.adoption?.skipGeoRefreshTimers) {
+    files[`${SYSTEMD}/vpn-geo-refresh-exit.timer`] = renderGeoRefreshTimerUnit();
+    files[`${SYSTEMD}/vpn-geo-refresh-exit.service`] = renderGeoRefreshServiceUnit("exit");
+  }
 
   const out: Record<string, string> = {};
   for (const [p, c] of Object.entries(files)) {

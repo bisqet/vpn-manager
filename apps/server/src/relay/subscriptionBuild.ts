@@ -1,5 +1,11 @@
 import { patchClashRuDirect, patchSingboxRuDirect, patchXrayRuDirect } from "./routingPatch";
 
+/** sub.txt on disk: single base64 layer over plain share URL lines. */
+export function encodeSubTxtBody(plainShareLines: string): string {
+  const body = plainShareLines.endsWith("\n") ? plainShareLines : plainShareLines ? `${plainShareLines}\n` : "";
+  return Buffer.from(body, "utf8").toString("base64");
+}
+
 export type SubscriptionUserRecord = {
   name: string;
   token: string;
@@ -7,8 +13,8 @@ export type SubscriptionUserRecord = {
   download: number;
   total: number;
   expire: number;
-  /** base64-encoded share links (one per line) for sub.txt */
-  linksB64Lines: string;
+  /** Exact sub.txt body: base64(plain share URLs, one per line, trailing newline) */
+  subTxtBody: string;
   xray: Record<string, unknown>;
   singbox: Record<string, unknown>;
   clash?: Record<string, unknown>;
@@ -38,7 +44,7 @@ export function buildUserSubscriptionBundle(user: SubscriptionUserRecord): Subsc
   };
 
   const files: SubscriptionBundleFiles = {
-    "sub.txt": Buffer.from(user.linksB64Lines, "utf8").toString("base64"),
+    "sub.txt": user.subTxtBody,
     "xray.json": JSON.stringify([xray], null, 2),
     "singbox.json": JSON.stringify(singbox, null, 2),
     "meta.json": JSON.stringify(meta),
