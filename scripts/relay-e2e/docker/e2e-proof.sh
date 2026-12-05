@@ -88,6 +88,7 @@ hy2_run_client() {
 set -euo pipefail
 pgrep -f 'hysteria server' >/dev/null
 cat > /tmp/hy2-client.yaml <<EOC
+logLevel: info
 server: ${server_addr}
 auth: ${TOKEN}:${TOKEN}
 obfs:
@@ -100,12 +101,13 @@ tls:
 socks5:
   listen: 127.0.0.1:11082
 EOC
-pkill -f 'hysteria client -c /tmp/hy2-client.yaml' 2>/dev/null || true
+pkill -f '/tmp/hy2-client.yaml' 2>/dev/null || true
 : > /tmp/hy2-client.log
 hysteria client -c /tmp/hy2-client.yaml >>/tmp/hy2-client.log 2>&1 &
-client_pid=\$!
-sleep 3
-kill -0 \"\$client_pid\"
+for _ in \$(seq 1 25); do
+  grep -qiE 'connected to server|listening on|SOCKS' /tmp/hy2-client.log 2>/dev/null && break
+  sleep 0.2
+done
 curl -fsS --max-time 15 -x socks5h://127.0.0.1:11082 http://172.30.0.20:18881/ | grep -q EXIT_FOREIGN_MARKER
 "
 }
@@ -115,6 +117,10 @@ for attempt in $(seq 1 45); do
   if hy2_run_client "172.30.0.10:25443"; then
     hy2_ok=true
     break
+  fi
+  if [ "$attempt" -eq 1 ] || [ "$attempt" -eq 10 ] || [ "$attempt" -eq 45 ]; then
+    echo "e2e-proof: hy2 attempt ${attempt} client log tail:"
+    $D exec "$EXIT" tail -20 /tmp/hy2-client.log 2>/dev/null || true
   fi
   if [ "$attempt" -eq 10 ] || [ "$attempt" -eq 25 ]; then
     $D exec "$EXIT" bash -lc '/docker/e2e-relay-activate.sh exit'
