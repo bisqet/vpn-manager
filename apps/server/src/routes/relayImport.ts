@@ -1,6 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { decryptVpnPassword } from "../crypto/vpnSecret";
-import { diffFileMaps, diffHasFunctionalChanges } from "../relay/fileDiff";
+import { diffFileMaps } from "../relay/fileDiff";
+import { buildRelayDesiredState } from "../relay/relayDesiredState";
+import { filterChangedFiles } from "../relay/relayApplyPaths";
 import {
   LIVE_IMPORT_DOCKER_PROBE_SCRIPT,
   parseDockerProbeJson,
@@ -85,15 +87,24 @@ export async function relayDryRunDiff(opts: {
   const secrets = await decryptRelaySecrets(opts.masterKey, row.secrets_ciphertext, row.secrets_nonce);
   const entryConn = await profileConn(opts.db, opts.masterKey, row.entry_profile_id);
   const exitConn = await profileConn(opts.db, opts.masterKey, row.exit_profile_id);
-  const { entry: entryPaths, exit: exitPaths } = renderedPathLists(config, secrets);
-  const entryActual = await fetchRemoteFiles(opts.sshExec, entryConn, entryPaths);
-  const exitActual = await fetchRemoteFiles(opts.sshExec, exitConn, exitPaths);
-  const entryDiff = diffFileMaps(renderEntryRelayFiles(config, secrets).files, entryActual);
-  const exitDiff = diffFileMaps(renderExitRelayFiles(config, secrets).files, exitActual);
+  const desired = await buildRelayDesiredState({
+    db: opts.db,
+    relayPairId: opts.relayPairId,
+    config,
+    secrets,
+    sshExec: opts.sshExec,
+    entryConn,
+    exitConn,
+  });
+  const entryChanged = filterChangedFiles(desired.entryDesired, desired.entryActual);
+  const exitChanged = filterChangedFiles(desired.exitDesired, desired.exitActual);
+  const entryDiff = diffFileMaps(desired.entryDesired, desired.entryActual);
+  const exitDiff = diffFileMaps(desired.exitDesired, desired.exitActual);
+  const wouldChange = Object.keys(entryChanged).length > 0 || Object.keys(exitChanged).length > 0;
   return {
     entry: entryDiff,
     exit: exitDiff,
-    wouldChange: diffHasFunctionalChanges(entryDiff) || diffHasFunctionalChanges(exitDiff),
+    wouldChange,
   };
 }
 

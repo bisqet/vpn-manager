@@ -94,3 +94,34 @@ systemctl is-active --quiet vpn-fast.service && fast_ok=1 || true
 echo DETAIL=entry_relay:$relay_ok entry_fast:$fast_ok
 `;
 }
+
+/** Fails the shell when backbone or core units are unhealthy after apply restarts. */
+export function buildRelayApplyHealthGateScript(
+  side: "entry" | "exit",
+  opts?: { entryIpv4: string; entryIpv6?: string; controlPort: number },
+): string {
+  if (side === "entry") {
+    return `set -euo pipefail
+probe=$(${buildEntryHealthProbeScript()})
+echo "$probe"
+echo "$probe" | grep -q 'entry_relay:1' || { echo "entry relay unhealthy" >&2; exit 1; }
+echo "$probe" | grep -q 'entry_fast:1' || { echo "entry fast unhealthy" >&2; exit 1; }
+`;
+  }
+  const entryIpv4 = opts?.entryIpv4 ?? "ENTRY_IPV4";
+  const entryIpv6 = opts?.entryIpv6 ?? "";
+  const controlPort = opts?.controlPort ?? 24680;
+  return `set -euo pipefail
+probe=$(${buildExitHealthProbeScript({ entryIpv4, entryIpv6, controlPort })})
+echo "$probe"
+cur=$(echo "$probe" | awk -F= '/^BACKBONE=/{print $2; exit}')
+[ "$cur" = v4 ] || [ "$cur" = v6 ] || { echo "missing BACKBONE" >&2; exit 1; }
+echo "$probe" | grep -q 'relay:1' || { echo "exit relay unhealthy" >&2; exit 1; }
+echo "$probe" | grep -q 'fast:1' || { echo "exit fast unhealthy" >&2; exit 1; }
+if [ "$cur" = v6 ]; then
+  echo "$probe" | grep -q 'V6_OK=1' || { echo "v6 backbone probe failed" >&2; exit 1; }
+else
+  echo "$probe" | grep -q 'V4_OK=1' || { echo "v4 backbone probe failed" >&2; exit 1; }
+fi
+`;
+}

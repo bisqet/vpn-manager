@@ -151,6 +151,7 @@ export function buildSftpUploadFn(): (
                 ? `chown '${file.owner.replace(/'/g, "'\\''")}' '${tmpQ}'\n`
                 : "";
               const verifyScript = `set -euo pipefail
+trap 'rm -f '${tmpQ}'' ERR
 got=$(sha256sum '${tmpQ}' | awk '{print $1}')
 test "$got" = '${digest}'
 ${ownerLine}chmod ${finalMode.toString(8)} '${tmpQ}'

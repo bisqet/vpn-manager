@@ -13,10 +13,7 @@ import { hashPassword } from "../../apps/server/src/auth/password";
 import { encryptVpnPassword } from "../../apps/server/src/crypto/vpnSecret";
 import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
 import { decryptRelaySecrets } from "../../apps/server/src/relay/relaySecretsCrypto";
-import {
-  refreshRelaySubscriberArtifactsInDb,
-  syncRelayExitSubscribers,
-} from "../../apps/server/src/relay/relaySubscriberSync";
+import { refreshRelaySubscriberArtifactsInDb } from "../../apps/server/src/relay/relaySubscriberSync";
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
 import { e2eRelayConfig } from "./render-fixtures";
 
@@ -153,13 +150,6 @@ async function main() {
     subId,
     config: pairConfig,
     secrets: secretsAfterApply,
-  });
-
-  await syncRelayExitSubscribers({
-    db,
-    masterKey: env.masterKey,
-    relayPairId: pairId,
-    sshExec,
   });
 
   let entrySyncErr = "";

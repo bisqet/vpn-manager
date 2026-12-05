@@ -21,7 +21,11 @@ import { pickSubscriptionFormat, SUBSCRIPTION_FORMAT_FILES } from "../relay/subs
 import { buildEntryRelayApplyPhases, buildExitRelayApplyPhases, buildRelayTeardownScript } from "../relay/applyPhases";
 import { renderedRelayRemotePaths } from "../relay/relayApplyPaths";
 import { applyRelayPair } from "../relay/relayApply";
-import { refreshRelaySubscriberArtifactsInDb, syncRelayExitSubscribers } from "../relay/relaySubscriberSync";
+import {
+  applyRelayPairAfterSubscriberChange,
+  subscriberApplyBlockedReason,
+} from "../relay/relaySubscriberApply";
+import { refreshRelaySubscriberArtifactsInDb } from "../relay/relaySubscriberSync";
 import { relayDryRunDiff, relayImportLive } from "./relayImport";
 import { rollbackRelayPair } from "./relayOps";
 import { probeRelayPairHealth } from "../relay/relayHealth";
@@ -49,18 +53,54 @@ type RelayPairRow = {
   updated_at: string;
 };
 
-async function maybeSyncSubscribers(opts: RelayRoutesOptions, db: Database, relayPairId: number) {
-  if (!opts.sshExec) return null;
+function exitProfilePanelReady(db: Database, exitProfileId: number): boolean {
+  const row = db
+    .query<
+      {
+        operational_status: string;
+        xui_secrets_ciphertext: Uint8Array | null;
+        xui_secrets_nonce: Uint8Array | null;
+      },
+      [number]
+    >(
+      `SELECT operational_status, xui_secrets_ciphertext, xui_secrets_nonce FROM vpn_profiles WHERE id = ?`,
+    )
+    .get(exitProfileId);
+  return Boolean(
+    row?.operational_status === "working" && row.xui_secrets_ciphertext && row.xui_secrets_nonce,
+  );
+}
+
+async function deploySubscriberChange(
+  opts: RelayRoutesOptions,
+  db: Database,
+  relayPairId: number,
+): Promise<{ blocked?: string; error?: string }> {
+  const pair = db
+    .query<{ apply_status: string; config_json: string; exit_profile_id: number }, [number]>(
+      "SELECT apply_status, config_json, exit_profile_id FROM relay_pairs WHERE id = ?",
+    )
+    .get(relayPairId);
+  if (!pair || pair.apply_status !== "applied") return {};
+  const config = parseConfig(pair.config_json);
+  const blocked = subscriberApplyBlockedReason({
+    config,
+    sshExec: opts.sshExec,
+    exitPanelOperational: exitProfilePanelReady(db, pair.exit_profile_id),
+    dockerE2e: process.env.RELAY_E2E_LOCAL_XRAY === "1",
+  });
+  if (blocked) return { blocked };
+  if (!opts.sshExec) return { blocked: "SSH is not configured." };
   try {
-    await syncRelayExitSubscribers({
+    await applyRelayPairAfterSubscriberChange({
       db,
       masterKey: opts.masterKey,
       relayPairId,
       sshExec: opts.sshExec,
     });
-    return null;
+    return {};
   } catch (e) {
-    return e instanceof Error ? e.message : String(e);
+    return { error: e instanceof Error ? e.message : String(e) };
   }
 }
 
@@ -256,7 +296,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
         ).run(prevStatus ?? "applied", id);
       } else {
         db.query(
-          `UPDATE relay_pairs SET apply_status = ?, last_apply_error = NULL, last_apply_at = datetime('now'), backbone_active = 'v6', updated_at = datetime('now') WHERE id = ?`,
+          `UPDATE relay_pairs SET apply_status = ?, last_apply_error = NULL, last_apply_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`,
         ).run("applied", id);
       }
       const updated = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id)!;
@@ -508,8 +548,10 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       .query(`INSERT INTO relay_subscribers (relay_pair_id, display_name, token, links_b64_lines, xray_json, singbox_json, clash_json, amneziawg_config)
               VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`)
       .get(id, displayName, token, links, xrayJson, singboxJson, clashJson, awg) as { id: number };
-    const syncWarning = await maybeSyncSubscribers(opts, db, id);
-    return c.json({ id: r.id, token, ...(syncWarning ? { syncWarning } : {}) }, 201);
+    const deploy = await deploySubscriberChange(opts, db, id);
+    if (deploy.blocked) return c.json({ error: deploy.blocked }, 409);
+    if (deploy.error) return c.json({ error: deploy.error }, 500);
+    return c.json({ id: r.id, token }, 201);
   });
 
   app.patch("/:id/subscribers/:subId", async (c) => {
@@ -541,8 +583,10 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
         subId,
       );
     }
-    const syncWarning = await maybeSyncSubscribers(opts, db, id);
-    return c.json({ ok: true, ...(syncWarning ? { syncWarning } : {}) });
+    const deploy = await deploySubscriberChange(opts, db, id);
+    if (deploy.blocked) return c.json({ error: deploy.blocked }, 409);
+    if (deploy.error) return c.json({ error: deploy.error }, 500);
+    return c.json({ ok: true });
   });
 
   app.delete("/:id/subscribers/:subId", async (c) => {
@@ -553,8 +597,10 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       .query(`DELETE FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`)
       .run(subId, id);
     if (r.changes === 0) return c.json({ error: "not found" }, 404);
-    const syncWarning = await maybeSyncSubscribers(opts, db, id);
-    return c.json({ ok: true, ...(syncWarning ? { syncWarning } : {}) });
+    const deploy = await deploySubscriberChange(opts, db, id);
+    if (deploy.blocked) return c.json({ error: deploy.blocked }, 409);
+    if (deploy.error) return c.json({ error: deploy.error }, 500);
+    return c.json({ ok: true });
   });
 
   app.post("/:id/subscribers/:subId/rotate-token", async (c) => {
@@ -582,8 +628,10 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       config,
       secrets: pairSecrets,
     });
-    const syncWarning = await maybeSyncSubscribers(opts, db, id);
-    return c.json({ token, ...(syncWarning ? { syncWarning } : {}) });
+    const deploy = await deploySubscriberChange(opts, db, id);
+    if (deploy.blocked) return c.json({ error: deploy.blocked }, 409);
+    if (deploy.error) return c.json({ error: deploy.error }, 500);
+    return c.json({ token });
   });
 
   app.get("/:id/subscribers/:subId/subscription-url", (c) => {

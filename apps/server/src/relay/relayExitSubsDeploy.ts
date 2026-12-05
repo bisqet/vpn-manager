@@ -28,6 +28,30 @@ function decodeLinksB64(lines: string | null): string {
   return Buffer.from(lines, "base64").toString("utf8");
 }
 
+function trafficFromHostMeta(
+  onHostFiles: Record<string, string> | undefined,
+  userBase: string,
+): { upload: number; download: number; total: number; expire: number } | null {
+  const raw = onHostFiles?.[`${userBase}/meta.json`];
+  if (!raw?.trim()) return null;
+  try {
+    const m = JSON.parse(raw) as {
+      upload?: number;
+      download?: number;
+      total?: number;
+      expire?: number;
+    };
+    return {
+      upload: Number(m.upload ?? 0) || 0,
+      download: Number(m.download ?? 0) || 0,
+      total: Number(m.total ?? 0) || 0,
+      expire: Number(m.expire ?? 0) || 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** Exit SFTP bundle: subs tree, sidecar auth configs, AWG client files. */
 export async function buildExitDeploySftpFiles(input: {
   db: Database;
@@ -125,13 +149,14 @@ export async function buildExitSubsSftpFiles(input: {
       if (!clashText && built.clash) clashText = JSON.stringify(built.clash, null, 2);
       if (!awg && built.amneziawgConfig) awg = built.amneziawgConfig;
     }
+    const liveMeta = trafficFromHostMeta(input.onHostFiles, base);
     const bundle = buildUserSubscriptionBundle({
       name: row.display_name,
       token: row.token,
-      upload: 0,
-      download: 0,
-      total: 0,
-      expire: 0,
+      upload: liveMeta?.upload ?? 0,
+      download: liveMeta?.download ?? 0,
+      total: liveMeta?.total ?? 0,
+      expire: liveMeta?.expire ?? 0,
       subTxtBody: row.links_b64_lines ?? encodeSubTxtBody(links),
       xray: JSON.parse(xrayText || "{}") as Record<string, unknown>,
       singbox: JSON.parse(singText || "{}") as Record<string, unknown>,

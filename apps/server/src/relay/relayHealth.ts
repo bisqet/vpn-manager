@@ -69,10 +69,22 @@ export async function probeRelayPairHealth(opts: {
   return snapshot;
 }
 
-export function recordRelayBackupRows(db: Database, relayPairId: number, stamp: string): void {
-  for (const side of ["entry", "exit"] as const) {
-    db.query(
-      `INSERT OR IGNORE INTO relay_backups (relay_pair_id, stamp, side) VALUES (?, ?, ?)`,
-    ).run(relayPairId, stamp, side);
+export function recordRelayBackupRows(
+  db: Database,
+  relayPairId: number,
+  stamp: string,
+  sides: { entry?: boolean; exit?: boolean } = { entry: true, exit: true },
+): void {
+  if (sides.entry) {
+    db.query(`INSERT OR IGNORE INTO relay_backups (relay_pair_id, stamp, side) VALUES (?, ?, 'entry')`).run(
+      relayPairId,
+      stamp,
+    );
+  }
+  if (sides.exit) {
+    db.query(`INSERT OR IGNORE INTO relay_backups (relay_pair_id, stamp, side) VALUES (?, ?, 'exit')`).run(
+      relayPairId,
+      stamp,
+    );
   }
 }

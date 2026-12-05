@@ -1,0 +1,103 @@
+#!/usr/bin/env bun
+/**
+ * After api-harness: add/rotate/delete a subscriber on an applied pair via guarded apply only.
+ */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
+
+const ROOT = join(import.meta.dir, "../..");
+const statePath = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
+const secrets = JSON.parse(
+  readFileSync(join(ROOT, "scripts/relay-e2e/fixtures/secrets.json"), "utf8"),
+) as { hy2ObfsPassword?: string };
+const sshExec = buildSshExecUsingSpawn();
+const EXIT = "relay-e2e-exit-1";
+
+async function dockerExec(script: string) {
+  const proc = Bun.spawn(["docker", "exec", EXIT, "bash", "-lc", script], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const code = await proc.exited;
+  const stdout = await new Response(proc.stdout).text();
+  const stderr = await new Response(proc.stderr).text();
+  return { code, stdout, stderr };
+}
+
+async function hy2Proof(token: string): Promise<boolean> {
+  const obfs = secrets.hy2ObfsPassword ?? "";
+  const { code } = await dockerExec(
+    `HY2_SERVER=172.30.0.20:20808 HY2_TOKEN='${token}' HY2_OBFS='${obfs}' bash /docker/hy2-proof-client.sh`,
+  );
+  return code === 0;
+}
+
+async function main() {
+  const state = JSON.parse(readFileSync(statePath, "utf8")) as {
+    pairId: number;
+    subId: number;
+    token: string;
+  };
+  const cookie = readFileSync(join(ROOT, "scripts/relay-e2e/.tmp/e2e-cookie.txt"), "utf8").trim();
+  const base = "http://127.0.0.1:3099/api";
+  async function api(path: string, init?: RequestInit) {
+    const res = await fetch(`${base}${path}`, {
+      ...init,
+      headers: { cookie, ...(init?.headers ?? {}) },
+    });
+    const text = await res.text();
+    let json: unknown = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      /* ignore */
+    }
+    return { res, json, text };
+  }
+
+  const originalOk = await hy2Proof(state.token);
+  if (!originalOk) throw new Error("original subscriber hy2 proof failed before lifecycle");
+
+  const addToken = "33333333-3333-4333-8333-333333333333";
+  const add = await api(`/relay-pairs/${state.pairId}/subscribers`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ displayName: "Lifecycle-Add", token: addToken }),
+  });
+  if (!add.res.ok) throw new Error(`add subscriber: ${add.text}`);
+
+  if (!(await hy2Proof(addToken))) throw new Error("hy2 proof failed for added subscriber");
+  if (!(await hy2Proof(state.token))) throw new Error("original subscriber lost access after add");
+
+  const subRow = await api(`/relay-pairs/${state.pairId}/subscribers`);
+  if (!subRow.res.ok) throw new Error(`list subscribers: ${subRow.text}`);
+  const list = subRow.json as { subscribers?: { id: number; token: string }[] };
+  const added = list.subscribers?.find((s) => s.token === addToken);
+  if (!added) throw new Error("added subscriber not in list");
+
+  const rotate = await api(`/relay-pairs/${state.pairId}/subscribers/${added.id}/rotate-token`, {
+    method: "POST",
+  });
+  if (!rotate.res.ok) throw new Error(`rotate: ${rotate.text}`);
+  const newToken = (rotate.json as { token: string }).token;
+
+  if (await hy2Proof(addToken)) throw new Error("old token still works after rotate");
+  if (!(await hy2Proof(newToken))) throw new Error("rotated token hy2 proof failed");
+  if (!(await hy2Proof(state.token))) throw new Error("original subscriber lost access after rotate");
+
+  const del = await api(`/relay-pairs/${state.pairId}/subscribers/${added.id}`, { method: "DELETE" });
+  if (!del.res.ok) throw new Error(`delete: ${del.text}`);
+
+  if (await hy2Proof(newToken)) throw new Error("deleted subscriber token still works");
+  if (!(await hy2Proof(state.token))) throw new Error("original subscriber lost access after delete");
+
+  console.log("subscriber-lifecycle-check OK");
+}
+
+if (import.meta.main) {
+  main().catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });
+}

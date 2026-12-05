@@ -13,7 +13,9 @@ describe("relay rollback scripts", () => {
       expect(exitScript).toContain(p);
     }
     expect(exitScript).toContain("unit-enablement.txt");
-    const entryScript = buildRelayRollbackScript("stamp-1", "entry", config, secrets);
+    const entryScript = buildRelayRollbackScript("stamp-1", "entry", config, secrets, {
+      changedPaths: new Set(["/etc/nginx/conf.d/vpn-subs.conf"]),
+    });
     expect(entryScript).toContain("nginx -t");
     expect(exitScript).toContain('status path');
     expect(exitScript).toContain("absent");

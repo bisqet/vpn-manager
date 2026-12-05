@@ -8,22 +8,15 @@ import {
   buildExitPreflightPhases,
   buildExitRelayApplyPhases,
 } from "./applyPhases";
-import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
 import { decryptRelaySecrets, encryptRelaySecrets } from "./relaySecretsCrypto";
-import { recordRelayBackupRows } from "./relayHealth";
-import { buildExitDeploySftpFiles } from "./relayExitSubsDeploy";
+import { probeRelayPairHealth, recordRelayBackupRows } from "./relayHealth";
+import { buildRelayDesiredState } from "./relayDesiredState";
 import { listRelaySubscribers } from "./relaySubscriberDb";
-import { provisionRelayExitLocalPanel } from "./relayE2eLocalPanel";
 import { provisionRelayExitPanel } from "./relayPanelProvision";
 import { decryptXuiSecretsJson } from "../crypto/xuiSecrets";
 import { buildPanelHttpsUrl } from "../net/panelAddress";
-import { fetchRemoteFiles } from "./relayRemote";
 import { defaultRelaySecretFileMode, fetchRemoteFileMeta } from "./relayRemoteFileMeta";
-import {
-  filterChangedFiles,
-  relayBackupPathsForSide,
-  renderedRelayRemotePaths,
-} from "./relayApplyPaths";
+import { filterChangedFiles, relayBackupPathsForSide } from "./relayApplyPaths";
 import type { RelayPairConfig } from "./types";
 
 const sftpUpload = buildSftpUploadFn();
@@ -138,73 +131,27 @@ export async function applyRelayPair(opts: {
 
   const dockerE2e = process.env.RELAY_E2E_LOCAL_XRAY === "1";
   const forceExitDeploy = process.env.RELAY_E2E_FORCE_EXIT_DEPLOY === "1";
-  const pathLists = renderedRelayRemotePaths(config, secrets);
+  const skipExitSubsPipeline = config.adoption?.skipExitSubsPipeline === true;
+  const subsRows = listRelaySubscribers(opts.db, opts.relayPairId);
+  const manageExitSubs = !skipExitSubsPipeline || subsRows.length > 0;
+
+  const desiredState = await buildRelayDesiredState({
+    db: opts.db,
+    relayPairId: opts.relayPairId,
+    config,
+    secrets,
+    sshExec: opts.sshExec,
+    entryConn,
+    exitConn,
+  });
+  secrets = desiredState.secrets;
+  const entryDesired = desiredState.entryDesired;
+  const exitDesired = desiredState.exitDesired;
+  const entryActual = desiredState.entryActual;
+  const exitActual = desiredState.exitActual;
+  const backboneActive = desiredState.backboneActive;
   const entryBackupPaths = relayBackupPathsForSide("entry", config, secrets);
   const exitBackupPaths = relayBackupPathsForSide("exit", config, secrets);
-
-  const e2eXrayPath = "/usr/local/etc/xray/e2e-config.json";
-  const skipExitSubsPipeline = config.adoption?.skipExitSubsPipeline === true;
-
-  const subsRows = listRelaySubscribers(opts.db, opts.relayPairId);
-  const subsUserPaths = subsRows.flatMap((r) =>
-    r.disabled === 1
-      ? []
-      : [`/root/vpn-subs/users/${r.token}/amneziawg.conf`, `/root/vpn-subs/users/${r.token}/xray.json`],
-  );
-  const exitPrefetchPaths = [...new Set([...pathLists.exit, e2eXrayPath, ...subsUserPaths])];
-  const entryActual = await fetchRemoteFiles(opts.sshExec, entryConn, pathLists.entry);
-  const exitActual = await fetchRemoteFiles(opts.sshExec, exitConn, exitPrefetchPaths);
-
-  let e2eXrayJson: string | undefined;
-  if (dockerE2e) {
-    const onHost = exitActual[e2eXrayPath];
-    if (onHost !== undefined && onHost.length > 0) {
-      e2eXrayJson = onHost;
-    } else if (!skipExitSubsPipeline) {
-      const subs = subsRows.map((s) => ({
-        token: s.token,
-        displayName: s.display_name,
-        disabled: s.disabled === 1,
-      }));
-      const local = await provisionRelayExitLocalPanel({ config, secrets, subscribers: subs });
-      secrets = local.secrets;
-      e2eXrayJson = local.xrayJson;
-    }
-  }
-
-  const entryDesired = renderEntryRelayFiles(config, secrets).files;
-  let exitDesired = { ...renderExitRelayFiles(config, secrets).files };
-  if (e2eXrayJson) {
-    exitDesired[e2eXrayPath] = e2eXrayJson;
-  }
-  if (skipExitSubsPipeline) {
-    for (const p of Object.keys(exitDesired)) {
-      if (p.startsWith("/root/vpn-subs/")) delete exitDesired[p];
-    }
-  }
-
-  let exitDeployFiles: Record<string, string> = {};
-  if (!skipExitSubsPipeline) {
-    const exitDeploy = await buildExitDeploySftpFiles({
-      db: opts.db,
-      relayPairId: opts.relayPairId,
-      config,
-      secrets,
-      onHostFiles: exitActual,
-    });
-    secrets = exitDeploy.secrets;
-    exitDeployFiles = exitDeploy.files;
-    exitDesired = { ...exitDesired, ...exitDeployFiles };
-    const missingOnHost = Object.keys(exitDeployFiles).filter((p) => exitActual[p] === undefined);
-    if (missingOnHost.length > 0) {
-      Object.assign(
-        exitActual,
-        await fetchRemoteFiles(opts.sshExec, exitConn, missingOnHost),
-      );
-    }
-  }
-
-  const exitFetchPaths = [...new Set([...exitPrefetchPaths, ...Object.keys(exitDeployFiles)])];
 
   const entryChanged = filterChangedFiles(entryDesired, entryActual);
   const exitChanged = filterChangedFiles(exitDesired, exitActual);
@@ -219,6 +166,12 @@ export async function applyRelayPair(opts: {
     skipSidecarInstall: config.adoption?.skipSidecarInstallScript === true,
     skipExitSubsPipeline,
     dockerE2e,
+    backboneActive,
+    healthProbe: {
+      entryIpv4: config.entryAddresses.ipv4,
+      entryIpv6: config.entryAddresses.ipv6,
+      controlPort: config.backbone?.ratholeControlPort ?? 24680,
+    },
   };
 
   await runPhases(opts.sshExec, entryConn, buildEntryPreflightPhases(phaseOpts), "entry preflight");
@@ -272,41 +225,51 @@ done
   await writeCreatedManifest(entryConn, entryCreated);
   await writeCreatedManifest(exitConn, exitCreated);
 
-  const runRollback = async (phaseErr: unknown) => {
+  const runRollback = async (phaseErr: unknown): Promise<never> => {
     const { buildRelayRollbackScript } = await import("./relayRollback");
-    if (entryChangedSet.size > 0) {
-      await runPhases(
-        opts.sshExec,
-        entryConn,
-        [
-          {
-            id: "rollback",
-            title: "Rollback entry",
-            script: buildRelayRollbackScript(stamp, "entry", config, secrets, {
-              createdPaths: entryCreated,
-              dockerE2e,
-            }),
-          },
-        ],
-        "entry rollback",
-      );
-    }
-    if (exitChangedSet.size > 0) {
-      await runPhases(
-        opts.sshExec,
-        exitConn,
-        [
-          {
-            id: "rollback",
-            title: "Rollback exit",
-            script: buildRelayRollbackScript(stamp, "exit", config, secrets, {
-              createdPaths: exitCreated,
-              dockerE2e,
-            }),
-          },
-        ],
-        "exit rollback",
-      );
+    try {
+      if (entryChangedSet.size > 0) {
+        await runPhases(
+          opts.sshExec,
+          entryConn,
+          [
+            {
+              id: "rollback",
+              title: "Rollback entry",
+              script: buildRelayRollbackScript(stamp, "entry", config, secrets, {
+                createdPaths: entryCreated,
+                dockerE2e,
+                changedPaths: entryChangedSet,
+                backboneActive,
+              }),
+            },
+          ],
+          "entry rollback",
+        );
+      }
+      if (exitChangedSet.size > 0) {
+        await runPhases(
+          opts.sshExec,
+          exitConn,
+          [
+            {
+              id: "rollback",
+              title: "Rollback exit",
+              script: buildRelayRollbackScript(stamp, "exit", config, secrets, {
+                createdPaths: exitCreated,
+                dockerE2e,
+                changedPaths: exitChangedSet,
+                backboneActive,
+              }),
+            },
+          ],
+          "exit rollback",
+        );
+      }
+    } catch (rollbackErr) {
+      const applyMsg = phaseErr instanceof Error ? phaseErr.message : String(phaseErr);
+      const rollbackMsg = rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr);
+      throw new Error(`apply failed: ${applyMsg}; rollback failed: ${rollbackMsg}`);
     }
     throw phaseErr;
   };
@@ -425,7 +388,7 @@ done
     )
     .run(enc.ciphertext, enc.nonce, opts.relayPairId);
 
-  if (exitChangedSet.size > 0 && !config.adoption?.skipExitSubsPipeline) {
+  if (exitChangedSet.size > 0 && manageExitSubs) {
     const reload = await opts.sshExec({
       ...exitConn,
       remoteScript: `set -euo pipefail
@@ -444,6 +407,16 @@ fi
     }
   }
 
-  recordRelayBackupRows(opts.db, opts.relayPairId, stamp);
+  await probeRelayPairHealth({
+    db: opts.db,
+    masterKey: opts.masterKey,
+    relayPairId: opts.relayPairId,
+    sshExec: opts.sshExec,
+  });
+
+  recordRelayBackupRows(opts.db, opts.relayPairId, stamp, {
+    entry: entryChangedSet.size > 0,
+    exit: exitChangedSet.size > 0,
+  });
   return { backupStamp: stamp };
 }
