@@ -43,7 +43,7 @@ cat > /tmp/tuic-client.json <<EOF
     "password": "${PASSWORD}",
     "congestion_control": "bbr",
     "udp_relay_mode": "native",
-    "tls": {"enabled": true, "server_name": "${TLS_NAME}", "insecure": true, "alpn": ["h3"]}
+    "tls": {"enabled": true, "server_name": "${TLS_NAME}", "insecure": true}
   }],
   "route": {"final": "tuic"}
 }
