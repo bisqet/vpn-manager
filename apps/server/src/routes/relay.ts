@@ -6,6 +6,7 @@ import { renderEntryRelayFiles, renderExitRelayFiles } from "../relay/renderRela
 import { generateRelayPairSecrets, randomToken } from "../relay/keys";
 import { buildRelaySubscriptionUrl } from "../relay/relaySubscriptionUrl";
 import { buildRelaySubscriberArtifacts } from "../relay/relayExitSubscriptionBuild";
+import { enrichRelaySubscriberArtifacts } from "../relay/relaySubscriberRealityEnrich";
 import { decryptRelaySecrets, encryptRelaySecrets } from "../relay/relaySecretsCrypto";
 import { buildUserSubscriptionBundle } from "../relay/subscriptionBuild";
 import {
@@ -448,11 +449,16 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     const built =
       customXray || customLinks
         ? null
-        : buildRelaySubscriberArtifacts(pairConfig, pairSecrets, {
-            displayName,
-            token,
-            amneziawgConfig: (body as { amneziawgConfig?: string }).amneziawgConfig,
-          });
+        : enrichRelaySubscriberArtifacts(
+            pairConfig,
+            pairSecrets,
+            { displayName, token },
+            buildRelaySubscriberArtifacts(pairConfig, pairSecrets, {
+              displayName,
+              token,
+              amneziawgConfig: (body as { amneziawgConfig?: string }).amneziawgConfig,
+            }),
+          );
     const links = customLinks ?? built?.linksB64Lines ?? "";
     const xrayJson = JSON.stringify(customXray ?? built?.xray ?? { routing: { rules: [{ balancerTag: "auto" }] } });
     const singboxJson = JSON.stringify(

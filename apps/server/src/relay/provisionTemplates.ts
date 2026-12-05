@@ -1,6 +1,10 @@
 import { renderGeoRefreshScript, renderGeoRefreshServiceUnit, renderGeoRefreshTimerUnit } from "./geoListRefresh";
 import { renderExitSidecarInstallScript } from "./relaySidecarInstall";
-import { renderExitSubsBuildScript } from "./relaySubsExitSync";
+import {
+  renderExitSubsBuildScript,
+  renderExitSubsHttpServerPy,
+  renderExitSubsPromoteScript,
+} from "./relaySubsExitSync";
 import { renderSubscriptionServerPy } from "./subscriptionServerPy";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 
@@ -32,8 +36,15 @@ server {
     "/usr/local/bin/vpn-subs-sync": `#!/bin/bash
 set -euo pipefail
 KEY='${secrets.subscriptionSyncKey}'
-curl -fsSL "http://127.0.0.1:8445/$KEY/bundle.tar.gz" | tar -xzf - -C /var/lib/vpn-subs/incoming
+if [ -f /docker/e2e-mode ]; then
+  BUNDLE_HOST='${config.exitAddresses.ipv4}'
+else
+  BUNDLE_HOST=127.0.0.1
+fi
+curl -fsSL "http://\${BUNDLE_HOST}:8445/$KEY/bundle.tar.gz" | tar -xzf - -C /var/lib/vpn-subs/incoming
+/usr/local/bin/vpn-subs-promote
 `,
+    "/usr/local/bin/vpn-subs-promote": renderExitSubsPromoteScript(),
     "/usr/local/sbin/vpn-geo-refresh-entry.sh": renderGeoRefreshScript("entry"),
     [`${SYSTEMD}/vpn-subs-http.service`]: `[Service]
 ExecStart=/usr/bin/python3 /usr/local/lib/vpn-subs/server.py
@@ -144,6 +155,7 @@ ExecStart=/usr/local/sbin/vpn-ruexit-fw.sh
     [`${SYSTEMD}/vpn-geo-refresh-exit.service`]: renderGeoRefreshServiceUnit("exit"),
     "/usr/local/sbin/vpn-relay-install-sidecars.sh": renderExitSidecarInstallScript(),
     "/usr/local/bin/vpn-subs-build-exit": renderExitSubsBuildScript(),
+    "/usr/local/lib/vpn-subs/exit-bundle-http.py": renderExitSubsHttpServerPy(secrets.subscriptionSyncKey),
     "/root/vpn-subs/subs-users.json": JSON.stringify({ users: [] }, null, 2),
   };
 }

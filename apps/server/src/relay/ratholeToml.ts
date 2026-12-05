@@ -16,9 +16,9 @@ function serviceBlock(
 ): string {
   const lines: string[] = [];
   for (const svc of services) {
-    const bindHost = svc.entryBindHost;
+    const bindHost = svc.entryBindHost ?? "0.0.0.0";
     const bindPort = svc.entryBindPort;
-  const localHost = svc.exitLocalHost;
+    const localHost = svc.exitLocalHost ?? "127.0.0.1";
     const localPort = svc.exitLocalPort;
     if (side === "server") {
       lines.push(`[server.services.${svc.name}]`);
@@ -41,8 +41,12 @@ export function renderRatholeServerToml(
   backbone: RelayBackboneParams,
 ): string {
   const services = config.ratholeServices ?? [];
+  const controlBind =
+    process.env.RELAY_E2E_LOCAL_XRAY === "1"
+      ? `0.0.0.0:${backbone.ratholeControlPort}`
+      : `[::]:${backbone.ratholeControlPort}`;
   return `[server]
-bind_addr = "[::]:${backbone.ratholeControlPort}"
+bind_addr = "${controlBind}"
 default_token = "${secrets.ratholeToken}"
 heartbeat_interval = 30
 

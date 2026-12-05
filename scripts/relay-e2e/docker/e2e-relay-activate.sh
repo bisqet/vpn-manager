@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# Starts relay stack without systemd (docker e2e).
+set -euo pipefail
+ROLE="${1:-}"
+RELAY_ETC=/etc/vpn-relay
+
+start_bg() {
+  local label="$1"
+  shift
+  "$@" &
+  echo "started $label pid=$!"
+}
+
+kill_() {
+  pkill -f "$1" 2>/dev/null || true
+}
+
+if [ "$ROLE" = entry ]; then
+  pkill -x rathole 2>/dev/null || true
+  kill_ "sing-box run -c ${RELAY_ETC}/fast.json"
+  kill_ "nginx:"
+  kill_ "vpn-subs/server.py"
+  sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
+  chmod +x /usr/local/sbin/vpn-relay-fw.sh 2>/dev/null || true
+  /usr/local/sbin/vpn-relay-fw.sh || true
+  rathole -s "${RELAY_ETC}/rathole-server.toml" >>/tmp/rathole-entry.log 2>&1 &
+  echo "started rathole-entry pid=$!"
+  for _ in $(seq 1 45); do
+    pgrep -x rathole >/dev/null && ss -tlnp 2>/dev/null | grep -qE ':24680\s' && break
+    sleep 1
+  done
+  if ! pgrep -x rathole >/dev/null || ! ss -tlnp 2>/dev/null | grep -qE ':24680\s'; then
+    echo "entry rathole failed; log and config:" >&2
+    cat /tmp/rathole-entry.log >&2 || true
+    cat "${RELAY_ETC}/rathole-server.toml" >&2 || true
+    exit 1
+  fi
+  start_bg sing-box sing-box run -c "${RELAY_ETC}/fast.json"
+  for _ in $(seq 1 60); do
+    ip -4 addr show dev fast0 2>/dev/null | grep -q 10.67.67.1 && break
+    sleep 1
+  done
+  ENTRY_IP=$(hostname -I | awk '{print $1}')
+  mkdir -p "/etc/letsencrypt/live/${ENTRY_IP}"
+  if [ ! -f "/etc/letsencrypt/live/${ENTRY_IP}/fullchain.pem" ]; then
+    openssl req -x509 -nodes -newkey rsa:2048 \
+      -keyout "/etc/letsencrypt/live/${ENTRY_IP}/privkey.pem" \
+      -out "/etc/letsencrypt/live/${ENTRY_IP}/fullchain.pem" \
+      -days 1 -subj "/CN=${ENTRY_IP}" 2>/dev/null
+  fi
+  start_bg subs-http python3 /usr/local/lib/vpn-subs/server.py
+  nginx -t
+  nginx || true
+  exit 0
+fi
+
+if [ "$ROLE" = exit ]; then
+  kill_ "rathole -c ${RELAY_ETC}/rathole-client.toml"
+  kill_ "sing-box run -c ${RELAY_ETC}/fast.json"
+  kill_ "hysteria server"
+  kill_ "sing-box run -c /opt/vpn-manager/test-tuic"
+  pkill -x xray 2>/dev/null || true
+  sleep 1
+  kill_ "exit-bundle-http.py"
+  cur=v6
+  if [ -f /docker/e2e-mode ]; then cur=v4; fi
+  if [ -f "${RELAY_ETC}/backbone.active" ]; then
+    cur=$(tr -d '[:space:]' < "${RELAY_ETC}/backbone.active")
+    if [ -f /docker/e2e-mode ]; then cur=v4; fi
+  fi
+  echo "$cur" > "${RELAY_ETC}/backbone.active"
+  cp -f "${RELAY_ETC}/rathole-client.${cur}.toml" "${RELAY_ETC}/rathole-client.toml"
+  cp -f "${RELAY_ETC}/fast.${cur}.json" "${RELAY_ETC}/fast.json"
+  sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
+  chmod +x /usr/local/sbin/vpn-fast-nat.sh /usr/local/sbin/vpn-backbone-watch.sh 2>/dev/null || true
+  if [ -f /opt/vpn-manager/test-hy2/config.yaml ]; then
+    if [ ! -f /opt/vpn-manager/test-hy2/tls.crt ]; then
+      openssl req -x509 -nodes -newkey rsa:2048 \
+        -keyout /opt/vpn-manager/test-hy2/tls.key \
+        -out /opt/vpn-manager/test-hy2/tls.crt \
+        -days 1 -subj "/CN=relay" 2>/dev/null
+    fi
+    if ! grep -q '^tls:' /opt/vpn-manager/test-hy2/config.yaml; then
+      printf '\ntls:\n  cert: /opt/vpn-manager/test-hy2/tls.crt\n  key: /opt/vpn-manager/test-hy2/tls.key\n' \
+        >> /opt/vpn-manager/test-hy2/config.yaml
+    fi
+  fi
+  mkdir -p /opt/vpn-manager/test-tuic
+  if [ ! -f /opt/vpn-manager/test-tuic/tuic.crt ]; then
+    openssl req -x509 -nodes -newkey rsa:2048 \
+      -keyout /opt/vpn-manager/test-tuic/tuic.key \
+      -out /opt/vpn-manager/test-tuic/tuic.crt \
+      -days 1 -subj "/CN=relay-tuic" 2>/dev/null
+  fi
+  /usr/local/sbin/vpn-relay-reload-sidecars.sh 2>/dev/null || true
+  start_bg rathole rathole -c "${RELAY_ETC}/rathole-client.toml"
+  start_bg sing-box-wg sing-box run -c "${RELAY_ETC}/fast.json"
+  hysteria server -c /opt/vpn-manager/test-hy2/config.yaml >>/tmp/hy2.log 2>&1 &
+  echo "started hy2 pid=$!"
+  for _ in $(seq 1 45); do
+    ss -ulnp 2>/dev/null | grep -qE ':443\s' && break
+    sleep 1
+  done
+  if ! ss -ulnp 2>/dev/null | grep -qE ':443\s'; then
+    echo "hysteria did not bind UDP :443; config and log:" >&2
+    cat /opt/vpn-manager/test-hy2/config.yaml >&2 || true
+    cat /tmp/hy2.log >&2 || true
+    exit 1
+  fi
+  start_bg tuic sh -c 'sing-box run -c /opt/vpn-manager/test-tuic/config.json >>/tmp/tuic-server.log 2>&1'
+  if [ -f /usr/local/etc/xray/e2e-config.json ]; then
+    start_bg xray xray run -c /usr/local/etc/xray/e2e-config.json
+  fi
+  chmod +x /usr/local/lib/vpn-subs/exit-bundle-http.py 2>/dev/null || true
+  VPN_SUBS_HTTP_BIND=0.0.0.0 start_bg subs-bundle python3 /usr/local/lib/vpn-subs/exit-bundle-http.py
+  /usr/local/sbin/vpn-fast-nat.sh || true
+  /usr/local/bin/vpn-subs-build-exit 2>/dev/null || true
+  exit 0
+fi
+
+echo "usage: e2e-relay-activate.sh entry|exit" >&2
+exit 1

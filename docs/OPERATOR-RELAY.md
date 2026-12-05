@@ -50,7 +50,15 @@ bun test apps/server
 bash scripts/relay-e2e/run.sh
 ```
 
-Docker-based failover simulation runs on GitHub Actions (`ubuntu-latest`); local runs execute relay unit tests and fixture render without Docker when the daemon is unavailable.
+Docker-based **strict e2e** runs on GitHub Actions (`ubuntu-latest`):
+
+1. API harness creates a pair, subscriber, **apply + sync**, and pulls subscriptions from entry **nginx :8443** (UA → Xray/sing-box/Clash/b64) with parse checks.
+2. Real **hysteria**, **sing-box TUIC**, and **xray** clients use fetched configs through the entry rathole map; **foreign** and **RU-classified** HTTP stubs assert exit vs entry paths. Failed handshakes fail CI (no UDP/TCP “soft pass”).
+3. **Disable subscriber** must reject prior hy2 credentials; failover scenarios still run in `docker/e2e-test.sh`.
+
+**AmneziaWG** peer connectivity is not asserted inside the relay Docker image (sidecar install expects host Docker + kernel module). Server/client conf files are still generated on apply/sync; use a host with AWG for manual peer checks.
+
+Local runs without Docker execute relay unit tests and fixture render only (`SKIP_DOCKER_E2E=1`).
 
 ## Rollback semantics
 

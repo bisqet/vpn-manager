@@ -8,6 +8,7 @@ import { decryptRelaySecrets, encryptRelaySecrets } from "./relaySecretsCrypto";
 import { recordRelayBackupRows } from "./relayHealth";
 import { buildExitDeploySftpFiles } from "./relayExitSubsDeploy";
 import { listRelaySubscribers } from "./relaySubscriberDb";
+import { provisionRelayExitLocalPanel } from "./relayE2eLocalPanel";
 import { provisionRelayExitPanel } from "./relayPanelProvision";
 import { decryptXuiSecretsJson } from "../crypto/xuiSecrets";
 import { buildPanelHttpsUrl } from "../net/panelAddress";
@@ -15,11 +16,22 @@ import type { RelayPairConfig } from "./types";
 
 const sftpUpload = buildSftpUploadFn();
 
+function sftpFileMode(remotePath: string, content: string): number {
+  if (remotePath.endsWith(".sh") || remotePath.endsWith(".py")) return 0o755;
+  if (
+    (remotePath.startsWith("/usr/local/bin/") || remotePath.startsWith("/usr/local/sbin/")) &&
+    content.startsWith("#!")
+  ) {
+    return 0o755;
+  }
+  return 0o644;
+}
+
 function toSftpFiles(map: Record<string, string>): SftpUploadFile[] {
   return Object.entries(map).map(([remotePath, content]) => ({
     remotePath,
     content,
-    mode: remotePath.endsWith(".sh") || remotePath.endsWith(".py") ? 0o755 : 0o644,
+    mode: sftpFileMode(remotePath, content),
   }));
 }
 
@@ -105,6 +117,17 @@ export async function applyRelayPair(opts: {
   }
 
   await sftpUpload(entryConn, toSftpFiles(renderEntryRelayFiles(config, secrets).files), opts.sshExec);
+  let e2eXrayJson: string | undefined;
+  if (process.env.RELAY_E2E_LOCAL_XRAY === "1") {
+    const subs = listRelaySubscribers(opts.db, opts.relayPairId).map((s) => ({
+      token: s.token,
+      displayName: s.display_name,
+      disabled: s.disabled === 1,
+    }));
+    const local = await provisionRelayExitLocalPanel({ config, secrets, subscribers: subs });
+    secrets = local.secrets;
+    e2eXrayJson = local.xrayJson;
+  }
   const exitDeploy = await buildExitDeploySftpFiles({
     db: opts.db,
     relayPairId: opts.relayPairId,
@@ -116,7 +139,24 @@ export async function applyRelayPair(opts: {
     ...renderExitRelayFiles(config, secrets).files,
     ...exitDeploy.files,
   };
+  if (e2eXrayJson) {
+    exitFiles["/usr/local/etc/xray/e2e-config.json"] = e2eXrayJson;
+  }
   await sftpUpload(exitConn, toSftpFiles(exitFiles), opts.sshExec);
+
+  const dockerE2e = process.env.RELAY_E2E_LOCAL_XRAY === "1";
+  if (dockerE2e) {
+    const exitDeploy = buildExitRelayApplyPhases({ backupStamp: stamp }).find((p) => p.id === "deploy_configs");
+    if (exitDeploy) {
+      const r = await opts.sshExec({ ...exitConn, remoteScript: exitDeploy.script, timeoutMs: 300_000 });
+      if (r.code !== 0) throw new Error(`exit deploy_configs: ${r.stderr}`);
+    }
+    await opts.sshExec({
+      ...exitConn,
+      remoteScript: "pkill -x rathole 2>/dev/null || true",
+      timeoutMs: 30_000,
+    });
+  }
 
   for (const phase of buildEntryRelayApplyPhases({ backupStamp: stamp })) {
     if (phase.id !== "backup" && phase.id !== "install_bins" && phase.id !== "deploy_configs") {
@@ -126,6 +166,7 @@ export async function applyRelayPair(opts: {
   }
   for (const phase of buildExitRelayApplyPhases({ backupStamp: stamp })) {
     if (phase.id === "backup" || phase.id === "install_bins") continue;
+    if (dockerE2e && phase.id === "deploy_configs") continue;
     if (phase.id === "deploy_configs") {
       const r = await opts.sshExec({ ...exitConn, remoteScript: phase.script, timeoutMs: 300_000 });
       if (r.code !== 0) throw new Error(`exit ${phase.id}: ${r.stderr}`);
@@ -153,6 +194,7 @@ export async function applyRelayPair(opts: {
     .get(row.exit_profile_id);
 
   if (
+    process.env.RELAY_E2E_LOCAL_XRAY !== "1" &&
     exitPanel &&
     exitPanel.operational_status === "working" &&
     exitPanel.xui_secrets_ciphertext &&
@@ -196,9 +238,13 @@ export async function applyRelayPair(opts: {
   const reload = await opts.sshExec({
     ...exitConn,
     remoteScript: `set -euo pipefail
-chmod +x /usr/local/sbin/vpn-relay-reload-sidecars.sh 2>/dev/null || true
-/usr/local/sbin/vpn-relay-reload-sidecars.sh 2>/dev/null || true
-/usr/local/bin/vpn-subs-build-exit 2>/dev/null || true
+if [ -f /docker/e2e-mode ]; then
+  /docker/e2e-relay-activate.sh exit
+else
+  chmod +x /usr/local/sbin/vpn-relay-reload-sidecars.sh 2>/dev/null || true
+  /usr/local/sbin/vpn-relay-reload-sidecars.sh 2>/dev/null || true
+  /usr/local/bin/vpn-subs-build-exit 2>/dev/null || true
+fi
 `,
     timeoutMs: 120_000,
   });

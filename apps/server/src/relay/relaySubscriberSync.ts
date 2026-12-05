@@ -6,18 +6,31 @@ import type { SshExecFn } from "../vpn/sshExec";
 import { buildSftpUploadFn, type SftpUploadFile } from "../vpn/sshSftp";
 import { buildExitDeploySftpFiles } from "./relayExitSubsDeploy";
 import { buildRelaySubscriberArtifacts } from "./relayExitSubscriptionBuild";
+import { provisionRelayExitLocalPanel } from "./relayE2eLocalPanel";
 import { provisionRelayExitPanel } from "./relayPanelProvision";
+import { enrichRelaySubscriberArtifacts } from "./relaySubscriberRealityEnrich";
 import { listRelaySubscribers } from "./relaySubscriberDb";
 import { decryptRelaySecrets, encryptRelaySecrets } from "./relaySecretsCrypto";
 import type { RelayPairConfig } from "./types";
 
 const sftpUpload = buildSftpUploadFn();
 
+function sftpFileMode(remotePath: string, content: string): number {
+  if (remotePath.endsWith(".sh") || remotePath.endsWith(".py")) return 0o755;
+  if (
+    (remotePath.startsWith("/usr/local/bin/") || remotePath.startsWith("/usr/local/sbin/")) &&
+    content.startsWith("#!")
+  ) {
+    return 0o755;
+  }
+  return 0o644;
+}
+
 function toSftpFiles(map: Record<string, string>): SftpUploadFile[] {
   return Object.entries(map).map(([remotePath, content]) => ({
     remotePath,
     content,
-    mode: remotePath.endsWith(".sh") || remotePath.endsWith(".py") ? 0o755 : 0o644,
+    mode: sftpFileMode(remotePath, content),
   }));
 }
 
@@ -75,6 +88,18 @@ export async function syncRelayExitSubscribers(opts: {
   let secrets = await decryptRelaySecrets(opts.masterKey, row.secrets_ciphertext, row.secrets_nonce);
   const exitConn = await exitSshConn(opts.db, opts.masterKey, row.exit_profile_id);
 
+  let e2eXrayJson: string | undefined;
+  if (process.env.RELAY_E2E_LOCAL_XRAY === "1") {
+    const subs = listRelaySubscribers(opts.db, opts.relayPairId).map((s) => ({
+      token: s.token,
+      displayName: s.display_name,
+      disabled: s.disabled === 1,
+    }));
+    const local = await provisionRelayExitLocalPanel({ config, secrets, subscribers: subs });
+    secrets = local.secrets;
+    e2eXrayJson = local.xrayJson;
+  }
+
   const exitDeploy = await buildExitDeploySftpFiles({
     db: opts.db,
     relayPairId: opts.relayPairId,
@@ -82,7 +107,11 @@ export async function syncRelayExitSubscribers(opts: {
     secrets,
   });
   secrets = exitDeploy.secrets;
-  await sftpUpload(exitConn, toSftpFiles(exitDeploy.files), opts.sshExec);
+  const exitUpload: Record<string, string> = { ...exitDeploy.files };
+  if (e2eXrayJson) {
+    exitUpload["/usr/local/etc/xray/e2e-config.json"] = e2eXrayJson;
+  }
+  await sftpUpload(exitConn, toSftpFiles(exitUpload), opts.sshExec);
 
   const exitPanel = opts.db
     .query<
@@ -102,6 +131,7 @@ export async function syncRelayExitSubscribers(opts: {
     .get(row.exit_profile_id);
 
   if (
+    process.env.RELAY_E2E_LOCAL_XRAY !== "1" &&
     exitPanel &&
     exitPanel.operational_status === "working" &&
     exitPanel.xui_secrets_ciphertext &&
@@ -145,9 +175,13 @@ export async function syncRelayExitSubscribers(opts: {
   const reload = await opts.sshExec({
     ...exitConn,
     remoteScript: `set -euo pipefail
-chmod +x /usr/local/sbin/vpn-relay-reload-sidecars.sh 2>/dev/null || true
-/usr/local/sbin/vpn-relay-reload-sidecars.sh 2>/dev/null || true
-/usr/local/bin/vpn-subs-build-exit 2>/dev/null || true
+if [ -f /docker/e2e-mode ]; then
+  /docker/e2e-relay-activate.sh exit
+else
+  chmod +x /usr/local/sbin/vpn-relay-reload-sidecars.sh 2>/dev/null || true
+  /usr/local/sbin/vpn-relay-reload-sidecars.sh 2>/dev/null || true
+  /usr/local/bin/vpn-subs-build-exit 2>/dev/null || true
+fi
 `,
     timeoutMs: 120_000,
   });
@@ -170,11 +204,16 @@ export function refreshRelaySubscriberArtifactsInDb(opts: {
     >(`SELECT display_name, token, amneziawg_config FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`)
     .get(opts.subId, opts.relayPairId);
   if (!sub) return;
-  const built = buildRelaySubscriberArtifacts(opts.config, opts.secrets, {
-    displayName: sub.display_name,
-    token: sub.token,
-    amneziawgConfig: sub.amneziawg_config ?? undefined,
-  });
+  const built = enrichRelaySubscriberArtifacts(
+    opts.config,
+    opts.secrets,
+    { displayName: sub.display_name, token: sub.token },
+    buildRelaySubscriberArtifacts(opts.config, opts.secrets, {
+      displayName: sub.display_name,
+      token: sub.token,
+      amneziawgConfig: sub.amneziawg_config ?? undefined,
+    }),
+  );
   opts.db
     .query(
       `UPDATE relay_subscribers SET links_b64_lines = ?, xray_json = ?, singbox_json = ?, clash_json = ?, amneziawg_config = COALESCE(amneziawg_config, ?), updated_at = datetime('now') WHERE id = ?`,

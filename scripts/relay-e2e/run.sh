@@ -10,10 +10,10 @@ echo "=== relay unit + harness tests ==="
 bun test apps/server/src/relay
 
 echo "=== render fixtures ==="
-bun scripts/relay-e2e/render-fixtures.ts
+RELAY_E2E_LOCAL_XRAY=1 bun scripts/relay-e2e/render-fixtures.ts
 
 echo "=== import/diff no-op (fixtures vs render) ==="
-bun scripts/relay-e2e/import-noop-check.ts
+RELAY_E2E_LOCAL_XRAY=1 bun scripts/relay-e2e/import-noop-check.ts
 
 if [ "${SKIP_DOCKER_E2E:-0}" = "1" ]; then
   echo "SKIP_DOCKER_E2E=1 — skipping containers"

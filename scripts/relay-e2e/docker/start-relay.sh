@@ -3,6 +3,7 @@ set -uo pipefail
 ROLE="${ROLE:-entry}"
 FIX="/fixtures/${ROLE}"
 mkdir -p /etc/vpn-relay /usr/local/sbin /var/lib/vpn-subs/incoming /var/lib/vpn-subs/current
+/usr/sbin/sshd
 install_file() {
   local src="$1" dst="$2"
   [ -f "$src" ] && cp "$src" "$dst"
@@ -24,7 +25,7 @@ if [ "$ROLE" = entry ]; then
     if ip -4 addr show dev fast0 2>/dev/null | grep -q 10.67.67.1; then break; fi
     sleep 1
   done
-  python3 -m http.server 18880 --bind 10.67.67.1 &
+  python3 /docker/stub-marker-http.py RU_ENTRY_MARKER 18880 10.67.67.1 &
 else
   install_file "$FIX/etc_vpn-relay_rathole-client.v6.toml" /etc/vpn-relay/rathole-client.v6.toml
   install_file "$FIX/etc_vpn-relay_rathole-client.v4.toml" /etc/vpn-relay/rathole-client.v4.toml
@@ -39,7 +40,7 @@ else
   openssl req -x509 -nodes -newkey rsa:2048 \
     -keyout /opt/vpn-manager/test-hy2/tls.key \
     -out /opt/vpn-manager/test-hy2/tls.crt \
-    -days 1 -subj "/CN=relay.test" 2>/dev/null
+    -days 1 -subj "/CN=relay" 2>/dev/null
   printf '\ntls:\n  cert: /opt/vpn-manager/test-hy2/tls.crt\n  key: /opt/vpn-manager/test-hy2/tls.key\n' \
     >> /opt/vpn-manager/test-hy2/config.yaml
   bash /docker/activate-stack.sh v4
@@ -50,7 +51,7 @@ else
   fi
   /usr/local/bin/hysteria server -c /opt/vpn-manager/test-hy2/config.yaml >/tmp/hy2.log 2>&1 &
   sleep 2
-  python3 -m http.server 18881 --bind 0.0.0.0 &
+  python3 /docker/stub-marker-http.py EXIT_FOREIGN_MARKER 18881 0.0.0.0 &
   /usr/local/sbin/vpn-fast-nat.sh || true
 fi
 sleep 8
