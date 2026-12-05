@@ -118,7 +118,8 @@ export async function buildExitSubsSftpFiles(input: {
     let xrayText = row.xray_json ?? "";
     let singText = row.singbox_json ?? "";
     let clashText = row.clash_json ?? "";
-    let awg = row.amneziawg_config;
+    const awgOnHost = input.onHostFiles?.[`${base}/amneziawg.conf`];
+    let awg = awgOnHost?.trim() || row.amneziawg_config || undefined;
 
     if (xrayText && input.secrets.panelRealityByTag) {
       try {
@@ -179,10 +180,6 @@ export async function buildExitSubsSftpFiles(input: {
     if (!skipAdoptedSubsTree) files[`${base}/meta.json`] = bundle["meta.json"] + "\n";
     files[`${base}/singbox.json`] = bundle["singbox.json"] + "\n";
     if (bundle["clash.yaml"]) files[`${base}/clash.yaml`] = bundle["clash.yaml"] + "\n";
-    const awgOnHost = input.onHostFiles?.[`${base}/amneziawg.conf`];
-    if (!awg && awgOnHost?.trim()) {
-      awg = awgOnHost;
-    }
     if (!awg) {
       const client = await generateAwgClientMaterial();
       const clientIp = `10.8.0.${Math.min(200, 2 + users.length)}`;
