@@ -36,12 +36,15 @@ export function renderEntryRelayFiles(
   const fastCheckSnap = config.adoption?.entryVpnFastCheckScriptSnapshot?.trim();
   files["/usr/local/sbin/vpn-fast-check.sh"] = fastCheckSnap ?? renderEntryFastBindCheck(backbone.wireguardPort);
   files["/etc/vpn-subs/synckey"] = `${secrets.subscriptionSyncKey}\n`;
-  files["/usr/local/sbin/vpn-relay-fw.sh"] = renderEntryRelayFirewallScript({
-    exitIpv4: config.exitAddresses.ipv4,
-    exitIpv6: config.exitAddresses.ipv6,
-    ratholeControlPort: backbone.ratholeControlPort,
-    wireguardPort: backbone.wireguardPort,
-  });
+  const fwSnap = config.adoption?.entryVpnRelayFwScriptSnapshot?.trim();
+  files["/usr/local/sbin/vpn-relay-fw.sh"] =
+    fwSnap ??
+    renderEntryRelayFirewallScript({
+      exitIpv4: config.exitAddresses.ipv4,
+      exitIpv6: config.exitAddresses.ipv6,
+      ratholeControlPort: backbone.ratholeControlPort,
+      wireguardPort: backbone.wireguardPort,
+    });
   Object.assign(files, filterSkippedPaths(config, renderEntryProvisionExtras(config, secrets)));
   return { files };
 }

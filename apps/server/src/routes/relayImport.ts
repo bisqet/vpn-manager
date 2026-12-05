@@ -55,6 +55,7 @@ async function fetchDockerProbe(
     ...conn,
     remoteScript: LIVE_IMPORT_DOCKER_PROBE_SCRIPT,
     timeoutMs: 120_000,
+    stdoutLimit: 0,
   });
   return parseDockerProbeJson(res.stdout);
 }

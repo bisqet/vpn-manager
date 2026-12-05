@@ -50,12 +50,36 @@ describe("liveImportParse", () => {
         inbounds: [],
         clients: [{ id: 1, email: "a@example.com", up: 50, down: 99 }],
         clientInbounds: [],
-        clientTraffics: [{ client_id: 1, up: 50, down: 99 }],
+        clientTraffics: [{ email: "a@example.com", client_id: 99, up: 50, down: 99 }],
       },
     } as DockerProbeResult;
     const out = enrichSubsUserTrafficFromPanel(users, probe);
     expect(out[0]!.trafficUpload).toBe(50);
     expect(out[0]!.trafficDownload).toBe(99);
+  });
+
+  test("enrichSubsUserTrafficFromPanel prefers client_traffics email not client id order", () => {
+    const users = parseSubsUsersJson(
+      JSON.stringify([{ name: "u", token: "t".repeat(24), emails: ["user@test.invalid"] }]),
+    );
+    const probe = {
+      containers: [],
+      sidecar: {},
+      ss: "",
+      awgSystemd: false,
+      xuiContainer: null,
+      panel: {
+        dbPath: "/db",
+        error: null,
+        inbounds: [],
+        clients: [{ id: 1, email: "user@test.invalid", up: 1, down: 2 }],
+        clientInbounds: [],
+        clientTraffics: [{ email: "user@test.invalid", client_id: 77, up: 4_000_000, down: 2_000_000 }],
+      },
+    } as DockerProbeResult;
+    const out = enrichSubsUserTrafficFromPanel(users, probe);
+    expect(out[0]!.trafficUpload).toBe(4_000_000);
+    expect(out[0]!.trafficDownload).toBe(2_000_000);
   });
 
   test("subs users json carries traffic counters", () => {

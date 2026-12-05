@@ -48,7 +48,8 @@ describe("applyRelayPair idempotent", () => {
       const out: string[] = [];
       for (const [p, body] of Object.entries(remoteFiles)) {
         if (remoteScript.includes(`'${p}'`)) {
-          out.push(`___FILE___${p}___\n${body}___END___`);
+          const bytes = Buffer.byteLength(body, "utf8");
+          out.push(`___FILE___${p}___\n___BYTES___${bytes}___\n${body}___END___`);
         }
       }
       return { code: 0, stdout: out.join(""), stderr: "" };
@@ -71,7 +72,10 @@ describe("applyRelayPair idempotent", () => {
       }
       const out: string[] = [];
       for (const [p, body] of Object.entries(staleHost)) {
-        if (remoteScript.includes(`'${p}'`)) out.push(`___FILE___${p}___\n${body}___END___`);
+        if (remoteScript.includes(`'${p}'`)) {
+          const bytes = Buffer.byteLength(body, "utf8");
+          out.push(`___FILE___${p}___\n___BYTES___${bytes}___\n${body}___END___`);
+        }
       }
       return { code: 0, stdout: out.join(""), stderr: "" };
     };

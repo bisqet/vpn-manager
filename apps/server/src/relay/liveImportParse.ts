@@ -405,6 +405,8 @@ export function buildAdoptionFromLiveFiles(
   if (entrySyncTimer?.trim()) adoption.entryVpnSubsSyncTimerSnapshot = entrySyncTimer;
   const entryFastCheck = entryFiles["/usr/local/sbin/vpn-fast-check.sh"];
   if (entryFastCheck?.trim()) adoption.entryVpnFastCheckScriptSnapshot = entryFastCheck;
+  const entryFw = entryFiles["/usr/local/sbin/vpn-relay-fw.sh"];
+  if (entryFw?.trim()) adoption.entryVpnRelayFwScriptSnapshot = entryFw;
   const nginxSubs = entryFiles["/etc/nginx/conf.d/vpn-subs.conf"];
   if (nginxSubs?.trim()) adoption.entryNginxSubsConfSnapshot = nginxSubs;
   const subsPy = entryFiles["/usr/local/lib/vpn-subs/server.py"];
@@ -498,28 +500,26 @@ export function enrichSubsUserTrafficFromPanel(
   probe: DockerProbeResult,
 ): ParsedSubsUser[] {
   const byEmail = new Map<string, { up: number; down: number; total: number; expire: number }>();
-  const trafficByClientId = new Map<number, { up: number; down: number }>();
   for (const row of probe.panel.clientTraffics ?? []) {
-    const cid = trafficNum(row.client_id ?? row.clientId ?? row.id);
-    if (!cid) continue;
-    trafficByClientId.set(cid, {
-      up: trafficNum(row.up ?? row.upload ?? row.Upload),
-      down: trafficNum(row.down ?? row.download ?? row.Download),
-    });
+    const email = String(row.email ?? row.Email ?? "")
+      .trim()
+      .toLowerCase();
+    if (!email) continue;
+    const up = trafficNum(row.up ?? row.upload ?? row.Upload);
+    const down = trafficNum(row.down ?? row.download ?? row.Download);
+    const total = trafficNum(row.total ?? row.totalGB ?? row.traffic_total);
+    const expire = trafficNum(row.expiryTime ?? row.expire ?? row.traffic_expire);
+    if (up || down || total || expire) {
+      byEmail.set(email, { up, down, total, expire });
+    }
   }
   for (const row of probe.panel.clients) {
     const email = String(row.email ?? row.Email ?? "")
       .trim()
       .toLowerCase();
-    if (!email) continue;
-    const cid = trafficNum(row.id);
-    const fromTraffic = cid ? trafficByClientId.get(cid) : undefined;
-    const up = trafficNum(
-      fromTraffic?.up ?? row.up ?? row.upload ?? row.totalUp ?? row.total_up,
-    );
-    const down = trafficNum(
-      fromTraffic?.down ?? row.down ?? row.download ?? row.totalDown ?? row.total_down,
-    );
+    if (!email || byEmail.has(email)) continue;
+    const up = trafficNum(row.up ?? row.upload ?? row.totalUp ?? row.total_up);
+    const down = trafficNum(row.down ?? row.download ?? row.totalDown ?? row.total_down);
     const total = trafficNum(row.total ?? row.totalGB ?? row.traffic_total);
     const expire = trafficNum(row.expiryTime ?? row.expire ?? row.traffic_expire);
     if (up || down || total || expire) {

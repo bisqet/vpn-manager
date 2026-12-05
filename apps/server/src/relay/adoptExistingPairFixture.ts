@@ -170,6 +170,11 @@ OnUnitActiveSec=5min
 WantedBy=timers.target
 `;
 
+  const liveFw = `#!/bin/bash
+# adopted operator header
+
+iptables -A FORWARD -j ACCEPT
+`;
   const { rules, ...routeMeta } = fastDoc.route;
   const ruNftPrefixes = Array.from({ length: 24 }, (_, i) => `203.0.113.${i}/32`);
   const ruexitNft = `delete table ip ruexit_awg
@@ -218,6 +223,7 @@ WantedBy=multi-user.target
     entryVpnFastCheckScriptSnapshot: liveFastCheck,
     entryNginxSubsConfSnapshot: draftEntry["/etc/nginx/conf.d/vpn-subs.conf"]!,
     entryVpnSubsServerPySnapshot: draftEntry["/usr/local/lib/vpn-subs/server.py"]!,
+    entryVpnRelayFwScriptSnapshot: liveFw,
     skipExitSubsPipeline: true,
     exitVpnBackboneWatchScriptSnapshot: draftExit["/usr/local/sbin/vpn-backbone-watch.sh"]!,
     exitVpnFastNatScriptSnapshot: draftExit["/usr/local/sbin/vpn-fast-nat.sh"]!,
@@ -233,6 +239,7 @@ WantedBy=multi-user.target
     "/etc/systemd/system/vpn-subs-sync.timer": entrySyncTimer,
     "/etc/nginx/conf.d/vpn-subs.conf": entryRendered["/etc/nginx/conf.d/vpn-subs.conf"]!,
     "/usr/local/lib/vpn-subs/server.py": entryRendered["/usr/local/lib/vpn-subs/server.py"]!,
+    "/usr/local/sbin/vpn-relay-fw.sh": liveFw,
   };
   const exitFiles = {
     ...renderExitRelayFiles(config, secrets).files,

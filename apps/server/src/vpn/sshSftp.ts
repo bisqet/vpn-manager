@@ -17,6 +17,8 @@ export type SftpUploadFile = {
   remotePath: string;
   content: string | Uint8Array;
   mode?: number;
+  /** When set, applied after upload (e.g. `0:0`). */
+  owner?: string;
 };
 
 export function sha256Hex(content: string | Uint8Array): string {
@@ -137,13 +139,23 @@ mv -f '${tmp}' '${file.remotePath}'
               if (verify.code !== 0) {
                 throw new Error(`verify/mv failed for ${file.remotePath}: ${verify.stderr}`);
               }
+              if (file.owner) {
+                await sshExec({
+                  host: args.host,
+                  port: args.port,
+                  user: args.user,
+                  password: args.password,
+                  remoteScript: `chown '${file.owner.replace(/'/g, "'\\''")}' '${file.remotePath.replace(/'/g, "'\\''")}'`,
+                  timeoutMs: args.timeoutMs,
+                });
+              }
               if (file.mode != null) {
                 await sshExec({
                   host: args.host,
                   port: args.port,
                   user: args.user,
                   password: args.password,
-                  remoteScript: `chmod ${file.mode!.toString(8)} '${file.remotePath}'`,
+                  remoteScript: `chmod ${file.mode!.toString(8)} '${file.remotePath.replace(/'/g, "'\\''")}'`,
                   timeoutMs: args.timeoutMs,
                 });
               }

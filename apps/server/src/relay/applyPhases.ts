@@ -1,5 +1,5 @@
 import { RELAY_ETC_DIR } from "./defaults";
-import { buildBackupScript } from "./relayApplyPaths";
+import { buildBackupScript, entryRelayUnitNames, exitRelayUnitNames } from "./relayApplyPaths";
 
 export type RelayApplyPhase = {
   id: string;
@@ -29,7 +29,7 @@ export function buildEntryRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayAppl
     {
       id: "backup",
       title: "Backup existing relay configs",
-      script: buildBackupScript(opts.backupStamp, opts.backupPaths),
+      script: buildBackupScript(opts.backupStamp, opts.backupPaths, entryRelayUnitNames()),
     },
     {
       id: "install_bins",
@@ -90,6 +90,16 @@ fi
 `,
     });
   }
+  if (hasChanged(opts, (p) => p.includes("nginx") && p.endsWith(".conf"))) {
+    phases.push({
+      id: "nginx_validate_reload",
+      title: "Validate and reload nginx",
+      script: `set -euo pipefail
+nginx -t
+systemctl reload nginx
+`,
+    });
+  }
   return phases;
 }
 
@@ -98,7 +108,7 @@ export function buildExitRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayApply
     {
       id: "backup",
       title: "Backup exit relay configs",
-      script: buildBackupScript(opts.backupStamp, opts.backupPaths),
+      script: buildBackupScript(opts.backupStamp, opts.backupPaths, exitRelayUnitNames()),
     },
     {
       id: "install_bins",
