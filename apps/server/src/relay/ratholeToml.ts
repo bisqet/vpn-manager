@@ -16,9 +16,9 @@ function serviceBlock(
 ): string {
   const lines: string[] = [];
   for (const svc of services) {
-    const bindHost = svc.entryBindHost;
+    const bindHost = svc.entryBindHost ?? "0.0.0.0";
     const bindPort = svc.entryBindPort;
-  const localHost = svc.exitLocalHost;
+    const localHost = svc.exitLocalHost ?? "127.0.0.1";
     const localPort = svc.exitLocalPort;
     if (side === "server") {
       lines.push(`[server.services.${svc.name}]`);
