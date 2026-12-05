@@ -25,6 +25,7 @@ if [ "$ROLE" = entry ]; then
   sysctl -w net.ipv4.ip_forward=1 >/dev/null
   sysctl -w net.ipv6.conf.all.disable_ipv6=0 2>/dev/null || true
   bash /docker/seventh-pass-seed.sh 2>/dev/null || true
+  /usr/sbin/sshd
   /usr/local/sbin/vpn-relay-fw.sh || true
   rathole -s /etc/vpn-relay/rathole-server.toml &
   sing-box run -c /etc/vpn-relay/fast.json &
@@ -48,6 +49,7 @@ else
   printf '\ntls:\n  cert: /opt/vpn-manager/test-hy2/tls.crt\n  key: /opt/vpn-manager/test-hy2/tls.key\n' \
     >> /opt/vpn-manager/test-hy2/config.yaml
   bash /docker/seventh-pass-seed.sh 2>/dev/null || true
+  /usr/sbin/sshd
   bash /docker/activate-stack.sh v4
   bash /docker/backbone-watch-docker.sh &
   if [ ! -f /opt/vpn-manager/test-hy2/config.yaml ]; then
@@ -59,6 +61,5 @@ else
   python3 /docker/stub-marker-http.py EXIT_FOREIGN_MARKER 18881 0.0.0.0 &
   /usr/local/sbin/vpn-fast-nat.sh || true
 fi
-/usr/sbin/sshd
 sleep 8
 exec sleep infinity
