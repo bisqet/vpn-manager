@@ -40,6 +40,23 @@ describe("fetchRemoteFiles", () => {
     ).rejects.toThrow(/missing ___END___/);
   });
 
+  test("does not treat decoy path markers inside file bodies as file boundaries", async () => {
+    const decoy = "noise ___FILE___/etc/vpn-relay/fast.json___\n___BYTES___1___\nx";
+    const realBody = '{"ok":true}';
+    const sshExec: SshExecFn = async () => ({
+      code: 0,
+      stdout: `${encodeFile("/decoy.txt", decoy)}${encodeFile("/etc/vpn-relay/fast.json", realBody)}`,
+      stderr: "",
+    });
+    const files = await fetchRemoteFiles(
+      sshExec,
+      { host: "h", port: 22, user: "u", password: "p" },
+      ["/decoy.txt", "/etc/vpn-relay/fast.json"],
+    );
+    expect(files["/etc/vpn-relay/fast.json"]).toBe(realBody);
+    expect(files["/decoy.txt"]).toBe(decoy);
+  });
+
   test("throws on byte count mismatch", async () => {
     const sshExec: SshExecFn = async () => ({
       code: 0,

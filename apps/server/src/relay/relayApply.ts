@@ -137,6 +137,7 @@ export async function applyRelayPair(opts: {
   };
 
   const dockerE2e = process.env.RELAY_E2E_LOCAL_XRAY === "1";
+  const forceExitDeploy = process.env.RELAY_E2E_FORCE_EXIT_DEPLOY === "1";
   const pathLists = renderedRelayRemotePaths(config, secrets);
   const entryBackupPaths = relayBackupPathsForSide("entry", config, secrets);
   const exitBackupPaths = relayBackupPathsForSide("exit", config, secrets);
@@ -316,7 +317,7 @@ done
     await runPhases(
       opts.sshExec,
       exitConn,
-      exitPhases.filter((p) => !(dockerE2e && p.id === "deploy_configs")),
+      exitPhases.filter((p) => !(dockerE2e && !forceExitDeploy && p.id === "deploy_configs")),
       "exit",
     );
   }

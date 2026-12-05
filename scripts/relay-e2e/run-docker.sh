@@ -49,6 +49,7 @@ for _ in $(seq 1 60); do
   if nc -z 127.0.0.1 10022 2>/dev/null && nc -z 127.0.0.1 10023 2>/dev/null; then break; fi
   sleep 1
 done
+bun scripts/relay-e2e/seventh-pass-docker-check.ts
 bun scripts/relay-e2e/api-harness.ts --keep-server &
 HARNESS_PID=$!
 HARNESS_STATE=scripts/relay-e2e/fixtures/e2e-harness-state.json

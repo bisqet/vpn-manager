@@ -39,20 +39,30 @@ describe("applyRelayPair idempotent", () => {
       ...renderEntryRelayFiles(config, secrets).files,
       ...renderExitRelayFiles(config, secrets).files,
     };
+    const mockFetchStdout = (script: string, files: Record<string, string>) => {
+      const out: string[] = [];
+      for (const line of script.split("\n")) {
+        const m = line.match(/if \[ -f '([^']+)' \]/);
+        if (!m) continue;
+        const p = m[1]!;
+        const body = files[p];
+        if (body === undefined) continue;
+        const bytes = Buffer.byteLength(body, "utf8");
+        out.push(`___FILE___${p}___\n___BYTES___${bytes}___\n${body}___END___`);
+      }
+      return out.join("");
+    };
+
     sshExec = async ({ remoteScript }) => {
       phaseScripts.push(remoteScript);
       if (remoteScript.includes("sha256sum")) {
         uploadCount += 1;
         return { code: 0, stdout: "", stderr: "" };
       }
-      const out: string[] = [];
-      for (const [p, body] of Object.entries(remoteFiles)) {
-        if (remoteScript.includes(`'${p}'`)) {
-          const bytes = Buffer.byteLength(body, "utf8");
-          out.push(`___FILE___${p}___\n___BYTES___${bytes}___\n${body}___END___`);
-        }
+      if (remoteScript.includes("___META___")) {
+        return { code: 0, stdout: "", stderr: "" };
       }
-      return { code: 0, stdout: out.join(""), stderr: "" };
+      return { code: 0, stdout: mockFetchStdout(remoteScript, remoteFiles), stderr: "" };
     };
   });
 
@@ -70,12 +80,18 @@ describe("applyRelayPair idempotent", () => {
         uploadCount += 1;
         return { code: 0, stdout: "", stderr: "" };
       }
+      if (remoteScript.includes("___META___")) {
+        return { code: 0, stdout: "", stderr: "" };
+      }
       const out: string[] = [];
-      for (const [p, body] of Object.entries(staleHost)) {
-        if (remoteScript.includes(`'${p}'`)) {
-          const bytes = Buffer.byteLength(body, "utf8");
-          out.push(`___FILE___${p}___\n___BYTES___${bytes}___\n${body}___END___`);
-        }
+      for (const line of remoteScript.split("\n")) {
+        const m = line.match(/if \[ -f '([^']+)' \]/);
+        if (!m) continue;
+        const p = m[1]!;
+        const body = staleHost[p];
+        if (body === undefined) continue;
+        const bytes = Buffer.byteLength(body, "utf8");
+        out.push(`___FILE___${p}___\n___BYTES___${bytes}___\n${body}___END___`);
       }
       return { code: 0, stdout: out.join(""), stderr: "" };
     };

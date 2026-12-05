@@ -24,6 +24,19 @@ function hasChanged(opts: RelayApplyPhaseOpts, matchers: (p: string) => boolean)
   return false;
 }
 
+function applyE2ePhasePatches(phases: RelayApplyPhase[]): RelayApplyPhase[] {
+  const failId = process.env.RELAY_E2E_INJECT_FAIL_PHASE;
+  if (!failId) return phases;
+  return phases.map((phase) =>
+    phase.id === failId
+      ? {
+          ...phase,
+          script: `${phase.script}\necho "RELAY_E2E_INJECT_FAIL_PHASE=${failId}" >&2\nexit 1\n`,
+        }
+      : phase,
+  );
+}
+
 export function buildEntryRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayApplyPhase[] {
   const phases: RelayApplyPhase[] = [
     {
@@ -100,7 +113,7 @@ systemctl reload nginx
 `,
     });
   }
-  return phases;
+  return applyE2ePhasePatches(phases);
 }
 
 export function buildExitRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayApplyPhase[] {
@@ -209,7 +222,7 @@ fi
 `,
     });
   }
-  return phases;
+  return applyE2ePhasePatches(phases);
 }
 
 export function buildEntryPreflightPhases(opts: Pick<RelayApplyPhaseOpts, "skipSidecarInstall" | "dockerE2e">): RelayApplyPhase[] {

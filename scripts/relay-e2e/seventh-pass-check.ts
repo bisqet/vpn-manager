@@ -14,6 +14,7 @@ const tests = [
   "apps/server/src/relay/relayRollback.test.ts",
   "apps/server/src/relay/relayApply.noop.test.ts",
   "apps/server/src/routes/relayImport.test.ts",
+  "apps/server/src/relay/applyPhases.e2eInject.test.ts",
 ];
 
 const res = spawnSync("bun", ["test", ...tests], { cwd: ROOT, stdio: "inherit" });
