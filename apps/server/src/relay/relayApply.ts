@@ -328,7 +328,7 @@ done
     );
   }
 
-  if (subscriberApply && exitChangedSet.size > 0) {
+  if (exitChangedSet.size > 0 && (!skipExitSubsPipeline || subscriberApply)) {
     const reload = await opts.sshExec({
       ...exitConn,
       remoteScript: `set -euo pipefail
