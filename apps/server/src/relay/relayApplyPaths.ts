@@ -41,13 +41,19 @@ ${restartUnits}
 `;
 }
 
+function relayFileContentEqual(actual: string | undefined, desired: string): boolean {
+  if (actual === undefined) return false;
+  if (actual === desired) return true;
+  return actual.trimEnd() === desired.trimEnd();
+}
+
 export function filterChangedFiles(
   desired: Record<string, string>,
   actual: Record<string, string>,
 ): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [path, content] of Object.entries(desired)) {
-    if (actual[path] !== content) out[path] = content;
+    if (!relayFileContentEqual(actual[path], content)) out[path] = content;
   }
   return out;
 }
