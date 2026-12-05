@@ -17,7 +17,7 @@ export function hy2UserpassMap(subscribers: SidecarSubscriber[]): Record<string,
 
 /** Docker e2e has no xray socks on 10881 — hysteria must not depend on ruexit outbound. */
 function hy2YamlForDockerE2e(yaml: string): string {
-  return yaml.replace(
+  const directOnly = yaml.replace(
     /outbounds:[\s\S]*$/m,
     `outbounds:
   - name: direct
@@ -27,6 +27,11 @@ acl:
     - direct(all)
 `,
   );
+  if (directOnly.includes("\ntls:")) return directOnly;
+  return `${directOnly}tls:
+  cert: /opt/vpn-manager/test-hy2/tls.crt
+  key: /opt/vpn-manager/test-hy2/tls.key
+`;
 }
 
 export function renderHy2ServerYaml(input: {

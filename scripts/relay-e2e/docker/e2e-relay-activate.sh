@@ -57,13 +57,17 @@ if [ "$ROLE" = exit ]; then
   echo "$cur" > "${RELAY_ETC}/backbone.active"
   sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
   chmod +x /usr/local/sbin/vpn-fast-nat.sh /usr/local/sbin/vpn-backbone-watch.sh 2>/dev/null || true
-  if [ -f /opt/vpn-manager/test-hy2/config.yaml ] && ! grep -q '^tls:' /opt/vpn-manager/test-hy2/config.yaml; then
-    openssl req -x509 -nodes -newkey rsa:2048 \
-      -keyout /opt/vpn-manager/test-hy2/tls.key \
-      -out /opt/vpn-manager/test-hy2/tls.crt \
-      -days 1 -subj "/CN=relay.test" 2>/dev/null
-    printf '\ntls:\n  cert: /opt/vpn-manager/test-hy2/tls.crt\n  key: /opt/vpn-manager/test-hy2/tls.key\n' \
-      >> /opt/vpn-manager/test-hy2/config.yaml
+  if [ -f /opt/vpn-manager/test-hy2/config.yaml ]; then
+    if [ ! -f /opt/vpn-manager/test-hy2/tls.crt ]; then
+      openssl req -x509 -nodes -newkey rsa:2048 \
+        -keyout /opt/vpn-manager/test-hy2/tls.key \
+        -out /opt/vpn-manager/test-hy2/tls.crt \
+        -days 1 -subj "/CN=relay.test" 2>/dev/null
+    fi
+    if ! grep -q '^tls:' /opt/vpn-manager/test-hy2/config.yaml; then
+      printf '\ntls:\n  cert: /opt/vpn-manager/test-hy2/tls.crt\n  key: /opt/vpn-manager/test-hy2/tls.key\n' \
+        >> /opt/vpn-manager/test-hy2/config.yaml
+    fi
   fi
   mkdir -p /opt/vpn-manager/test-tuic
   if [ ! -f /opt/vpn-manager/test-tuic/tuic.crt ]; then
@@ -75,11 +79,18 @@ if [ "$ROLE" = exit ]; then
   /usr/local/sbin/vpn-relay-reload-sidecars.sh 2>/dev/null || true
   start_bg rathole rathole -c "${RELAY_ETC}/rathole-client.toml"
   start_bg sing-box-wg sing-box run -c "${RELAY_ETC}/fast.json"
-  start_bg hy2 hysteria server -c /opt/vpn-manager/test-hy2/config.yaml
+  hysteria server -c /opt/vpn-manager/test-hy2/config.yaml >>/tmp/hy2.log 2>&1 &
+  echo "started hy2 pid=$!"
   for _ in $(seq 1 45); do
     ss -ulnp 2>/dev/null | grep -qE ':443\s' && break
     sleep 1
   done
+  if ! ss -ulnp 2>/dev/null | grep -qE ':443\s'; then
+    echo "hysteria did not bind UDP :443; config and log:" >&2
+    cat /opt/vpn-manager/test-hy2/config.yaml >&2 || true
+    cat /tmp/hy2.log >&2 || true
+    exit 1
+  fi
   start_bg tuic sing-box run -c /opt/vpn-manager/test-tuic/config.json
   if [ -f /usr/local/etc/xray/e2e-config.json ]; then
     start_bg xray xray run -c /usr/local/etc/xray/e2e-config.json
