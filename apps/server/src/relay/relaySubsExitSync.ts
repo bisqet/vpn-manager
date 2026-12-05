@@ -59,6 +59,7 @@ print(" ".join(u.get("token","") for u in users if u.get("token")))
 PY
 "$users_json")
 fi
+rm -rf "$cur"
 ln -sfn "$dest" "$cur"
 for old in "$cur"/*/; do
   tok=$(basename "$old")
