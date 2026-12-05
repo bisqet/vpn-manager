@@ -215,8 +215,9 @@ async function main() {
     pair.id,
   )!;
   const cfg = JSON.parse(row.config_json) as RelayPairConfig;
-  if (cfg.exitAddresses) {
-    cfg.exitAddresses.tlsName = `${cfg.exitAddresses.tlsName ?? "relay.test"}-rollback-probe`;
+  // Adopted exit stacks use live snapshots — tlsName alone does not diff render; touch v4 fast JSON.
+  if (cfg.adoption?.exitFastV4JsonSnapshot?.trim()) {
+    cfg.adoption.exitFastV4JsonSnapshot = `${cfg.adoption.exitFastV4JsonSnapshot.trimEnd()}\n// seventh-pass rollback probe\n`;
   }
   cfg.adoption = {
     ...(cfg.adoption ?? {}),
