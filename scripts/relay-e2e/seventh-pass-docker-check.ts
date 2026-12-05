@@ -68,7 +68,6 @@ async function main() {
   loadServerDotenv();
   process.env.RELAY_E2E_LOCAL_XRAY = "1";
   process.env.VPN_SSH_ENABLED = "1";
-  process.env.RELAY_E2E_LOG_APPLY_DRIFT = "1";
 
   const base = buildSshExecUsingSpawn();
   let restarts = 0;
@@ -117,7 +116,7 @@ async function main() {
   };
 
   let importResult: Awaited<ReturnType<typeof relayImportLive>> | undefined;
-  for (let attempt = 1; attempt <= 45; attempt++) {
+  for (let attempt = 1; attempt <= 10; attempt++) {
     importResult = await relayImportLive({
       db,
       masterKey: env.masterKey,
@@ -135,7 +134,7 @@ async function main() {
     ) {
       break;
     }
-    if (attempt === 45) {
+    if (attempt === 10) {
       console.error("seventh-pass-docker: import never captured adoption snapshots", {
         importResult,
         adoptionKeys: Object.keys(postImportCfg.adoption ?? {}),
