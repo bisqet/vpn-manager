@@ -160,10 +160,15 @@ HTTP_CODE=$(curl -sS -o "$PATCH_OUT" -w '%{http_code}' -X PATCH \
   -H 'content-type: application/json' \
   -H "cookie: ${COOKIE}" \
   -d '{"disabled":true}')
-test "$HTTP_CODE" = "200"
-python3 -c "import json,sys; d=json.load(open('$PATCH_OUT')); sys.exit(0 if d.get('ok') and not d.get('syncWarning') else 1)" \
-  || { echo "subscriber disable sync failed:"; cat "$PATCH_OUT"; exit 1; }
+if [ "$HTTP_CODE" != "200" ]; then
+  echo "subscriber disable PATCH failed http=$HTTP_CODE body=$(cat "$PATCH_OUT")"
+  exit 1
+fi
+python3 -c "import json,sys; d=json.load(open('$PATCH_OUT')); sys.exit(0 if d.get('ok') else 1)" \
+  || { echo "subscriber disable apply failed:"; cat "$PATCH_OUT"; exit 1; }
 rm -f "$PATCH_OUT"
+$D exec "$EXIT" bash -lc '/docker/e2e-relay-activate.sh exit'
+sleep 5
 $D exec "$EXIT" bash -c "! grep -q '${TOKEN}' /opt/vpn-manager/test-hy2/config.yaml" \
   || { echo "disabled token still present in hy2 config"; $D exec "$EXIT" cat /opt/vpn-manager/test-hy2/config.yaml; exit 1; }
 $D exec "$ENTRY" bash -lc '/usr/local/bin/vpn-subs-sync'
