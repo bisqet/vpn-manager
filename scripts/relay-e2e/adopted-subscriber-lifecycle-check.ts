@@ -17,6 +17,7 @@ import { createApp } from "../../apps/server/src/index";
 import { loadEnv } from "../../apps/server/src/env";
 import { relayImportLive } from "../../apps/server/src/routes/relayImport";
 import { buildRelaySubscriberArtifacts } from "../../apps/server/src/relay/relayExitSubscriptionBuild";
+import { enrichRelaySubscriberArtifacts } from "../../apps/server/src/relay/relaySubscriberRealityEnrich";
 import { provisionRelayExitLocalPanel } from "../../apps/server/src/relay/relayE2eLocalPanel";
 import { listRelaySubscribers } from "../../apps/server/src/relay/relaySubscriberDb";
 import { renderExitSubsHttpServerPy } from "../../apps/server/src/relay/relaySubsExitSync";
@@ -447,13 +448,13 @@ async function syncExitE2eXrayFromDb(
   pairId: number,
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
-) {
+): Promise<RelayPairSecrets> {
   const subs = listRelaySubscribers(db, pairId).map((s) => ({
     token: s.token,
     displayName: s.display_name,
     disabled: s.disabled === 1,
   }));
-  const { xrayJson } = await provisionRelayExitLocalPanel({
+  const { xrayJson, secrets: nextSecrets } = await provisionRelayExitLocalPanel({
     config,
     secrets,
     subscribers: subs,
@@ -467,6 +468,39 @@ async function syncExitE2eXrayFromDb(
   const code = await withTimeout(proc.exited, 30_000, "docker cp e2e xray");
   if (code !== 0) {
     throw new Error(`docker cp e2e xray failed: ${await new Response(proc.stderr).text()}`);
+  }
+  return nextSecrets;
+}
+
+async function materializeExitSubsUserOnExit(
+  config: RelayPairConfig,
+  secrets: RelayPairSecrets,
+  token: string,
+  displayName: string,
+) {
+  const built = buildRelaySubscriberArtifacts(config, secrets, {
+    displayName,
+    token,
+    trafficUpload: 4096,
+    trafficDownload: 8192,
+    trafficTotal: 1073741824,
+    trafficExpire: 1893456000,
+  });
+  const enriched = enrichRelaySubscriberArtifacts(config, secrets, { displayName, token }, built);
+  const stage = join(ROOT, "scripts/relay-e2e/.tmp", `subs-user-${token}`);
+  rmSync(stage, { recursive: true, force: true });
+  for (const [name, content] of Object.entries(enriched.bundle)) {
+    const dest = join(stage, name);
+    mkdirSync(dirname(dest), { recursive: true });
+    writeFileSync(dest, content.endsWith("\n") ? content : `${content}\n`);
+  }
+  const proc = Bun.spawn(["docker", "cp", `${stage}/.`, `${EXIT_C}:/root/vpn-subs/users/${token}/`], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const cpCode = await withTimeout(proc.exited, 60_000, "docker cp subs user tree");
+  if (cpCode !== 0) {
+    throw new Error(`docker cp subs user tree failed: ${await new Response(proc.stderr).text()}`);
   }
 }
 
@@ -513,7 +547,13 @@ async function xrayVisionProof(token: string, label: string) {
     if (code === 0) return;
     await Bun.sleep(1000);
   }
-  throw new Error(`${label}: vision proof failed after ${HY2_PROOF_ATTEMPTS} attempts`);
+  const tail = await dockerExecTimed(
+    EXIT_C,
+    "tail -40 /tmp/xray-vision.log 2>/dev/null; tail -20 /tmp/xray-sub.json 2>/dev/null || true",
+    15_000,
+    "xray vision log tail",
+  );
+  throw new Error(`${label}: vision proof failed after ${HY2_PROOF_ATTEMPTS} attempts\n${tail.stdout}`);
 }
 
 async function waitImportPathsReady(sshExec: SshExecFn) {
@@ -570,18 +610,6 @@ async function main() {
       "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       ORIG_TOKEN,
     );
-  }
-  const userDir = `/root/vpn-subs/users/${ORIG_TOKEN}`;
-  const subBundle = buildRelaySubscriberArtifacts(config, secrets, {
-    displayName: "De-frankfurt-TEST",
-    token: ORIG_TOKEN,
-    trafficUpload: 4096,
-    trafficDownload: 8192,
-    trafficTotal: 1073741824,
-    trafficExpire: 1893456000,
-  }).bundle;
-  for (const [name, content] of Object.entries(subBundle)) {
-    exitFiles[`${userDir}/${name}`] = content.endsWith("\n") ? content : `${content}\n`;
   }
   exitFiles["/usr/local/lib/vpn-subs/exit-bundle-http.py"] = renderExitSubsHttpServerPy(
     secrets.subscriptionSyncKey,
@@ -731,7 +759,9 @@ async function main() {
   );
   if (!apply1.noop) throw new Error(`expected import-first apply noop: ${JSON.stringify(apply1)}`);
   phaseLog("sync exit e2e xray from imported subscribers");
-  await syncExitE2eXrayFromDb(db, pair.id, config, secrets);
+  let panelSecrets = await syncExitE2eXrayFromDb(db, pair.id, config, secrets);
+  phaseLog("materialize adopted subs user tree on exit");
+  await materializeExitSubsUserOnExit(config, panelSecrets, ORIG_TOKEN, "De-frankfurt-TEST");
   db.query(
     `UPDATE relay_pairs SET apply_status = 'applied', last_apply_error = NULL WHERE id = ?`,
   ).run(pair.id);
