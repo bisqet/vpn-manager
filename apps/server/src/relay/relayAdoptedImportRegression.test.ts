@@ -1,0 +1,167 @@
+import { describe, expect, test, beforeAll } from "bun:test";
+import { Database } from "bun:sqlite";
+import { migrate } from "../db/migrate";
+import { encryptVpnPassword } from "../crypto/vpnSecret";
+import { buildAdoptExistingPairFixture } from "./adoptExistingPairFixture";
+import {
+  applyRatholeServiceOrder,
+  mergeConfigAdoption,
+  detectSidecarAdoptionsFromDockerProbe,
+} from "./liveImportMerge";
+import {
+  buildAdoptionFromLiveFiles,
+  enrichSubsUserTrafficFromPanel,
+  mergeImportedSecrets,
+  panelClientsFromDockerProbe,
+  parseSecretsFromEntryFiles,
+  parseSecretsFromExitFiles,
+  parseSubsUsersJson,
+  secretsFromDockerProbe,
+} from "./liveImportParse";
+import { parseDockerProbeJson } from "./liveImportDockerProbe";
+import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
+import { encryptRelaySecrets } from "./relaySecretsCrypto";
+import { withDefaultRelayConfig } from "./defaults";
+import { buildRelayDesiredState } from "./relayDesiredState";
+import { filterChangedFiles } from "./relayApplyPaths";
+import { applyRelayPair } from "./relayApply";
+import { relayDryRunDiff } from "../routes/relayImport";
+import type { SshExecFn } from "../vpn/sshExec";
+
+const masterKey = crypto.getRandomValues(new Uint8Array(32));
+
+describe("adopted import regression gate", () => {
+  let db: Database;
+  let sshExec: SshExecFn;
+  let remoteFiles: Record<string, string>;
+  let uploadCount = 0;
+  let phaseScripts: string[] = [];
+  let pairId = 1;
+
+  beforeAll(async () => {
+    const { config, secrets, entryFiles, exitFiles, dockerProbeStdout } = buildAdoptExistingPairFixture();
+    const hy2Live = `listen: :443
+obfs:
+  type: salamander
+  password: obfs-password-alpha
+auth:
+  type: userpass
+  userpass:
+    user-alpha: hy2-user-pass-alpha
+`;
+    exitFiles["/root/test-hy2/config.yaml"] = hy2Live;
+    exitFiles["/etc/systemd/system/test-hy2.service"] = `[Service]
+ExecStart=/usr/local/bin/hysteria server -c /root/test-hy2/config.yaml
+`;
+
+    db = new Database(":memory:");
+    migrate(db);
+    const sshEnc = await encryptVpnPassword(masterKey, "pw");
+    for (const label of ["entry", "exit"]) {
+      db.query(
+        `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce, operational_status)
+         VALUES (?, ?, 22, 'root', ?, ?, 'working')`,
+      ).run(label, `${label}.test`, sshEnc.ciphertext, sshEnc.nonce);
+    }
+
+    const probe = parseDockerProbeJson(dockerProbeStdout);
+    const liveEntry = entryFiles;
+    const liveExit = exitFiles;
+    let importedConfig = mergeConfigAdoption(config, buildAdoptionFromLiveFiles(liveEntry, liveExit));
+    importedConfig = mergeConfigAdoption(importedConfig, {
+      sidecarAdoptions: detectSidecarAdoptionsFromDockerProbe(probe),
+    });
+    importedConfig = applyRatholeServiceOrder(
+      importedConfig,
+      liveEntry["/etc/vpn-relay/rathole-server.toml"] ?? "",
+    );
+    const importedSecrets = mergeImportedSecrets(
+      secrets,
+      parseSecretsFromEntryFiles(liveEntry),
+      parseSecretsFromExitFiles(liveExit),
+      secretsFromDockerProbe(probe),
+      { panelImportedClients: panelClientsFromDockerProbe(probe) },
+    );
+    importedSecrets.entryFastJsonSnapshot = liveEntry["/etc/vpn-relay/fast.json"];
+
+    const enc = await encryptRelaySecrets(masterKey, importedSecrets);
+    db.query(
+      `INSERT INTO relay_pairs (name, entry_profile_id, exit_profile_id, config_json, secrets_ciphertext, secrets_nonce, apply_status)
+       VALUES ('pair', 1, 2, ?, ?, ?, 'applied')`,
+    ).run(JSON.stringify(withDefaultRelayConfig(importedConfig)), enc.ciphertext, enc.nonce);
+
+    const subs = enrichSubsUserTrafficFromPanel(parseSubsUsersJson(liveExit["/root/vpn-subs/subs-users.json"]), probe);
+    for (const s of subs) {
+      db.query(
+        `INSERT INTO relay_subscribers (
+           relay_pair_id, display_name, token, links_b64_lines, xray_json, singbox_json, clash_json,
+           traffic_upload, traffic_download, traffic_total, traffic_expire
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        pairId,
+        s.displayName,
+        s.token,
+        s.linksB64Lines,
+        s.xrayJson,
+        s.singboxJson,
+        s.clashJson,
+        s.trafficUpload,
+        s.trafficDownload,
+        s.trafficTotal,
+        s.trafficExpire,
+      );
+    }
+
+    remoteFiles = {
+      ...renderEntryRelayFiles(importedConfig, importedSecrets).files,
+      ...renderExitRelayFiles(importedConfig, importedSecrets).files,
+      ...liveEntry,
+      ...liveExit,
+    };
+
+    const mockFetchStdout = (script: string, files: Record<string, string>) => {
+      const out: string[] = [];
+      for (const line of script.split("\n")) {
+        const m = line.match(/if \[ -f '([^']+)' \]/);
+        if (!m) continue;
+        const p = m[1]!;
+        const body = files[p];
+        if (body === undefined) continue;
+        const bytes = Buffer.byteLength(body, "utf8");
+        out.push(`___FILE___${p}___\n___BYTES___${bytes}___\n${body}___END___`);
+      }
+      return out.join("");
+    };
+
+    sshExec = async ({ remoteScript }) => {
+      phaseScripts.push(remoteScript);
+      if (remoteScript.includes("sha256sum")) {
+        uploadCount += 1;
+        return { code: 0, stdout: "", stderr: "" };
+      }
+      if (remoteScript.includes("___META___")) {
+        return { code: 0, stdout: "", stderr: "" };
+      }
+      return { code: 0, stdout: mockFetchStdout(remoteScript, remoteFiles), stderr: "" };
+    };
+  });
+
+  test("import + subscribers: wouldChange false and apply noop", async () => {
+    uploadCount = 0;
+    phaseScripts = [];
+    const diff = await relayDryRunDiff({
+      db,
+      masterKey,
+      relayPairId: pairId,
+      sshExec,
+    });
+    expect(diff.wouldChange).toBe(false);
+    const result = await applyRelayPair({ db, masterKey, relayPairId: pairId, sshExec });
+    expect(result.noop).toBe(true);
+    expect(uploadCount).toBe(0);
+    expect(phaseScripts.some((s) => s.includes("systemctl restart"))).toBe(false);
+    for (const e of [...diff.entry, ...diff.exit]) {
+      expect(e.path).not.toMatch(/bbbbbbbb/);
+    }
+  });
+});

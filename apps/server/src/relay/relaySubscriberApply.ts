@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import type { RelayPairConfig } from "./types";
 import { applyRelayPair } from "./relayApply";
 import type { SshExecFn } from "../vpn/sshExec";
+import type { RelaySubscriberMutation } from "./relaySubscriberDesired";
 
 export function subscriberApplyBlockedReason(input: {
   config: RelayPairConfig;
@@ -24,6 +25,7 @@ export async function applyRelayPairAfterSubscriberChange(opts: {
   masterKey: Uint8Array;
   relayPairId: number;
   sshExec: SshExecFn;
+  mutation?: RelaySubscriberMutation;
 }): Promise<{ backupStamp: string | null; noop?: boolean }> {
   const row = opts.db
     .query<{ apply_status: string }, [number]>("SELECT apply_status FROM relay_pairs WHERE id = ?")
@@ -36,5 +38,6 @@ export async function applyRelayPairAfterSubscriberChange(opts: {
     masterKey: opts.masterKey,
     relayPairId: opts.relayPairId,
     sshExec: opts.sshExec,
+    subscriberApply: { mutation: opts.mutation },
   });
 }

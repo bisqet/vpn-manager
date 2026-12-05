@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { decryptVpnPassword } from "../crypto/vpnSecret";
 import { diffFileMaps } from "../relay/fileDiff";
+import { redactRelayDiffPath } from "../relay/relayDiffRedact";
 import { buildRelayDesiredState } from "../relay/relayDesiredState";
 import { filterChangedFiles } from "../relay/relayApplyPaths";
 import {
@@ -98,8 +99,14 @@ export async function relayDryRunDiff(opts: {
   });
   const entryChanged = filterChangedFiles(desired.entryDesired, desired.entryActual);
   const exitChanged = filterChangedFiles(desired.exitDesired, desired.exitActual);
-  const entryDiff = diffFileMaps(desired.entryDesired, desired.entryActual);
-  const exitDiff = diffFileMaps(desired.exitDesired, desired.exitActual);
+  const entryDiff = diffFileMaps(desired.entryDesired, desired.entryActual).map((e) => ({
+    ...e,
+    path: redactRelayDiffPath(e.path),
+  }));
+  const exitDiff = diffFileMaps(desired.exitDesired, desired.exitActual).map((e) => ({
+    ...e,
+    path: redactRelayDiffPath(e.path),
+  }));
   const wouldChange = Object.keys(entryChanged).length > 0 || Object.keys(exitChanged).length > 0;
   return {
     entry: entryDiff,

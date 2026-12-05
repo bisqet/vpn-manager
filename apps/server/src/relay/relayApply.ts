@@ -12,7 +12,8 @@ import { decryptRelaySecrets, encryptRelaySecrets } from "./relaySecretsCrypto";
 import { probeRelayPairHealth, recordRelayBackupRows } from "./relayHealth";
 import { buildRelayDesiredState } from "./relayDesiredState";
 import { listRelaySubscribers } from "./relaySubscriberDb";
-import { provisionRelayExitPanel } from "./relayPanelProvision";
+import { provisionRelayExitPanel, syncRelayExitPanelSubscribers } from "./relayPanelProvision";
+import type { RelaySubscriberMutation } from "./relaySubscriberDesired";
 import { decryptXuiSecretsJson } from "../crypto/xuiSecrets";
 import { buildPanelHttpsUrl } from "../net/panelAddress";
 import { defaultRelaySecretFileMode, fetchRemoteFileMeta } from "./relayRemoteFileMeta";
@@ -65,6 +66,7 @@ export async function applyRelayPair(opts: {
   masterKey: Uint8Array;
   relayPairId: number;
   sshExec: SshExecFn;
+  subscriberApply?: { mutation?: RelaySubscriberMutation };
 }): Promise<{ backupStamp: string | null; noop?: boolean }> {
   const row = opts.db
     .query<
@@ -132,8 +134,7 @@ export async function applyRelayPair(opts: {
   const dockerE2e = process.env.RELAY_E2E_LOCAL_XRAY === "1";
   const forceExitDeploy = process.env.RELAY_E2E_FORCE_EXIT_DEPLOY === "1";
   const skipExitSubsPipeline = config.adoption?.skipExitSubsPipeline === true;
-  const subsRows = listRelaySubscribers(opts.db, opts.relayPairId);
-  const manageExitSubs = !skipExitSubsPipeline || subsRows.length > 0;
+  const subscriberApply = opts.subscriberApply;
 
   const desiredState = await buildRelayDesiredState({
     db: opts.db,
@@ -143,6 +144,7 @@ export async function applyRelayPair(opts: {
     sshExec: opts.sshExec,
     entryConn,
     exitConn,
+    subscriberApply,
   });
   secrets = desiredState.secrets;
   const entryDesired = desiredState.entryDesired;
@@ -325,8 +327,25 @@ done
       "exit",
     );
   }
-  } catch (phaseErr) {
-    await runRollback(phaseErr);
+
+  if (subscriberApply && exitChangedSet.size > 0) {
+    const reload = await opts.sshExec({
+      ...exitConn,
+      remoteScript: `set -euo pipefail
+if [ -f /docker/e2e-mode ]; then
+  /docker/e2e-relay-activate.sh exit
+elif [ -x /usr/local/sbin/vpn-relay-reload-sidecars.sh ]; then
+  /usr/local/sbin/vpn-relay-reload-sidecars.sh
+fi
+if [ -x /usr/local/bin/vpn-subs-build-exit ]; then
+  /usr/local/bin/vpn-subs-build-exit
+fi
+`,
+      timeoutMs: 120_000,
+    });
+    if (reload.code !== 0) {
+      throw new Error(`exit subs reload: ${reload.stderr || reload.stdout}`);
+    }
   }
 
   const exitPanel = opts.db
@@ -347,11 +366,58 @@ done
     .get(row.exit_profile_id);
 
   if (
+    subscriberApply &&
     !dockerE2e &&
     exitPanel &&
     exitPanel.operational_status === "working" &&
     exitPanel.xui_secrets_ciphertext &&
     exitPanel.xui_secrets_nonce
+  ) {
+    const xui = await decryptXuiSecretsJson(
+      opts.masterKey,
+      exitPanel.xui_secrets_ciphertext,
+      exitPanel.xui_secrets_nonce,
+    );
+    const panelUrl = buildPanelHttpsUrl(
+      exitPanel.panel_hostname,
+      exitPanel.xui_web_base_path,
+      exitPanel.xui_panel_port,
+    );
+    if (panelUrl && xui.v === 1) {
+      const subs = listRelaySubscribers(opts.db, opts.relayPairId).map((s) => ({
+        token: s.token,
+        displayName: s.display_name,
+        disabled: s.disabled === 1,
+      }));
+      if (skipExitSubsPipeline) {
+        await syncRelayExitPanelSubscribers({
+          panelBaseUrl: panelUrl,
+          adminUsername: xui.adminUsername,
+          adminPassword: xui.adminPassword,
+          config,
+          subscribers: subs,
+        });
+      } else {
+        const panel = await provisionRelayExitPanel({
+          panelBaseUrl: panelUrl,
+          adminUsername: xui.adminUsername,
+          adminPassword: xui.adminPassword,
+          config,
+          secrets,
+          subscribers: subs,
+        });
+        secrets = panel.secrets;
+      }
+    }
+  } else if (
+    !subscriberApply &&
+    !skipExitSubsPipeline &&
+    !dockerE2e &&
+    exitPanel &&
+    exitPanel.operational_status === "working" &&
+    exitPanel.xui_secrets_ciphertext &&
+    exitPanel.xui_secrets_nonce &&
+    exitChangedSet.size > 0
   ) {
     const xui = await decryptXuiSecretsJson(
       opts.masterKey,
@@ -388,25 +454,6 @@ done
     )
     .run(enc.ciphertext, enc.nonce, opts.relayPairId);
 
-  if (exitChangedSet.size > 0 && manageExitSubs) {
-    const reload = await opts.sshExec({
-      ...exitConn,
-      remoteScript: `set -euo pipefail
-if [ -f /docker/e2e-mode ]; then
-  /docker/e2e-relay-activate.sh exit
-else
-  chmod +x /usr/local/sbin/vpn-relay-reload-sidecars.sh 2>/dev/null || true
-  /usr/local/sbin/vpn-relay-reload-sidecars.sh 2>/dev/null || true
-  /usr/local/bin/vpn-subs-build-exit 2>/dev/null || true
-fi
-`,
-      timeoutMs: 120_000,
-    });
-    if (reload.code !== 0) {
-      throw new Error(`exit reload sidecars: ${reload.stderr}`);
-    }
-  }
-
   await probeRelayPairHealth({
     db: opts.db,
     masterKey: opts.masterKey,
@@ -419,4 +466,7 @@ fi
     exit: exitChangedSet.size > 0,
   });
   return { backupStamp: stamp };
+  } catch (phaseErr) {
+    await runRollback(phaseErr);
+  }
 }

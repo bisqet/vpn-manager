@@ -18,7 +18,11 @@ describe("buildExitSubsSftpFiles", () => {
         xray_json TEXT,
         singbox_json TEXT,
         clash_json TEXT,
-        amneziawg_config TEXT
+        amneziawg_config TEXT,
+        traffic_upload INTEGER NOT NULL DEFAULT 0,
+        traffic_download INTEGER NOT NULL DEFAULT 0,
+        traffic_total INTEGER NOT NULL DEFAULT 0,
+        traffic_expire INTEGER NOT NULL DEFAULT 0
       );
     `);
     const token = "a".repeat(24);
