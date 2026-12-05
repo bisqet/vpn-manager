@@ -8,10 +8,6 @@ import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
 
 const ROOT = join(import.meta.dir, "../..");
 const statePath = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
-const secrets = JSON.parse(
-  readFileSync(join(ROOT, "scripts/relay-e2e/fixtures/secrets.json"), "utf8"),
-) as { hy2ObfsPassword?: string };
-const sshExec = buildSshExecUsingSpawn();
 const EXIT = "relay-e2e-exit-1";
 
 async function dockerExec(script: string) {
@@ -25,8 +21,14 @@ async function dockerExec(script: string) {
   return { code, stdout, stderr };
 }
 
-async function hy2Proof(token: string): Promise<boolean> {
-  const obfs = secrets.hy2ObfsPassword ?? "";
+async function hy2Obfs(): Promise<string> {
+  const { stdout } = await dockerExec(
+    `awk '/^obfs:/{o=1} o&&/password:/{print $2; exit}' /opt/vpn-manager/test-hy2/config.yaml`,
+  );
+  return stdout.trim();
+}
+
+async function hy2Proof(token: string, obfs: string): Promise<boolean> {
   const { code } = await dockerExec(
     `HY2_SERVER=172.30.0.20:20808 HY2_TOKEN='${token}' HY2_OBFS='${obfs}' bash /docker/hy2-proof-client.sh`,
   );
@@ -56,7 +58,12 @@ async function main() {
     return { res, json, text };
   }
 
-  const originalOk = await hy2Proof(state.token);
+  await dockerExec("/docker/e2e-relay-activate.sh exit");
+  await new Promise((r) => setTimeout(r, 8000));
+  const obfs = await hy2Obfs();
+  if (!obfs) throw new Error("missing hy2 obfs on exit");
+
+  const originalOk = await hy2Proof(state.token, obfs);
   if (!originalOk) throw new Error("original subscriber hy2 proof failed before lifecycle");
 
   const addToken = "33333333-3333-4333-8333-333333333333";
@@ -67,8 +74,8 @@ async function main() {
   });
   if (!add.res.ok) throw new Error(`add subscriber: ${add.text}`);
 
-  if (!(await hy2Proof(addToken))) throw new Error("hy2 proof failed for added subscriber");
-  if (!(await hy2Proof(state.token))) throw new Error("original subscriber lost access after add");
+  if (!(await hy2Proof(addToken, obfs))) throw new Error("hy2 proof failed for added subscriber");
+  if (!(await hy2Proof(state.token, obfs))) throw new Error("original subscriber lost access after add");
 
   const subRow = await api(`/relay-pairs/${state.pairId}/subscribers`);
   if (!subRow.res.ok) throw new Error(`list subscribers: ${subRow.text}`);
@@ -82,15 +89,15 @@ async function main() {
   if (!rotate.res.ok) throw new Error(`rotate: ${rotate.text}`);
   const newToken = (rotate.json as { token: string }).token;
 
-  if (await hy2Proof(addToken)) throw new Error("old token still works after rotate");
-  if (!(await hy2Proof(newToken))) throw new Error("rotated token hy2 proof failed");
-  if (!(await hy2Proof(state.token))) throw new Error("original subscriber lost access after rotate");
+  if (await hy2Proof(addToken, obfs)) throw new Error("old token still works after rotate");
+  if (!(await hy2Proof(newToken, obfs))) throw new Error("rotated token hy2 proof failed");
+  if (!(await hy2Proof(state.token, obfs))) throw new Error("original subscriber lost access after rotate");
 
   const del = await api(`/relay-pairs/${state.pairId}/subscribers/${added.id}`, { method: "DELETE" });
   if (!del.res.ok) throw new Error(`delete: ${del.text}`);
 
-  if (await hy2Proof(newToken)) throw new Error("deleted subscriber token still works");
-  if (!(await hy2Proof(state.token))) throw new Error("original subscriber lost access after delete");
+  if (await hy2Proof(newToken, obfs)) throw new Error("deleted subscriber token still works");
+  if (!(await hy2Proof(state.token, obfs))) throw new Error("original subscriber lost access after delete");
 
   console.log("subscriber-lifecycle-check OK");
 }

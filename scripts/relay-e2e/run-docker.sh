@@ -70,8 +70,8 @@ if ! test -f "$HARNESS_STATE"; then
 fi
 bun scripts/relay-e2e/seventh-pass-check.ts
 bun scripts/relay-e2e/apply-noop-check.ts
-bun scripts/relay-e2e/subscriber-lifecycle-check.ts
 DOCKER="$D" bash scripts/relay-e2e/docker/e2e-test.sh
+bun scripts/relay-e2e/subscriber-lifecycle-check.ts
 DOCKER="$D" bash scripts/relay-e2e/docker/e2e-proof.sh
 kill "$HARNESS_PID" 2>/dev/null || true
 $D rm -f relay-e2e-entry-1 relay-e2e-exit-1
