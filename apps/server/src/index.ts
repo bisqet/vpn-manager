@@ -14,7 +14,9 @@ import { importRoutes } from "./routes/import";
 import { profilesRoutes, type ProfilesRoutesOptions } from "./routes/profiles";
 import { routingRoutes } from "./routes/routing";
 import { settingsRoutes } from "./routes/settings";
+import { getAppSettings } from "./db/appSettings";
 import { relayRoutes } from "./routes/relay";
+import { buildSshExecUsingSpawn } from "./vpn/sshExec";
 import type { SshExecFn } from "./vpn/sshExec";
 
 // Dev note: set VPN_MANAGER_MASTER_KEY to the base64 of 32 random bytes before starting the server.
@@ -105,7 +107,14 @@ function getServerState() {
 
   const env = loadEnv();
   const db = openDatabase(env.databasePath);
-  const app = createApp(db, { masterKey: env.masterKey, staticDir: env.staticDir });
+  const appSettings = getAppSettings(db);
+  const relaySshExec: SshExecFn | undefined = appSettings.vpnSshEnabled
+    ? buildSshExecUsingSpawn()
+    : undefined;
+  const app = createApp(db, { masterKey: env.masterKey, staticDir: env.staticDir }, {
+    relay: { sshExec: relaySshExec },
+    chains: { sshExec: relaySshExec },
+  });
   serverState = { app, env };
   return serverState;
 }
