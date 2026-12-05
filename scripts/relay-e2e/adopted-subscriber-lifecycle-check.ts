@@ -46,7 +46,7 @@ const SUBS_SYNC_SSH_TIMEOUT_MS = 45_000;
 const HY2_RELAY_READY_MS = 90_000;
 const HY2_PROOF_ATTEMPTS = 45;
 const HY2_PROOF_DOCKER_TIMEOUT_MS = 35_000;
-const XRAY_PROOF_DOCKER_TIMEOUT_MS = 120_000;
+const XRAY_PROOF_DOCKER_TIMEOUT_MS = 25_000;
 
 let hostPanelStub: ReturnType<typeof Bun.spawn> | null = null;
 
@@ -750,7 +750,9 @@ async function main() {
   phaseLog("rebuild exit subs bundle for sync");
   await rebuildExitSubsBundle();
   await syncEntrySubs(sshExec);
+  phaseLog("entry subs sync ok");
   await xrayVisionProof(ORIG_TOKEN, "before lifecycle");
+  phaseLog("baseline vision proof ok");
 
   const addToken = "33333333-3333-4333-8333-333333333333";
   const addName = "Lifecycle-Adopted-Add";
