@@ -49,6 +49,10 @@ describe("adopt existing pair", () => {
     const exitDiff = diffFileMaps(reExit, liveExit, { includePreview: true });
     expect(diffHasFunctionalChanges(entryDiff)).toBe(false);
     expect(diffHasFunctionalChanges(exitDiff)).toBe(false);
+    const structural = [...entryDiff, ...exitDiff].filter(
+      (e) => e.status === "added" || e.status === "removed",
+    );
+    expect(structural).toHaveLength(0);
     const paddedKey = "c29tZV9wYWRkZWRfa2V5X2RhdGE=";
     expect(redactForDiff(`"private_key":"${paddedKey}"`)).not.toContain(paddedKey);
     for (const e of [...entryDiff, ...exitDiff]) {

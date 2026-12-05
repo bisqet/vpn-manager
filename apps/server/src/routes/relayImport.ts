@@ -24,7 +24,9 @@ import {
 import { fetchRemoteFiles } from "../relay/relayRemote";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "../relay/renderRelayBundle";
 import { decryptRelaySecrets, encryptRelaySecrets } from "../relay/relaySecretsCrypto";
-import type { RelayAdoptionState, RelayPairConfig } from "../relay/types";
+import { adoptionSummaryForApi } from "../relay/relayDto";
+import type { RelayAdoptionPublicSummary } from "../relay/relayDto";
+import type { RelayPairConfig } from "../relay/types";
 import type { SshExecFn } from "../vpn/sshExec";
 
 async function profileConn(db: Database, masterKey: Uint8Array, profileId: number) {
@@ -97,7 +99,7 @@ export async function relayImportLive(opts: {
   relayPairId: number;
   sshExec: SshExecFn;
   importSubscribers?: boolean;
-}): Promise<{ imported: number; adoption: RelayAdoptionState | undefined }> {
+}): Promise<{ imported: number; adoption: RelayAdoptionPublicSummary | undefined }> {
   const row = opts.db
     .query<{ entry_profile_id: number; exit_profile_id: number; config_json: string }, [number]>(
       "SELECT entry_profile_id, exit_profile_id, config_json FROM relay_pairs WHERE id = ?",
@@ -153,8 +155,17 @@ export async function relayImportLive(opts: {
     for (const s of parseSubsUsersJson(exitFiles["/root/vpn-subs/subs-users.json"])) {
       opts.db
         .query(
-          `INSERT OR IGNORE INTO relay_subscribers (relay_pair_id, display_name, token, links_b64_lines, xray_json, singbox_json, clash_json)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO relay_subscribers (
+             relay_pair_id, display_name, token, links_b64_lines, xray_json, singbox_json, clash_json,
+             traffic_upload, traffic_download, traffic_total, traffic_expire
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(token) DO UPDATE SET
+             traffic_upload = excluded.traffic_upload,
+             traffic_download = excluded.traffic_download,
+             traffic_total = excluded.traffic_total,
+             traffic_expire = excluded.traffic_expire,
+             updated_at = datetime('now')
+           WHERE relay_pair_id = excluded.relay_pair_id`,
         )
         .run(
           opts.relayPairId,
@@ -164,9 +175,13 @@ export async function relayImportLive(opts: {
           s.xrayJson,
           s.singboxJson,
           s.clashJson,
+          s.trafficUpload,
+          s.trafficDownload,
+          s.trafficTotal,
+          s.trafficExpire,
         );
       imported += 1;
     }
   }
-  return { imported, adoption };
+  return { imported, adoption: adoption ? adoptionSummaryForApi(adoption) : undefined };
 }

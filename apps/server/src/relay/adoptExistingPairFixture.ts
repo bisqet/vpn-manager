@@ -55,6 +55,10 @@ export function buildAdoptExistingPairFixture(): {
       token: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       emails: ["test@example.com"],
       links: [Buffer.from("vless://example@203.0.113.10:9443#test", "utf8").toString("base64")],
+      upload: 4096,
+      download: 8192,
+      total: 1073741824,
+      expire: 1893456000,
       xray: {},
       singbox: {},
       clash: null,
@@ -110,12 +114,58 @@ export function buildAdoptExistingPairFixture(): {
     },
   );
 
-  const liveEntry = renderEntryRelayFiles(config, secrets).files;
-  const fastDoc = JSON.parse(liveEntry["/etc/vpn-relay/fast.json"]!) as {
+  const draftEntry = renderEntryRelayFiles(config, secrets).files;
+  const fastRaw = draftEntry["/etc/vpn-relay/fast.json"]!;
+  const fastDoc = JSON.parse(fastRaw) as {
     route: Record<string, unknown> & { rules: unknown[]; final: string };
     dns: Record<string, unknown>;
     outbounds: unknown[];
+    inbounds: Record<string, unknown>[];
   };
+  const inbounds = fastDoc.inbounds as Record<string, unknown>[];
+  const ssIdx = inbounds.findIndex((i) => i.tag === "ss-ruexit");
+  const hy2Idx = inbounds.findIndex((i) => i.tag === "hy2-fast");
+  if (ssIdx >= 0 && hy2Idx >= 0 && ssIdx > hy2Idx) {
+    const [ss] = inbounds.splice(ssIdx, 1);
+    inbounds.unshift(ss!);
+  }
+  for (const ib of inbounds) {
+    if (ib.tag === "ss-ruexit") ib.network = ["tcp", "udp"];
+  }
+  const liveFastJson = `${JSON.stringify(fastDoc, null, 2)}\n`;
+  secrets.entryFastJsonSnapshot = liveFastJson;
+
+  const liveFastCheck = `#!/bin/bash
+set -euo pipefail
+# adopted hand-built: wait for sing-box UDP bind with ss
+port="${config.backbone!.wireguardPort}"
+for i in $(seq 1 8); do
+  ss -ulnp | grep -qE ":$port " && exit 0
+  sleep 1
+done
+exit 1
+`;
+
+  const entrySyncService = `[Unit]
+Description=vpn-subs sync (adopted)
+After=network-online.target vpn-relay.service
+Wants=network-online.target vpn-relay.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/vpn-subs-sync
+`;
+  const entrySyncTimer = `[Unit]
+Description=vpn-subs sync timer (adopted)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
+`;
+
   const { rules, ...routeMeta } = fastDoc.route;
   const ruNftPrefixes = Array.from({ length: 24 }, (_, i) => `203.0.113.${i}/32`);
   const ruexitNft = `delete table ip ruexit_awg
@@ -148,12 +198,22 @@ WantedBy=multi-user.target
     subsUsersJsonSnapshot: JSON.stringify(subsUsers, null, 2) + "\n",
     ruexitAwgNftSnapshot: ruexitNft,
     vpnRuexitFwServiceSnapshot: vpnRuexitFwUnit,
-    entryVpnSubsPromoteSnapshot: liveEntry["/usr/local/bin/vpn-subs-promote"]!,
-    entryVpnSubsSyncSnapshot: liveEntry["/usr/local/bin/vpn-subs-sync"]!,
-    entryVpnSubsHttpServiceSnapshot: liveEntry["/etc/systemd/system/vpn-subs-http.service"]!,
+    entryVpnSubsPromoteSnapshot: draftEntry["/usr/local/bin/vpn-subs-promote"]!,
+    entryVpnSubsSyncSnapshot: draftEntry["/usr/local/bin/vpn-subs-sync"]!,
+    entryVpnSubsHttpServiceSnapshot: draftEntry["/etc/systemd/system/vpn-subs-http.service"]!,
+    entryVpnSubsSyncServiceSnapshot: entrySyncService,
+    entryVpnSubsSyncTimerSnapshot: entrySyncTimer,
+    entryVpnFastCheckScriptSnapshot: liveFastCheck,
+    skipExitSubsPipeline: true,
   });
 
-  const entryFiles = renderEntryRelayFiles(config, secrets).files;
+  const entryFiles = {
+    ...renderEntryRelayFiles(config, secrets).files,
+    "/etc/vpn-relay/fast.json": liveFastJson,
+    "/usr/local/sbin/vpn-fast-check.sh": liveFastCheck,
+    "/etc/systemd/system/vpn-subs-sync.service": entrySyncService,
+    "/etc/systemd/system/vpn-subs-sync.timer": entrySyncTimer,
+  };
   const exitFiles = {
     ...renderExitRelayFiles(config, secrets).files,
     "/etc/vpn-relay/ruexit-awg.nft": ruexitNft,

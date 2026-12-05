@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { parseSecretsFromEntryFiles, parseSubsUsersJson } from "./liveImportParse";
+import {
+  panelAdoptionFromDockerProbe,
+  parseSecretsFromEntryFiles,
+  parseSubsUsersJson,
+} from "./liveImportParse";
+import type { DockerProbeResult } from "./liveImportDockerProbe";
 
 describe("liveImportParse", () => {
   test("entry rathole + wg", () => {
@@ -26,5 +31,41 @@ describe("liveImportParse", () => {
   test("subs users json array shape", () => {
     const u = parseSubsUsersJson(JSON.stringify([{ name: "b", token: "u".repeat(20), emails: [] }]));
     expect(u[0]!.displayName).toBe("b");
+  });
+
+  test("subs users json carries traffic counters", () => {
+    const u = parseSubsUsersJson(
+      JSON.stringify([{ name: "b", token: "u".repeat(20), upload: 100, download: 200, total: 300, expire: 9 }]),
+    );
+    expect(u[0]!.trafficUpload).toBe(100);
+    expect(u[0]!.trafficDownload).toBe(200);
+  });
+
+  test("xhttp+tls inbound kind is yahoo-reality-h3 not vision-reality-xhttp", () => {
+    const probe: DockerProbeResult = {
+      containers: [],
+      sidecar: {},
+      ss: "",
+      awgSystemd: false,
+      xuiContainer: null,
+      panel: {
+        dbPath: "/db",
+        error: null,
+        inbounds: [
+          {
+            id: 13,
+            port: 17443,
+            tag: "relay-h3",
+            remark: "vpnmgr-h3",
+            protocol: "vless",
+            stream_settings: JSON.stringify({ network: "xhttp", security: "tls" }),
+          },
+        ],
+        clients: [],
+        clientInbounds: [],
+      },
+    };
+    const panel = panelAdoptionFromDockerProbe(probe);
+    expect(panel.panelInboundAdoptions[0]?.kind).toBe("yahoo-reality-h3");
   });
 });

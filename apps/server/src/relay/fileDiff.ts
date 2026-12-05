@@ -59,6 +59,41 @@ function stableJsonStringify(text: string): string | null {
   }
 }
 
+function joinShellContinuations(text: string): string {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const out: string[] = [];
+  let acc = "";
+  for (const line of lines) {
+    const trimmedEnd = line.trimEnd();
+    if (acc) {
+      acc += ` ${line.trim()}`;
+      if (!trimmedEnd.endsWith("\\")) {
+        out.push(acc.replace(/\\$/, "").trim());
+        acc = "";
+      }
+      continue;
+    }
+    if (trimmedEnd.endsWith("\\")) {
+      acc = `${trimmedEnd.slice(0, -1).trim()} `;
+      continue;
+    }
+    out.push(line);
+  }
+  if (acc) out.push(acc.trim());
+  return out.join("\n");
+}
+
+function normalizeNginxConf(text: string): string {
+  return text.replace(/server\s*\{([^}]*)\}/gs, (_full, inner: string) => {
+    const directives = inner
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0 && !l.startsWith("#") && l !== "{" && l !== "}");
+    directives.sort();
+    return `server {\n  ${directives.join("\n  ")}\n}`;
+  });
+}
+
 function normalizeSystemdUnit(text: string): string {
   return text
     .replace(/\r\n/g, "\n")
@@ -77,11 +112,15 @@ export function normalizeFileContentForDiff(path: string, content: string): stri
     const stable = stableJsonStringify(c);
     if (stable) return `${JSON.stringify(JSON.parse(stable), null, 2)}\n`;
   }
-  if (path.endsWith(".sh") || path.includes(".service") || path.endsWith(".nft")) {
+  if (path.endsWith(".sh") || path.includes(".service") || path.endsWith(".timer") || path.endsWith(".nft")) {
     c = stripShellComments(c);
+    c = joinShellContinuations(c);
   }
-  if (path.endsWith(".service")) {
+  if (path.endsWith(".service") || path.endsWith(".timer")) {
     return `${normalizeSystemdUnit(c)}\n`;
+  }
+  if (path.includes("nginx") && path.endsWith(".conf")) {
+    return `${normalizeNginxConf(c).trimEnd()}\n`;
   }
   return c.trimEnd() + "\n";
 }
@@ -95,8 +134,14 @@ function semanticallyEqual(path: string, a: string, b: string): boolean {
     const sb = stableJsonStringify(nb);
     if (sa && sb && sa === sb) return true;
   }
-  if (path.endsWith(".service")) {
+  if (path.endsWith(".service") || path.endsWith(".timer")) {
     return normalizeSystemdUnit(na) === normalizeSystemdUnit(nb);
+  }
+  if (path.includes("nginx") && path.endsWith(".conf")) {
+    return normalizeNginxConf(na) === normalizeNginxConf(nb);
+  }
+  if (path.endsWith(".sh")) {
+    return joinShellContinuations(na) === joinShellContinuations(nb);
   }
   if (path.endsWith(".toml")) {
     const sortToml = (t: string) =>

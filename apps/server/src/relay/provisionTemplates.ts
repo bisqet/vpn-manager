@@ -106,7 +106,6 @@ export function renderEntryProvisionExtras(
       config.adoption?.entryVpnSubsSyncSnapshot?.trim() ?? renderEntrySubsSyncScript(config),
     "/usr/local/bin/vpn-subs-promote":
       config.adoption?.entryVpnSubsPromoteSnapshot?.trim() ?? renderExitSubsPromoteScript(),
-    "/usr/local/sbin/vpn-geo-refresh-entry.sh": renderGeoRefreshScript("entry"),
     [`${SYSTEMD}/vpn-subs-http.service`]:
       config.adoption?.entryVpnSubsHttpServiceSnapshot?.trim() ??
       systemdUnitAfterNetwork(
@@ -125,21 +124,26 @@ Restart=always
 WantedBy=multi-user.target
 `,
       ),
-    [`${SYSTEMD}/vpn-subs-sync.timer`]: `[Timer]
+    [`${SYSTEMD}/vpn-subs-sync.timer`]:
+      config.adoption?.entryVpnSubsSyncTimerSnapshot?.trim() ??
+      `[Timer]
 OnBootSec=2min
 OnUnitActiveSec=5min
 [Install]
 WantedBy=timers.target
 `,
-    [`${SYSTEMD}/vpn-subs-sync.service`]: systemdUnitAfterNetwork(
-      "vpn-subs sync",
-      `[Service]
+    [`${SYSTEMD}/vpn-subs-sync.service`]:
+      config.adoption?.entryVpnSubsSyncServiceSnapshot?.trim() ??
+      systemdUnitAfterNetwork(
+        "vpn-subs sync",
+        `[Service]
 Type=oneshot
 ExecStart=/usr/local/bin/vpn-subs-sync
 `,
-    ),
+      ),
   };
   if (!config.adoption?.skipGeoRefreshTimers) {
+    files["/usr/local/sbin/vpn-geo-refresh-entry.sh"] = renderGeoRefreshScript("entry");
     files[`${SYSTEMD}/vpn-geo-refresh-entry.timer`] = renderGeoRefreshTimerUnit();
     files[`${SYSTEMD}/vpn-geo-refresh-entry.service`] = renderGeoRefreshServiceUnit("entry");
   }
@@ -191,7 +195,6 @@ export function renderExitProvisionExtras(
   respond "ok" 200
 }
 `,
-    "/usr/local/sbin/vpn-geo-refresh-exit.sh": renderGeoRefreshScript("exit"),
     "/etc/vpn-relay/ruexit-awg.nft": renderRuexitAwgNft(config),
     "/usr/local/sbin/vpn-ruexit-fw.sh": renderRuexitFwScript(config),
     [`${SYSTEMD}/test-hy2.service`]: `[Service]
@@ -218,12 +221,19 @@ ExecStart=/usr/local/sbin/vpn-ruexit-fw.sh
 WantedBy=multi-user.target
 `,
       ),
-    "/usr/local/sbin/vpn-relay-install-sidecars.sh": renderExitSidecarInstallScript(config),
-    "/usr/local/bin/vpn-subs-build-exit": renderExitSubsBuildScript(),
-    "/usr/local/lib/vpn-subs/exit-bundle-http.py": renderExitSubsHttpServerPy(secrets.subscriptionSyncKey),
     "/root/vpn-subs/subs-users.json": renderExitSubsUsersJson(config, []),
   };
+  if (!config.adoption?.skipSidecarInstallScript) {
+    files["/usr/local/sbin/vpn-relay-install-sidecars.sh"] = renderExitSidecarInstallScript(config);
+  }
+  if (!config.adoption?.skipExitSubsPipeline) {
+    files["/usr/local/bin/vpn-subs-build-exit"] = renderExitSubsBuildScript();
+    files["/usr/local/lib/vpn-subs/exit-bundle-http.py"] = renderExitSubsHttpServerPy(
+      secrets.subscriptionSyncKey,
+    );
+  }
   if (!config.adoption?.skipGeoRefreshTimers) {
+    files["/usr/local/sbin/vpn-geo-refresh-exit.sh"] = renderGeoRefreshScript("exit");
     files[`${SYSTEMD}/vpn-geo-refresh-exit.timer`] = renderGeoRefreshTimerUnit();
     files[`${SYSTEMD}/vpn-geo-refresh-exit.service`] = renderGeoRefreshServiceUnit("exit");
   }
