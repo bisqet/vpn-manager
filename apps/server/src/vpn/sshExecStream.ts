@@ -37,8 +37,11 @@ export function collectSshExecStreamOutput(
     let stderrEnded = false;
     let streamClosed = false;
     let settled = false;
+    let exitGraceTimer: ReturnType<typeof setTimeout> | null = null;
+    const exitGraceMs = 3_000;
 
     const finish = (err?: Error) => {
+      if (exitGraceTimer) clearTimeout(exitGraceTimer);
       if (settled) return;
       settled = true;
       if (err) reject(err);
@@ -78,6 +81,14 @@ export function collectSshExecStreamOutput(
       if (typeof code === "number" && code >= 0) exitCode = code;
       else if (typeof signal === "string" && signal.length > 0) exitCode = 1;
       else exitCode = 0;
+      if (!exitGraceTimer) {
+        exitGraceTimer = setTimeout(() => {
+          stdoutEnded = true;
+          stderrEnded = true;
+          streamClosed = true;
+          tryResolve();
+        }, exitGraceMs);
+      }
       tryResolve();
     });
 
