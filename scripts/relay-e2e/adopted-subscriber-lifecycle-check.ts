@@ -199,11 +199,18 @@ function hy2SidecarYaml(obfs: string, users: Record<string, string>) {
   return `listen: :443
 obfs:
   type: salamander
-  password: ${obfs}
+  salamander:
+    password: ${obfs}
 auth:
   type: userpass
   userpass:
 ${lines.join("\n")}
+outbounds:
+  - name: direct
+    type: direct
+acl:
+  inline:
+    - direct(all)
 `;
 }
 
