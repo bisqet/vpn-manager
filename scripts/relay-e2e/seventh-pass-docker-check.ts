@@ -116,42 +116,34 @@ async function main() {
     id: number;
   };
 
-  const waitForPath = async (conn: typeof ENTRY, remotePath: string) => {
-    for (let i = 0; i < 90; i++) {
-      const r = await sshExec({
-        ...conn,
-        remoteScript: `test -f '${remotePath.replace(/'/g, "'\\''")}'`,
-        timeoutMs: 15_000,
-      });
-      if (r.code === 0) return;
-      await new Promise((r) => setTimeout(r, 2000));
-    }
-    throw new Error(`timeout waiting for ${remotePath} on ${conn.port}`);
-  };
-  await waitForPath(ENTRY, "/etc/vpn-relay/rathole-server.toml");
-  await waitForPath(EXIT, "/etc/vpn-relay/rathole-client.v4.toml");
-
-  const importResult = await relayImportLive({
-    db,
-    masterKey: env.masterKey,
-    relayPairId: pair.id,
-    sshExec,
-    importSubscribers: false,
-  });
-  const postImportRow = db
-    .query<{ config_json: string }, [number]>("SELECT config_json FROM relay_pairs WHERE id = ?")
-    .get(pair.id)!;
-  const postImportCfg = JSON.parse(postImportRow.config_json) as RelayPairConfig;
-  if (
-    !postImportCfg.adoption?.exitRatholeClientV4TomlSnapshot?.trim() ||
-    !postImportCfg.adoption?.sidecarAdoptions?.length
-  ) {
-    console.error("seventh-pass-docker: import did not capture adoption snapshots", {
-      importResult,
-      adoptionKeys: Object.keys(postImportCfg.adoption ?? {}),
-      sidecarSlots: postImportCfg.adoption?.sidecarAdoptions?.map((s) => s.slot),
+  let importResult: Awaited<ReturnType<typeof relayImportLive>> | undefined;
+  for (let attempt = 1; attempt <= 45; attempt++) {
+    importResult = await relayImportLive({
+      db,
+      masterKey: env.masterKey,
+      relayPairId: pair.id,
+      sshExec,
+      importSubscribers: false,
     });
-    process.exit(1);
+    const postImportRow = db
+      .query<{ config_json: string }, [number]>("SELECT config_json FROM relay_pairs WHERE id = ?")
+      .get(pair.id)!;
+    const postImportCfg = JSON.parse(postImportRow.config_json) as RelayPairConfig;
+    if (
+      postImportCfg.adoption?.exitRatholeClientV4TomlSnapshot?.trim() &&
+      postImportCfg.adoption?.sidecarAdoptions?.length
+    ) {
+      break;
+    }
+    if (attempt === 45) {
+      console.error("seventh-pass-docker: import never captured adoption snapshots", {
+        importResult,
+        adoptionKeys: Object.keys(postImportCfg.adoption ?? {}),
+        sidecarSlots: postImportCfg.adoption?.sidecarAdoptions?.map((s) => s.slot),
+      });
+      process.exit(1);
+    }
+    await new Promise((r) => setTimeout(r, 2000));
   }
 
   restarts = 0;

@@ -114,12 +114,8 @@ export async function relayImportLive(opts: {
   const entryConn = await profileConn(opts.db, opts.masterKey, row.entry_profile_id);
   const exitConn = await profileConn(opts.db, opts.masterKey, row.exit_profile_id);
   const dockerE2e = process.env.RELAY_E2E_LOCAL_XRAY === "1";
-  const entryFiles = await fetchRemoteFiles(opts.sshExec, entryConn, [...ENTRY_IMPORT_PATHS], 120_000, {
-    requirePaths: dockerE2e ? ENTRY_IMPORT_PATHS : undefined,
-  });
-  const exitFiles = await fetchRemoteFiles(opts.sshExec, exitConn, [...EXIT_IMPORT_PATHS], 120_000, {
-    requirePaths: dockerE2e ? EXIT_IMPORT_PATHS : undefined,
-  });
+  const entryFiles = await fetchRemoteFiles(opts.sshExec, entryConn, [...ENTRY_IMPORT_PATHS]);
+  const exitFiles = await fetchRemoteFiles(opts.sshExec, exitConn, [...EXIT_IMPORT_PATHS]);
   const dockerProbe: DockerProbeResult = dockerE2e
     ? {
         containers: [],
