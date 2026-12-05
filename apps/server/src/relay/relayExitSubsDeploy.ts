@@ -85,6 +85,17 @@ export async function buildExitSubsSftpFiles(input: {
     let clashText = row.clash_json ?? "";
     let awg = row.amneziawg_config;
 
+    if (xrayText && input.secrets.panelRealityByTag) {
+      try {
+        const x = JSON.parse(xrayText) as { outbounds?: { tag?: string; streamSettings?: { realitySettings?: { publicKey?: string } } }[] };
+        const vision = x.outbounds?.find((o) => o.tag === "vision");
+        const hasReality = Boolean(vision?.streamSettings?.realitySettings?.publicKey);
+        if (!hasReality) xrayText = "";
+      } catch {
+        xrayText = "";
+      }
+    }
+
     if (!links || !xrayText || !singText) {
       const built = enrichRelaySubscriberArtifacts(
         input.config,

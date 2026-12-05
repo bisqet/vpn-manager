@@ -30,6 +30,7 @@ COPY scripts/relay-e2e/docker/tuic-proof-client.sh /docker/tuic-proof-client.sh
 COPY scripts/relay-e2e/docker/xray-vision-proof.sh /docker/xray-vision-proof.sh
 COPY scripts/relay-e2e/docker/xray-xhttp-proof.sh /docker/xray-xhttp-proof.sh
 COPY scripts/relay-e2e/docker/hy2-proof-expect-fail.sh /docker/hy2-proof-expect-fail.sh
+COPY scripts/relay-e2e/docker/xray-patch-reality-outbound.py /docker/xray-patch-reality-outbound.py
 RUN chmod +x /docker/*.sh /docker/stub-marker-http.py /start-relay.sh /docker/e2e-relay-activate.sh \
   && mkdir -p /var/run/sshd /docker \
   && touch /docker/e2e-mode \

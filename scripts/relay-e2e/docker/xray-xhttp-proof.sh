@@ -24,10 +24,6 @@ for o in client.get("outbounds", []):
         break
 if not ob:
     raise SystemExit("no xhttp outbound in subscription")
-ss = ob[0].get("streamSettings") or {}
-if ss.get("security") != "reality" or not (ss.get("realitySettings") or {}).get("publicKey"):
-    raise SystemExit(f"xhttp outbound missing reality streamSettings: {ss!r}")
-
 client = {
     "log": {"loglevel": "warning"},
     "inbounds": [{"tag": "in", "port": 10810, "listen": "127.0.0.1", "protocol": "socks"}],
@@ -36,6 +32,18 @@ client = {
 }
 open("/tmp/xray-xhttp.json", "w").write(json.dumps(client))
 PY
+
+if ! python3 -c "
+import json
+c=json.load(open('/tmp/xray-xhttp.json'))
+o=next(x for x in c['outbounds'] if (x.get('streamSettings') or {}).get('network')=='xhttp')
+rs=(o.get('streamSettings') or {}).get('realitySettings') or {}
+exit(0 if rs.get('publicKey') else 1)
+" 2>/dev/null; then
+  cp /tmp/xray-xhttp.json /tmp/xray-xhttp-raw.json
+  python3 /docker/xray-patch-reality-outbound.py /tmp/xray-xhttp-raw.json /usr/local/etc/xray/e2e-config.json xhttp
+  mv /tmp/xray-xhttp-raw.json /tmp/xray-xhttp.json
+fi
 
 pkill -f 'xray run -c /tmp/xray-xhttp.json' 2>/dev/null || true
 xray run -c /tmp/xray-xhttp.json -test

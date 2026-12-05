@@ -88,6 +88,18 @@ export async function syncRelayExitSubscribers(opts: {
   let secrets = await decryptRelaySecrets(opts.masterKey, row.secrets_ciphertext, row.secrets_nonce);
   const exitConn = await exitSshConn(opts.db, opts.masterKey, row.exit_profile_id);
 
+  let e2eXrayJson: string | undefined;
+  if (process.env.RELAY_E2E_LOCAL_XRAY === "1") {
+    const subs = listRelaySubscribers(opts.db, opts.relayPairId).map((s) => ({
+      token: s.token,
+      displayName: s.display_name,
+      disabled: s.disabled === 1,
+    }));
+    const local = await provisionRelayExitLocalPanel({ config, secrets, subscribers: subs });
+    secrets = local.secrets;
+    e2eXrayJson = local.xrayJson;
+  }
+
   const exitDeploy = await buildExitDeploySftpFiles({
     db: opts.db,
     relayPairId: opts.relayPairId,
@@ -95,7 +107,11 @@ export async function syncRelayExitSubscribers(opts: {
     secrets,
   });
   secrets = exitDeploy.secrets;
-  await sftpUpload(exitConn, toSftpFiles(exitDeploy.files), opts.sshExec);
+  const exitUpload: Record<string, string> = { ...exitDeploy.files };
+  if (e2eXrayJson) {
+    exitUpload["/usr/local/etc/xray/e2e-config.json"] = e2eXrayJson;
+  }
+  await sftpUpload(exitConn, toSftpFiles(exitUpload), opts.sshExec);
 
   const exitPanel = opts.db
     .query<
@@ -114,20 +130,8 @@ export async function syncRelayExitSubscribers(opts: {
     )
     .get(row.exit_profile_id);
 
-  if (process.env.RELAY_E2E_LOCAL_XRAY === "1") {
-    const subs = listRelaySubscribers(opts.db, opts.relayPairId).map((s) => ({
-      token: s.token,
-      displayName: s.display_name,
-      disabled: s.disabled === 1,
-    }));
-    const local = await provisionRelayExitLocalPanel({ config, secrets, subscribers: subs });
-    secrets = local.secrets;
-    await sftpUpload(
-      exitConn,
-      toSftpFiles({ "/usr/local/etc/xray/e2e-config.json": local.xrayJson }),
-      opts.sshExec,
-    );
-  } else if (
+  if (
+    process.env.RELAY_E2E_LOCAL_XRAY !== "1" &&
     exitPanel &&
     exitPanel.operational_status === "working" &&
     exitPanel.xui_secrets_ciphertext &&

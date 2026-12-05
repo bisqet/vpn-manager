@@ -117,6 +117,17 @@ export async function applyRelayPair(opts: {
   }
 
   await sftpUpload(entryConn, toSftpFiles(renderEntryRelayFiles(config, secrets).files), opts.sshExec);
+  let e2eXrayJson: string | undefined;
+  if (process.env.RELAY_E2E_LOCAL_XRAY === "1") {
+    const subs = listRelaySubscribers(opts.db, opts.relayPairId).map((s) => ({
+      token: s.token,
+      displayName: s.display_name,
+      disabled: s.disabled === 1,
+    }));
+    const local = await provisionRelayExitLocalPanel({ config, secrets, subscribers: subs });
+    secrets = local.secrets;
+    e2eXrayJson = local.xrayJson;
+  }
   const exitDeploy = await buildExitDeploySftpFiles({
     db: opts.db,
     relayPairId: opts.relayPairId,
@@ -128,15 +139,8 @@ export async function applyRelayPair(opts: {
     ...renderExitRelayFiles(config, secrets).files,
     ...exitDeploy.files,
   };
-  if (process.env.RELAY_E2E_LOCAL_XRAY === "1") {
-    const subs = listRelaySubscribers(opts.db, opts.relayPairId).map((s) => ({
-      token: s.token,
-      displayName: s.display_name,
-      disabled: s.disabled === 1,
-    }));
-    const local = await provisionRelayExitLocalPanel({ config, secrets, subscribers: subs });
-    secrets = local.secrets;
-    exitFiles["/usr/local/etc/xray/e2e-config.json"] = local.xrayJson;
+  if (e2eXrayJson) {
+    exitFiles["/usr/local/etc/xray/e2e-config.json"] = e2eXrayJson;
   }
   await sftpUpload(exitConn, toSftpFiles(exitFiles), opts.sshExec);
 

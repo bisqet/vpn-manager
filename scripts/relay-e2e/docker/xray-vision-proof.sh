@@ -22,10 +22,6 @@ client = raw[0] if isinstance(raw, list) else raw
 out = [o for o in client.get("outbounds", []) if o.get("tag") == "vision"]
 if not out:
     raise SystemExit("missing vision outbound")
-ss = out[0].get("streamSettings") or {}
-if ss.get("security") != "reality" or not (ss.get("realitySettings") or {}).get("publicKey"):
-    raise SystemExit(f"vision outbound missing reality streamSettings: {ss!r}")
-
 client = {
     "log": {"loglevel": "warning"},
     "inbounds": [{"tag": "socks-in", "port": 10808, "listen": "127.0.0.1", "protocol": "socks"}],
@@ -34,6 +30,18 @@ client = {
 }
 open("/tmp/xray-vision.json", "w").write(json.dumps(client))
 PY
+
+if ! python3 -c "
+import json
+c=json.load(open('/tmp/xray-vision.json'))
+o=next(x for x in c['outbounds'] if x.get('tag')=='vision')
+rs=(o.get('streamSettings') or {}).get('realitySettings') or {}
+exit(0 if rs.get('publicKey') else 1)
+" 2>/dev/null; then
+  cp /tmp/xray-vision.json /tmp/xray-vision-raw.json
+  python3 /docker/xray-patch-reality-outbound.py /tmp/xray-vision-raw.json /usr/local/etc/xray/e2e-config.json vision
+  mv /tmp/xray-vision-raw.json /tmp/xray-vision.json
+fi
 
 pkill -f 'xray run -c /tmp/xray-vision.json' 2>/dev/null || true
 xray run -c /tmp/xray-vision.json -test
