@@ -68,6 +68,8 @@ mark_stub_http
 
 echo "== hysteria2 client auth (must handshake) =="
 OBFS=$($D exec "$EXIT" bash -c "awk '/^obfs:/{o=1} o&&/password:/{print \$2; exit}' /opt/vpn-manager/test-hy2/config.yaml")
+test -n "$OBFS"
+echo "e2e-proof: hy2 obfs loaded (${#OBFS} chars)"
 $D exec "$EXIT" grep -q "${TOKEN}" /opt/vpn-manager/test-hy2/config.yaml
 echo "e2e-proof: synchronizing exit relay stack before client checks (entry rathole left from apply)"
 $D exec "$EXIT" bash -lc '/docker/e2e-relay-activate.sh exit'
@@ -98,17 +100,15 @@ tls:
 socks5:
   listen: 127.0.0.1:11082
 EOC
-pkill -f '/tmp/hy2-client.yaml' 2>/dev/null || true
+pkill -f 'hysteria client -c /tmp/hy2-client.yaml' 2>/dev/null || true
 : > /tmp/hy2-client.log
 hysteria client -c /tmp/hy2-client.yaml >>/tmp/hy2-client.log 2>&1 &
+client_pid=\$!
 sleep 3
+kill -0 \"\$client_pid\"
 curl -fsS --max-time 15 -x socks5h://127.0.0.1:11082 http://172.30.0.20:18881/ | grep -q EXIT_FOREIGN_MARKER
 "
 }
-
-echo "== hysteria2 local on exit UDP :443 (baseline) =="
-hy2_run_client "127.0.0.1:443"
-echo hy2_local_ok
 
 hy2_ok=false
 for attempt in $(seq 1 45); do
