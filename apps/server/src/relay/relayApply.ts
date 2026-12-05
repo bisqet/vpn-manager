@@ -129,16 +129,23 @@ export async function applyRelayPair(opts: {
   const dockerE2e = process.env.RELAY_E2E_LOCAL_XRAY === "1";
   const pathLists = renderedRelayRemotePaths(config, secrets);
 
+  const e2eXrayPath = "/usr/local/etc/xray/e2e-config.json";
   let e2eXrayJson: string | undefined;
   if (dockerE2e) {
-    const subs = listRelaySubscribers(opts.db, opts.relayPairId).map((s) => ({
-      token: s.token,
-      displayName: s.display_name,
-      disabled: s.disabled === 1,
-    }));
-    const local = await provisionRelayExitLocalPanel({ config, secrets, subscribers: subs });
-    secrets = local.secrets;
-    e2eXrayJson = local.xrayJson;
+    const existingE2e = await fetchRemoteFiles(opts.sshExec, exitConn, [e2eXrayPath]);
+    const onHost = existingE2e[e2eXrayPath];
+    if (onHost !== undefined && onHost.length > 0) {
+      e2eXrayJson = onHost;
+    } else {
+      const subs = listRelaySubscribers(opts.db, opts.relayPairId).map((s) => ({
+        token: s.token,
+        displayName: s.display_name,
+        disabled: s.disabled === 1,
+      }));
+      const local = await provisionRelayExitLocalPanel({ config, secrets, subscribers: subs });
+      secrets = local.secrets;
+      e2eXrayJson = local.xrayJson;
+    }
   }
 
   const skipExitSubsPipeline = config.adoption?.skipExitSubsPipeline === true;
@@ -146,7 +153,7 @@ export async function applyRelayPair(opts: {
   const entryDesired = renderEntryRelayFiles(config, secrets).files;
   let exitDesired = { ...renderExitRelayFiles(config, secrets).files };
   if (e2eXrayJson) {
-    exitDesired["/usr/local/etc/xray/e2e-config.json"] = e2eXrayJson;
+    exitDesired[e2eXrayPath] = e2eXrayJson;
   }
 
   let exitDeployFiles: Record<string, string> = {};
