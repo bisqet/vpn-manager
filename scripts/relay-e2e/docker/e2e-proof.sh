@@ -120,7 +120,24 @@ fi
 echo hy2_handshake_ok
 
 echo "== sing-box TUIC client check =="
-$D exec "$EXIT" env TUIC_TOKEN="$TOKEN" TUIC_TLS_NAME="relay.test" bash /docker/tuic-proof-client.sh
+for _ in $(seq 1 45); do
+  if $D exec "$ENTRY" ss -ulnp 2>/dev/null | grep -qE ':15831\s'; then break; fi
+  sleep 1
+done
+$D exec "$ENTRY" ss -ulnp 2>/dev/null | grep -qE ':15831\s' || {
+  echo "entry missing UDP :15831 (tuic rathole)"
+  $D exec "$ENTRY" ss -ulnp 2>/dev/null || true
+  exit 1
+}
+$D exec "$EXIT" python3 -c "
+import json
+p='/opt/vpn-manager/test-tuic/config.json'
+c=json.load(open(p))
+u=(c.get('inbounds') or [{}])[0].get('users') or []
+assert u, 'tuic config has no users'
+assert any('${TOKEN}' in (x.get('name') or x.get('uuid') or '') for x in u), u
+"
+$D exec "$EXIT" env TUIC_TOKEN="$TOKEN" bash /docker/tuic-proof-client.sh
 echo tuic_foreign_ok
 
 echo "== xray VLESS reality vision client =="

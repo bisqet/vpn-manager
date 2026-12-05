@@ -107,7 +107,7 @@ if [ "$ROLE" = exit ]; then
     cat /tmp/hy2.log >&2 || true
     exit 1
   fi
-  start_bg tuic sing-box run -c /opt/vpn-manager/test-tuic/config.json
+  start_bg tuic sh -c 'sing-box run -c /opt/vpn-manager/test-tuic/config.json >>/tmp/tuic-server.log 2>&1'
   if [ -f /usr/local/etc/xray/e2e-config.json ]; then
     start_bg xray xray run -c /usr/local/etc/xray/e2e-config.json
   fi
