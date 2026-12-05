@@ -532,6 +532,13 @@ async function main() {
     [ORIG_HY2_USER]: ORIG_HY2_PASS,
   });
   exitFiles["/opt/vpn-manager/test-hy2-b/config.yaml"] = `listen: :16443\nobfs:\n  type: salamander\n  password: ${secrets.hy2ObfsPasswordB ?? "obfs-password-beta"}\n`;
+  const adoptedSubLink = Buffer.from(
+    "vless://example@172.30.0.10:9443#test",
+    "utf8",
+  ).toString("base64");
+  const userDir = `/root/vpn-subs/users/${ORIG_TOKEN}`;
+  exitFiles[`${userDir}/sub.txt`] = `${Buffer.from(adoptedSubLink, "base64").toString("utf8")}\n`;
+  exitFiles[`${userDir}/meta.json`] = `${JSON.stringify({ name: "De-frankfurt-TEST", token: ORIG_TOKEN })}\n`;
   mkdirSync(join(ROOT, "scripts/relay-e2e/.tmp"), { recursive: true });
   remapDockerEntryPaths(entryFiles, config.entryAddresses.ipv4);
 
