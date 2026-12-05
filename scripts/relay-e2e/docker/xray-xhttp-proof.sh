@@ -2,7 +2,8 @@
 set -euo pipefail
 trap 'echo "--- /tmp/xray-xhttp.log ---"; tail -60 /tmp/xray-xhttp.log 2>/dev/null || true' EXIT
 
-XHTTP_PORT="${XRAY_XHTTP_PORT:-42801}"
+XHTTP_PORT="${XRAY_XHTTP_PORT:-17443}"
+XHTTP_SERVER_TAG="${XRAY_XHTTP_SERVER_TAG:-relay-h3}"
 test -f /tmp/xray-sub.json
 
 pkill -f 'xray run -c /tmp/xray-vision.json' 2>/dev/null || true
@@ -31,7 +32,7 @@ if vnext:
     vnext[0]["address"] = "127.0.0.1"
     vnext[0]["port"] = int("${XHTTP_PORT}")
     for u in vnext[0].get("users") or []:
-        u.pop("flow", None)
+        u["flow"] = "xtls-rprx-vision"
 
 mini = {
     "log": {"loglevel": "warning"},
@@ -42,7 +43,7 @@ mini = {
 open("/tmp/xray-xhttp.json", "w").write(json.dumps(mini))
 PY
 
-python3 /docker/xray-patch-reality-outbound.py /tmp/xray-xhttp.json /usr/local/etc/xray/e2e-config.json xhttp
+python3 /docker/xray-patch-reality-outbound.py /tmp/xray-xhttp.json /usr/local/etc/xray/e2e-config.json "${XHTTP_SERVER_TAG}"
 
 pkill -f 'xray run -c /tmp/xray-xhttp.json' 2>/dev/null || true
 xray run -c /tmp/xray-xhttp.json -test

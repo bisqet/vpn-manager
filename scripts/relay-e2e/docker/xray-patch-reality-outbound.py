@@ -30,7 +30,7 @@ def _reality_client_settings(inbound: dict) -> dict:
     }
     if network == "xhttp":
         # Plain HTTP over SOCKS needs a streaming xHTTP mode (auto can stall on simple GET).
-        out["xhttpSettings"] = {"path": "/", "host": sni, "mode": "stream-one"}
+        out["xhttpSettings"] = {"path": "/", "host": sni, "mode": "packet-up"}
     return out
 
 
@@ -42,15 +42,18 @@ def main() -> None:
     tag_by_outbound = {
         "vision": "relay-vision",
         "xhttp": "relay-xhttp",
+        "relay-xhttp": "relay-xhttp",
+        "relay-h3": "relay-h3",
     }
     server_tag = tag_by_outbound.get(outbound_tag, outbound_tag)
     inbound = next((i for i in server.get("inbounds", []) if i.get("tag") == server_tag), None)
     if not inbound:
         raise SystemExit(f"no inbound {server_tag!r} in server config")
     outbounds = client.get("outbounds") or []
-    ob = next((o for o in outbounds if o.get("tag") == outbound_tag), None)
+    client_tags = [outbound_tag, "xhttp"]
+    ob = next((o for o in outbounds if o.get("tag") in client_tags), None)
     if not ob:
-        if outbound_tag == "xhttp":
+        if outbound_tag in ("xhttp", "relay-h3", "relay-xhttp"):
             for o in outbounds:
                 if (o.get("streamSettings") or {}).get("network") == "xhttp":
                     ob = o
