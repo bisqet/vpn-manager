@@ -147,12 +147,8 @@ function writeStagingDir(files: Record<string, string>, role: "entry" | "exit"):
 }
 
 const PRESERVE_RATHOLE_ENTRY = ["/etc/vpn-relay/rathole-server.toml"] as const;
-const PRESERVE_ENTRY_SUBS = [
-  "/etc/nginx/conf.d/vpn-subs.conf",
-  "/usr/local/lib/vpn-subs/server.py",
-  "/usr/local/bin/vpn-subs-sync",
-  "/usr/local/bin/vpn-subs-promote",
-] as const;
+/** Keep harness nginx/subs-http; adopted vpn-subs-sync must match adopted subs-users + sync key. */
+const PRESERVE_ENTRY_SUBS = ["/etc/nginx/conf.d/vpn-subs.conf", "/usr/local/lib/vpn-subs/server.py"] as const;
 const PRESERVE_RATHOLE_EXIT = [
   "/etc/vpn-relay/rathole-client.toml",
   "/etc/vpn-relay/rathole-client.v4.toml",
@@ -441,6 +437,18 @@ async function hy2ProofMustFail(authUser: string, authPass: string, label: strin
   }
 }
 
+async function rebuildExitSubsBundle() {
+  const r = await dockerExecTimed(
+    EXIT_C,
+    "bash -lc '/usr/local/bin/vpn-subs-build-exit'",
+    120_000,
+    "vpn-subs-build-exit",
+  );
+  if (r.code !== 0) {
+    throw new Error(`vpn-subs-build-exit failed (exit ${r.code}): ${r.stderr.slice(0, 800)}`);
+  }
+}
+
 async function syncEntrySubs(sshExec: SshExecFn) {
   const deadline = Date.now() + SUBS_SYNC_TOTAL_MS;
   let lastErr = "";
@@ -683,6 +691,8 @@ async function main() {
   await waitForHy2RelayReady();
   phaseLog("baseline hy2 + vision proof");
   await hy2Proof(ORIG_HY2_USER, ORIG_HY2_PASS, "before lifecycle");
+  phaseLog("rebuild exit subs bundle for sync");
+  await rebuildExitSubsBundle();
   await syncEntrySubs(sshExec);
   await xrayVisionProof(ORIG_TOKEN, "before lifecycle");
 
@@ -700,6 +710,7 @@ async function main() {
   phaseLog("verify add (hy2 + vision)");
   await hy2Proof(newHy2User, addToken, "after add");
   await hy2Proof(ORIG_HY2_USER, ORIG_HY2_PASS, "original after add");
+  await rebuildExitSubsBundle();
   await syncEntrySubs(sshExec);
   await xrayVisionProof(addToken, "after add");
   if (panelForeignClientsDigestFromState() !== baselinePanelForeign) {
