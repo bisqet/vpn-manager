@@ -65,6 +65,25 @@ mark_stub_http
 
 echo "== hysteria2 client auth (must handshake) =="
 OBFS=$($D exec "$EXIT" bash -c "grep -A2 salamander /opt/vpn-manager/test-hy2/config.yaml | grep password | awk '{print \$2}'")
+$D exec "$ENTRY" bash -lc 'ss -ulnp | grep -E ":25443\\s" || { echo "entry missing UDP 25443"; ss -ulnp; exit 1; }'
+$D exec "$EXIT" bash -lc 'pgrep -a rathole || { echo "exit rathole client not running"; exit 1; }'
+# Local hysteria must answer before testing entry rathole forward.
+$D exec "$EXIT" bash -ce "
+set -euo pipefail
+cat > /tmp/hy2-ping-local.yaml <<EOC
+server: 127.0.0.1:443
+auth: ${TOKEN}:${TOKEN}
+obfs:
+  type: salamander
+  salamander:
+    password: ${OBFS}
+tls:
+  sni: relay.test
+  insecure: true
+EOC
+timeout 25 hysteria ping 127.0.0.1:443 -c /tmp/hy2-ping-local.yaml
+"
+echo hy2_local_handshake_ok
 hy2_ok=false
 for attempt in $(seq 1 45); do
   if $D exec "$EXIT" bash -ce "
@@ -89,7 +108,8 @@ timeout 25 hysteria ping 172.30.0.10:25443 -c /tmp/hy2-ping.yaml
 done
 if [ "$hy2_ok" != true ]; then
   echo "hysteria2 handshake failed after retries"
-  $D exec "$EXIT" bash -lc 'ss -ulnp; ps aux | grep -E \"hysteria|rathole\" | grep -v grep || true' || true
+  $D exec "$ENTRY" bash -lc 'ss -ulnp | grep -E "25443|rathole" || ss -ulnp' || true
+  $D exec "$EXIT" bash -lc 'ss -ulnp; pgrep -a rathole || true; pgrep -a hysteria || true' || true
   exit 1
 fi
 echo hy2_handshake_ok

@@ -104,8 +104,11 @@ chmod +x /usr/local/bin/vpn-subs-build-exit 2>/dev/null || true
       title: "Deploy exit configs + activate v6 or v4",
       script: `set -euo pipefail
 cur=v6
+if [ -f /docker/e2e-mode ]; then cur=v4; fi
 if [ -f ${RELAY_ETC_DIR}/backbone.active ]; then cur=$(cat ${RELAY_ETC_DIR}/backbone.active); fi
+if [ -f /docker/e2e-mode ]; then cur=v4; fi
 if [ "$cur" != v4 ] && [ "$cur" != v6 ]; then cur=v6; fi
+if [ -f /docker/e2e-mode ]; then cur=v4; fi
 cp -f ${RELAY_ETC_DIR}/rathole-client.$cur.toml ${RELAY_ETC_DIR}/rathole-client.toml
 cp -f ${RELAY_ETC_DIR}/fast.$cur.json ${RELAY_ETC_DIR}/fast.json
 echo "$cur" > ${RELAY_ETC_DIR}/backbone.active

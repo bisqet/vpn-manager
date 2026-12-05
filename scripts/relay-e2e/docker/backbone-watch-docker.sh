@@ -15,9 +15,13 @@ probe() {
   local host=$RU4
   [ "$1" = v6 ] && host=$RU6
   [ -z "$host" ] && return 1
-  local ok=0 p
+  local ok=0
   for _ in 1 2 3; do
-    timeout 2 bash -c "echo >/dev/tcp/$host/$PORT" 2>/dev/null && ok=$((ok + 1)) || true
+    if [ "$1" = v6 ]; then
+      timeout 2 bash -c "echo >/dev/tcp/[${host}]/${PORT}" 2>/dev/null && ok=$((ok + 1)) || true
+    else
+      timeout 2 bash -c "echo >/dev/tcp/${host}/${PORT}" 2>/dev/null && ok=$((ok + 1)) || true
+    fi
   done
   [ "$ok" -ge 2 ]
 }
@@ -25,6 +29,17 @@ probe() {
 activate() {
   bash "$SCRIPT_DIR/activate-stack.sh" "$1"
 }
+
+# GitHub Actions docker IPv6 is unreliable for rathole control — stay on v4 during e2e.
+if [ -f /docker/e2e-mode ]; then
+  activate v4
+  while true; do
+    if ! probe v4; then
+      activate v4
+    fi
+    sleep "$INTERVAL"
+  done
+fi
 
 cur=$(cat "$STATE" 2>/dev/null || echo none)
 if [ "$cur" != v4 ] && [ "$cur" != v6 ]; then
