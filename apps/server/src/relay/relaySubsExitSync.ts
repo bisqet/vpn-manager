@@ -66,6 +66,10 @@ print(" ".join(u.get("token","") for u in users if u.get("token")))
 PY
 "$users_json")
 fi
+# Legacy labs created current/ as a real directory; releases layout needs a symlink.
+if [ -d "$cur" ] && [ ! -L "$cur" ]; then
+  rm -rf "$cur"
+fi
 tmp_link="$rel/.current-swap"
 ln -sfn "$dest" "$tmp_link"
 mv -Tf "$tmp_link" "$cur"
