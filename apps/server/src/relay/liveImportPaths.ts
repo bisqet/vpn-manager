@@ -19,6 +19,8 @@ export const ENTRY_IMPORT_PATHS = [
 
 export const EXIT_IMPORT_PATHS = [
   "/etc/vpn-relay/rathole-client.toml",
+  "/etc/vpn-relay/rathole-client.v4.toml",
+  "/etc/vpn-relay/rathole-client.v6.toml",
   "/etc/vpn-relay/fast.v6.json",
   "/etc/vpn-relay/fast.v4.json",
   "/etc/vpn-relay/backbone.active",

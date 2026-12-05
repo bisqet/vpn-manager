@@ -353,6 +353,8 @@ export function buildAdoptionFromLiveFiles(
     const { adoption: entryAdopt } = parseEntryFastJsonForAdoption(fast);
     Object.assign(adoption, entryAdopt);
   }
+  const serverToml = entryFiles["/etc/vpn-relay/rathole-server.toml"];
+  if (serverToml?.trim()) adoption.entryRatholeServerTomlSnapshot = serverToml;
   const nginxManager = entryFiles["/etc/nginx/conf.d/vpn-manager-subs.conf"];
   const nginxSubs = entryFiles["/etc/nginx/conf.d/vpn-subs.conf"];
   if (nginxManager?.trim()) {

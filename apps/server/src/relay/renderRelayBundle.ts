@@ -28,7 +28,9 @@ export function renderEntryRelayFiles(
   validateRatholeServicePorts(config.ratholeServices ?? [], reserved);
 
   const files: Record<string, string> = {};
-  files[`${RELAY_ETC_DIR}/rathole-server.toml`] = renderRatholeServerToml(config, secrets, backbone);
+  const serverSnap = config.adoption?.entryRatholeServerTomlSnapshot?.trim();
+  files[`${RELAY_ETC_DIR}/rathole-server.toml`] =
+    serverSnap ?? renderRatholeServerToml(config, secrets, backbone);
   files[`${RELAY_ETC_DIR}/fast.json`] =
     config.adoption && secrets.entryFastJsonSnapshot
       ? entryFastJsonFromSnapshot(secrets.entryFastJsonSnapshot)
