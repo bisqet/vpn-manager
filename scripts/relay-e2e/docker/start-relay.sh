@@ -1,5 +1,5 @@
 #!/bin/bash
-set -euo pipefail
+set -uo pipefail
 ROLE="${ROLE:-entry}"
 FIX="/fixtures/${ROLE}"
 mkdir -p /etc/vpn-relay /usr/local/sbin /var/lib/vpn-subs/incoming /var/lib/vpn-subs/current
