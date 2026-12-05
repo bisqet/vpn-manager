@@ -147,6 +147,11 @@ async function main() {
   if (cfg.exitAddresses) {
     cfg.exitAddresses.tlsName = `${cfg.exitAddresses.tlsName ?? "relay.test"}-rollback-probe`;
   }
+  cfg.adoption = {
+    ...cfg.adoption,
+    skipExitSubsPipeline: true,
+    skipSidecarInstallScript: true,
+  };
   db.query("UPDATE relay_pairs SET config_json = ? WHERE id = ?").run(JSON.stringify(cfg), pair.id);
 
   process.env.RELAY_E2E_FORCE_EXIT_DEPLOY = "1";
