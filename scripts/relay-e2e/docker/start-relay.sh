@@ -1,5 +1,5 @@
 #!/bin/bash
-set -uo pipefail
+set -euo pipefail
 ROLE="${ROLE:-entry}"
 FIX="/fixtures/${ROLE}"
 mkdir -p /etc/vpn-relay /usr/local/sbin /var/lib/vpn-subs/incoming /var/lib/vpn-subs/current
@@ -21,6 +21,11 @@ install_all_fixtures() {
 
 if [ "$ROLE" = entry ]; then
   install_all_fixtures
+  if [ ! -f /etc/vpn-relay/rathole-server.toml ]; then
+    echo "relay-e2e entry: fixture install failed (empty ${FIX}?)" >&2
+    ls -la "$FIX" 2>&1 | head -30 >&2 || true
+    exit 1
+  fi
   chmod +x /usr/local/sbin/*.sh /usr/local/bin/* 2>/dev/null || true
   sysctl -w net.ipv4.ip_forward=1 >/dev/null
   sysctl -w net.ipv6.conf.all.disable_ipv6=0 2>/dev/null || true
@@ -37,6 +42,11 @@ if [ "$ROLE" = entry ]; then
   python3 /docker/stub-marker-http.py RU_ENTRY_MARKER 18880 10.67.67.1 &
 else
   install_all_fixtures
+  if [ ! -f /etc/vpn-relay/rathole-client.v4.toml ]; then
+    echo "relay-e2e exit: fixture install failed (empty ${FIX}?)" >&2
+    ls -la "$FIX" 2>&1 | head -30 >&2 || true
+    exit 1
+  fi
   chmod +x /usr/local/sbin/*.sh /usr/local/bin/* 2>/dev/null || true
   sysctl -w net.ipv4.ip_forward=1 >/dev/null
   export RU4=172.30.0.10 RU6=fd90::10 PORT=24680 INTERVAL=1 FAIL_LIMIT=2 BACK_LIMIT=5
