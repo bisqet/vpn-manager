@@ -16,6 +16,7 @@ import type { RelayPairConfig } from "../../apps/server/src/relay/types";
 import { createApp } from "../../apps/server/src/index";
 import { loadEnv } from "../../apps/server/src/env";
 import { relayImportLive } from "../../apps/server/src/routes/relayImport";
+import { renderExitSubsHttpServerPy } from "../../apps/server/src/relay/relaySubsExitSync";
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
 import type { SshExecFn } from "../../apps/server/src/vpn/sshExec";
 
@@ -539,6 +540,9 @@ async function main() {
   const userDir = `/root/vpn-subs/users/${ORIG_TOKEN}`;
   exitFiles[`${userDir}/sub.txt`] = `${Buffer.from(adoptedSubLink, "base64").toString("utf8")}\n`;
   exitFiles[`${userDir}/meta.json`] = `${JSON.stringify({ name: "De-frankfurt-TEST", token: ORIG_TOKEN })}\n`;
+  exitFiles["/usr/local/lib/vpn-subs/exit-bundle-http.py"] = renderExitSubsHttpServerPy(
+    secrets.subscriptionSyncKey,
+  );
   mkdirSync(join(ROOT, "scripts/relay-e2e/.tmp"), { recursive: true });
   remapDockerEntryPaths(entryFiles, config.entryAddresses.ipv4);
 
