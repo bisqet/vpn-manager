@@ -90,7 +90,7 @@ async function main() {
     const r = db
       .query(
         `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce, operational_status)
-         VALUES (?, ?, 22, 'root', ?, ?, 'working') RETURNING id`,
+         VALUES (?, ?, ?, 'root', ?, ?, 'working') RETURNING id`,
       )
       .get(label, host, port, enc.ciphertext, enc.nonce) as { id: number };
     return r.id;
