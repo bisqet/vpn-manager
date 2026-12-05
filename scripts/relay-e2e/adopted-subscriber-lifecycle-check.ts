@@ -12,10 +12,13 @@ import { encryptVpnPassword } from "../../apps/server/src/crypto/vpnSecret";
 import { buildAdoptExistingPairFixture } from "../../apps/server/src/relay/adoptExistingPairFixture";
 import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
 import { encryptRelaySecrets } from "../../apps/server/src/relay/relaySecretsCrypto";
-import type { RelayPairConfig } from "../../apps/server/src/relay/types";
+import type { RelayPairConfig, RelayPairSecrets } from "../../apps/server/src/relay/types";
 import { createApp } from "../../apps/server/src/index";
 import { loadEnv } from "../../apps/server/src/env";
 import { relayImportLive } from "../../apps/server/src/routes/relayImport";
+import { buildRelaySubscriberArtifacts } from "../../apps/server/src/relay/relayExitSubscriptionBuild";
+import { provisionRelayExitLocalPanel } from "../../apps/server/src/relay/relayE2eLocalPanel";
+import { listRelaySubscribers } from "../../apps/server/src/relay/relaySubscriberDb";
 import { renderExitSubsHttpServerPy } from "../../apps/server/src/relay/relaySubsExitSync";
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
 import type { SshExecFn } from "../../apps/server/src/vpn/sshExec";
@@ -47,7 +50,8 @@ const XRAY_PROOF_DOCKER_TIMEOUT_MS = 120_000;
 
 let hostPanelStub: ReturnType<typeof Bun.spawn> | null = null;
 
-const ORIG_TOKEN = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+/** Matches vision client id in seed-adopted-panel-db.py and vless subscription uuid. */
+const ORIG_TOKEN = "11111111-2222-3333-4444-555555555555";
 const ORIG_HY2_USER = "user-alpha";
 const ORIG_HY2_PASS = "hy2-user-pass-alpha";
 const ENTRY_HY2_OBFS = "entry-hy2-fast-obfs-not-exit-sidecar";
@@ -438,6 +442,34 @@ async function hy2ProofMustFail(authUser: string, authPass: string, label: strin
   }
 }
 
+async function syncExitE2eXrayFromDb(
+  db: Database,
+  pairId: number,
+  config: RelayPairConfig,
+  secrets: RelayPairSecrets,
+) {
+  const subs = listRelaySubscribers(db, pairId).map((s) => ({
+    token: s.token,
+    displayName: s.display_name,
+    disabled: s.disabled === 1,
+  }));
+  const { xrayJson } = await provisionRelayExitLocalPanel({
+    config,
+    secrets,
+    subscribers: subs,
+  });
+  const staging = join(ROOT, "scripts/relay-e2e/.tmp/e2e-xray.json");
+  writeFileSync(staging, xrayJson);
+  const proc = Bun.spawn(["docker", "cp", staging, `${EXIT_C}:/usr/local/etc/xray/e2e-config.json`], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const code = await withTimeout(proc.exited, 30_000, "docker cp e2e xray");
+  if (code !== 0) {
+    throw new Error(`docker cp e2e xray failed: ${await new Response(proc.stderr).text()}`);
+  }
+}
+
 async function rebuildExitSubsBundle() {
   const r = await dockerExecTimed(
     EXIT_C,
@@ -533,13 +565,24 @@ async function main() {
     [ORIG_HY2_USER]: ORIG_HY2_PASS,
   });
   exitFiles["/opt/vpn-manager/test-hy2-b/config.yaml"] = `listen: :16443\nobfs:\n  type: salamander\n  password: ${secrets.hy2ObfsPasswordB ?? "obfs-password-beta"}\n`;
-  const adoptedSubLink = Buffer.from(
-    "vless://example@172.30.0.10:9443#test",
-    "utf8",
-  ).toString("base64");
+  if (exitFiles["/root/vpn-subs/subs-users.json"]?.includes("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")) {
+    exitFiles["/root/vpn-subs/subs-users.json"] = exitFiles["/root/vpn-subs/subs-users.json"].replaceAll(
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      ORIG_TOKEN,
+    );
+  }
   const userDir = `/root/vpn-subs/users/${ORIG_TOKEN}`;
-  exitFiles[`${userDir}/sub.txt`] = `${Buffer.from(adoptedSubLink, "base64").toString("utf8")}\n`;
-  exitFiles[`${userDir}/meta.json`] = `${JSON.stringify({ name: "De-frankfurt-TEST", token: ORIG_TOKEN })}\n`;
+  const subBundle = buildRelaySubscriberArtifacts(config, secrets, {
+    displayName: "De-frankfurt-TEST",
+    token: ORIG_TOKEN,
+    trafficUpload: 4096,
+    trafficDownload: 8192,
+    trafficTotal: 1073741824,
+    trafficExpire: 1893456000,
+  }).bundle;
+  for (const [name, content] of Object.entries(subBundle)) {
+    exitFiles[`${userDir}/${name}`] = content.endsWith("\n") ? content : `${content}\n`;
+  }
   exitFiles["/usr/local/lib/vpn-subs/exit-bundle-http.py"] = renderExitSubsHttpServerPy(
     secrets.subscriptionSyncKey,
   );
@@ -687,6 +730,8 @@ async function main() {
     "import-first applyRelayPair",
   );
   if (!apply1.noop) throw new Error(`expected import-first apply noop: ${JSON.stringify(apply1)}`);
+  phaseLog("sync exit e2e xray from imported subscribers");
+  await syncExitE2eXrayFromDb(db, pair.id, config, secrets);
   db.query(
     `UPDATE relay_pairs SET apply_status = 'applied', last_apply_error = NULL WHERE id = ?`,
   ).run(pair.id);
