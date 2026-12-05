@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Strict relay proof: subs UA formats, real clients, disable/rotate (no soft fallbacks).
 set -euo pipefail
+echo "e2e-proof: starting strict client checks"
 D="${DOCKER:-docker}"
 ENTRY=relay-e2e-entry-1
 EXIT=relay-e2e-exit-1
