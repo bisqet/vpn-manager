@@ -187,6 +187,18 @@ export function relayApplyContentEqual(path: string, desired: string, actual: st
   return normalizeTrailingNewlineOnly(desired) === normalizeTrailingNewlineOnly(actual);
 }
 
+/** Keep live bytes when regeneration matches apply semantics (idempotent re-apply). */
+export function relayApplyPreferActualContent(
+  path: string,
+  desired: string,
+  actual: string | undefined,
+): string {
+  if (actual === undefined) return desired;
+  if (relayApplyContentEqual(path, desired, actual)) return desired;
+  if (semanticallyEqual(path, desired, actual)) return actual;
+  return desired;
+}
+
 function semanticallyEqual(path: string, a: string, b: string): boolean {
   const na = normalizeFileContentForDiff(path, a);
   const nb = normalizeFileContentForDiff(path, b);

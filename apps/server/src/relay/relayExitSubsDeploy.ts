@@ -10,6 +10,7 @@ import { buildUserSubscriptionBundle, encodeSubTxtBody } from "./subscriptionBui
 import { renderExitSidecarAuthFiles } from "./relaySidecarAuth";
 import { listRelaySubscribers } from "./relaySubscriberDb";
 import { renderExitSubsUsersJson } from "./relaySubsExitSync";
+import { relayApplyPreferActualContent } from "./fileDiff";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 
 type SubRow = {
@@ -80,6 +81,10 @@ export async function buildExitDeploySftpFiles(input: {
     subscribers: sidecarSubs,
   });
   Object.assign(files, await buildExitSubsSftpFiles({ ...input, secrets, onHostFiles: input.onHostFiles }));
+  const onHost = input.onHostFiles ?? {};
+  for (const [p, content] of Object.entries(files)) {
+    files[p] = relayApplyPreferActualContent(p, content, onHost[p]);
+  }
   return { files, secrets };
 }
 
