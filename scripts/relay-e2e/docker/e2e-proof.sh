@@ -141,11 +141,12 @@ $D exec "$EXIT" env TUIC_TOKEN="$TOKEN" bash /docker/tuic-proof-client.sh
 echo tuic_foreign_ok
 
 echo "== xray VLESS reality vision client =="
+$D exec "$ENTRY" bash -lc '/usr/local/bin/vpn-subs-sync'
 $D exec "$EXIT" env XRAY_PROOF_TOKEN="$TOKEN" bash /docker/xray-vision-proof.sh
 echo xray_vision_foreign_ok
 
 echo "== xray VLESS reality XHTTP client =="
-$D exec "$EXIT" bash /docker/xray-xhttp-proof.sh
+$D exec "$EXIT" env XRAY_PROOF_TOKEN="$TOKEN" bash /docker/xray-xhttp-proof.sh
 echo xray_xhttp_foreign_ok
 
 echo "== disable subscriber: hy2 auth must fail =="

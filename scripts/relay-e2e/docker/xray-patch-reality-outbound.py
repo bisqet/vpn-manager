@@ -30,7 +30,7 @@ def _reality_client_settings(inbound: dict) -> dict:
     }
     if network == "xhttp":
         # Plain HTTP over SOCKS needs a streaming xHTTP mode (auto can stall on simple GET).
-        out["xhttpSettings"] = {"path": "/", "host": sni, "mode": "packet-up"}
+        out["xhttpSettings"] = {"path": "/", "host": sni, "mode": "stream-one"}
     return out
 
 
