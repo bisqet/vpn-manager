@@ -1,17 +1,48 @@
-import { buildRollbackScript } from "./relayApplyPaths";
+import {
+  buildRollbackScript,
+  entryRelayUnitNames,
+  exitRelayUnitNames,
+  relayBackupPathsForSide,
+} from "./relayApplyPaths";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
-import { renderedRelayRemotePaths } from "./relayApplyPaths";
 
 export function buildRelayRollbackScript(
   stamp: string,
   side: "entry" | "exit",
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
+  opts?: { createdPaths?: string[]; dockerE2e?: boolean },
 ): string {
-  const paths = renderedRelayRemotePaths(config, secrets)[side];
-  const restart =
+  const paths = relayBackupPathsForSide(side, config, secrets);
+  const dockerE2e = opts?.dockerE2e ?? config.relayE2eDockerMode === true;
+  const units =
     side === "entry"
-      ? "systemctl daemon-reload\nsystemctl restart vpn-relay.service vpn-fast.service vpn-relay-fw.service vpn-subs-http.service 2>/dev/null || true"
-      : "systemctl daemon-reload\nsystemctl restart vpn-relay.service vpn-fast.service vpn-backbone-watch.service test-hy2.service test-hy2-b.service test-tuic.service test-selfsteal-caddy.service vpn-ruexit-fw.service 2>/dev/null || true";
-  return buildRollbackScript(stamp, paths, restart);
+      ? entryRestartUnitsScript(dockerE2e)
+      : exitRestartUnitsScript(dockerE2e);
+  const unitNames = side === "entry" ? entryRelayUnitNames() : exitRelayUnitNames();
+  return buildRollbackScript(stamp, paths, units, {
+    createdPaths: opts?.createdPaths,
+    unitNames,
+    nginxReload: side === "entry",
+  });
+}
+
+function entryRestartUnitsScript(dockerE2e: boolean): string {
+  if (dockerE2e) {
+    return `# docker e2e: restore files only (stack left to proof harness)
+`;
+  }
+  return `systemctl daemon-reload
+systemctl restart vpn-relay.service vpn-fast.service vpn-relay-fw.service vpn-subs-http.service 2>/dev/null || true
+`;
+}
+
+function exitRestartUnitsScript(dockerE2e: boolean): string {
+  if (dockerE2e) {
+    return `# docker e2e: restore files only (stack left to proof harness)
+`;
+  }
+  return `systemctl daemon-reload
+systemctl restart vpn-relay.service vpn-fast.service vpn-backbone-watch.service test-hy2.service test-hy2-b.service test-tuic.service test-selfsteal-caddy.service vpn-ruexit-fw.service 2>/dev/null || true
+`;
 }

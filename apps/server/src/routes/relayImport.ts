@@ -4,10 +4,12 @@ import { diffFileMaps, diffHasFunctionalChanges } from "../relay/fileDiff";
 import {
   LIVE_IMPORT_DOCKER_PROBE_SCRIPT,
   parseDockerProbeJson,
+  type DockerProbeResult,
 } from "../relay/liveImportDockerProbe";
 import {
   applyRatholeServiceOrder,
   detectSidecarAdoptionsFromDockerProbe,
+  detectSidecarAdoptionsFromImportFiles,
   mergeConfigAdoption,
 } from "../relay/liveImportMerge";
 import { ENTRY_IMPORT_PATHS, EXIT_IMPORT_PATHS, renderedPathLists } from "../relay/liveImportPaths";
@@ -27,7 +29,7 @@ import { renderEntryRelayFiles, renderExitRelayFiles } from "../relay/renderRela
 import { decryptRelaySecrets, encryptRelaySecrets } from "../relay/relaySecretsCrypto";
 import { adoptionSummaryForApi } from "../relay/relayDto";
 import type { RelayAdoptionPublicSummary } from "../relay/relayDto";
-import type { RelayPairConfig } from "../relay/types";
+import type { RelayPairConfig, RelayPairSecrets } from "../relay/types";
 import type { SshExecFn } from "../vpn/sshExec";
 
 async function profileConn(db: Database, masterKey: Uint8Array, profileId: number) {
@@ -55,6 +57,7 @@ async function fetchDockerProbe(
     ...conn,
     remoteScript: LIVE_IMPORT_DOCKER_PROBE_SCRIPT,
     timeoutMs: 120_000,
+    stdoutLimit: 0,
   });
   return parseDockerProbeJson(res.stdout);
 }
@@ -110,18 +113,50 @@ export async function relayImportLive(opts: {
   let config = JSON.parse(row.config_json) as RelayPairConfig;
   const entryConn = await profileConn(opts.db, opts.masterKey, row.entry_profile_id);
   const exitConn = await profileConn(opts.db, opts.masterKey, row.exit_profile_id);
-  const entryFiles = await fetchRemoteFiles(opts.sshExec, entryConn, [...ENTRY_IMPORT_PATHS]);
-  const exitFiles = await fetchRemoteFiles(opts.sshExec, exitConn, [...EXIT_IMPORT_PATHS]);
-  const dockerProbe = await fetchDockerProbe(opts.sshExec, exitConn);
+  const dockerE2e = process.env.RELAY_E2E_LOCAL_XRAY === "1";
+  const dockerImportRequirePaths = dockerE2e
+    ? ([
+        "/etc/vpn-relay/rathole-server.toml",
+        "/etc/vpn-relay/fast.json",
+        "/etc/vpn-relay/rathole-client.v4.toml",
+        "/opt/vpn-manager/test-hy2/config.yaml",
+      ] as const)
+    : ([] as const);
+  const entryFiles = await fetchRemoteFiles(opts.sshExec, entryConn, ENTRY_IMPORT_PATHS, 120_000, {
+    requirePaths: dockerImportRequirePaths.filter((p) =>
+      (ENTRY_IMPORT_PATHS as readonly string[]).includes(p),
+    ),
+  });
+  const exitFiles = await fetchRemoteFiles(opts.sshExec, exitConn, EXIT_IMPORT_PATHS, 120_000, {
+    requirePaths: dockerImportRequirePaths.filter((p) => (EXIT_IMPORT_PATHS as readonly string[]).includes(p)),
+  });
+  const dockerProbe: DockerProbeResult = dockerE2e
+    ? {
+        containers: [],
+        sidecar: {},
+        ss: "",
+        awgSystemd: false,
+        panel: {
+          dbPath: null,
+          inbounds: [],
+          clients: [],
+          clientInbounds: [],
+          clientTraffics: [],
+          error: null,
+        },
+        xuiContainer: null,
+      }
+    : await fetchDockerProbe(opts.sshExec, exitConn);
   exitFiles["__xui_panel_probe__"] = JSON.stringify(dockerProbe.panel);
   if (dockerProbe.panel.inbounds.length > 0) {
     exitFiles["__xui_inbounds_json__"] = JSON.stringify(dockerProbe.panel.inbounds);
-  } else if (dockerProbe.panel.error) {
+  } else if (dockerProbe.panel.error && !dockerE2e) {
     throw new Error(`3x-ui panel: ${dockerProbe.panel.error}`);
   }
 
   const fileAdoption = buildAdoptionFromLiveFiles(entryFiles, exitFiles);
-  const sidecarAdoptions = detectSidecarAdoptionsFromDockerProbe(dockerProbe);
+  const sidecarAdoptions =
+    detectSidecarAdoptionsFromDockerProbe(dockerProbe) ?? detectSidecarAdoptionsFromImportFiles(exitFiles);
   let panelPatch: Partial<RelayAdoptionState> = {};
   if (dockerProbe.panel.inbounds.length > 0) {
     panelPatch = panelAdoptionFromDockerProbe(dockerProbe);
@@ -136,7 +171,26 @@ export async function relayImportLive(opts: {
   config = applyRatholeServiceOrder(config, serverToml);
   const adoption = config.adoption;
 
+  const prevSecretsRow = opts.db
+    .query<{ secrets_ciphertext: Uint8Array; secrets_nonce: Uint8Array }, [number]>(
+      "SELECT secrets_ciphertext, secrets_nonce FROM relay_pairs WHERE id = ?",
+    )
+    .get(opts.relayPairId);
+  let prevSecrets: Partial<RelayPairSecrets> = {};
+  if (prevSecretsRow?.secrets_ciphertext?.length) {
+    try {
+      prevSecrets = await decryptRelaySecrets(
+        opts.masterKey,
+        prevSecretsRow.secrets_ciphertext,
+        prevSecretsRow.secrets_nonce,
+      );
+    } catch {
+      /* ignore corrupt ciphertext */
+    }
+  }
+
   const secrets = mergeImportedSecrets(
+    prevSecrets,
     parseSecretsFromEntryFiles(entryFiles),
     parseSecretsFromExitFiles(exitFiles),
     secretsFromDockerProbe(dockerProbe),

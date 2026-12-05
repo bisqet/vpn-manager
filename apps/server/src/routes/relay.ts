@@ -241,19 +241,29 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
         note: "sshExec not configured; marked applied for dry-run only",
       });
     }
-    db.query("UPDATE relay_pairs SET apply_status = ?, updated_at = datetime('now') WHERE id = ?").run("applying", id);
+    const prevStatus = row.apply_status;
+    db.query("UPDATE relay_pairs SET apply_status = ?, updated_at = datetime('now') WHERE id = ?").run(
+      "applying",
+      id,
+    );
     try {
-      const { backupStamp } = await applyRelayPair({
+      const { backupStamp, noop } = await applyRelayPair({
         db,
         masterKey: opts.masterKey,
         relayPairId: id,
         sshExec: opts.sshExec,
       });
-      db.query(
-        `UPDATE relay_pairs SET apply_status = ?, last_apply_error = NULL, last_apply_at = datetime('now'), backbone_active = 'v6', updated_at = datetime('now') WHERE id = ?`,
-      ).run("applied", id);
+      if (noop) {
+        db.query(
+          `UPDATE relay_pairs SET apply_status = ?, last_apply_checked_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`,
+        ).run(prevStatus ?? "applied", id);
+      } else {
+        db.query(
+          `UPDATE relay_pairs SET apply_status = ?, last_apply_error = NULL, last_apply_at = datetime('now'), backbone_active = 'v6', updated_at = datetime('now') WHERE id = ?`,
+        ).run("applied", id);
+      }
       const updated = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id)!;
-      return c.json({ relayPair: toDto(updated), backupStamp });
+      return c.json({ relayPair: toDto(updated), backupStamp, noop: noop === true });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       db.query("UPDATE relay_pairs SET apply_status = ?, last_apply_error = ?, updated_at = datetime('now') WHERE id = ?").run(

@@ -18,15 +18,18 @@ import { provisionRelayExitPanel } from "./relayPanelProvision";
 import { decryptXuiSecretsJson } from "../crypto/xuiSecrets";
 import { buildPanelHttpsUrl } from "../net/panelAddress";
 import { fetchRemoteFiles } from "./relayRemote";
+import { defaultRelaySecretFileMode, fetchRemoteFileMeta } from "./relayRemoteFileMeta";
 import {
   filterChangedFiles,
+  relayBackupPathsForSide,
   renderedRelayRemotePaths,
 } from "./relayApplyPaths";
 import type { RelayPairConfig } from "./types";
 
 const sftpUpload = buildSftpUploadFn();
 
-function sftpFileMode(remotePath: string, content: string): number {
+function sftpFileMode(remotePath: string, content: string, existingMode?: number): number {
+  if (existingMode != null) return existingMode;
   if (remotePath.endsWith(".sh") || remotePath.endsWith(".py")) return 0o755;
   if (
     (remotePath.startsWith("/usr/local/bin/") || remotePath.startsWith("/usr/local/sbin/")) &&
@@ -34,15 +37,22 @@ function sftpFileMode(remotePath: string, content: string): number {
   ) {
     return 0o755;
   }
-  return 0o644;
+  return defaultRelaySecretFileMode(remotePath);
 }
 
-function toSftpFiles(map: Record<string, string>): SftpUploadFile[] {
-  return Object.entries(map).map(([remotePath, content]) => ({
-    remotePath,
-    content,
-    mode: sftpFileMode(remotePath, content),
-  }));
+function toSftpFiles(
+  map: Record<string, string>,
+  meta: Record<string, { mode: number; owner: string }>,
+): SftpUploadFile[] {
+  return Object.entries(map).map(([remotePath, content]) => {
+    const remote = meta[remotePath];
+    return {
+      remotePath,
+      content,
+      mode: sftpFileMode(remotePath, content, remote?.mode),
+      owner: remote?.owner,
+    };
+  });
 }
 
 async function runPhases(
@@ -127,7 +137,10 @@ export async function applyRelayPair(opts: {
   };
 
   const dockerE2e = process.env.RELAY_E2E_LOCAL_XRAY === "1";
+  const forceExitDeploy = process.env.RELAY_E2E_FORCE_EXIT_DEPLOY === "1";
   const pathLists = renderedRelayRemotePaths(config, secrets);
+  const entryBackupPaths = relayBackupPathsForSide("entry", config, secrets);
+  const exitBackupPaths = relayBackupPathsForSide("exit", config, secrets);
 
   const e2eXrayPath = "/usr/local/etc/xray/e2e-config.json";
   const skipExitSubsPipeline = config.adoption?.skipExitSubsPipeline === true;
@@ -147,7 +160,7 @@ export async function applyRelayPair(opts: {
     const onHost = exitActual[e2eXrayPath];
     if (onHost !== undefined && onHost.length > 0) {
       e2eXrayJson = onHost;
-    } else {
+    } else if (!skipExitSubsPipeline) {
       const subs = subsRows.map((s) => ({
         token: s.token,
         displayName: s.display_name,
@@ -163,6 +176,11 @@ export async function applyRelayPair(opts: {
   let exitDesired = { ...renderExitRelayFiles(config, secrets).files };
   if (e2eXrayJson) {
     exitDesired[e2eXrayPath] = e2eXrayJson;
+  }
+  if (skipExitSubsPipeline) {
+    for (const p of Object.keys(exitDesired)) {
+      if (p.startsWith("/root/vpn-subs/")) delete exitDesired[p];
+    }
   }
 
   let exitDeployFiles: Record<string, string> = {};
@@ -212,7 +230,7 @@ export async function applyRelayPair(opts: {
       entryConn,
       buildEntryRelayApplyPhases({
         backupStamp: stamp,
-        backupPaths: pathLists.entry,
+        backupPaths: entryBackupPaths,
         changedPaths: entryChangedSet,
         ...phaseOpts,
       }).filter((p) => p.id === "backup"),
@@ -225,7 +243,7 @@ export async function applyRelayPair(opts: {
       exitConn,
       buildExitRelayApplyPhases({
         backupStamp: stamp,
-        backupPaths: exitFetchPaths,
+        backupPaths: exitBackupPaths,
         changedPaths: exitChangedSet,
         ...phaseOpts,
       }).filter((p) => p.id === "backup"),
@@ -233,20 +251,54 @@ export async function applyRelayPair(opts: {
     );
   }
 
+  const entryMeta =
+    entryChangedSet.size > 0
+      ? await fetchRemoteFileMeta(opts.sshExec, entryConn, Object.keys(entryChanged))
+      : {};
+  const exitMeta =
+    exitChangedSet.size > 0
+      ? await fetchRemoteFileMeta(opts.sshExec, exitConn, Object.keys(exitChanged))
+      : {};
+
   if (entryChangedSet.size > 0) {
-    await sftpUpload(entryConn, toSftpFiles(entryChanged), opts.sshExec);
+    await sftpUpload(entryConn, toSftpFiles(entryChanged, entryMeta), opts.sshExec);
   }
   if (exitChangedSet.size > 0) {
-    await sftpUpload(exitConn, toSftpFiles(exitChanged), opts.sshExec);
+    await sftpUpload(exitConn, toSftpFiles(exitChanged, exitMeta), opts.sshExec);
   }
 
+  const writeCreatedManifest = async (
+    side: "entry" | "exit",
+    conn: typeof entryConn,
+    created: string[],
+  ) => {
+    if (created.length === 0) return;
+    const quoted = created.map((p) => `'${p.replace(/'/g, "'\\''")}'`).join(" ");
+    await opts.sshExec({
+      ...conn,
+      remoteScript: `set -euo pipefail
+base="/var/backups/vpn-manager-relay/${stamp.replace(/'/g, "'\\''")}"
+mkdir -p "$base"
+for f in ${quoted}; do echo "$f" >> "$base/CREATED"
+done
+`,
+      timeoutMs: 60_000,
+    });
+  };
+
+  const entryCreated = [...entryChangedSet].filter((p) => entryActual[p] === undefined);
+  const exitCreated = [...exitChangedSet].filter((p) => exitActual[p] === undefined);
+  await writeCreatedManifest("entry", entryConn, entryCreated);
+  await writeCreatedManifest("exit", exitConn, exitCreated);
+
+  try {
   if (entryChangedSet.size > 0) {
     await runPhases(
       opts.sshExec,
       entryConn,
       buildEntryRelayApplyPhases({
         backupStamp: stamp,
-        backupPaths: pathLists.entry,
+        backupPaths: entryBackupPaths,
         changedPaths: entryChangedSet,
         ...phaseOpts,
       }).filter((p) => p.id !== "backup"),
@@ -256,7 +308,7 @@ export async function applyRelayPair(opts: {
   if (exitChangedSet.size > 0) {
     const exitPhases = buildExitRelayApplyPhases({
       backupStamp: stamp,
-      backupPaths: exitFetchPaths,
+      backupPaths: exitBackupPaths,
       changedPaths: exitChangedSet,
       ...phaseOpts,
     }).filter((p) => p.id !== "backup");
@@ -270,9 +322,47 @@ export async function applyRelayPair(opts: {
     await runPhases(
       opts.sshExec,
       exitConn,
-      exitPhases.filter((p) => !(dockerE2e && p.id === "deploy_configs")),
+      exitPhases.filter((p) => !(dockerE2e && !forceExitDeploy && p.id === "deploy_configs")),
       "exit",
     );
+  }
+  } catch (phaseErr) {
+    const { buildRelayRollbackScript } = await import("./relayRollback");
+    if (entryChangedSet.size > 0) {
+      await runPhases(
+        opts.sshExec,
+        entryConn,
+        [
+          {
+            id: "rollback",
+            title: "Rollback entry",
+            script: buildRelayRollbackScript(stamp, "entry", config, secrets, {
+              createdPaths: entryCreated,
+              dockerE2e,
+            }),
+          },
+        ],
+        "entry rollback",
+      );
+    }
+    if (exitChangedSet.size > 0) {
+      await runPhases(
+        opts.sshExec,
+        exitConn,
+        [
+          {
+            id: "rollback",
+            title: "Rollback exit",
+            script: buildRelayRollbackScript(stamp, "exit", config, secrets, {
+              createdPaths: exitCreated,
+              dockerE2e,
+            }),
+          },
+        ],
+        "exit rollback",
+      );
+    }
+    throw phaseErr;
   }
 
   const exitPanel = opts.db

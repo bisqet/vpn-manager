@@ -1,28 +1,140 @@
 import type { SshExecFn } from "../vpn/sshExec";
 
+function shellQuotePath(p: string): string {
+  return `'${p.replace(/'/g, "'\\''")}'`;
+}
+
+export type RemoteFileFetchPathResult = {
+  path: string;
+  ok: boolean;
+  bytes?: number;
+  code: number;
+  stderrSnippet: string;
+  stdoutLen: number;
+  stdoutHead: string;
+  error?: string;
+};
+
+function parseFetchedFileMap(
+  stdoutRaw: string,
+  paths: readonly string[],
+  opts?: { requirePaths?: readonly string[] },
+): Record<string, string> {
+  const stdout = stdoutRaw;
+  const out: Record<string, string> = {};
+  const require = new Set(opts?.requirePaths ?? []);
+  let cursor = 0;
+
+  for (const p of paths) {
+    const start = `___FILE___${p}___`;
+    let i = stdout.indexOf(start, cursor);
+    let bytesMark: RegExpMatchArray | null = null;
+    while (i >= 0) {
+      const afterStart = stdout.slice(i + start.length);
+      bytesMark = afterStart.match(/^\r?\n?___BYTES___(\d+)___\r?\n?/);
+      if (bytesMark) break;
+      i = stdout.indexOf(start, i + start.length);
+    }
+    if (i < 0) {
+      if (require.has(p)) {
+        throw new Error(`remote file missing on host: ${p}`);
+      }
+      continue;
+    }
+    if (!bytesMark) {
+      throw new Error(`remote file fetch incomplete for ${p}: missing byte count marker`);
+    }
+    const expectedBytes = Number(bytesMark[1]);
+    if (!Number.isFinite(expectedBytes) || expectedBytes < 0) {
+      throw new Error(`remote file fetch invalid byte count for ${p}`);
+    }
+    const bodyStart = i + start.length + bytesMark[0].length;
+    const j = stdout.indexOf("___END___", bodyStart);
+    if (j < 0) {
+      throw new Error(`remote file fetch incomplete for ${p}: missing ___END___ marker (truncated SSH capture?)`);
+    }
+    let body = stdout.slice(bodyStart, j);
+    if (body.startsWith("\n")) body = body.slice(1);
+    const actualBytes = Buffer.byteLength(body, "utf8");
+    if (actualBytes !== expectedBytes) {
+      throw new Error(
+        `remote file fetch size mismatch for ${p}: expected ${expectedBytes} bytes, got ${actualBytes}`,
+      );
+    }
+    out[p] = body;
+    cursor = j + "___END___".length;
+  }
+  return out;
+}
+
 export async function fetchRemoteFiles(
   sshExec: SshExecFn,
   conn: { host: string; port: number; user: string; password: string },
   paths: readonly string[],
   timeoutMs = 120_000,
+  opts?: { requirePaths?: readonly string[] },
 ): Promise<Record<string, string>> {
   const script = paths
     .map(
       (p) =>
-        `if [ -f '${p}' ]; then echo "___FILE___${p}___"; cat '${p}'; echo "___END___"; fi`,
+        `if [ -f ${shellQuotePath(p)} ]; then echo "___FILE___${p}___"; bytes=$(wc -c < ${shellQuotePath(p)} | tr -d ' \\n'); echo "___BYTES___\${bytes}___"; cat ${shellQuotePath(p)}; echo "___END___"; fi`,
     )
     .join("\n");
   const res = await sshExec({ ...conn, remoteScript: script, timeoutMs, stdoutLimit: 0 });
-  const out: Record<string, string> = {};
+  return parseFetchedFileMap(res.stdout, paths, opts);
+}
+
+/** Per-path SSH fetch results for relay docker e2e diagnostics. */
+export async function diagnoseRemoteFileFetches(
+  sshExec: SshExecFn,
+  conn: { host: string; port: number; user: string; password: string },
+  paths: readonly string[],
+  timeoutMs = 120_000,
+): Promise<RemoteFileFetchPathResult[]> {
+  const results: RemoteFileFetchPathResult[] = [];
   for (const p of paths) {
-    const start = `___FILE___${p}___`;
-    const i = res.stdout.indexOf(start);
-    if (i < 0) continue;
-    const j = res.stdout.indexOf("___END___", i);
-    if (j < 0) continue;
-    let body = res.stdout.slice(i + start.length, j);
-    if (body.startsWith("\n")) body = body.slice(1);
-    out[p] = body;
+    const quoted = shellQuotePath(p);
+    const script = `if [ -f ${quoted} ]; then echo "___FILE___${p}___"; bytes=$(wc -c < ${quoted} | tr -d ' \\n'); echo "___BYTES___\${bytes}___"; cat ${quoted}; echo "___END___"; else echo "___MISSING___${p}___"; fi`;
+    const res = await sshExec({ ...conn, remoteScript: script, timeoutMs, stdoutLimit: 0 });
+    const stdout = res.stdout;
+    const stderrSnippet = res.stderr.trim().slice(0, 400);
+    const stdoutHead = stdout.slice(0, 400);
+    if (stdout.includes(`___MISSING___${p}___`)) {
+      results.push({
+        path: p,
+        ok: false,
+        code: res.code,
+        stderrSnippet,
+        stdoutLen: stdout.length,
+        stdoutHead,
+        error: "not a regular file on host",
+      });
+      continue;
+    }
+    try {
+      const one = parseFetchedFileMap(stdout, [p], { requirePaths: [p] });
+      const body = one[p] ?? "";
+      results.push({
+        path: p,
+        ok: body.length > 0,
+        bytes: Buffer.byteLength(body, "utf8"),
+        code: res.code,
+        stderrSnippet,
+        stdoutLen: stdout.length,
+        stdoutHead,
+        error: body.length > 0 ? undefined : "fetch parsed empty body",
+      });
+    } catch (e) {
+      results.push({
+        path: p,
+        ok: false,
+        code: res.code,
+        stderrSnippet,
+        stdoutLen: stdout.length,
+        stdoutHead,
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
   }
-  return out;
+  return results;
 }

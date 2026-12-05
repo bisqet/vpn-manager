@@ -38,18 +38,20 @@ describe("relay import live", () => {
        VALUES ('pair', 1, 2, ?, ?, ?, 'draft')`,
     ).run(JSON.stringify(withDefaultRelayConfig(config)), enc.ciphertext, enc.nonce);
 
-    sshExec = async ({ remoteScript }) => {
+    sshExec = async ({ remoteScript, stdoutLimit }) => {
       if (remoteScript.includes("python3") && remoteScript.includes("docker ps")) {
-        return { stdout: `${dockerProbeStdout}\n`, stderr: "", exitCode: 0 };
+        expect(stdoutLimit).toBe(0);
+        return { stdout: `${dockerProbeStdout}\n`, stderr: "", code: 0 };
       }
       const all = { ...entryFiles, ...exitFiles };
       let stdout = "";
       for (const [p, content] of Object.entries(all)) {
         if (remoteScript.includes(`'${p}'`)) {
-          stdout += `___FILE___${p}___\n${content}\n___END___\n`;
+          const bytes = Buffer.byteLength(content, "utf8");
+          stdout += `___FILE___${p}___\n___BYTES___${bytes}___\n${content}___END___`;
         }
       }
-      return { stdout, stderr: "", exitCode: 0 };
+      return { stdout, stderr: "", code: 0 };
     };
   });
 

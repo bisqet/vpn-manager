@@ -13,11 +13,14 @@ export const ENTRY_IMPORT_PATHS = [
   "/etc/systemd/system/vpn-subs-sync.service",
   "/etc/systemd/system/vpn-subs-sync.timer",
   "/usr/local/sbin/vpn-fast-check.sh",
+  "/usr/local/sbin/vpn-relay-fw.sh",
   "/usr/local/lib/vpn-subs/server.py",
 ] as const;
 
 export const EXIT_IMPORT_PATHS = [
   "/etc/vpn-relay/rathole-client.toml",
+  "/etc/vpn-relay/rathole-client.v4.toml",
+  "/etc/vpn-relay/rathole-client.v6.toml",
   "/etc/vpn-relay/fast.v6.json",
   "/etc/vpn-relay/fast.v4.json",
   "/etc/vpn-relay/backbone.active",

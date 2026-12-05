@@ -1,5 +1,5 @@
 import { RELAY_ETC_DIR } from "./defaults";
-import { buildBackupScript } from "./relayApplyPaths";
+import { buildBackupScript, entryRelayUnitNames, exitRelayUnitNames } from "./relayApplyPaths";
 
 export type RelayApplyPhase = {
   id: string;
@@ -24,12 +24,25 @@ function hasChanged(opts: RelayApplyPhaseOpts, matchers: (p: string) => boolean)
   return false;
 }
 
+function applyE2ePhasePatches(phases: RelayApplyPhase[]): RelayApplyPhase[] {
+  const failId = process.env.RELAY_E2E_INJECT_FAIL_PHASE;
+  if (!failId) return phases;
+  return phases.map((phase) =>
+    phase.id === failId
+      ? {
+          ...phase,
+          script: `${phase.script}\necho "RELAY_E2E_INJECT_FAIL_PHASE=${failId}" >&2\nexit 1\n`,
+        }
+      : phase,
+  );
+}
+
 export function buildEntryRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayApplyPhase[] {
   const phases: RelayApplyPhase[] = [
     {
       id: "backup",
       title: "Backup existing relay configs",
-      script: buildBackupScript(opts.backupStamp, opts.backupPaths),
+      script: buildBackupScript(opts.backupStamp, opts.backupPaths, entryRelayUnitNames()),
     },
     {
       id: "install_bins",
@@ -90,7 +103,21 @@ fi
 `,
     });
   }
-  return phases;
+  if (hasChanged(opts, (p) => p.includes("nginx") && p.endsWith(".conf"))) {
+    phases.push({
+      id: "nginx_validate_reload",
+      title: "Validate and reload nginx",
+      script: opts.dockerE2e
+        ? `set -euo pipefail
+if command -v nginx >/dev/null 2>&1; then nginx -t >/dev/null 2>&1; fi
+`
+        : `set -euo pipefail
+nginx -t
+systemctl reload nginx
+`,
+    });
+  }
+  return applyE2ePhasePatches(phases);
 }
 
 export function buildExitRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayApplyPhase[] {
@@ -98,7 +125,7 @@ export function buildExitRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayApply
     {
       id: "backup",
       title: "Backup exit relay configs",
-      script: buildBackupScript(opts.backupStamp, opts.backupPaths),
+      script: buildBackupScript(opts.backupStamp, opts.backupPaths, exitRelayUnitNames()),
     },
     {
       id: "install_bins",
@@ -199,7 +226,7 @@ fi
 `,
     });
   }
-  return phases;
+  return applyE2ePhasePatches(phases);
 }
 
 export function buildEntryPreflightPhases(opts: Pick<RelayApplyPhaseOpts, "skipSidecarInstall" | "dockerE2e">): RelayApplyPhase[] {

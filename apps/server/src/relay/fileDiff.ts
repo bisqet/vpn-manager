@@ -27,25 +27,16 @@ export function redactForDiff(text: string): string {
   return out;
 }
 
-function collapseBlankLines(text: string): string {
-  return text
-    .replace(/\n{3,}/g, "\n\n")
-    .replace(/^\n+/, "")
-    .trimEnd();
-}
-
 function stripShellComments(text: string): string {
-  return collapseBlankLines(
-    text
-      .split("\n")
-      .map((line) => {
-        const trimmed = line.trimStart();
-        if (trimmed.startsWith("#") && !trimmed.startsWith("#!")) return "";
-        const hash = line.indexOf(" #");
-        return hash >= 0 ? line.slice(0, hash).trimEnd() : line;
-      })
-      .join("\n"),
-  );
+  return text
+    .split("\n")
+    .map((line) => {
+      const trimmed = line.trimStart();
+      if (trimmed.startsWith("#") && !trimmed.startsWith("#!")) return "";
+      const hash = line.indexOf(" #");
+      return hash >= 0 ? line.slice(0, hash).trimEnd() : line;
+    })
+    .join("\n");
 }
 
 function stripOptionalShebang(text: string): string {
@@ -182,6 +173,12 @@ export function normalizeFileContentForDiff(path: string, content: string): stri
     return `${normalizeNginxConf(c).trimEnd()}\n`;
   }
   return c.trimEnd() + "\n";
+}
+
+export function relayApplyContentEqual(path: string, desired: string, actual: string | undefined): boolean {
+  if (actual === undefined) return false;
+  if (actual === desired) return true;
+  return semanticallyEqual(path, desired, actual);
 }
 
 function semanticallyEqual(path: string, a: string, b: string): boolean {

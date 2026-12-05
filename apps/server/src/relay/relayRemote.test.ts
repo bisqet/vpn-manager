@@ -2,6 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { fetchRemoteFiles } from "./relayRemote";
 import type { SshExecFn } from "../vpn/sshExec";
 
+function encodeFile(path: string, body: string): string {
+  const bytes = Buffer.byteLength(body, "utf8");
+  return `___FILE___${path}___\n___BYTES___${bytes}___\n${body}___END___`;
+}
+
 describe("fetchRemoteFiles", () => {
   test("reads payloads larger than default ssh capture limit", async () => {
     const big = "x".repeat(1_100_000);
@@ -10,7 +15,7 @@ describe("fetchRemoteFiles", () => {
       if (remoteScript.includes("/big/file")) {
         return {
           code: 0,
-          stdout: `___FILE___/big/file___\n${big}___END___`,
+          stdout: encodeFile("/big/file", big),
           stderr: "",
         };
       }
@@ -22,5 +27,68 @@ describe("fetchRemoteFiles", () => {
       ["/big/file"],
     );
     expect(files["/big/file"]?.length).toBe(1_100_000);
+  });
+
+  test("throws when end marker missing (truncated capture)", async () => {
+    const sshExec: SshExecFn = async () => ({
+      code: 0,
+      stdout: "___FILE___/partial___\n___BYTES___10___\n12345",
+      stderr: "",
+    });
+    await expect(
+      fetchRemoteFiles(sshExec, { host: "h", port: 22, user: "u", password: "p" }, ["/partial"]),
+    ).rejects.toThrow(/missing ___END___/);
+  });
+
+  test("does not treat decoy path markers inside file bodies as file boundaries", async () => {
+    const decoy = "noise ___FILE___/etc/vpn-relay/fast.json___\n___BYTES___1___\nx";
+    const realBody = '{"ok":true}';
+    const sshExec: SshExecFn = async () => ({
+      code: 0,
+      stdout: `${encodeFile("/decoy.txt", decoy)}${encodeFile("/etc/vpn-relay/fast.json", realBody)}`,
+      stderr: "",
+    });
+    const files = await fetchRemoteFiles(
+      sshExec,
+      { host: "h", port: 22, user: "u", password: "p" },
+      ["/decoy.txt", "/etc/vpn-relay/fast.json"],
+    );
+    expect(files["/etc/vpn-relay/fast.json"]).toBe(realBody);
+    expect(files["/decoy.txt"]).toBe(decoy);
+  });
+
+  test("parses markers with CRLF line endings", async () => {
+    const body = "# synthetic\r\n";
+    const encoded = `___FILE___/crlf___\r\n___BYTES___${Buffer.byteLength(body, "utf8")}___\r\n${body}___END___`;
+    const sshExec: SshExecFn = async () => ({
+      code: 0,
+      stdout: encoded,
+      stderr: "",
+    });
+    const files = await fetchRemoteFiles(
+      sshExec,
+      { host: "h", port: 22, user: "u", password: "p" },
+      ["/crlf"],
+      120_000,
+      { requirePaths: ["/crlf"] },
+    );
+    expect(files["/crlf"]).toBe(body);
+  });
+
+  test("throws on byte count mismatch", async () => {
+    const sshExec: SshExecFn = async () => ({
+      code: 0,
+      stdout: "___FILE___/bad___\n___BYTES___999___\nshort___END___",
+      stderr: "",
+    });
+    await expect(
+      fetchRemoteFiles(
+        sshExec,
+        { host: "h", port: 22, user: "u", password: "p" },
+        ["/bad"],
+        120_000,
+        { requirePaths: ["/bad"] },
+      ),
+    ).rejects.toThrow(/size mismatch/);
   });
 });

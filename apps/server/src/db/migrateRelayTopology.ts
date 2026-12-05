@@ -6,6 +6,10 @@ function relaySubscriberColumnNames(db: Database): Set<string> {
   return new Set(db.query<TableInfoRow, []>("PRAGMA table_info(relay_subscribers)").all().map((r) => r.name));
 }
 
+function relayPairColumnNames(db: Database): Set<string> {
+  return new Set(db.query<TableInfoRow, []>("PRAGMA table_info(relay_pairs)").all().map((r) => r.name));
+}
+
 export function migrateRelayTopologyIfNeeded(db: Database): void {
   db.exec(`
 CREATE TABLE IF NOT EXISTS relay_pairs (
@@ -56,5 +60,9 @@ CREATE TABLE IF NOT EXISTS relay_backups (
   const subCols = relaySubscriberColumnNames(db);
   if (!subCols.has("disabled")) {
     db.exec(`ALTER TABLE relay_subscribers ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0;`);
+  }
+  const pairCols = relayPairColumnNames(db);
+  if (!pairCols.has("last_apply_checked_at")) {
+    db.exec(`ALTER TABLE relay_pairs ADD COLUMN last_apply_checked_at TEXT;`);
   }
 }

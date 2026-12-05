@@ -353,8 +353,16 @@ export function buildAdoptionFromLiveFiles(
     const { adoption: entryAdopt } = parseEntryFastJsonForAdoption(fast);
     Object.assign(adoption, entryAdopt);
   }
-  if (entryFiles["/etc/nginx/conf.d/vpn-subs.conf"] && !entryFiles["/etc/nginx/conf.d/vpn-manager-subs.conf"]) {
+  const serverToml = entryFiles["/etc/vpn-relay/rathole-server.toml"];
+  if (serverToml?.trim()) adoption.entryRatholeServerTomlSnapshot = serverToml;
+  const nginxManager = entryFiles["/etc/nginx/conf.d/vpn-manager-subs.conf"];
+  const nginxSubs = entryFiles["/etc/nginx/conf.d/vpn-subs.conf"];
+  if (nginxManager?.trim()) {
+    adoption.entryNginxSubsConfPath = "/etc/nginx/conf.d/vpn-manager-subs.conf";
+    adoption.entryNginxSubsConfSnapshot = nginxManager;
+  } else if (nginxSubs?.trim()) {
     adoption.entryNginxSubsConfPath = "/etc/nginx/conf.d/vpn-subs.conf";
+    adoption.entryNginxSubsConfSnapshot = nginxSubs;
   }
   const nft = exitFiles["/etc/vpn-relay/ruexit-awg.nft"];
   if (nft) {
@@ -405,8 +413,16 @@ export function buildAdoptionFromLiveFiles(
   if (entrySyncTimer?.trim()) adoption.entryVpnSubsSyncTimerSnapshot = entrySyncTimer;
   const entryFastCheck = entryFiles["/usr/local/sbin/vpn-fast-check.sh"];
   if (entryFastCheck?.trim()) adoption.entryVpnFastCheckScriptSnapshot = entryFastCheck;
-  const nginxSubs = entryFiles["/etc/nginx/conf.d/vpn-subs.conf"];
-  if (nginxSubs?.trim()) adoption.entryNginxSubsConfSnapshot = nginxSubs;
+  const entryFw = entryFiles["/usr/local/sbin/vpn-relay-fw.sh"];
+  if (entryFw?.trim()) adoption.entryVpnRelayFwScriptSnapshot = entryFw;
+  const rc4 = exitFiles["/etc/vpn-relay/rathole-client.v4.toml"];
+  const rc6 = exitFiles["/etc/vpn-relay/rathole-client.v6.toml"];
+  const f4 = exitFiles["/etc/vpn-relay/fast.v4.json"];
+  const f6 = exitFiles["/etc/vpn-relay/fast.v6.json"];
+  if (rc4?.trim()) adoption.exitRatholeClientV4TomlSnapshot = rc4;
+  if (rc6?.trim()) adoption.exitRatholeClientV6TomlSnapshot = rc6;
+  if (f4?.trim()) adoption.exitFastV4JsonSnapshot = f4;
+  if (f6?.trim()) adoption.exitFastV6JsonSnapshot = f6;
   const subsPy = entryFiles["/usr/local/lib/vpn-subs/server.py"];
   if (subsPy?.trim()) adoption.entryVpnSubsServerPySnapshot = subsPy;
   const ruexitUnit = exitFiles["/etc/systemd/system/vpn-ruexit-fw.service"];
@@ -498,28 +514,26 @@ export function enrichSubsUserTrafficFromPanel(
   probe: DockerProbeResult,
 ): ParsedSubsUser[] {
   const byEmail = new Map<string, { up: number; down: number; total: number; expire: number }>();
-  const trafficByClientId = new Map<number, { up: number; down: number }>();
   for (const row of probe.panel.clientTraffics ?? []) {
-    const cid = trafficNum(row.client_id ?? row.clientId ?? row.id);
-    if (!cid) continue;
-    trafficByClientId.set(cid, {
-      up: trafficNum(row.up ?? row.upload ?? row.Upload),
-      down: trafficNum(row.down ?? row.download ?? row.Download),
-    });
+    const email = String(row.email ?? row.Email ?? "")
+      .trim()
+      .toLowerCase();
+    if (!email) continue;
+    const up = trafficNum(row.up ?? row.upload ?? row.Upload);
+    const down = trafficNum(row.down ?? row.download ?? row.Download);
+    const total = trafficNum(row.total ?? row.totalGB ?? row.traffic_total);
+    const expire = trafficNum(row.expiryTime ?? row.expire ?? row.traffic_expire);
+    if (up || down || total || expire) {
+      byEmail.set(email, { up, down, total, expire });
+    }
   }
   for (const row of probe.panel.clients) {
     const email = String(row.email ?? row.Email ?? "")
       .trim()
       .toLowerCase();
-    if (!email) continue;
-    const cid = trafficNum(row.id);
-    const fromTraffic = cid ? trafficByClientId.get(cid) : undefined;
-    const up = trafficNum(
-      fromTraffic?.up ?? row.up ?? row.upload ?? row.totalUp ?? row.total_up,
-    );
-    const down = trafficNum(
-      fromTraffic?.down ?? row.down ?? row.download ?? row.totalDown ?? row.total_down,
-    );
+    if (!email || byEmail.has(email)) continue;
+    const up = trafficNum(row.up ?? row.upload ?? row.totalUp ?? row.total_up);
+    const down = trafficNum(row.down ?? row.download ?? row.totalDown ?? row.total_down);
     const total = trafficNum(row.total ?? row.totalGB ?? row.traffic_total);
     const expire = trafficNum(row.expiryTime ?? row.expire ?? row.traffic_expire);
     if (up || down || total || expire) {

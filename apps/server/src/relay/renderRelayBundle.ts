@@ -28,7 +28,9 @@ export function renderEntryRelayFiles(
   validateRatholeServicePorts(config.ratholeServices ?? [], reserved);
 
   const files: Record<string, string> = {};
-  files[`${RELAY_ETC_DIR}/rathole-server.toml`] = renderRatholeServerToml(config, secrets, backbone);
+  const serverSnap = config.adoption?.entryRatholeServerTomlSnapshot?.trim();
+  files[`${RELAY_ETC_DIR}/rathole-server.toml`] =
+    serverSnap ?? renderRatholeServerToml(config, secrets, backbone);
   files[`${RELAY_ETC_DIR}/fast.json`] =
     config.adoption && secrets.entryFastJsonSnapshot
       ? entryFastJsonFromSnapshot(secrets.entryFastJsonSnapshot)
@@ -36,12 +38,15 @@ export function renderEntryRelayFiles(
   const fastCheckSnap = config.adoption?.entryVpnFastCheckScriptSnapshot?.trim();
   files["/usr/local/sbin/vpn-fast-check.sh"] = fastCheckSnap ?? renderEntryFastBindCheck(backbone.wireguardPort);
   files["/etc/vpn-subs/synckey"] = `${secrets.subscriptionSyncKey}\n`;
-  files["/usr/local/sbin/vpn-relay-fw.sh"] = renderEntryRelayFirewallScript({
-    exitIpv4: config.exitAddresses.ipv4,
-    exitIpv6: config.exitAddresses.ipv6,
-    ratholeControlPort: backbone.ratholeControlPort,
-    wireguardPort: backbone.wireguardPort,
-  });
+  const fwSnap = config.adoption?.entryVpnRelayFwScriptSnapshot?.trim();
+  files["/usr/local/sbin/vpn-relay-fw.sh"] =
+    fwSnap ??
+    renderEntryRelayFirewallScript({
+      exitIpv4: config.exitAddresses.ipv4,
+      exitIpv6: config.exitAddresses.ipv6,
+      ratholeControlPort: backbone.ratholeControlPort,
+      wireguardPort: backbone.wireguardPort,
+    });
   Object.assign(files, filterSkippedPaths(config, renderEntryProvisionExtras(config, secrets)));
   return { files };
 }
@@ -50,15 +55,23 @@ export function renderExitRelayFiles(config: RelayPairConfig, secrets: RelayPair
   const backbone = bb(config);
   const files: Record<string, string> = {};
 
+  const exitRatholeSnap: Record<"v4" | "v6", string | undefined> = {
+    v4: config.adoption?.exitRatholeClientV4TomlSnapshot?.trim(),
+    v6: config.adoption?.exitRatholeClientV6TomlSnapshot?.trim(),
+  };
+  const exitFastSnap: Record<"v4" | "v6", string | undefined> = {
+    v4: config.adoption?.exitFastV4JsonSnapshot?.trim(),
+    v6: config.adoption?.exitFastV6JsonSnapshot?.trim(),
+  };
   for (const stack of ["v4", "v6"] as const) {
     try {
-      files[`${RELAY_ETC_DIR}/rathole-client.${stack}.toml`] = renderRatholeClientToml(
-        config,
-        secrets,
-        backbone,
-        stack,
-      );
-      files[`${RELAY_ETC_DIR}/fast.${stack}.json`] = renderExitFastJson(config, secrets, backbone, stack);
+      const ratholeSnap = exitRatholeSnap[stack];
+      files[`${RELAY_ETC_DIR}/rathole-client.${stack}.toml`] =
+        ratholeSnap ??
+        renderRatholeClientToml(config, secrets, backbone, stack);
+      const fastSnap = exitFastSnap[stack];
+      files[`${RELAY_ETC_DIR}/fast.${stack}.json`] =
+        fastSnap ?? renderExitFastJson(config, secrets, backbone, stack);
     } catch {
       if (stack === "v6" && !config.entryAddresses.ipv6) continue;
       throw new Error(`render failed for stack ${stack}`);

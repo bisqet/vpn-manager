@@ -1,5 +1,14 @@
+import { RELAY_ETC_DIR } from "./defaults";
+import { relayApplyContentEqual } from "./fileDiff";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
+
+/** Active stack paths written by exit {@code deploy_configs} (must be backed up / rolled back). */
+export const EXIT_DEPLOY_ACTIVE_PATHS = [
+  `${RELAY_ETC_DIR}/fast.json`,
+  `${RELAY_ETC_DIR}/rathole-client.toml`,
+  `${RELAY_ETC_DIR}/backbone.active`,
+] as const;
 
 /** Every remote path the renderer may write for a pair (apply backup + rollback coverage). */
 export function renderedRelayRemotePaths(
@@ -11,40 +20,107 @@ export function renderedRelayRemotePaths(
   return { entry, exit };
 }
 
-export function buildBackupScript(stamp: string, paths: string[]): string {
+export function relayBackupPathsForSide(
+  side: "entry" | "exit",
+  config: RelayPairConfig,
+  secrets: RelayPairSecrets,
+): string[] {
+  const paths = renderedRelayRemotePaths(config, secrets)[side];
+  if (side === "exit") {
+    return [...new Set([...paths, ...EXIT_DEPLOY_ACTIVE_PATHS])].sort();
+  }
+  return paths;
+}
+
+export function buildBackupScript(stamp: string, paths: string[], unitNames: string[] = []): string {
   const quoted = paths.map((p) => `'${p.replace(/'/g, "'\\''")}'`).join(" ");
+  const units = unitNames.map((u) => `'${u.replace(/'/g, "'\\''")}'`).join(" ");
   return `set -euo pipefail
 stamp='${stamp.replace(/'/g, "'\\''")}'
 base="/var/backups/vpn-manager-relay/$stamp"
 mkdir -p "$base"
+manifest="$base/MANIFEST"
+: > "$manifest"
 for f in ${quoted}; do
-  [ -e "$f" ] || continue
-  dest="$base$f"
-  mkdir -p "$(dirname "$dest")"
-  cp -a "$f" "$dest"
+  if [ -e "$f" ]; then
+    echo "present $f" >> "$manifest"
+    dest="$base$f"
+    mkdir -p "$(dirname "$dest")"
+    cp -a "$f" "$dest"
+  else
+    echo "absent $f" >> "$manifest"
+  fi
 done
+if [ -n "${units}" ]; then
+  state="$base/unit-enablement.txt"
+  : > "$state"
+  for u in ${units}; do
+    enabled=$(systemctl is-enabled "$u" 2>/dev/null || echo "unknown")
+    echo "$u $enabled" >> "$state"
+  done
+fi
 `;
 }
 
-export function buildRollbackScript(stamp: string, paths: string[], restartUnits: string): string {
+export function buildRollbackScript(
+  stamp: string,
+  paths: string[],
+  restartUnits: string,
+  opts?: { createdPaths?: string[]; unitNames?: string[]; nginxReload?: boolean },
+): string {
   const quoted = paths.map((p) => `'${p.replace(/'/g, "'\\''")}'`).join(" ");
+  const created = (opts?.createdPaths ?? []).map((p) => `'${p.replace(/'/g, "'\\''")}'`).join(" ");
+  const units = (opts?.unitNames ?? []).map((u) => `'${u.replace(/'/g, "'\\''")}'`).join(" ");
+  const nginxBlock = opts?.nginxReload
+    ? `if command -v nginx >/dev/null 2>&1; then
+  if nginx -t >/dev/null 2>&1; then
+    (command -v systemctl >/dev/null 2>&1 && systemctl reload nginx) || true
+  fi
+fi
+`
+    : "";
+  const removeCreated =
+    created.length > 0
+      ? `for f in ${created}; do
+  if grep -q "^present $f$" "$manifest" 2>/dev/null; then continue; fi
+  rm -f "$f"
+done
+`
+      : "";
+  const removeCreatedFile = `if [ -f "$base/CREATED" ]; then
+  while read -r f; do
+    [ -n "$f" ] || continue
+    if grep -q "^present $f$" "$manifest" 2>/dev/null; then continue; fi
+    rm -f "$f"
+  done < "$base/CREATED"
+fi
+`;
+  const restoreUnits =
+    units.length > 0
+      ? `if [ -f "$base/unit-enablement.txt" ]; then
+  while read -r u state; do
+    [ -n "$u" ] || continue
+    case "$state" in
+      enabled|static) systemctl enable "$u" 2>/dev/null || true ;;
+      disabled|masked) systemctl disable "$u" 2>/dev/null || true ;;
+    esac
+  done < "$base/unit-enablement.txt"
+fi
+`
+      : "";
   return `set -euo pipefail
 base="/var/backups/vpn-manager-relay/${stamp.replace(/'/g, "'\\''")}"
+manifest="$base/MANIFEST"
 test -d "$base"
+test -f "$manifest"
 for f in ${quoted}; do
   src="$base$f"
   [ -f "$src" ] || continue
   mkdir -p "$(dirname "$f")"
   cp -a "$src" "$f"
 done
-${restartUnits}
+${removeCreated}${removeCreatedFile}${restoreUnits}${nginxBlock}${restartUnits}
 `;
-}
-
-function relayFileContentEqual(actual: string | undefined, desired: string): boolean {
-  if (actual === undefined) return false;
-  if (actual === desired) return true;
-  return actual.trimEnd() === desired.trimEnd();
 }
 
 export function filterChangedFiles(
@@ -53,9 +129,33 @@ export function filterChangedFiles(
 ): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [path, content] of Object.entries(desired)) {
-    if (!relayFileContentEqual(actual[path], content)) out[path] = content;
+    if (!relayApplyContentEqual(path, content, actual[path])) out[path] = content;
   }
   return out;
+}
+
+export function entryRelayUnitNames(): string[] {
+  return [
+    "vpn-relay.service",
+    "vpn-fast.service",
+    "vpn-relay-fw.service",
+    "vpn-subs-http.service",
+    "vpn-subs-sync.service",
+    "vpn-subs-sync.timer",
+  ];
+}
+
+export function exitRelayUnitNames(): string[] {
+  return [
+    "vpn-relay.service",
+    "vpn-fast.service",
+    "vpn-backbone-watch.service",
+    "test-hy2.service",
+    "test-hy2-b.service",
+    "test-tuic.service",
+    "test-selfsteal-caddy.service",
+    "vpn-ruexit-fw.service",
+  ];
 }
 
 export function entryRestartUnitsForChangedPaths(changed: Set<string>): string[] {
@@ -78,7 +178,7 @@ export function entryRestartUnitsForChangedPaths(changed: Set<string>): string[]
 export function exitRestartUnitsForChangedPaths(changed: Set<string>): string[] {
   const units = new Set<string>();
   for (const p of changed) {
-    if (p.startsWith("/etc/vpn-relay/")) {
+    if (p.startsWith("/etc/vpn-relay/") || EXIT_DEPLOY_ACTIVE_PATHS.some((ap) => ap === p)) {
       units.add("vpn-relay.service");
       units.add("vpn-fast.service");
     }
