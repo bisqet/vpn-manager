@@ -50,6 +50,8 @@ const ORIG_TOKEN = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const ORIG_HY2_USER = "user-alpha";
 const ORIG_HY2_PASS = "hy2-user-pass-alpha";
 const ENTRY_HY2_OBFS = "entry-hy2-fast-obfs-not-exit-sidecar";
+/** Adopted entry sing-box hy2-fast inbound (not rathole UDP 25443 → exit sidecar). */
+const ENTRY_HY2_FAST_PORT = 24443;
 
 function phaseLog(phase: string) {
   console.log(`adopted-subscriber-lifecycle: ${phase}`);
@@ -289,15 +291,30 @@ function stopHostPanelStub() {
   }
 }
 
+async function activateRelayStack(role: "entry" | "exit") {
+  const container = role === "entry" ? ENTRY_C : EXIT_C;
+  const label = `${role} e2e-relay-activate`;
+  const r = await dockerExecTimed(
+    container,
+    `/docker/e2e-relay-activate.sh ${role}`,
+    180_000,
+    label,
+  );
+  if (r.code !== 0) {
+    throw new Error(`${label} failed (exit ${r.code}): ${r.stderr.slice(0, 1200)}`);
+  }
+}
+
 async function waitForHy2RelayReady() {
   const deadline = Date.now() + HY2_RELAY_READY_MS;
   let lastDiag = "";
+  const portRe = `:${ENTRY_HY2_FAST_PORT}\\\\s`;
   while (Date.now() < deadline) {
     const port = await dockerExecTimed(
       ENTRY_C,
-      "bash -lc 'ss -ulnp | grep -qE \":25443\\\\s\"'",
+      `bash -lc 'ss -ulnp | grep -qE "${portRe}"'`,
       15_000,
-      "wait entry hy2 port",
+      "wait entry hy2-fast port",
     );
     const exitHy2 = await dockerExecTimed(
       EXIT_C,
@@ -315,7 +332,7 @@ async function waitForHy2RelayReady() {
       return;
     }
     lastDiag = [
-      `entry:25443=${port.code}`,
+      `entry:hy2-fast:${ENTRY_HY2_FAST_PORT}=${port.code}`,
       `exit:hysteria=${exitHy2.code}`,
       `marker=${marker.code}:${marker.stdout.slice(0, 40)}`,
     ].join(" ");
@@ -331,7 +348,8 @@ async function waitForHy2RelayReady() {
 async function hy2ProofOnce(authUser: string, authPass: string): Promise<boolean> {
   const auth = `${authUser}:${authPass}`.replace(/'/g, "'\\''");
   const obfs = ENTRY_HY2_OBFS.replace(/'/g, "'\\''");
-  const script = `HY2_SERVER='172.30.0.10:25443' HY2_AUTH='${auth}' HY2_OBFS='${obfs}' bash /docker/hy2-proof-client.sh`;
+  const server = `172.30.0.10:${ENTRY_HY2_FAST_PORT}`;
+  const script = `HY2_SERVER='${server}' HY2_AUTH='${auth}' HY2_OBFS='${obfs}' bash /docker/hy2-proof-client.sh`;
   const { code } = await dockerExecTimed(EXIT_C, script, HY2_PROOF_DOCKER_TIMEOUT_MS, `hy2 proof ${authUser}`);
   return code === 0;
 }
@@ -457,8 +475,8 @@ async function main() {
   await startHostPanelStub();
 
   phaseLog("activate entry/exit stacks");
-  await dockerExecEntry("/docker/e2e-relay-activate.sh entry");
-  await dockerExec("/docker/e2e-relay-activate.sh exit");
+  await activateRelayStack("entry");
+  await activateRelayStack("exit");
 
   const env = loadEnv();
   const dbPath = join(ROOT, "scripts/relay-e2e/.tmp/adopted-lifecycle.db");
@@ -575,8 +593,9 @@ async function main() {
   const baselinePanelForeign = panelForeignClientsDigestFromState();
   const baselineFastEntry = await remoteSha(sshExec, ENTRY, "/etc/vpn-relay/fast.json");
 
-  phaseLog("reactivate exit stack before hy2 baseline");
-  await dockerExec("/docker/e2e-relay-activate.sh exit");
+  phaseLog("reactivate relay stacks before hy2 baseline");
+  await activateRelayStack("entry");
+  await activateRelayStack("exit");
   phaseLog("wait hy2 relay ready");
   await waitForHy2RelayReady();
   phaseLog("baseline hy2 + vision proof");
