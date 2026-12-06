@@ -23,8 +23,6 @@ import { parseDockerProbeJson } from "./liveImportDockerProbe";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
 import { encryptRelaySecrets } from "./relaySecretsCrypto";
 import { withDefaultRelayConfig } from "./defaults";
-import { buildRelayDesiredState } from "./relayDesiredState";
-import { filterChangedFiles } from "./relayApplyPaths";
 import { applyRelayPair } from "./relayApply";
 import { relayDryRunDiff } from "../routes/relayImport";
 import type { SshExecFn } from "../vpn/sshExec";

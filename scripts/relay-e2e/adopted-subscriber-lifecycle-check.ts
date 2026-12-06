@@ -18,7 +18,7 @@ import {
 import type { RelayPairConfig, RelayPairSecrets } from "../../apps/server/src/relay/types";
 import { createApp } from "../../apps/server/src/index";
 import { loadEnv } from "../../apps/server/src/env";
-import { relayImportLive } from "../../apps/server/src/routes/relayImport";
+import { relayDryRunDiff, relayImportLive } from "../../apps/server/src/routes/relayImport";
 import { buildRelaySubscriberArtifacts } from "../../apps/server/src/relay/relayExitSubscriptionBuild";
 import { enrichRelaySubscriberArtifacts } from "../../apps/server/src/relay/relaySubscriberRealityEnrich";
 import { listRelaySubscribers } from "../../apps/server/src/relay/relaySubscriberDb";
@@ -50,6 +50,7 @@ const HY2_RELAY_READY_MS = 90_000;
 const HY2_PROOF_ATTEMPTS = 45;
 const HY2_PROOF_DOCKER_TIMEOUT_MS = 35_000;
 const XRAY_VISION_DOCKER_TIMEOUT_MS = 90_000;
+const E2E_XRAY_CONFIG_PATH = "/usr/local/etc/xray/e2e-config.json";
 
 let hostPanelStub: ReturnType<typeof Bun.spawn> | null = null;
 
@@ -551,6 +552,7 @@ async function waitImportPathsReady(sshExec: SshExecFn) {
 async function main() {
   loadServerDotenv();
   process.env.RELAY_E2E_LOCAL_XRAY = "1";
+  process.env.RELAY_E2E_ADOPTED_FORCE_XRAY = "1";
   process.env.VPN_SSH_ENABLED = "1";
   process.env.VPN_MANAGER_PANEL_TLS_INSECURE = "1";
 
@@ -747,18 +749,6 @@ async function main() {
   });
   if (!creds.res.ok) throw new Error(`exit-panel-credentials: ${creds.text}`);
 
-  phaseLog("import-first apply (expect noop)");
-  const apply1 = await withTimeout(
-    applyRelayPair({
-      db,
-      masterKey: env.masterKey,
-      relayPairId: pair.id,
-      sshExec,
-    }),
-    APPLY_TIMEOUT_MS,
-    "import-first applyRelayPair",
-  );
-  if (!apply1.noop) throw new Error(`expected import-first apply noop: ${JSON.stringify(apply1)}`);
   const importedSubs = listRelaySubscribers(db, pair.id);
   if (importedSubs.length !== 1) {
     throw new Error(`expected 1 imported subscriber, got ${importedSubs.length}`);
@@ -769,7 +759,20 @@ async function main() {
       `imported subscriber token mismatch: expected ${ORIG_TOKEN}, got ${importedSub.token}`,
     );
   }
-  phaseLog("post-import apply (refresh exit e2e xray for adopted subscribers)");
+  phaseLog("dry-run after import (live relay files must be noop drift)");
+  const dryAfterImport = await relayDryRunDiff({
+    db,
+    masterKey: env.masterKey,
+    relayPairId: pair.id,
+    sshExec,
+  });
+  const exitRelayDrift = dryAfterImport.exit.filter((e) => e.path !== E2E_XRAY_CONFIG_PATH);
+  if (dryAfterImport.entry.length > 0 || exitRelayDrift.length > 0) {
+    throw new Error(
+      `unexpected relay file drift after import: entry=${JSON.stringify(dryAfterImport.entry.map((e) => e.path))} exit=${JSON.stringify(exitRelayDrift.map((e) => e.path))}`,
+    );
+  }
+  phaseLog("apply after import (sync exit e2e xray for adopted subscribers)");
   const applyAfterImport = await withTimeout(
     applyRelayPair({
       db,
@@ -781,7 +784,7 @@ async function main() {
     "post-import applyRelayPair",
   );
   if (applyAfterImport.noop) {
-    throw new Error("expected post-import apply to push exit e2e xray for adopted subscribers");
+    throw new Error("expected apply after import to refresh exit e2e xray (harness stale config)");
   }
   const secretsRow = db
     .query<{ secrets_ciphertext: Uint8Array; secrets_nonce: Uint8Array }, [number]>(
