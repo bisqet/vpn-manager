@@ -103,7 +103,7 @@ function patchHy2YamlUserpass(
     const nextBody = filtered.join("\n");
     return `${prefix}${nextBody}${nextBody ? "\n" : ""}${suffix}`;
   }
-  const line = `    ${hy2UserName}: ${password}`;
+  const line = `    ${hy2UserName}: ${JSON.stringify(password)}`;
   const nextLines = [...filtered, line];
   const nextBody = nextLines.join("\n");
   return `${prefix}${nextBody}\n${suffix}`;

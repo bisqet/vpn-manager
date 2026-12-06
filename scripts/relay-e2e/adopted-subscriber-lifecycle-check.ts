@@ -213,9 +213,7 @@ async function dockerCpTree(container: string, stagingDir: string, label: string
 }
 
 function hy2SidecarYaml(obfs: string, users: Record<string, string>) {
-  const lines = Object.entries(users).map(
-    ([u, p]) => `    ${JSON.stringify(u)}: ${JSON.stringify(p)}`,
-  );
+  const lines = Object.entries(users).map(([u, p]) => `    ${u}: ${JSON.stringify(p)}`);
   return `listen: :443
 obfs:
   type: salamander
@@ -585,10 +583,10 @@ async function adoptExitHy2AfterSubscriberMutation(
 }
 
 async function assertExitHy2ConfigHasUser(hy2User: string, label: string) {
-  const needle = JSON.stringify(hy2User).replace(/'/g, "'\\''");
+  const escaped = hy2User.replace(/'/g, "'\\''");
   const r = await dockerExecTimed(
     EXIT_C,
-    `grep -qF '${needle}' /opt/vpn-manager/test-hy2/config.yaml`,
+    `grep -qF '${escaped}:' /opt/vpn-manager/test-hy2/config.yaml`,
     15_000,
     `exit hy2 config has ${hy2User}`,
   );
@@ -1028,7 +1026,7 @@ async function main() {
   phaseLog("baseline vision proof ok");
 
   const addToken = "33333333-3333-4333-8333-333333333333";
-  const addName = "Lifecycle-Adopted-Add";
+  const addName = "lifecycle-adopted-add";
   phaseLog("add subscriber");
   const add = await api(`/relay-pairs/${pair.id}/subscribers`, {
     method: "POST",
