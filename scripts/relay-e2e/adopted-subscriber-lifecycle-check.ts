@@ -759,9 +759,24 @@ async function main() {
   );
   if (!apply1.noop) throw new Error(`expected import-first apply noop: ${JSON.stringify(apply1)}`);
   phaseLog("sync exit e2e xray from imported subscribers");
-  let panelSecrets = await syncExitE2eXrayFromDb(db, pair.id, config, secrets);
+  const importedSubs = listRelaySubscribers(db, pair.id);
+  if (importedSubs.length !== 1) {
+    throw new Error(`expected 1 imported subscriber, got ${importedSubs.length}`);
+  }
+  const importedSub = importedSubs[0]!;
+  if (importedSub.token !== ORIG_TOKEN) {
+    throw new Error(
+      `imported subscriber token mismatch: expected ${ORIG_TOKEN}, got ${importedSub.token}`,
+    );
+  }
+  const panelSecrets = await syncExitE2eXrayFromDb(db, pair.id, config, secrets);
   phaseLog("materialize adopted subs user tree on exit");
-  await materializeExitSubsUserOnExit(config, panelSecrets, ORIG_TOKEN, "De-frankfurt-TEST");
+  await materializeExitSubsUserOnExit(
+    config,
+    panelSecrets,
+    importedSub.token,
+    importedSub.display_name,
+  );
   db.query(
     `UPDATE relay_pairs SET apply_status = 'applied', last_apply_error = NULL WHERE id = ?`,
   ).run(pair.id);
@@ -781,7 +796,8 @@ async function main() {
   await rebuildExitSubsBundle();
   await syncEntrySubs(sshExec);
   phaseLog("entry subs sync ok");
-  await xrayVisionProof(ORIG_TOKEN, "before lifecycle");
+  await activateRelayStack("exit");
+  await xrayVisionProof(importedSub.token, "before lifecycle");
   phaseLog("baseline vision proof ok");
 
   const addToken = "33333333-3333-4333-8333-333333333333";
