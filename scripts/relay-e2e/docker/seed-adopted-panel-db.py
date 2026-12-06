@@ -11,7 +11,7 @@ DB_PATH = os.environ.get("ADOPTED_PANEL_DB", "/root/3x-ui/db/x-ui.db")
 VISION_SETTINGS = {
     "clients": [
         {
-            "id": "11111111-2222-3333-4444-555555555555",
+            "id": "11111111-1111-4111-8111-111111111111",
             "flow": "xtls-rprx-vision",
             "email": "test@example.com",
             "limitIp": 2,
@@ -165,7 +165,7 @@ def main() -> None:
     )
     cur.execute(
         "INSERT INTO clients (id, inbound_id, enable, email, uuid, sub_id, up, down, expiry_time, total, reset, flow) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-        (10, 1, 1, "test@example.com", "11111111-2222-3333-4444-555555555555", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 0, 0, 0, 0, 0, "xtls-rprx-vision"),
+        (10, 1, 1, "test@example.com", "11111111-1111-4111-8111-111111111111", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 0, 0, 0, 0, 0, "xtls-rprx-vision"),
     )
     cur.execute("INSERT INTO client_inbounds (id, client_id, inbound_id) VALUES (?,?,?)", (1, 10, 1))
     con.commit()

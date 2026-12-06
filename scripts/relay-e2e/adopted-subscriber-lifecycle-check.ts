@@ -53,8 +53,11 @@ const XRAY_VISION_DOCKER_TIMEOUT_MS = 90_000;
 
 let hostPanelStub: ReturnType<typeof Bun.spawn> | null = null;
 
-/** Matches vision client id in seed-adopted-panel-db.py and vless subscription uuid. */
-const ORIG_TOKEN = "11111111-2222-3333-4444-555555555555";
+/** Same subscriber token as api-harness / e2e-proof (fixtures/e2e-subscriber-token.txt). */
+const ORIG_TOKEN = readFileSync(
+  join(ROOT, "scripts/relay-e2e/fixtures/e2e-subscriber-token.txt"),
+  "utf8",
+).trim();
 const ORIG_HY2_USER = "user-alpha";
 const ORIG_HY2_PASS = "hy2-user-pass-alpha";
 const ENTRY_HY2_OBFS = "entry-hy2-fast-obfs-not-exit-sidecar";
