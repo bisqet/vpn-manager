@@ -21,6 +21,7 @@ import { loadEnv } from "../../apps/server/src/env";
 import { relayImportLive } from "../../apps/server/src/routes/relayImport";
 import { buildExitSubsSftpFiles } from "../../apps/server/src/relay/relayExitSubsDeploy";
 import { listRelaySubscribers } from "../../apps/server/src/relay/relaySubscriberDb";
+import { hy2UserNameForRow } from "../../apps/server/src/relay/relaySubscriberDesired";
 import { refreshRelaySubscriberArtifactsInDb } from "../../apps/server/src/relay/relaySubscriberSync";
 import { renderExitSubsHttpServerPy } from "../../apps/server/src/relay/relaySubsExitSync";
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
@@ -548,6 +549,29 @@ async function waitForExitXrayVisionInbound() {
   );
 }
 
+async function syncAdoptedExitHy2Sidecar(db: Database, pairId: number, secrets: RelayPairSecrets) {
+  const users: Record<string, string> = { [ORIG_HY2_USER]: ORIG_HY2_PASS };
+  for (const row of listRelaySubscribers(db, pairId)) {
+    if (row.disabled === 1) continue;
+    const name = hy2UserNameForRow(row, secrets);
+    users[name] = secrets.hy2EntryUserPasswords?.[name] ?? row.token;
+  }
+  const obfs = secrets.hy2ObfsPassword ?? hy2ProofObfs;
+  if (!obfs) throw new Error("syncAdoptedExitHy2Sidecar: missing hy2 obfs");
+  const staging = join(ROOT, "scripts/relay-e2e/.tmp/adopted-exit-hy2.yaml");
+  writeFileSync(staging, hy2SidecarYaml(obfs, users));
+  const remote = "/opt/vpn-manager/test-hy2/config.yaml";
+  await dockerExecTimed(EXIT_C, `mkdir -p /opt/vpn-manager/test-hy2`, 10_000, "mkdir exit hy2");
+  const proc = Bun.spawn(["docker", "cp", staging, `${EXIT_C}:${remote}`], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const cpCode = await withTimeout(proc.exited, 60_000, "docker cp exit hy2");
+  if (cpCode !== 0) {
+    throw new Error(`docker cp exit hy2 config failed: ${await new Response(proc.stderr).text()}`);
+  }
+}
+
 async function deployExitSubsTreeFromDb(
   db: Database,
   relayPairId: number,
@@ -979,8 +1003,10 @@ async function main() {
   });
   if (!add.res.ok) throw new Error(`add subscriber: ${add.text}`);
 
+  const secretsAfterAdd = await loadPairSecrets(db, env.masterKey, pair.id);
   phaseLog("deploy exit subs after add");
-  await deployExitSubsTreeFromDb(db, pair.id, config, await loadPairSecrets(db, env.masterKey, pair.id));
+  await deployExitSubsTreeFromDb(db, pair.id, config, secretsAfterAdd);
+  await syncAdoptedExitHy2Sidecar(db, pair.id, secretsAfterAdd);
   const newHy2User = addName;
   const addedHy2InFast = await sshExec({
     ...ENTRY,
@@ -1019,8 +1045,10 @@ async function main() {
   });
   if (!rotate.res.ok) throw new Error(`rotate: ${rotate.text}`);
   const newToken = (rotate.json as { token: string }).token;
+  const secretsAfterRotate = await loadPairSecrets(db, env.masterKey, pair.id);
   phaseLog("deploy exit subs after rotate");
-  await deployExitSubsTreeFromDb(db, pair.id, config, await loadPairSecrets(db, env.masterKey, pair.id));
+  await deployExitSubsTreeFromDb(db, pair.id, config, secretsAfterRotate);
+  await syncAdoptedExitHy2Sidecar(db, pair.id, secretsAfterRotate);
   phaseLog("reactivate stacks after rotate");
   await activateRelayStack("entry");
   await activateRelayStack("exit");
