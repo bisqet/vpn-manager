@@ -61,6 +61,9 @@ if curl -fsS --max-time 15 -x socks5h://127.0.0.1:10808 http://127.0.0.1:18881/ 
   echo "vision_loopback_http_ok"
 fi
 marker_ok=false
+if [ "$loopback_ok" = true ] && grep -q EXIT_FOREIGN_MARKER /tmp/vision-loopback.out; then
+  marker_ok=true
+fi
 for marker_url in "${XRAY_MARKER_URLS:-http://172.30.0.20:18881/ http://127.0.0.1:18881/}"; do
   if curl -fsS --max-time 20 -x socks5h://127.0.0.1:10808 "$marker_url" | grep -q EXIT_FOREIGN_MARKER; then
     marker_ok=true
