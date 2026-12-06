@@ -213,7 +213,9 @@ async function dockerCpTree(container: string, stagingDir: string, label: string
 }
 
 function hy2SidecarYaml(obfs: string, users: Record<string, string>) {
-  const lines = Object.entries(users).map(([u, p]) => `    ${u}: ${p}`);
+  const lines = Object.entries(users).map(
+    ([u, p]) => `    ${JSON.stringify(u)}: ${JSON.stringify(p)}`,
+  );
   return `listen: :443
 obfs:
   type: salamander
@@ -572,54 +574,21 @@ async function syncAdoptedExitHy2Sidecar(db: Database, pairId: number, secrets: 
   }
 }
 
-async function restartExitHy2Sidecar(label: string) {
-  const r = await dockerExecTimed(
-    EXIT_C,
-    `set -euo pipefail
-pkill -f 'hysteria server' 2>/dev/null || true
-sleep 1
-CFG=/opt/vpn-manager/test-hy2/config.yaml
-if [ ! -f "$CFG" ]; then echo "missing $CFG" >&2; exit 1; fi
-if [ ! -f /opt/vpn-manager/test-hy2/tls.crt ]; then
-  openssl req -x509 -nodes -newkey rsa:2048 \
-    -keyout /opt/vpn-manager/test-hy2/tls.key \
-    -out /opt/vpn-manager/test-hy2/tls.crt \
-    -days 1 -subj "/CN=relay" 2>/dev/null
-fi
-if ! grep -q '^tls:' "$CFG"; then
-  printf '\\ntls:\\n  cert: /opt/vpn-manager/test-hy2/tls.crt\\n  key: /opt/vpn-manager/test-hy2/tls.key\\n' >> "$CFG"
-fi
-/usr/local/bin/hysteria server -c "$CFG" >>/tmp/hy2.log 2>&1 &
-for _ in $(seq 1 45); do
-  ss -ulnp 2>/dev/null | grep -qE ':443\\\\s' && exit 0
-  sleep 1
-done
-echo "hysteria failed to bind :443 ($label)" >&2
-tail -40 /tmp/hy2.log >&2 || true
-exit 1
-`,
-    90_000,
-  );
-  if (r.code !== 0) {
-    throw new Error(`${label}: exit hy2 restart failed: ${(r.stderr || r.stdout).slice(0, 600)}`);
-  }
-}
-
 async function adoptExitHy2AfterSubscriberMutation(
   db: Database,
   pairId: number,
   secrets: RelayPairSecrets,
-  label: string,
+  _label: string,
 ) {
   await syncAdoptedExitHy2Sidecar(db, pairId, secrets);
-  await restartExitHy2Sidecar(label);
+  await activateRelayStack("exit");
 }
 
 async function assertExitHy2ConfigHasUser(hy2User: string, label: string) {
   const escaped = hy2User.replace(/'/g, "'\\''");
   const r = await dockerExecTimed(
     EXIT_C,
-    `grep -q '${escaped}:' /opt/vpn-manager/test-hy2/config.yaml`,
+    `grep -qE '${escaped}:' /opt/vpn-manager/test-hy2/config.yaml`,
     15_000,
     `exit hy2 config has ${hy2User}`,
   );
