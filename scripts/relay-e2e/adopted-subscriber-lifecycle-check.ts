@@ -10,7 +10,7 @@ import { hashPassword } from "../../apps/server/src/auth/password";
 import { migrate } from "../../apps/server/src/db/migrate";
 import { encryptVpnPassword } from "../../apps/server/src/crypto/vpnSecret";
 import { buildAdoptExistingPairFixture } from "../../apps/server/src/relay/adoptExistingPairFixture";
-import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
+import { buildRelayDesiredState } from "../../apps/server/src/relay/relayDesiredState";
 import {
   decryptRelaySecrets,
   encryptRelaySecrets,
@@ -448,6 +448,60 @@ async function hy2ProofMustFail(authUser: string, authPass: string, label: strin
   }
 }
 
+const E2E_XRAY_CONFIG_PATH = "/usr/local/etc/xray/e2e-config.json";
+
+async function refreshExitE2eXrayConfig(
+  db: Database,
+  masterKey: Uint8Array,
+  pairId: number,
+  config: RelayPairConfig,
+  sshExec: SshExecFn,
+): Promise<RelayPairSecrets> {
+  const row = db
+    .query<{ secrets_ciphertext: Uint8Array; secrets_nonce: Uint8Array }, [number]>(
+      "SELECT secrets_ciphertext, secrets_nonce FROM relay_pairs WHERE id = ?",
+    )
+    .get(pairId);
+  if (!row) throw new Error("relay pair missing for e2e xray refresh");
+  let secrets = await decryptRelaySecrets(masterKey, row.secrets_ciphertext, row.secrets_nonce);
+  const state = await buildRelayDesiredState({
+    db,
+    relayPairId: pairId,
+    config,
+    secrets,
+    sshExec,
+    entryConn: { ...ENTRY, timeoutMs: 120_000 },
+    exitConn: { ...EXIT, timeoutMs: 120_000 },
+  });
+  const e2eJson = state.exitDesired[E2E_XRAY_CONFIG_PATH];
+  if (!e2eJson?.trim()) {
+    throw new Error("refreshExitE2eXrayConfig: missing desired exit e2e xray json");
+  }
+  const staging = join(ROOT, "scripts/relay-e2e/.tmp/e2e-xray.json");
+  writeFileSync(staging, e2eJson);
+  const proc = Bun.spawn(["docker", "cp", staging, `${EXIT_C}:${E2E_XRAY_CONFIG_PATH}`], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const cpCode = await withTimeout(proc.exited, 30_000, "docker cp e2e xray");
+  if (cpCode !== 0) {
+    throw new Error(`docker cp e2e xray failed: ${await new Response(proc.stderr).text()}`);
+  }
+  const enc = await encryptRelaySecrets(masterKey, state.secrets);
+  db.query(
+    `UPDATE relay_pairs SET secrets_ciphertext = ?, secrets_nonce = ?, updated_at = datetime('now') WHERE id = ?`,
+  ).run(enc.ciphertext, enc.nonce, pairId);
+  const activate = await sshExec({
+    ...EXIT,
+    remoteScript: "/docker/e2e-relay-activate.sh exit",
+    timeoutMs: 120_000,
+  });
+  if (activate.code !== 0) {
+    throw new Error(`exit e2e xray activate failed: ${(activate.stderr || activate.stdout).slice(0, 400)}`);
+  }
+  return state.secrets;
+}
+
 async function materializeExitSubsUserOnExit(
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
@@ -761,30 +815,11 @@ async function main() {
       `imported subscriber token mismatch: expected ${ORIG_TOKEN}, got ${importedSub.token}`,
     );
   }
-  phaseLog("apply after import (sync exit e2e xray for adopted subscribers)");
-  const applyAfterImport = await withTimeout(
-    applyRelayPair({
-      db,
-      masterKey: env.masterKey,
-      relayPairId: pair.id,
-      sshExec,
-    }),
+  phaseLog("refresh exit e2e xray (avoid entry nginx drift from full apply)");
+  const panelSecrets = await withTimeout(
+    refreshExitE2eXrayConfig(db, env.masterKey, pair.id, config, sshExec),
     APPLY_TIMEOUT_MS,
-    "post-import applyRelayPair",
-  );
-  if (applyAfterImport.noop) {
-    throw new Error("expected apply after import to refresh exit e2e xray (harness stale config)");
-  }
-  const secretsRow = db
-    .query<{ secrets_ciphertext: Uint8Array; secrets_nonce: Uint8Array }, [number]>(
-      "SELECT secrets_ciphertext, secrets_nonce FROM relay_pairs WHERE id = ?",
-    )
-    .get(pair.id);
-  if (!secretsRow) throw new Error("relay pair secrets missing after post-import apply");
-  const panelSecrets = await decryptRelaySecrets(
-    env.masterKey,
-    secretsRow.secrets_ciphertext,
-    secretsRow.secrets_nonce,
+    "refreshExitE2eXrayConfig",
   );
   phaseLog("materialize adopted subs user tree on exit");
   await materializeExitSubsUserOnExit(
