@@ -55,9 +55,7 @@ export async function buildRelayDesiredState(opts: {
   let e2eXrayJson: string | undefined;
   if (dockerE2e) {
     const onHost = exitActual[e2eXrayPath];
-    if (onHost !== undefined && onHost.length > 0) {
-      e2eXrayJson = onHost;
-    } else if (!skipExitSubsPipeline && subsRows.length > 0) {
+    if (subsRows.length > 0) {
       const subs = subsRows.map((s) => ({
         token: s.token,
         displayName: s.display_name,
@@ -70,6 +68,8 @@ export async function buildRelayDesiredState(opts: {
       });
       secrets = local.secrets;
       e2eXrayJson = local.xrayJson;
+    } else if (onHost !== undefined && onHost.length > 0) {
+      e2eXrayJson = onHost;
     }
   }
 

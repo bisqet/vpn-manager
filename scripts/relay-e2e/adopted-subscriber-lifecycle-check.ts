@@ -21,7 +21,6 @@ import { loadEnv } from "../../apps/server/src/env";
 import { relayImportLive } from "../../apps/server/src/routes/relayImport";
 import { buildRelaySubscriberArtifacts } from "../../apps/server/src/relay/relayExitSubscriptionBuild";
 import { enrichRelaySubscriberArtifacts } from "../../apps/server/src/relay/relaySubscriberRealityEnrich";
-import { provisionRelayExitLocalPanel } from "../../apps/server/src/relay/relayE2eLocalPanel";
 import { listRelaySubscribers } from "../../apps/server/src/relay/relaySubscriberDb";
 import { renderExitSubsHttpServerPy } from "../../apps/server/src/relay/relaySubsExitSync";
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
@@ -446,35 +445,6 @@ async function hy2ProofMustFail(authUser: string, authPass: string, label: strin
   }
 }
 
-async function syncExitE2eXrayFromDb(
-  db: Database,
-  pairId: number,
-  config: RelayPairConfig,
-  secrets: RelayPairSecrets,
-): Promise<RelayPairSecrets> {
-  const subs = listRelaySubscribers(db, pairId).map((s) => ({
-    token: s.token,
-    displayName: s.display_name,
-    disabled: s.disabled === 1,
-  }));
-  const { xrayJson, secrets: nextSecrets } = await provisionRelayExitLocalPanel({
-    config,
-    secrets,
-    subscribers: subs,
-  });
-  const staging = join(ROOT, "scripts/relay-e2e/.tmp/e2e-xray.json");
-  writeFileSync(staging, xrayJson);
-  const proc = Bun.spawn(["docker", "cp", staging, `${EXIT_C}:/usr/local/etc/xray/e2e-config.json`], {
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const code = await withTimeout(proc.exited, 30_000, "docker cp e2e xray");
-  if (code !== 0) {
-    throw new Error(`docker cp e2e xray failed: ${await new Response(proc.stderr).text()}`);
-  }
-  return nextSecrets;
-}
-
 async function materializeExitSubsUserOnExit(
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
@@ -789,7 +759,6 @@ async function main() {
     "import-first applyRelayPair",
   );
   if (!apply1.noop) throw new Error(`expected import-first apply noop: ${JSON.stringify(apply1)}`);
-  phaseLog("sync exit e2e xray from imported subscribers");
   const importedSubs = listRelaySubscribers(db, pair.id);
   if (importedSubs.length !== 1) {
     throw new Error(`expected 1 imported subscriber, got ${importedSubs.length}`);
@@ -800,7 +769,31 @@ async function main() {
       `imported subscriber token mismatch: expected ${ORIG_TOKEN}, got ${importedSub.token}`,
     );
   }
-  const panelSecrets = await syncExitE2eXrayFromDb(db, pair.id, config, secrets);
+  phaseLog("post-import apply (refresh exit e2e xray for adopted subscribers)");
+  const applyAfterImport = await withTimeout(
+    applyRelayPair({
+      db,
+      masterKey: env.masterKey,
+      relayPairId: pair.id,
+      sshExec,
+    }),
+    APPLY_TIMEOUT_MS,
+    "post-import applyRelayPair",
+  );
+  if (applyAfterImport.noop) {
+    throw new Error("expected post-import apply to push exit e2e xray for adopted subscribers");
+  }
+  const secretsRow = db
+    .query<{ secrets_ciphertext: Uint8Array; secrets_nonce: Uint8Array }, [number]>(
+      "SELECT secrets_ciphertext, secrets_nonce FROM relay_pairs WHERE id = ?",
+    )
+    .get(pair.id);
+  if (!secretsRow) throw new Error("relay pair secrets missing after post-import apply");
+  const panelSecrets = await decryptRelaySecrets(
+    env.masterKey,
+    secretsRow.secrets_ciphertext,
+    secretsRow.secrets_nonce,
+  );
   phaseLog("materialize adopted subs user tree on exit");
   await materializeExitSubsUserOnExit(
     config,

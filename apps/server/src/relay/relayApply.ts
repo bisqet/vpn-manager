@@ -20,6 +20,8 @@ import { defaultRelaySecretFileMode, fetchRemoteFileMeta } from "./relayRemoteFi
 import { filterChangedFiles, relayBackupPathsForSide } from "./relayApplyPaths";
 import type { RelayPairConfig } from "./types";
 
+const e2eXrayConfigPath = "/usr/local/etc/xray/e2e-config.json";
+
 const sftpUpload = buildSftpUploadFn();
 
 function sftpFileMode(remotePath: string, content: string, existingMode?: number): number {
@@ -330,7 +332,8 @@ done
     );
   }
 
-  if (exitChangedSet.size > 0 && (!skipExitSubsPipeline || subscriberApply)) {
+  const exitE2eXrayChanged = dockerE2e && exitChangedSet.has(e2eXrayConfigPath);
+  if (exitChangedSet.size > 0 && (!skipExitSubsPipeline || subscriberApply || exitE2eXrayChanged)) {
     const reload = await opts.sshExec({
       ...exitConn,
       remoteScript: `set -euo pipefail
