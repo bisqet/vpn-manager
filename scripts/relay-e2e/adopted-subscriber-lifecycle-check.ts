@@ -643,7 +643,7 @@ async function xrayVisionProof(token: string, label: string) {
   for (let i = 0; i < HY2_PROOF_ATTEMPTS; i++) {
     const { code } = await dockerExecTimed(
       EXIT_C,
-      `XRAY_PORT_WAIT_LOOPS=12 XRAY_PROOF_TOKEN='${token}' XRAY_SUB_LOCAL='/root/vpn-subs/users/${token}/xray.json' bash /docker/xray-vision-proof.sh`,
+      `XRAY_PORT_WAIT_LOOPS=12 XRAY_MARKER_URLS='http://127.0.0.1:18881/ http://172.30.0.20:18881/' XRAY_PROOF_TOKEN='${token}' XRAY_SUB_LOCAL='/root/vpn-subs/users/${token}/xray.json' bash /docker/xray-vision-proof.sh`,
       XRAY_VISION_DOCKER_TIMEOUT_MS,
       `xray vision proof ${label}`,
     );
@@ -929,6 +929,17 @@ async function main() {
   await assertVisionSubsMatchesExitE2e();
   phaseLog("reactivate exit xray before vision baseline");
   await activateRelayStack("exit");
+  const exitListen = await dockerExecTimed(
+    EXIT_C,
+    "bash -lc 'pgrep -x xray >/dev/null && ss -tlnp | grep -qE \":9443\\\\s\"'",
+    20_000,
+    "exit xray listen 9443",
+  );
+  if (exitListen.code !== 0) {
+    throw new Error(
+      `exit xray not listening on :9443 before vision proof: ${exitListen.stderr.slice(0, 300)}`,
+    );
+  }
   await xrayVisionProof(importedSub.token, "before lifecycle");
   phaseLog("baseline vision proof ok");
 
