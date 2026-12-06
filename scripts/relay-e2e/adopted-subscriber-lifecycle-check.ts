@@ -556,7 +556,7 @@ async function syncAdoptedExitHy2Sidecar(db: Database, pairId: number, secrets: 
     const name = hy2UserNameForRow(row, secrets);
     users[name] = secrets.hy2EntryUserPasswords?.[name] ?? row.token;
   }
-  const obfs = secrets.hy2ObfsPassword ?? hy2ProofObfs;
+  const obfs = hy2ProofObfs || secrets.hy2ObfsPassword;
   if (!obfs) throw new Error("syncAdoptedExitHy2Sidecar: missing hy2 obfs");
   const staging = join(ROOT, "scripts/relay-e2e/.tmp/adopted-exit-hy2.yaml");
   writeFileSync(staging, hy2SidecarYaml(obfs, users));
@@ -1008,6 +1008,18 @@ async function main() {
   await deployExitSubsTreeFromDb(db, pair.id, config, secretsAfterAdd);
   await syncAdoptedExitHy2Sidecar(db, pair.id, secretsAfterAdd);
   const newHy2User = addName;
+  const addedRow = listRelaySubscribers(db, pair.id).find((s) => s.token === addToken);
+  if (!addedRow) throw new Error("added subscriber row missing after add");
+  const addHy2Pass = secretsAfterAdd.hy2EntryUserPasswords?.[newHy2User] ?? addedRow.token;
+  const hy2OnExit = await dockerExecTimed(
+    EXIT_C,
+    `grep -q '${newHy2User.replace(/'/g, "'\\''")}' /opt/vpn-manager/test-hy2/config.yaml`,
+    15_000,
+    "exit hy2 config has added user",
+  );
+  if (hy2OnExit.code !== 0) {
+    throw new Error(`exit hy2 config missing user ${newHy2User} after sync`);
+  }
   const addedHy2InFast = await sshExec({
     ...ENTRY,
     remoteScript: `grep -q '${newHy2User.replace(/'/g, "'\\''")}' /etc/vpn-relay/fast.json`,
@@ -1021,7 +1033,7 @@ async function main() {
   await activateRelayStack("exit");
   await waitForHy2RelayReady();
   phaseLog("verify add (hy2 + vision)");
-  await hy2Proof(newHy2User, addToken, "after add");
+  await hy2Proof(newHy2User, addHy2Pass, "after add");
   await hy2Proof(ORIG_HY2_USER, ORIG_HY2_PASS, "original after add");
   await rebuildExitSubsBundle();
   await syncEntrySubs(sshExec);
