@@ -134,6 +134,10 @@ ExecStart=/usr/local/bin/hysteria server -c /root/test-hy2/config.yaml
   });
 
   test("import + subscribers: wouldChange false and apply noop", async () => {
+    const prevLocalXray = process.env.RELAY_E2E_LOCAL_XRAY;
+    const prevForceXray = process.env.RELAY_E2E_ADOPTED_FORCE_XRAY;
+    delete process.env.RELAY_E2E_LOCAL_XRAY;
+    delete process.env.RELAY_E2E_ADOPTED_FORCE_XRAY;
     uploadCount = 0;
     phaseScripts = [];
     const diff = await relayDryRunDiff({
@@ -150,5 +154,7 @@ ExecStart=/usr/local/bin/hysteria server -c /root/test-hy2/config.yaml
     for (const e of [...diff.entry, ...diff.exit]) {
       expect(e.path).not.toMatch(/bbbbbbbb/);
     }
+    process.env.RELAY_E2E_LOCAL_XRAY = prevLocalXray;
+    process.env.RELAY_E2E_ADOPTED_FORCE_XRAY = prevForceXray;
   });
 });
