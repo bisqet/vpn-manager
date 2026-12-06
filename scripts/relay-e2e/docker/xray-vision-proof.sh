@@ -55,6 +55,11 @@ xray run -c /tmp/xray-vision.json -test
 : > /tmp/xray-vision.log
 xray run -c /tmp/xray-vision.json >>/tmp/xray-vision.log 2>&1 &
 sleep 8
+loopback_ok=false
+if curl -fsS --max-time 15 -x socks5h://127.0.0.1:10808 http://127.0.0.1:18881/ >/tmp/vision-loopback.out 2>/tmp/vision-loopback.err; then
+  loopback_ok=true
+  echo "vision_loopback_http_ok"
+fi
 marker_ok=false
 for marker_url in "${XRAY_MARKER_URLS:-http://172.30.0.20:18881/ http://127.0.0.1:18881/}"; do
   if curl -fsS --max-time 20 -x socks5h://127.0.0.1:10808 "$marker_url" | grep -q EXIT_FOREIGN_MARKER; then
@@ -63,7 +68,8 @@ for marker_url in "${XRAY_MARKER_URLS:-http://172.30.0.20:18881/ http://127.0.0.
   fi
 done
 if [ "$marker_ok" != true ]; then
-  echo "vision foreign marker not reached via socks" >&2
+  echo "vision foreign marker not reached via socks (loopback_ok=${loopback_ok})" >&2
+  tail -5 /tmp/vision-loopback.err 2>/dev/null || true
   python3 - <<'PY' 2>/dev/null || true
 import json
 try:

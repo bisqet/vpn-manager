@@ -688,7 +688,7 @@ async function xrayVisionProof(token: string, label: string) {
   }
   const tail = await dockerExecTimed(
     EXIT_C,
-    "tail -40 /tmp/xray-vision.log 2>/dev/null; tail -20 /tmp/xray-sub.json 2>/dev/null || true",
+    "tail -80 /tmp/xray-vision.log 2>/dev/null; tail -5 /tmp/vision-loopback.out 2>/dev/null; tail -5 /tmp/vision-loopback.err 2>/dev/null; python3 -c \"import json; c=json.load(open('/tmp/xray-vision.json')); o=next(x for x in c['outbounds'] if x.get('tag')=='vision'); print('vision_user', ((o.get('settings') or {}).get('vnext') or [{}])[0].get('users', [{}])[0].get('id')); rs=(o.get('streamSettings') or {}).get('realitySettings') or {}; print('vision_pk', (rs.get('publicKey') or '')[:16], 'sid', rs.get('shortId'))\" 2>/dev/null || true",
     15_000,
     "xray vision log tail",
   );
