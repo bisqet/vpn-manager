@@ -847,6 +847,17 @@ async function main() {
   await rebuildExitSubsBundle();
   await syncEntrySubs(sshExec);
   phaseLog("entry subs sync ok");
+  const subFetch = await dockerExecTimed(
+    EXIT_C,
+    `curl -fsSk --max-time 25 -A v2rayN/6.42 https://172.30.0.10:8443/sub/${importedSub.token} -o /tmp/pre-sub.json && test -s /tmp/pre-sub.json`,
+    35_000,
+    "preflight entry subscription fetch",
+  );
+  if (subFetch.code !== 0) {
+    throw new Error(
+      `entry subscription fetch failed before vision proof: ${(subFetch.stderr || subFetch.stdout).slice(0, 500)}`,
+    );
+  }
   await activateRelayStack("exit");
   await xrayVisionProof(importedSub.token, "before lifecycle");
   phaseLog("baseline vision proof ok");
