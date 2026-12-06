@@ -33,6 +33,20 @@ function decodeLinksB64(lines: string | null): string {
   return Buffer.from(lines, "base64").toString("utf8");
 }
 
+function subscriberArtifactNeedsRebuild(raw: string | null, kind: "xray" | "singbox"): boolean {
+  if (!raw?.trim() || raw.trim() === "{}") return true;
+  try {
+    const doc = JSON.parse(raw) as Record<string, unknown>;
+    if (kind === "singbox") {
+      return typeof doc.dns !== "object" || doc.dns === null || typeof doc.route !== "object" || doc.route === null;
+    }
+    const outbounds = doc.outbounds;
+    return !Array.isArray(outbounds) || outbounds.length === 0;
+  } catch {
+    return true;
+  }
+}
+
 function trafficFromHostMeta(
   onHostFiles: Record<string, string> | undefined,
   userBase: string,
@@ -143,7 +157,9 @@ export async function buildExitSubsSftpFiles(input: {
       }
     }
 
-    if (!links || !xrayText || !singText) {
+    const needsXray = subscriberArtifactNeedsRebuild(xrayText, "xray");
+    const needsSingbox = subscriberArtifactNeedsRebuild(singText, "singbox");
+    if (!links || needsXray || needsSingbox) {
       const built = enrichRelaySubscriberArtifacts(
         input.config,
         input.secrets,
@@ -155,8 +171,8 @@ export async function buildExitSubsSftpFiles(input: {
         }),
       );
       if (!links) links = decodeLinksB64(built.linksB64Lines);
-      if (!xrayText) xrayText = JSON.stringify(built.xray, null, 2);
-      if (!singText) singText = JSON.stringify(built.singbox, null, 2);
+      if (needsXray) xrayText = JSON.stringify(built.xray, null, 2);
+      if (needsSingbox) singText = JSON.stringify(built.singbox, null, 2);
       if (!clashText && built.clash) clashText = JSON.stringify(built.clash, null, 2);
       if (!awg && built.amneziawgConfig) awg = built.amneziawgConfig;
     }
