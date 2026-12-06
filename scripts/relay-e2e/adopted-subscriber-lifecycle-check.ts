@@ -537,6 +537,18 @@ async function deployExitSubsTreeFromDb(
   });
   const stageRoot = join(ROOT, "scripts/relay-e2e/.tmp", "exit-subs-deploy");
   rmSync(stageRoot, { recursive: true, force: true });
+  const parentDirs = new Set<string>();
+  for (const remotePath of Object.keys(files)) {
+    const parent = remotePath.slice(0, remotePath.lastIndexOf("/"));
+    if (parent) parentDirs.add(parent);
+  }
+  for (const dir of [...parentDirs].sort((a, b) => a.length - b.length)) {
+    const quoted = dir.replace(/'/g, "'\\''");
+    const mk = await dockerExecTimed(EXIT_C, `mkdir -p '${quoted}'`, 20_000, `mkdir ${dir}`);
+    if (mk.code !== 0) {
+      throw new Error(`mkdir ${dir} on exit failed: ${mk.stderr.slice(0, 300)}`);
+    }
+  }
   for (const [remotePath, content] of Object.entries(files)) {
     const staging = join(stageRoot, remotePath.replace(/^\//, ""));
     mkdirSync(dirname(staging), { recursive: true });
@@ -914,7 +926,7 @@ async function main() {
       `entry subscription fetch failed before vision proof: ${(subFetch.stderr || subFetch.stdout).slice(0, 500)}`,
     );
   }
-  await assertVisionSubsMatchesExitE2e(importedSub.token);
+  await assertVisionSubsMatchesExitE2e();
   await xrayVisionProof(importedSub.token, "before lifecycle");
   phaseLog("baseline vision proof ok");
 
