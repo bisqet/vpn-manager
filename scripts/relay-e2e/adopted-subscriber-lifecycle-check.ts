@@ -981,8 +981,19 @@ async function main() {
 
   phaseLog("deploy exit subs after add");
   await deployExitSubsTreeFromDb(db, pair.id, config, await loadPairSecrets(db, env.masterKey, pair.id));
-
   const newHy2User = addName;
+  const addedHy2InFast = await sshExec({
+    ...ENTRY,
+    remoteScript: `grep -q '${newHy2User.replace(/'/g, "'\\''")}' /etc/vpn-relay/fast.json`,
+    timeoutMs: 15_000,
+  });
+  if (addedHy2InFast.code !== 0) {
+    throw new Error(`entry fast.json missing hy2 user ${newHy2User} after add (apply may have noop'd)`);
+  }
+  phaseLog("reactivate stacks after add");
+  await activateRelayStack("entry");
+  await activateRelayStack("exit");
+  await waitForHy2RelayReady();
   phaseLog("verify add (hy2 + vision)");
   await hy2Proof(newHy2User, addToken, "after add");
   await hy2Proof(ORIG_HY2_USER, ORIG_HY2_PASS, "original after add");
@@ -1010,6 +1021,10 @@ async function main() {
   const newToken = (rotate.json as { token: string }).token;
   phaseLog("deploy exit subs after rotate");
   await deployExitSubsTreeFromDb(db, pair.id, config, await loadPairSecrets(db, env.masterKey, pair.id));
+  phaseLog("reactivate stacks after rotate");
+  await activateRelayStack("entry");
+  await activateRelayStack("exit");
+  await waitForHy2RelayReady();
 
   await hy2ProofMustFail(addToken, addToken, "old token after rotate");
   await hy2Proof(newHy2User, newToken, "after rotate");
