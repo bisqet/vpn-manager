@@ -585,10 +585,10 @@ async function adoptExitHy2AfterSubscriberMutation(
 }
 
 async function assertExitHy2ConfigHasUser(hy2User: string, label: string) {
-  const escaped = hy2User.replace(/'/g, "'\\''");
+  const needle = JSON.stringify(hy2User).replace(/'/g, "'\\''");
   const r = await dockerExecTimed(
     EXIT_C,
-    `grep -qE '${escaped}:' /opt/vpn-manager/test-hy2/config.yaml`,
+    `grep -qF '${needle}' /opt/vpn-manager/test-hy2/config.yaml`,
     15_000,
     `exit hy2 config has ${hy2User}`,
   );
