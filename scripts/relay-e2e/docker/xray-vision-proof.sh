@@ -13,7 +13,13 @@ for _ in $(seq 1 "$PORT_WAIT_LOOPS"); do
 done
 (echo >/dev/tcp/${ENTRY_TCP%:*}/${ENTRY_TCP#*:}) 2>/dev/null
 
-curl -fsSk -A v2rayN/6.42 "${ENTRY_HTTPS}/sub/${TOKEN}" -o /tmp/xray-sub.json
+if [ -n "${XRAY_SUB_LOCAL:-}" ] && [ -f "$XRAY_SUB_LOCAL" ]; then
+  cp "$XRAY_SUB_LOCAL" /tmp/xray-sub.json
+elif [ -f "/root/vpn-subs/users/${TOKEN}/xray.json" ]; then
+  cp "/root/vpn-subs/users/${TOKEN}/xray.json" /tmp/xray-sub.json
+else
+  curl -fsSk -A v2rayN/6.42 "${ENTRY_HTTPS}/sub/${TOKEN}" -o /tmp/xray-sub.json
+fi
 export XRAY_PROOF_TOKEN
 python3 - <<'PY'
 import json
@@ -24,7 +30,7 @@ out = [o for o in client.get("outbounds", []) if o.get("tag") == "vision"]
 if not out:
     raise SystemExit("missing vision outbound")
 client = {
-    "log": {"loglevel": "warning"},
+    "log": {"loglevel": "info"},
     "inbounds": [{"tag": "socks-in", "port": 10808, "listen": "127.0.0.1", "protocol": "socks"}],
     "outbounds": out + [{"tag": "direct", "protocol": "freedom"}],
     "routing": {"rules": [{"type": "field", "network": "tcp,udp", "outboundTag": "vision"}]},

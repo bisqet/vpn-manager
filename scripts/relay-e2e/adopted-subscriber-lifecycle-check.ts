@@ -643,7 +643,7 @@ async function xrayVisionProof(token: string, label: string) {
   for (let i = 0; i < HY2_PROOF_ATTEMPTS; i++) {
     const { code } = await dockerExecTimed(
       EXIT_C,
-      `XRAY_PORT_WAIT_LOOPS=12 XRAY_PROOF_TOKEN='${token}' bash /docker/xray-vision-proof.sh`,
+      `XRAY_PORT_WAIT_LOOPS=12 XRAY_PROOF_TOKEN='${token}' XRAY_SUB_LOCAL='/root/vpn-subs/users/${token}/xray.json' bash /docker/xray-vision-proof.sh`,
       XRAY_VISION_DOCKER_TIMEOUT_MS,
       `xray vision proof ${label}`,
     );
@@ -927,6 +927,8 @@ async function main() {
     );
   }
   await assertVisionSubsMatchesExitE2e();
+  phaseLog("reactivate exit xray before vision baseline");
+  await activateRelayStack("exit");
   await xrayVisionProof(importedSub.token, "before lifecycle");
   phaseLog("baseline vision proof ok");
 
