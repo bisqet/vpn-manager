@@ -58,7 +58,7 @@ export async function buildRelayDesiredState(opts: {
     const forceAdoptedE2eXray = process.env.RELAY_E2E_ADOPTED_FORCE_XRAY === "1";
     const shouldProvisionE2eXray =
       subsRows.length > 0 &&
-      (forceAdoptedE2eXray || !skipExitSubsPipeline || !onHost?.trim());
+      (forceAdoptedE2eXray || (!skipExitSubsPipeline && !onHost?.trim()));
     if (shouldProvisionE2eXray) {
       const subs = subsRows.map((s) => ({
         token: s.token,
