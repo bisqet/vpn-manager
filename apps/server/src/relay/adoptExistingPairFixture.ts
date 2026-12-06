@@ -1,4 +1,5 @@
 import { withDefaultRelayConfig } from "./defaults";
+import { generateSs2022Password } from "./keys";
 import { mergeConfigAdoption } from "./liveImportMerge";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
@@ -39,7 +40,7 @@ export function buildAdoptExistingPairFixture(): {
     wgExitPrivateKeyB64: "wgExitPriv==",
     wgExitPublicKeyB64: "wgExitPub==",
     wgPresharedKeyB64: psk,
-    ssRuexitPassword: "c3NyZWV4aXRwYXNz",
+    ssRuexitPassword: generateSs2022Password(),
     subscriptionSyncKey: syncKey,
     hy2ObfsPassword: obfsA,
     hy2ObfsPasswordB: obfsB,
