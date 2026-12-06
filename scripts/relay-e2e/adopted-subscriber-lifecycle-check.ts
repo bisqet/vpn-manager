@@ -572,6 +572,71 @@ async function syncAdoptedExitHy2Sidecar(db: Database, pairId: number, secrets: 
   }
 }
 
+async function restartExitHy2Sidecar(label: string) {
+  const r = await dockerExecTimed(
+    EXIT_C,
+    `set -euo pipefail
+pkill -f 'hysteria server' 2>/dev/null || true
+sleep 1
+CFG=/opt/vpn-manager/test-hy2/config.yaml
+if [ ! -f "$CFG" ]; then echo "missing $CFG" >&2; exit 1; fi
+if [ ! -f /opt/vpn-manager/test-hy2/tls.crt ]; then
+  openssl req -x509 -nodes -newkey rsa:2048 \
+    -keyout /opt/vpn-manager/test-hy2/tls.key \
+    -out /opt/vpn-manager/test-hy2/tls.crt \
+    -days 1 -subj "/CN=relay" 2>/dev/null
+fi
+if ! grep -q '^tls:' "$CFG"; then
+  printf '\\ntls:\\n  cert: /opt/vpn-manager/test-hy2/tls.crt\\n  key: /opt/vpn-manager/test-hy2/tls.key\\n' >> "$CFG"
+fi
+/usr/local/bin/hysteria server -c "$CFG" >>/tmp/hy2.log 2>&1 &
+for _ in $(seq 1 45); do
+  ss -ulnp 2>/dev/null | grep -qE ':443\\\\s' && exit 0
+  sleep 1
+done
+echo "hysteria failed to bind :443 ($label)" >&2
+tail -40 /tmp/hy2.log >&2 || true
+exit 1
+`,
+    90_000,
+  );
+  if (r.code !== 0) {
+    throw new Error(`${label}: exit hy2 restart failed: ${(r.stderr || r.stdout).slice(0, 600)}`);
+  }
+}
+
+async function adoptExitHy2AfterSubscriberMutation(
+  db: Database,
+  pairId: number,
+  secrets: RelayPairSecrets,
+  label: string,
+) {
+  await syncAdoptedExitHy2Sidecar(db, pairId, secrets);
+  await restartExitHy2Sidecar(label);
+}
+
+async function assertExitHy2ConfigHasUser(hy2User: string, label: string) {
+  const escaped = hy2User.replace(/'/g, "'\\''");
+  const r = await dockerExecTimed(
+    EXIT_C,
+    `grep -q '${escaped}:' /opt/vpn-manager/test-hy2/config.yaml`,
+    15_000,
+    `exit hy2 config has ${hy2User}`,
+  );
+  if (r.code !== 0) {
+    throw new Error(`${label}: exit hy2 config missing user ${hy2User}`);
+  }
+}
+
+function hy2PasswordForRow(
+  row: { token: string; display_name: string },
+  secrets: RelayPairSecrets,
+): { hy2User: string; password: string } {
+  const hy2User = hy2UserNameForRow(row, secrets);
+  const password = secrets.hy2EntryUserPasswords?.[hy2User] ?? row.token;
+  return { hy2User, password };
+}
+
 async function deployExitSubsTreeFromDb(
   db: Database,
   relayPairId: number,
@@ -1006,20 +1071,9 @@ async function main() {
   const secretsAfterAdd = await loadPairSecrets(db, env.masterKey, pair.id);
   phaseLog("deploy exit subs after add");
   await deployExitSubsTreeFromDb(db, pair.id, config, secretsAfterAdd);
-  await syncAdoptedExitHy2Sidecar(db, pair.id, secretsAfterAdd);
-  const newHy2User = addName;
   const addedRow = listRelaySubscribers(db, pair.id).find((s) => s.token === addToken);
   if (!addedRow) throw new Error("added subscriber row missing after add");
-  const addHy2Pass = secretsAfterAdd.hy2EntryUserPasswords?.[newHy2User] ?? addedRow.token;
-  const hy2OnExit = await dockerExecTimed(
-    EXIT_C,
-    `grep -q '${newHy2User.replace(/'/g, "'\\''")}' /opt/vpn-manager/test-hy2/config.yaml`,
-    15_000,
-    "exit hy2 config has added user",
-  );
-  if (hy2OnExit.code !== 0) {
-    throw new Error(`exit hy2 config missing user ${newHy2User} after sync`);
-  }
+  const { hy2User: newHy2User, password: addHy2Pass } = hy2PasswordForRow(addedRow, secretsAfterAdd);
   const addedHy2InFast = await sshExec({
     ...ENTRY,
     remoteScript: `grep -q '${newHy2User.replace(/'/g, "'\\''")}' /etc/vpn-relay/fast.json`,
@@ -1031,6 +1085,9 @@ async function main() {
   phaseLog("reactivate stacks after add");
   await activateRelayStack("entry");
   await activateRelayStack("exit");
+  phaseLog("sync exit hy2 sidecar after add (post-activate)");
+  await adoptExitHy2AfterSubscriberMutation(db, pair.id, secretsAfterAdd, "after add");
+  await assertExitHy2ConfigHasUser(newHy2User, "after add");
   await waitForHy2RelayReady();
   phaseLog("verify add (hy2 + vision)");
   await hy2Proof(newHy2User, addHy2Pass, "after add");
@@ -1060,14 +1117,19 @@ async function main() {
   const secretsAfterRotate = await loadPairSecrets(db, env.masterKey, pair.id);
   phaseLog("deploy exit subs after rotate");
   await deployExitSubsTreeFromDb(db, pair.id, config, secretsAfterRotate);
-  await syncAdoptedExitHy2Sidecar(db, pair.id, secretsAfterRotate);
+  const rotatedRow = listRelaySubscribers(db, pair.id).find((s) => s.token === newToken);
+  if (!rotatedRow) throw new Error("rotated subscriber row missing");
+  const { password: rotateHy2Pass } = hy2PasswordForRow(rotatedRow, secretsAfterRotate);
   phaseLog("reactivate stacks after rotate");
   await activateRelayStack("entry");
   await activateRelayStack("exit");
+  phaseLog("sync exit hy2 sidecar after rotate (post-activate)");
+  await adoptExitHy2AfterSubscriberMutation(db, pair.id, secretsAfterRotate, "after rotate");
+  await assertExitHy2ConfigHasUser(newHy2User, "after rotate");
   await waitForHy2RelayReady();
 
   await hy2ProofMustFail(addToken, addToken, "old token after rotate");
-  await hy2Proof(newHy2User, newToken, "after rotate");
+  await hy2Proof(newHy2User, rotateHy2Pass, "after rotate");
   await hy2Proof(ORIG_HY2_USER, ORIG_HY2_PASS, "original after rotate");
   if (panelForeignClientsDigestFromState() !== baselinePanelForeign) {
     throw new Error("foreign panel clients changed after rotate");
@@ -1076,6 +1138,12 @@ async function main() {
   phaseLog("delete subscriber");
   const del = await api(`/relay-pairs/${pair.id}/subscribers/${added.id}`, { method: "DELETE" });
   if (!del.res.ok) throw new Error(`delete: ${del.text}`);
+  const secretsAfterDelete = await loadPairSecrets(db, env.masterKey, pair.id);
+  phaseLog("reactivate stacks after delete");
+  await activateRelayStack("entry");
+  await activateRelayStack("exit");
+  await adoptExitHy2AfterSubscriberMutation(db, pair.id, secretsAfterDelete, "after delete");
+  await waitForHy2RelayReady();
 
   await hy2ProofMustFail(newHy2User, newToken, "deleted subscriber");
   await hy2Proof(ORIG_HY2_USER, ORIG_HY2_PASS, "original after delete");
