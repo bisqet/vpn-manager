@@ -11,7 +11,10 @@ import { migrate } from "../../apps/server/src/db/migrate";
 import { encryptVpnPassword } from "../../apps/server/src/crypto/vpnSecret";
 import { buildAdoptExistingPairFixture } from "../../apps/server/src/relay/adoptExistingPairFixture";
 import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
-import { encryptRelaySecrets } from "../../apps/server/src/relay/relaySecretsCrypto";
+import {
+  decryptRelaySecrets,
+  encryptRelaySecrets,
+} from "../../apps/server/src/relay/relaySecretsCrypto";
 import type { RelayPairConfig, RelayPairSecrets } from "../../apps/server/src/relay/types";
 import { createApp } from "../../apps/server/src/index";
 import { loadEnv } from "../../apps/server/src/env";
@@ -595,7 +598,7 @@ async function main() {
     },
     relayE2eDockerMode: true,
   };
-  const secrets = fixture.secrets;
+  let secrets = fixture.secrets;
   const entryFiles = { ...fixture.entryFiles };
   const exitFiles = { ...fixture.exitFiles };
 
@@ -699,6 +702,34 @@ async function main() {
     }),
     RELAY_IMPORT_TIMEOUT_MS,
     "relayImportLive",
+  );
+
+  const importedPairRow = db
+    .query<{ config_json: string; secrets_ciphertext: Uint8Array; secrets_nonce: Uint8Array }, [number]>(
+      "SELECT config_json, secrets_ciphertext, secrets_nonce FROM relay_pairs WHERE id = ?",
+    )
+    .get(pair.id);
+  if (!importedPairRow) throw new Error("relay pair missing after import");
+  const importedConfig = JSON.parse(importedPairRow.config_json) as RelayPairConfig;
+  Object.assign(config, {
+    ...importedConfig,
+    entryAddresses: {
+      ...importedConfig.entryAddresses,
+      ipv4: "172.30.0.10",
+      ipv6: "fd90::10",
+    },
+    exitAddresses: {
+      ...importedConfig.exitAddresses,
+      ipv4: "172.30.0.20",
+      ipv6: "fd90::20",
+      tlsName: importedConfig.exitAddresses.tlsName ?? "relay.test",
+    },
+    relayE2eDockerMode: true,
+  });
+  secrets = await decryptRelaySecrets(
+    env.masterKey,
+    importedPairRow.secrets_ciphertext,
+    importedPairRow.secrets_nonce,
   );
 
   const app = createApp(db, env, { relay: { sshExec } });

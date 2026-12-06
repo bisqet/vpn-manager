@@ -64,6 +64,14 @@ export async function provisionRelayExitLocalPanel(input: {
       if (r.ip?.some((i) => i.startsWith("geoip:"))) return false;
       return true;
     });
+    const exitV4 = input.config.exitAddresses.ipv4?.trim();
+    if (exitV4) {
+      patched.routing.rules.unshift({
+        type: "field",
+        ip: [exitV4],
+        outboundTag: "direct",
+      });
+    }
   }
 
   for (const spec of catalog) {
