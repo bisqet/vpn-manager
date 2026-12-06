@@ -109,6 +109,8 @@ export function patchXrayRuDirect(xray: XrayConfig): XrayConfig {
 export function patchSingboxRuDirect(singbox: SingboxConfig): SingboxConfig {
   const s = deepClone(singbox);
   const sel = "select";
+  s.dns ??= { servers: ["1.1.1.1"], rules: [] };
+  s.route ??= { rules: [] };
   s.dns.rules = [
     { rule_set: ["ru-domains", "geosite-category-ru"], action: "route", server: "local" },
   ];

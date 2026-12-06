@@ -7,6 +7,7 @@ import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle
 import { encryptRelaySecrets } from "./relaySecretsCrypto";
 import { withDefaultRelayConfig } from "./defaults";
 import { applyRelayPair } from "./relayApply";
+import { mockRemoteFetchStdout } from "./relayRemoteMock";
 import type { SshExecFn } from "../vpn/sshExec";
 
 const masterKey = crypto.getRandomValues(new Uint8Array(32));
@@ -39,19 +40,7 @@ describe("applyRelayPair idempotent", () => {
       ...renderEntryRelayFiles(config, secrets).files,
       ...renderExitRelayFiles(config, secrets).files,
     };
-    const mockFetchStdout = (script: string, files: Record<string, string>) => {
-      const out: string[] = [];
-      for (const line of script.split("\n")) {
-        const m = line.match(/if \[ -f '([^']+)' \]/);
-        if (!m) continue;
-        const p = m[1]!;
-        const body = files[p];
-        if (body === undefined) continue;
-        const bytes = Buffer.byteLength(body, "utf8");
-        out.push(`___FILE___${p}___\n___BYTES___${bytes}___\n${body}___END___`);
-      }
-      return out.join("");
-    };
+    const mockFetchStdout = mockRemoteFetchStdout;
 
     sshExec = async ({ remoteScript }) => {
       phaseScripts.push(remoteScript);
@@ -83,17 +72,7 @@ describe("applyRelayPair idempotent", () => {
       if (remoteScript.includes("___META___")) {
         return { code: 0, stdout: "", stderr: "" };
       }
-      const out: string[] = [];
-      for (const line of remoteScript.split("\n")) {
-        const m = line.match(/if \[ -f '([^']+)' \]/);
-        if (!m) continue;
-        const p = m[1]!;
-        const body = staleHost[p];
-        if (body === undefined) continue;
-        const bytes = Buffer.byteLength(body, "utf8");
-        out.push(`___FILE___${p}___\n___BYTES___${bytes}___\n${body}___END___`);
-      }
-      return { code: 0, stdout: out.join(""), stderr: "" };
+      return { code: 0, stdout: mockRemoteFetchStdout(remoteScript, staleHost), stderr: "" };
     };
     await expect(applyRelayPair({ db, masterKey, relayPairId: 1, sshExec: failExec })).rejects.toThrow(
       /exit preflight/,

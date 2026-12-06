@@ -36,6 +36,12 @@ describe("routingPatch", () => {
     expect(s.route.rule_set?.length).toBeGreaterThan(0);
   });
 
+  test("patchSingbox tolerates missing dns/route", () => {
+    const s = patchSingboxRuDirect({} as Parameters<typeof patchSingboxRuDirect>[0]);
+    expect(Array.isArray(s.dns?.rules)).toBe(true);
+    expect(Array.isArray(s.route?.rules)).toBe(true);
+  });
+
   test("patchClash inserts before MATCH", () => {
     const c = patchClashRuDirect({ rules: ["MATCH,PROXY"], dns: {} });
     expect(c.rules[0]).toContain("DOMAIN-SUFFIX,ru,DIRECT");
