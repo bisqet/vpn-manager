@@ -19,9 +19,9 @@ import type { RelayPairConfig, RelayPairSecrets } from "../../apps/server/src/re
 import { createApp } from "../../apps/server/src/index";
 import { loadEnv } from "../../apps/server/src/env";
 import { relayImportLive } from "../../apps/server/src/routes/relayImport";
-import { buildRelaySubscriberArtifacts } from "../../apps/server/src/relay/relayExitSubscriptionBuild";
-import { enrichRelaySubscriberArtifacts } from "../../apps/server/src/relay/relaySubscriberRealityEnrich";
+import { buildExitDeploySftpFiles } from "../../apps/server/src/relay/relayExitSubsDeploy";
 import { listRelaySubscribers } from "../../apps/server/src/relay/relaySubscriberDb";
+import { refreshRelaySubscriberArtifactsInDb } from "../../apps/server/src/relay/relaySubscriberSync";
 import { renderExitSubsHttpServerPy } from "../../apps/server/src/relay/relaySubsExitSync";
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
 import type { SshExecFn } from "../../apps/server/src/vpn/sshExec";
@@ -450,6 +450,16 @@ async function hy2ProofMustFail(authUser: string, authPass: string, label: strin
 
 const E2E_XRAY_CONFIG_PATH = "/usr/local/etc/xray/e2e-config.json";
 
+async function loadPairSecrets(db: Database, masterKey: Uint8Array, pairId: number): Promise<RelayPairSecrets> {
+  const row = db
+    .query<{ secrets_ciphertext: Uint8Array; secrets_nonce: Uint8Array }, [number]>(
+      "SELECT secrets_ciphertext, secrets_nonce FROM relay_pairs WHERE id = ?",
+    )
+    .get(pairId);
+  if (!row) throw new Error("relay pair secrets missing");
+  return decryptRelaySecrets(masterKey, row.secrets_ciphertext, row.secrets_nonce);
+}
+
 async function refreshExitE2eXrayConfig(
   db: Database,
   masterKey: Uint8Array,
@@ -502,35 +512,86 @@ async function refreshExitE2eXrayConfig(
   return state.secrets;
 }
 
-async function materializeExitSubsUserOnExit(
+async function deployExitSubsTreeFromDb(
+  db: Database,
+  relayPairId: number,
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
-  token: string,
-  displayName: string,
 ) {
-  const built = buildRelaySubscriberArtifacts(config, secrets, {
-    displayName,
-    token,
-    trafficUpload: 4096,
-    trafficDownload: 8192,
-    trafficTotal: 1073741824,
-    trafficExpire: 1893456000,
-  });
-  const enriched = enrichRelaySubscriberArtifacts(config, secrets, { displayName, token }, built);
-  const stage = join(ROOT, "scripts/relay-e2e/.tmp", `subs-user-${token}`);
-  rmSync(stage, { recursive: true, force: true });
-  for (const [name, content] of Object.entries(enriched.bundle)) {
-    const dest = join(stage, name);
-    mkdirSync(dirname(dest), { recursive: true });
-    writeFileSync(dest, content.endsWith("\n") ? content : `${content}\n`);
+  for (const row of listRelaySubscribers(db, relayPairId)) {
+    if (row.disabled === 1) continue;
+    refreshRelaySubscriberArtifactsInDb({
+      db,
+      relayPairId,
+      subId: row.id,
+      config,
+      secrets,
+    });
   }
-  const proc = Bun.spawn(["docker", "cp", `${stage}/.`, `${EXIT_C}:/root/vpn-subs/users/${token}/`], {
-    stdout: "pipe",
-    stderr: "pipe",
+  const { files } = await buildExitDeploySftpFiles({
+    db,
+    relayPairId,
+    config,
+    secrets,
+    onHostFiles: {},
   });
-  const cpCode = await withTimeout(proc.exited, 60_000, "docker cp subs user tree");
-  if (cpCode !== 0) {
-    throw new Error(`docker cp subs user tree failed: ${await new Response(proc.stderr).text()}`);
+  const stageRoot = join(ROOT, "scripts/relay-e2e/.tmp", "exit-subs-deploy");
+  rmSync(stageRoot, { recursive: true, force: true });
+  for (const [remotePath, content] of Object.entries(files)) {
+    const staging = join(stageRoot, remotePath.replace(/^\//, ""));
+    mkdirSync(dirname(staging), { recursive: true });
+    writeFileSync(staging, content.endsWith("\n") ? content : `${content}\n`);
+    const proc = Bun.spawn(["docker", "cp", staging, `${EXIT_C}:${remotePath}`], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const cpCode = await withTimeout(proc.exited, 60_000, `docker cp ${remotePath}`);
+    if (cpCode !== 0) {
+      throw new Error(`docker cp ${remotePath} failed: ${await new Response(proc.stderr).text()}`);
+    }
+  }
+}
+
+async function assertVisionSubsMatchesExitE2e() {
+  const r = await dockerExecTimed(
+    EXIT_C,
+    `python3 - <<'PY'
+import json, sys
+sub = json.load(open("/tmp/pre-sub.json"))
+client = sub[0] if isinstance(sub, list) else sub
+vision = next((o for o in client.get("outbounds", []) if o.get("tag") == "vision"), None)
+if not vision:
+    sys.exit("subscription missing vision outbound")
+rs = ((vision.get("streamSettings") or {}).get("realitySettings") or {})
+sub_pk = rs.get("publicKey")
+sub_uuid = ((vision.get("settings") or {}).get("vnext") or [{}])[0].get("users", [{}])[0].get("id")
+srv = json.load(open("/usr/local/etc/xray/e2e-config.json"))
+inb = next((i for i in srv.get("inbounds", []) if i.get("tag") == "relay-vision"), None)
+if not inb:
+    sys.exit("e2e-config missing relay-vision inbound")
+ss = inb.get("streamSettings") or {}
+if isinstance(ss, str):
+    ss = json.loads(ss)
+re = (ss.get("realitySettings") or {})
+srv_pk = (re.get("settings") or {}).get("publicKey") or re.get("publicKey")
+settings = inb.get("settings") or {}
+if isinstance(settings, str):
+    settings = json.loads(settings)
+clients = settings.get("clients") or []
+srv_uuid = clients[0].get("id") if clients else None
+if not sub_pk or not srv_pk:
+    sys.exit(f"missing reality publicKey sub={sub_pk!r} srv={srv_pk!r}")
+if sub_pk != srv_pk:
+    sys.exit(f"reality publicKey mismatch sub={sub_pk[:12]} srv={srv_pk[:12]}")
+if sub_uuid and srv_uuid and sub_uuid.lower() != srv_uuid.lower():
+    sys.exit(f"vision uuid mismatch sub={sub_uuid} srv={srv_uuid}")
+print("vision_sub_reality_ok")
+PY`,
+    30_000,
+    "preflight vision subs vs e2e-config",
+  );
+  if (r.code !== 0) {
+    throw new Error(`vision subscription reality preflight failed: ${(r.stderr || r.stdout).slice(0, 600)}`);
   }
 }
 
@@ -821,13 +882,8 @@ async function main() {
     APPLY_TIMEOUT_MS,
     "refreshExitE2eXrayConfig",
   );
-  phaseLog("materialize adopted subs user tree on exit");
-  await materializeExitSubsUserOnExit(
-    config,
-    panelSecrets,
-    importedSub.token,
-    importedSub.display_name,
-  );
+  phaseLog("deploy exit subs user tree (provision-style bundles)");
+  await deployExitSubsTreeFromDb(db, pair.id, config, panelSecrets);
   db.query(
     `UPDATE relay_pairs SET apply_status = 'applied', last_apply_error = NULL WHERE id = ?`,
   ).run(pair.id);
@@ -858,7 +914,7 @@ async function main() {
       `entry subscription fetch failed before vision proof: ${(subFetch.stderr || subFetch.stdout).slice(0, 500)}`,
     );
   }
-  await activateRelayStack("exit");
+  await assertVisionSubsMatchesExitE2e(importedSub.token);
   await xrayVisionProof(importedSub.token, "before lifecycle");
   phaseLog("baseline vision proof ok");
 
@@ -871,6 +927,9 @@ async function main() {
     body: JSON.stringify({ displayName: addName, token: addToken }),
   });
   if (!add.res.ok) throw new Error(`add subscriber: ${add.text}`);
+
+  phaseLog("deploy exit subs after add");
+  await deployExitSubsTreeFromDb(db, pair.id, config, await loadPairSecrets(db, env.masterKey, pair.id));
 
   const newHy2User = addName;
   phaseLog("verify add (hy2 + vision)");
@@ -898,6 +957,8 @@ async function main() {
   });
   if (!rotate.res.ok) throw new Error(`rotate: ${rotate.text}`);
   const newToken = (rotate.json as { token: string }).token;
+  phaseLog("deploy exit subs after rotate");
+  await deployExitSubsTreeFromDb(db, pair.id, config, await loadPairSecrets(db, env.masterKey, pair.id));
 
   await hy2ProofMustFail(addToken, addToken, "old token after rotate");
   await hy2Proof(newHy2User, newToken, "after rotate");

@@ -49,6 +49,13 @@ describe("relayE2eLocalPanel", () => {
       (r) => r.outboundTag === "direct" && r.ip?.includes("172.30.0.20"),
     );
     expect(directExit).toBeDefined();
+    const visionDirect = routing.routing.rules.find(
+      (r) =>
+        r.outboundTag === "direct" &&
+        Array.isArray((r as { inboundTag?: string[] }).inboundTag) &&
+        (r as { inboundTag: string[] }).inboundTag.includes("relay-vision"),
+    );
+    expect(visionDirect).toBeDefined();
     process.env.RELAY_E2E_LOCAL_XRAY = prev;
   });
 });

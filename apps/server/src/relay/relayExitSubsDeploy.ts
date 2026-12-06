@@ -177,7 +177,7 @@ export async function buildExitSubsSftpFiles(input: {
       clash: clashText ? (JSON.parse(clashText) as Record<string, unknown>) : undefined,
     });
     files[`${base}/sub.txt`] = bundle["sub.txt"] + "\n";
-    if (!skipAdoptedSubsTree) files[`${base}/meta.json`] = bundle["meta.json"] + "\n";
+    files[`${base}/meta.json`] = bundle["meta.json"] + "\n";
     files[`${base}/singbox.json`] = bundle["singbox.json"] + "\n";
     if (bundle["clash.yaml"]) files[`${base}/clash.yaml`] = bundle["clash.yaml"] + "\n";
     if (!awg) {
@@ -193,7 +193,8 @@ export async function buildExitSubsSftpFiles(input: {
     }
 
     files[`${base}/links.txt`] = links.endsWith("\n") ? links : links + (links ? "\n" : "");
-    files[`${base}/xray.json`] = xrayText + (xrayText.endsWith("\n") ? "" : "\n");
+    const xrayDoc = JSON.parse(xrayText || "{}") as Record<string, unknown>;
+    files[`${base}/xray.json`] = `${JSON.stringify([xrayDoc], null, 2)}\n`;
     files[`${base}/sing-box.json`] = singText + (singText.endsWith("\n") ? "" : "\n");
     if (clashText) files[`${base}/clash.yaml`] = clashText + (clashText.endsWith("\n") ? "" : "\n");
     if (awg) files[`${base}/amneziawg.conf`] = awg + (awg.endsWith("\n") ? "" : "\n");

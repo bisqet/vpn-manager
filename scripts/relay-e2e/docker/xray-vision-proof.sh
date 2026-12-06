@@ -58,5 +58,16 @@ for marker_url in "${XRAY_MARKER_URLS:-http://172.30.0.20:18881/ http://127.0.0.
 done
 if [ "$marker_ok" != true ]; then
   echo "vision foreign marker not reached via socks" >&2
+  python3 - <<'PY' 2>/dev/null || true
+import json
+try:
+    c = json.load(open("/tmp/xray-vision.json"))
+    o = next(x for x in c.get("outbounds", []) if x.get("tag") == "vision")
+    rs = (o.get("streamSettings") or {}).get("realitySettings") or {}
+    uid = ((o.get("settings") or {}).get("vnext") or [{}])[0].get("users", [{}])[0].get("id")
+    print("vision_outbound_publicKey=", (rs.get("publicKey") or "")[:20], "uuid=", uid, sep="")
+except Exception as e:
+    print("vision_outbound_debug_error", e)
+PY
   exit 1
 fi
