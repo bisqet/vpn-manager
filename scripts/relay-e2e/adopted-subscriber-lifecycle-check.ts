@@ -501,6 +501,17 @@ async function refreshExitE2eXrayConfig(
   db.query(
     `UPDATE relay_pairs SET secrets_ciphertext = ?, secrets_nonce = ?, updated_at = datetime('now') WHERE id = ?`,
   ).run(enc.ciphertext, enc.nonce, pairId);
+  const configTest = await dockerExecTimed(
+    EXIT_C,
+    "xray run -c /usr/local/etc/xray/e2e-config.json -test",
+    30_000,
+    "exit e2e xray config test",
+  );
+  if (configTest.code !== 0) {
+    throw new Error(
+      `exit e2e xray config test failed: ${(configTest.stderr || configTest.stdout).slice(0, 500)}`,
+    );
+  }
   const activate = await sshExec({
     ...EXIT,
     remoteScript: "/docker/e2e-relay-activate.sh exit",
@@ -510,6 +521,31 @@ async function refreshExitE2eXrayConfig(
     throw new Error(`exit e2e xray activate failed: ${(activate.stderr || activate.stdout).slice(0, 400)}`);
   }
   return state.secrets;
+}
+
+async function waitForExitXrayVisionInbound() {
+  const deadline = Date.now() + 90_000;
+  let lastDiag = "";
+  while (Date.now() < deadline) {
+    const ok = await dockerExecTimed(
+      EXIT_C,
+      "bash -lc 'pgrep -x xray >/dev/null && ss -tlnp | grep -qE \":9443\\\\s\"'",
+      15_000,
+      "wait exit xray :9443",
+    );
+    if (ok.code === 0) return;
+    lastDiag = (ok.stderr || ok.stdout).trim().slice(0, 200);
+    await Bun.sleep(1000);
+  }
+  const diag = await dockerExecTimed(
+    EXIT_C,
+    "bash -lc 'pgrep -a xray || true; ss -tlnp | head -30; test -f /usr/local/etc/xray/e2e-config.json && xray run -c /usr/local/etc/xray/e2e-config.json -test'",
+    30_000,
+    "exit xray vision diag",
+  );
+  throw new Error(
+    `exit xray not listening on :9443 within 90s (last: ${lastDiag})\n${diag.stdout.slice(0, 800)}`,
+  );
 }
 
 async function deployExitSubsTreeFromDb(
@@ -929,17 +965,7 @@ async function main() {
   await assertVisionSubsMatchesExitE2e();
   phaseLog("reactivate exit xray before vision baseline");
   await activateRelayStack("exit");
-  const exitListen = await dockerExecTimed(
-    EXIT_C,
-    "bash -lc 'pgrep -x xray >/dev/null && ss -tlnp | grep -qE \":9443\\\\s\"'",
-    20_000,
-    "exit xray listen 9443",
-  );
-  if (exitListen.code !== 0) {
-    throw new Error(
-      `exit xray not listening on :9443 before vision proof: ${exitListen.stderr.slice(0, 300)}`,
-    );
-  }
+  await waitForExitXrayVisionInbound();
   await xrayVisionProof(importedSub.token, "before lifecycle");
   phaseLog("baseline vision proof ok");
 
