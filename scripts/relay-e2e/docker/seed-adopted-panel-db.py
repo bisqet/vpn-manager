@@ -27,7 +27,20 @@ VISION_SETTINGS = {
             "resetDay": 0,
             "resetMax": 0,
             "resetWeekday": 0,
-        }
+        },
+        {
+            "id": "11111111-1111-4111-8111-111111111112",
+            "flow": "xtls-rprx-vision",
+            "email": "test-vision2@example.com",
+            "limitIp": 2,
+            "totalGB": 0,
+            "expiryTime": 0,
+            "enable": True,
+            "tgId": "",
+            "subId": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "comment": "live-imported-2",
+            "reset": 0,
+        },
     ],
     "decryption": "none",
     "fallbacks": [],
@@ -163,11 +176,17 @@ def main() -> None:
             ),
         ],
     )
-    cur.execute(
+    cur.executemany(
         "INSERT INTO clients (id, inbound_id, enable, email, uuid, sub_id, up, down, expiry_time, total, reset, flow) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-        (10, 1, 1, "test@example.com", "11111111-1111-4111-8111-111111111111", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 0, 0, 0, 0, 0, "xtls-rprx-vision"),
+        [
+            (10, 1, 1, "test@example.com", "11111111-1111-4111-8111-111111111111", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 0, 0, 0, 0, 0, "xtls-rprx-vision"),
+            (11, 1, 1, "test-vision2@example.com", "11111111-1111-4111-8111-111111111112", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 0, 0, 0, 0, 0, "xtls-rprx-vision"),
+        ],
     )
-    cur.execute("INSERT INTO client_inbounds (id, client_id, inbound_id) VALUES (?,?,?)", (1, 10, 1))
+    cur.executemany(
+        "INSERT INTO client_inbounds (id, client_id, inbound_id) VALUES (?,?,?)",
+        [(1, 10, 1), (2, 11, 1)],
+    )
     con.commit()
     con.close()
     print("seed-adopted-panel-db ok:", DB_PATH)
