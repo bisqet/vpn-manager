@@ -16,7 +16,7 @@ import { provisionRelayExitPanel, syncRelayExitPanelSubscribers } from "./relayP
 import type { RelaySubscriberMutation } from "./relaySubscriberDesired";
 import { decryptXuiSecretsJson } from "../crypto/xuiSecrets";
 import { buildPanelHttpsUrl } from "../net/panelAddress";
-import { defaultRelaySecretFileMode, fetchRemoteFileMeta } from "./relayRemoteFileMeta";
+import { effectiveRelaySftpFileMode, fetchRemoteFileMeta } from "./relayRemoteFileMeta";
 import { filterChangedFiles, relayBackupPathsForSide } from "./relayApplyPaths";
 import type { RelayHealthSnapshot, RelayPairConfig } from "./types";
 import { compensatePanelMutations, type PanelMutationLedgerEntry } from "../xui/panelClientCompensate";
@@ -43,17 +43,7 @@ function assertRelayApplyHealthOrThrow(snapshot: RelayHealthSnapshot): void {
 
 const sftpUpload = buildSftpUploadFn();
 
-function sftpFileMode(remotePath: string, content: string, existingMode?: number): number {
-  if (existingMode != null) return existingMode;
-  if (remotePath.endsWith(".sh") || remotePath.endsWith(".py")) return 0o755;
-  if (
-    (remotePath.startsWith("/usr/local/bin/") || remotePath.startsWith("/usr/local/sbin/")) &&
-    content.startsWith("#!")
-  ) {
-    return 0o755;
-  }
-  return defaultRelaySecretFileMode(remotePath);
-}
+const sftpFileMode = effectiveRelaySftpFileMode;
 
 function toSftpFiles(
   map: Record<string, string>,

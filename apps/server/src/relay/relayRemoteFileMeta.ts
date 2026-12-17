@@ -40,6 +40,24 @@ export async function fetchRemoteFileMeta(
   return out;
 }
 
+export function effectiveRelaySftpFileMode(
+  remotePath: string,
+  content: string,
+  existingMode?: number,
+): number {
+  const policyMode = defaultRelaySecretFileMode(remotePath);
+  if (policyMode === 0o600) return 0o600;
+  if (existingMode != null) return existingMode;
+  if (remotePath.endsWith(".sh") || remotePath.endsWith(".py")) return 0o755;
+  if (
+    (remotePath.startsWith("/usr/local/bin/") || remotePath.startsWith("/usr/local/sbin/")) &&
+    content.startsWith("#!")
+  ) {
+    return 0o755;
+  }
+  return policyMode;
+}
+
 export function defaultRelaySecretFileMode(remotePath: string): number {
   if (remotePath.includes("synckey")) return 0o600;
   if (remotePath.includes("subs-users.json")) return 0o600;

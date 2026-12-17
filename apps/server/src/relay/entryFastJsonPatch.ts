@@ -88,13 +88,24 @@ function spliceHy2UserObject(
     const open = arrayBody.lastIndexOf("{", nameAt);
     let close = arrayBody.indexOf("}", nameAt);
     if (open < 0 || close < 0) return null;
-    let end = close + 1;
-    while (arrayBody[end] === "," || arrayBody[end] === " " || arrayBody[end] === "\n") {
-      end += 1;
+    let removeFrom = open;
+    let removeTo = close + 1;
+    let before = open - 1;
+    while (before >= 0 && (arrayBody[before] === " " || arrayBody[before] === "\n")) before -= 1;
+    let after = close + 1;
+    while (after < arrayBody.length && (arrayBody[after] === " " || arrayBody[after] === "\n")) after += 1;
+    const hasCommaBefore = before >= 0 && arrayBody[before] === ",";
+    const hasCommaAfter = after < arrayBody.length && arrayBody[after] === ",";
+    if (hasCommaBefore && hasCommaAfter) {
+      removeFrom = open;
+      removeTo = after + 1;
+    } else if (hasCommaBefore) {
+      removeFrom = before;
+    } else if (hasCommaAfter) {
+      removeTo = after + 1;
     }
-    if (arrayBody[end - 1] === ",") end -= 1;
-    let nextBody = arrayBody.slice(0, open) + arrayBody.slice(close + 1);
-    nextBody = nextBody.replace(/,\s*,/g, ",").replace(/,\s*$/m, "");
+    let nextBody = arrayBody.slice(0, removeFrom) + arrayBody.slice(removeTo);
+    nextBody = nextBody.replace(/,\s*,/g, ",").replace(/,\s*]/g, "]");
     return snapshot.slice(0, bounds.arrayStart) + nextBody + snapshot.slice(bounds.arrayEnd);
   }
 
