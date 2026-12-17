@@ -33,6 +33,7 @@ import {
   panelImportedRowsForSubscriber,
   rotatePanelImportedClientTokens,
 } from "./relayPanelClientMerge";
+import { v3PanelEmailForFlowGroup } from "./relaySubscriberRotateCredentials";
 import type { PanelMutationLedgerEntry } from "../xui/panelClientCompensate";
 import type { RelaySubscriberMutation } from "./relaySubscriberDesired";
 import { relayExitPanelInboundCatalog } from "./relayPanelInboundCatalog";
@@ -351,10 +352,16 @@ export async function syncRelayExitPanelSubscribers(input: {
         ids.push(inboundId);
         inboundFlowGroups.set(flow, ids);
       }
+      let flowGroupIndex = 0;
+      const multiFlow = inboundFlowGroups.size > 1;
       for (const [flow, groupedInboundIds] of inboundFlowGroups) {
+        const groupEmail = multiFlow
+          ? v3PanelEmailForFlowGroup(email, flow, flowGroupIndex)
+          : email;
+        flowGroupIndex += 1;
         const newClient = {
           id: subscriber.token,
-          email,
+          email: groupEmail,
           enable: true,
           flow,
           limitIp: 0,
@@ -379,12 +386,12 @@ export async function syncRelayExitPanelSubscribers(input: {
           mode: apiMode,
           inboundId: groupedInboundIds[0] ?? 1,
           inboundIds: groupedInboundIds,
-          email,
+          email: groupEmail,
           client: newClient,
         });
         for (const inboundId of groupedInboundIds) {
           createdRows.push({
-            email,
+            email: groupEmail,
             inboundId,
             enable: true,
             uuid: subscriber.token,
@@ -514,8 +521,9 @@ export async function syncRelayExitPanelSubscribers(input: {
       const updated: Record<string, unknown> = { ...existing, email: imp.email };
       if (apiMode === "v3") {
         updated.id = subscriber.token;
-      } else if ("password" in updated) {
-        updated.password = subscriber.token;
+      } else {
+        if ("id" in updated) updated.id = subscriber.token;
+        if ("password" in updated) updated.password = subscriber.token;
       }
       await updatePanelSubscriberClient({
         panelApiBase: base,

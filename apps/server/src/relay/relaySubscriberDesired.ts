@@ -6,7 +6,7 @@ import { enrichRelaySubscriberArtifacts } from "./relaySubscriberRealityEnrich";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { patchHy2YamlUserpass } from "./relayHy2SidecarPatch";
 import { patchSubsUsersForMutation } from "./relaySubsUsersLivePatch";
-import type { CredentialReplacePair } from "./relaySubscriberCredentialSubstitute";
+import { collectRotateCredentialPairs } from "./relaySubscriberRotateCredentials";
 import { patchTuicConfigUserInPlace, tuicIdentityForSubscriber } from "./relayTuicSidecarPatch";
 
 export type RelaySubscriberMutation =
@@ -165,17 +165,22 @@ export function buildAdoptedSubscriberApplyPatches(input: {
         case "remove":
           patch = patchEntryFastJsonHy2Users(snap, { kind: "remove", hy2UserName }, secrets);
           break;
-        case "rotate":
+        case "rotate": {
+          const newPassword = row.token;
+          secrets = {
+            ...secrets,
+            hy2EntryUserPasswords: {
+              ...(secrets.hy2EntryUserPasswords ?? {}),
+              [hy2UserName]: newPassword,
+            },
+          };
           patch = patchEntryFastJsonHy2Users(
             snap,
-            {
-              kind: "rotate",
-              hy2UserName,
-              newPassword: secrets.hy2EntryUserPasswords?.[hy2UserName] ?? row.token,
-            },
+            { kind: "rotate", hy2UserName, newPassword },
             secrets,
           );
           break;
+        }
         case "disable":
           if (input.mutation.enabled) {
             patch = patchEntryFastJsonHy2Users(
@@ -225,22 +230,30 @@ export function buildAdoptedSubscriberApplyPatches(input: {
         input.mutation.kind === "add"
           ? buildSubscriberLinks(input.config, secrets, row)
           : [];
-      const rotateExtra: CredentialReplacePair[] = [];
-      if (input.mutation.kind === "rotate") {
-        const hy2Name = hy2UserNameForRow(row, secrets, {
-          previousToken: input.mutation.previousToken,
-        });
-        const oldHy2 =
-          secrets.hy2EntryUserPasswords?.[hy2Name] ?? input.mutation.previousToken;
-        rotateExtra.push({ from: oldHy2, to: row.token });
-      }
+      const rotatePairs =
+        input.mutation.kind === "rotate"
+          ? collectRotateCredentialPairs({
+              previousToken: input.mutation.previousToken,
+              newToken: row.token,
+              displayName: row.display_name,
+              secrets,
+              config: input.config,
+              onHostFiles: {
+                ...input.onHostFiles,
+                ...(liveEntryFast ? { "/etc/vpn-relay/fast.json": liveEntryFast } : {}),
+              },
+            })
+          : [];
       const patched = patchSubsUsersForMutation(
         subsLive,
         row,
         input.mutation,
         links,
-        undefined,
-        rotateExtra,
+        input.mutation.kind === "add"
+          ? secrets.subscriberPanelEmailsByToken?.[row.token.toLowerCase()] ??
+            secrets.subscriberPanelEmailsByToken?.[row.token]
+          : undefined,
+        input.mutation.kind === "rotate" ? rotatePairs : undefined,
       );
       if (patched && patched !== subsLive) {
         exit["/root/vpn-subs/subs-users.json"] = patched;
@@ -267,7 +280,10 @@ export function buildAdoptedSubscriberApplyPatches(input: {
     const rotatePrev =
       input.mutation.kind === "rotate" ? input.mutation.previousToken : undefined;
     const hy2UserName = hy2UserNameForRow(row, secrets, { previousToken: rotatePrev });
-    const password = secrets.hy2EntryUserPasswords?.[hy2UserName] ?? row.token;
+    const password =
+      input.mutation.kind === "rotate"
+        ? row.token
+        : secrets.hy2EntryUserPasswords?.[hy2UserName] ?? row.token;
     for (const path of hosts) {
       const raw = input.onHostFiles[path] ?? "";
       if (!raw.trim()) continue;
