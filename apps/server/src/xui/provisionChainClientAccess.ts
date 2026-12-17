@@ -22,7 +22,15 @@ export { PanelRequestError };
 export function panelBaseForProvision(panelBaseUrl: string): string {
   const trimmed = panelBaseUrl.trim();
   if (trimmed === "") return "/";
-  return trimmed.endsWith("/") ? trimmed : `${trimmed}/`;
+  try {
+    const u = new URL(trimmed);
+    u.pathname = u.pathname.replace(/\/{2,}/g, "/").replace(/\/$/, "") || "/";
+    const normalized = u.href.endsWith("/") ? u.href : `${u.href}/`;
+    return normalized;
+  } catch {
+    const slash = trimmed.replace(/([^:]\/)\/+/g, "$1").replace(/\/+$/, "");
+    return slash === "" ? "/" : `${slash}/`;
+  }
 }
 
 function panelTlsInsecureEnvEnabled(): boolean {

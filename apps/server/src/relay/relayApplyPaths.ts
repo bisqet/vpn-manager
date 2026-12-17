@@ -213,10 +213,16 @@ export function exitRelayUnitNames(): string[] {
 export function entryRestartUnitsForChangedPaths(changed: Set<string>): string[] {
   const units = new Set<string>();
   const add = (u: string) => units.add(u);
+  const relayEtcPaths = [...changed].filter((p) => p.startsWith("/etc/vpn-relay/"));
+  const fastJsonOnly =
+    relayEtcPaths.length === 1 && relayEtcPaths[0] === "/etc/vpn-relay/fast.json";
   for (const p of changed) {
     if (p.startsWith("/etc/vpn-relay/")) {
-      add("vpn-relay.service");
-      add("vpn-fast.service");
+      if (fastJsonOnly) add("vpn-fast.service");
+      else {
+        add("vpn-relay.service");
+        add("vpn-fast.service");
+      }
     }
     if (p === "/usr/local/sbin/vpn-relay-fw.sh") add("vpn-relay-fw.service");
     if (p.includes("vpn-subs") && !(p.includes("nginx") && p.endsWith(".conf"))) {

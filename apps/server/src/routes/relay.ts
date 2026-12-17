@@ -86,8 +86,15 @@ async function deploySubscriberChange(
       "SELECT apply_status, config_json, exit_profile_id FROM relay_pairs WHERE id = ?",
     )
     .get(relayPairId);
-  if (!pair || pair.apply_status !== "applied") return {};
-  const config = parseConfig(pair.config_json);
+  const config = pair ? parseConfig(pair.config_json) : null;
+  if (!pair || pair.apply_status !== "applied") {
+    if (pair && mutation && config?.adoption?.skipExitSubsPipeline) {
+      return {
+        blocked: `Relay pair is not applied (status "${pair.apply_status}"); run /apply noop cutover before subscriber changes.`,
+      };
+    }
+    return {};
+  }
   const blocked = subscriberApplyBlockedReason({
     config,
     sshExec: opts.sshExec,
@@ -308,9 +315,12 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
         sshExec: opts.sshExec,
       });
       if (noop) {
+        const cfg = JSON.parse(row.config_json) as RelayPairConfig;
+        const nextOnNoop =
+          cfg.adoption && prevStatus !== "applied" ? "applied" : (prevStatus ?? "applied");
         db.query(
           `UPDATE relay_pairs SET apply_status = ?, last_apply_checked_at = datetime('now') WHERE id = ?`,
-        ).run(prevStatus ?? "applied", id);
+        ).run(nextOnNoop, id);
       } else {
         db.query(
           `UPDATE relay_pairs SET apply_status = ?, last_apply_error = NULL, last_apply_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`,
@@ -320,8 +330,10 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       return c.json({ relayPair: toDto(updated), backupStamp, noop: noop === true });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
+      const fetchPhaseFailed = /remote file fetch|missing on host|fetch incomplete/i.test(msg);
+      const statusOnFail = fetchPhaseFailed ? (prevStatus ?? "applied") : "error";
       db.query("UPDATE relay_pairs SET apply_status = ?, last_apply_error = ?, updated_at = datetime('now') WHERE id = ?").run(
-        "error",
+        statusOnFail,
         msg,
         id,
       );

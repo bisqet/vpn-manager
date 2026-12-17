@@ -4,7 +4,8 @@ import { buildExitDeploySftpFiles } from "./relayExitSubsDeploy";
 import { buildRelaySubscriberArtifacts } from "./relayExitSubscriptionBuild";
 import { enrichRelaySubscriberArtifacts } from "./relaySubscriberRealityEnrich";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
-import { subsUsersJsonShape } from "./liveImportMerge";
+import { patchHy2YamlUserpass } from "./relayHy2SidecarPatch";
+import { patchSubsUsersForMutation } from "./relaySubsUsersLivePatch";
 
 export type RelaySubscriberMutation =
   | { kind: "add"; subId: number }
@@ -84,102 +85,45 @@ function buildSubscriberLinks(
   return plain ? plain.split("\n").filter(Boolean) : [];
 }
 
-function patchHy2YamlUserpass(
+function patchTuicConfigUser(
   raw: string,
-  hy2UserName: string,
-  password: string,
+  userName: string,
+  token: string,
   mode: "add" | "remove" | "rotate",
+  previousToken?: string,
 ): string | null {
-  const blockRe = /(auth:\s*\n\s*type:\s*userpass\s*\n\s*userpass:\s*\n)([\s\S]*?)(\n[^\s])/m;
-  const m = blockRe.exec(raw);
-  if (!m) return null;
-  const prefix = m[1]!;
-  const body = m[2]!;
-  const suffix = m[3]!;
-  const lines = body.split("\n").filter((l) => l.trim().length > 0);
-  const filtered = lines.filter((l) => !l.trim().startsWith(`${hy2UserName}:`));
-  if (mode === "remove") {
-    if (filtered.length === lines.length) return null;
-    const nextBody = filtered.join("\n");
-    return `${prefix}${nextBody}${nextBody ? "\n" : ""}${suffix}`;
-  }
-  const line = `    ${hy2UserName}: ${JSON.stringify(password)}`;
-  const nextLines = [...filtered, line];
-  const nextBody = nextLines.join("\n");
-  return `${prefix}${nextBody}\n${suffix}`;
-}
-
-function patchSubsUsersJsonLive(
-  config: RelayPairConfig,
-  secrets: RelayPairSecrets,
-  liveRaw: string,
-  row: SubDbRow,
-  mutation: RelaySubscriberMutation,
-): string | null {
-  const { format } = subsUsersJsonShape(config, liveRaw);
-  if (format !== "array") return null;
-  let arr: Record<string, unknown>[];
+  let doc: {
+    inbounds?: { users?: { name?: string; uuid?: string; password?: string }[] }[];
+  };
   try {
-    arr = JSON.parse(liveRaw) as Record<string, unknown>[];
+    doc = JSON.parse(raw) as typeof doc;
   } catch {
     return null;
   }
-  if (!Array.isArray(arr)) return null;
-
-  if (mutation.kind === "remove") {
-    const next = arr.filter((u) => String(u.token ?? "") !== row.token);
-    if (next.length === arr.length) return null;
-    return `${JSON.stringify(next, null, 2)}\n`;
-  }
-
-  if (mutation.kind === "rotate") {
-    const prev = mutation.previousToken;
-    const idx = arr.findIndex((u) => String(u.token ?? "") === prev);
+  const inbound = doc.inbounds?.[0];
+  if (!inbound?.users) return null;
+  const users = [...inbound.users];
+  const idx = users.findIndex(
+    (u) =>
+      u.name === userName ||
+      u.name === token ||
+      (previousToken && (u.name === previousToken || u.uuid === previousToken)),
+  );
+  if (mode === "remove") {
     if (idx < 0) return null;
-    const links = buildSubscriberLinks(config, secrets, row);
-    const emails =
-      row.display_name.includes("@") ? [row.display_name] : [`${row.display_name}@relay.local`];
-    const updated = {
-      ...arr[idx]!,
-      name: row.display_name,
-      token: row.token,
-      emails,
-      links,
-    };
-    const next = [...arr];
-    next[idx] = updated;
-    return `${JSON.stringify(next, null, 2)}\n`;
+    users.splice(idx, 1);
+  } else if (mode === "rotate") {
+    if (idx < 0) return null;
+    const row = users[idx]!;
+    users[idx] = { ...row, name: userName, uuid: token, password: token };
+  } else {
+    if (idx >= 0) return null;
+    users.push({ name: userName, uuid: token, password: token });
   }
-
-  if (mutation.kind === "add" || mutation.kind === "update" || mutation.kind === "disable") {
-    const links = buildSubscriberLinks(config, secrets, row);
-    const emails =
-      row.display_name.includes("@") ? [row.display_name] : [`${row.display_name}@relay.local`];
-    const entryObj = {
-      name: row.display_name,
-      token: row.token,
-      emails,
-      links,
-      upload: row.traffic_upload,
-      download: row.traffic_download,
-      total: row.traffic_total,
-      expire: row.traffic_expire,
-      xray: {},
-      singbox: {},
-      clash: null,
-    };
-    const idx = arr.findIndex((u) => String(u.token ?? "") === row.token);
-    const next =
-      idx >= 0
-        ? arr.map((u, i) => (i === idx ? { ...u, ...entryObj } : u))
-        : [...arr, entryObj];
-    const normalized = `${JSON.stringify(next, null, 2)}\n`;
-    const prevNormalized = `${JSON.stringify(arr, null, 2)}\n`;
-    if (normalized === prevNormalized) return null;
-    return normalized;
-  }
-
-  return null;
+  const next = { ...doc, inbounds: [{ ...inbound, users }] };
+  const text = `${JSON.stringify(next, null, 2)}\n`;
+  if (text === raw) return null;
+  return text;
 }
 
 /** Provisioning-style full exit bundle (greenfield / docker e2e). */
@@ -206,8 +150,9 @@ export function buildAdoptedSubscriberApplyPatches(input: {
   const entry: Record<string, string> = {};
   const exit: Record<string, string> = {};
 
-  const snap = secrets.entryFastJsonSnapshot;
-  if (snap?.trim() && input.mutation) {
+  const liveEntryFast = input.onHostFiles["/etc/vpn-relay/fast.json"]?.trim();
+  let snap = secrets.entryFastJsonSnapshot?.trim() ? secrets.entryFastJsonSnapshot! : liveEntryFast ?? "";
+  if (snap && input.mutation) {
     const rows = loadSubscribers(input.db, input.relayPairId);
     const row = rows.find((r) => r.id === input.mutation!.subId);
     if (row) {
@@ -255,7 +200,10 @@ export function buildAdoptedSubscriberApplyPatches(input: {
           );
       }
       secrets = patch.secrets;
-      if (patch.changed) entry["/etc/vpn-relay/fast.json"] = patch.text;
+      if (patch.changed) {
+        entry["/etc/vpn-relay/fast.json"] = patch.text;
+        secrets = { ...secrets, entryFastJsonSnapshot: patch.text };
+      }
     }
   }
 
@@ -278,7 +226,11 @@ export function buildAdoptedSubscriberApplyPatches(input: {
           traffic_total: 0,
           traffic_expire: 0,
         } satisfies SubDbRow);
-      const patched = patchSubsUsersJsonLive(input.config, secrets, subsLive, row, input.mutation);
+      const links =
+        input.mutation.kind === "add"
+          ? buildSubscriberLinks(input.config, secrets, row)
+          : [];
+      const patched = patchSubsUsersForMutation(subsLive, row, input.mutation, links);
       if (patched && patched !== subsLive) {
         exit["/root/vpn-subs/subs-users.json"] = patched;
       }
@@ -287,6 +239,7 @@ export function buildAdoptedSubscriberApplyPatches(input: {
 
   const hy2Path = sidecarHostPath(input.config, "hy2");
   const hy2bPath = sidecarHostPath(input.config, "hy2b");
+  const tuicPath = sidecarHostPath(input.config, "tuic");
   const hosts = [hy2Path, hy2bPath].filter(Boolean) as string[];
   if (input.mutation) {
     const rows = loadSubscribers(input.db, input.relayPairId);
@@ -312,6 +265,18 @@ export function buildAdoptedSubscriberApplyPatches(input: {
       else if (input.mutation.kind === "disable" && input.mutation.enabled) mode = "add";
       const next = patchHy2YamlUserpass(raw, hy2UserName, password, mode);
       if (next && next !== raw) exit[path] = next.endsWith("\n") ? next : `${next}\n`;
+    }
+    const tuicRaw = tuicPath ? (input.onHostFiles[tuicPath] ?? "") : "";
+    if (tuicRaw.trim() && tuicPath) {
+      const tuicUser = row.token;
+      const rotatePrev = input.mutation.kind === "rotate" ? input.mutation.previousToken : undefined;
+      let tuicMode: "add" | "remove" | "rotate" = "add";
+      if (input.mutation.kind === "remove") tuicMode = "remove";
+      else if (input.mutation.kind === "rotate") tuicMode = "rotate";
+      else if (input.mutation.kind === "disable" && !input.mutation.enabled) tuicMode = "remove";
+      else if (input.mutation.kind === "disable" && input.mutation.enabled) tuicMode = "add";
+      const tuicNext = patchTuicConfigUser(tuicRaw, tuicUser, row.token, tuicMode, rotatePrev);
+      if (tuicNext && tuicNext !== tuicRaw) exit[tuicPath] = tuicNext;
     }
   }
 

@@ -16,6 +16,7 @@ BIND = os.environ.get("ADOPTED_PANEL_BIND", "0.0.0.0")
 PORT = int(os.environ.get("ADOPTED_PANEL_PORT", "2053"))
 ADMIN_USER = os.environ.get("ADOPTED_PANEL_USER", "admin")
 ADMIN_PASS = os.environ.get("ADOPTED_PANEL_PASS", "admin")
+PANEL_CLIENT_API = os.environ.get("PANEL_CLIENT_API", "both").lower()
 
 
 def load_state() -> dict[str, Any]:
@@ -100,25 +101,89 @@ class PanelHandler(BaseHTTPRequestHandler):
             self._send_json(401, {"success": False, "msg": "unauthorized"})
             return
 
+        if path.endswith("/panel/api/clients/add"):
+            if PANEL_CLIENT_API == "legacy":
+                self._send_json(404, {"success": False, "msg": "v3 clients API disabled"})
+                return
+            payload = self._read_json() or {}
+            inbound_ids = payload.get("inboundIds")
+            if not isinstance(inbound_ids, list) or len(inbound_ids) < 1:
+                self._send_json(200, {"success": False, "msg": "inboundIds required"})
+                return
+            if not payload.get("id") or not payload.get("email"):
+                self._send_json(200, {"success": False, "msg": "client id and email required"})
+                return
+            client = {k: v for k, v in payload.items() if k != "inboundIds"}
+            for inbound_id in inbound_ids:
+                self._mutate_clients(int(inbound_id), "add", client)
+            self._send_json(200, {"success": True, "msg": "ok"})
+            return
+
+        m = re.match(r"^.*/panel/api/clients/update/([^/]+)$", path)
+        if m:
+            if PANEL_CLIENT_API == "legacy":
+                self._send_json(404, {"success": False, "msg": "v3 clients API disabled"})
+                return
+            payload = self._read_json() or {}
+            if not payload.get("id"):
+                self._send_json(200, {"success": False, "msg": "client id required"})
+                return
+            email = urllib.parse.unquote(m.group(1))
+            self._mutate_all_inbounds_by_email(email, "update", payload)
+            self._send_json(200, {"success": True, "msg": "ok"})
+            return
+
+        m = re.match(r"^.*/panel/api/clients/del/([^/]+)$", path)
+        if m:
+            if PANEL_CLIENT_API == "legacy":
+                self._send_json(404, {"success": False, "msg": "v3 clients API disabled"})
+                return
+            email = urllib.parse.unquote(m.group(1))
+            self._mutate_all_inbounds_by_email(email, "del", {})
+            self._send_json(200, {"success": True, "msg": "ok"})
+            return
+
         if path.endswith("/panel/api/inbounds/addClient"):
+            if PANEL_CLIENT_API == "v3":
+                self._send_json(404, {"success": False, "msg": "legacy addClient disabled"})
+                return
             payload = self._read_json() or {}
             inbound_id = int(payload.get("id"))
-            settings = json.loads(str(payload.get("settings") or "{}"))
-            self._mutate_clients(inbound_id, "add", settings)
+            settings_raw = payload.get("settings")
+            if not isinstance(settings_raw, str):
+                self._send_json(200, {"success": False, "msg": "legacy settings must be JSON string"})
+                return
+            settings = json.loads(settings_raw)
+            if not isinstance(settings.get("clients"), list) or not settings["clients"]:
+                self._send_json(200, {"success": False, "msg": "legacy settings.clients required"})
+                return
+            self._mutate_clients(inbound_id, "add", settings["clients"][0])
             self._send_json(200, {"success": True, "msg": "ok"})
             return
 
         m = re.match(r"^.*/panel/api/inbounds/updateClient/([^/]+)$", path)
         if m:
+            if PANEL_CLIENT_API == "v3":
+                self._send_json(404, {"success": False, "msg": "legacy updateClient disabled"})
+                return
             payload = self._read_json() or {}
             inbound_id = int(payload.get("id"))
-            settings = json.loads(str(payload.get("settings") or "{}"))
-            self._mutate_clients(inbound_id, "update", settings, client_key=m.group(1))
+            settings_raw = payload.get("settings")
+            if not isinstance(settings_raw, str):
+                self._send_json(200, {"success": False, "msg": "legacy settings must be JSON string"})
+                return
+            settings = json.loads(settings_raw)
+            clients = settings.get("clients") if isinstance(settings, dict) else None
+            client_obj = clients[0] if isinstance(clients, list) and clients else settings
+            self._mutate_clients(inbound_id, "update", client_obj, client_key=m.group(1))
             self._send_json(200, {"success": True, "msg": "ok"})
             return
 
         m = re.match(r"^.*/panel/api/inbounds/delClient/([^/]+)$", path)
         if m:
+            if PANEL_CLIENT_API == "v3":
+                self._send_json(404, {"success": False, "msg": "legacy delClient disabled"})
+                return
             payload = self._read_json() or {}
             inbound_id = int(payload.get("id"))
             self._mutate_clients(inbound_id, "del", {}, client_key=m.group(1))
@@ -156,6 +221,21 @@ class PanelHandler(BaseHTTPRequestHandler):
                 return {}
         parsed = urllib.parse.parse_qs(raw.decode("utf-8"))
         return {k: (v[0] if v else "") for k, v in parsed.items()}
+
+    def _mutate_all_inbounds_by_email(self, email: str, op: str, client: dict[str, Any]) -> None:
+        state = load_state()
+        for inbound in state["inbounds"]:
+            inbound_id = int(inbound.get("id") or 0)
+            if not inbound_id:
+                continue
+            settings_raw = inbound.get("settings") or "{}"
+            settings = json.loads(settings_raw) if isinstance(settings_raw, str) else dict(settings_raw)
+            clients = settings.get("clients")
+            if not isinstance(clients, list):
+                continue
+            if not any(str(row.get("email") or "") == email for row in clients):
+                continue
+            self._mutate_clients(inbound_id, op, client if op != "del" else {}, client_key=email)
 
     def _mutate_clients(
         self,
