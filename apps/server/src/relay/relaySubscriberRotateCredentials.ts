@@ -9,6 +9,21 @@ import { hy2UserNameForRow } from "./relaySubscriberDesired";
 import { tuicIdentityForSubscriber } from "./relayTuicSidecarPatch";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 
+function parseHy2UserpassYamlValue(rawVal: string, hy2UserName: string): string {
+  let val = rawVal.trim();
+  try {
+    const parsed = JSON.parse(val) as unknown;
+    if (typeof parsed === "string") val = parsed;
+  } catch {
+    val = val.replace(/^["']|["']$/g, "");
+  }
+  const prefix = `${hy2UserName}:`;
+  if (val.startsWith(prefix)) {
+    return val.slice(prefix.length);
+  }
+  return val;
+}
+
 function hy2PasswordFromYaml(raw: string, hy2UserName: string): string | null {
   const bounds = hy2UserpassLineBounds(raw);
   if (!bounds) return null;
@@ -19,12 +34,9 @@ function hy2PasswordFromYaml(raw: string, hy2UserName: string): string | null {
     if (!trimmed.startsWith(`${hy2UserName}:`) && !trimmed.startsWith(`"${hy2UserName}":`)) continue;
     const colon = line.indexOf(":");
     if (colon < 0) continue;
-    const val = line.slice(colon + 1).trim();
-    try {
-      return JSON.parse(val) as string;
-    } catch {
-      return val.replace(/^["']|["']$/g, "");
-    }
+    const rawVal = line.slice(colon + 1).trim();
+    const password = parseHy2UserpassYamlValue(rawVal, hy2UserName);
+    return password || null;
   }
   return null;
 }
