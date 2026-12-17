@@ -3,12 +3,11 @@ import { buildRelaySubscriberArtifacts } from "./relayExitSubscriptionBuild";
 import { enrichRelaySubscriberArtifacts } from "./relaySubscriberRealityEnrich";
 import { decryptRelaySecrets } from "./relaySecretsCrypto";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
-import { hy2UserNameForRow } from "./relaySubscriberDesired";
 import {
-  credentialReplacePairs,
   substituteCredentialsInJsonValue,
-  substituteCredentialsInText,
+  substituteLinksB64Field,
 } from "./relaySubscriberCredentialSubstitute";
+import { collectRotateCredentialPairs } from "./relaySubscriberRotateCredentials";
 
 export function refreshRelaySubscriberArtifactsInDb(opts: {
   db: Database;
@@ -40,14 +39,12 @@ export function refreshRelaySubscriberArtifactsInDb(opts: {
   const prev = opts.previousToken;
   if (prev && prev !== sub.token) {
     const secrets = opts.secrets as RelayPairSecrets;
-    const hy2Name = hy2UserNameForRow(
-      { display_name: sub.display_name, token: sub.token },
+    const pairs = collectRotateCredentialPairs({
+      previousToken: prev,
+      newToken: sub.token,
+      displayName: sub.display_name,
       secrets,
-      { previousToken: prev },
-    );
-    const oldHy2Pass = secrets.hy2EntryUserPasswords?.[hy2Name] ?? prev;
-    const newHy2Pass = sub.token;
-    const pairs = credentialReplacePairs(prev, sub.token, [{ from: oldHy2Pass, to: newHy2Pass }]);
+    });
     let xray: unknown = {};
     let singbox: unknown = {};
     let clash: unknown = null;
@@ -68,7 +65,7 @@ export function refreshRelaySubscriberArtifactsInDb(opts: {
         clash = null;
       }
     }
-    const linksB64Lines = substituteCredentialsInText(sub.links_b64_lines, pairs);
+    const linksB64Lines = substituteLinksB64Field(sub.links_b64_lines, pairs);
     opts.db
       .query(
         `UPDATE relay_subscribers SET links_b64_lines = ?, xray_json = ?, singbox_json = ?, clash_json = ?, amneziawg_config = COALESCE(amneziawg_config, ?), updated_at = datetime('now') WHERE id = ?`,

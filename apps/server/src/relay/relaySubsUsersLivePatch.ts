@@ -80,8 +80,9 @@ export function rotateSubsUsersEntryCredentials(
   previousToken: string,
   newToken: string,
   extraPairs: CredentialReplacePair[] = [],
+  prebuiltPairs?: CredentialReplacePair[],
 ): string | null {
-  const pairs = credentialReplacePairs(previousToken, newToken, extraPairs);
+  const pairs = prebuiltPairs ?? credentialReplacePairs(previousToken, newToken, extraPairs);
   let bounds: { start: number; end: number } | null = null;
   for (const needle of tokenNeedleVariants(previousToken)) {
     bounds = findJsonObjectBoundsContaining(liveRaw, needle);
@@ -221,20 +222,38 @@ export function minimalSubsUsersAddEntry(
   return out;
 }
 
+export function patchSubsUsersEntryEmails(
+  liveRaw: string,
+  token: string,
+  emails: string[],
+): string | null {
+  for (const needle of tokenNeedleVariants(token)) {
+    const bounds = findJsonObjectBoundsContaining(liveRaw, needle);
+    if (!bounds) continue;
+    const slice = liveRaw.slice(bounds.start, bounds.end);
+    const emailsJson = JSON.stringify(emails);
+    const nextSlice = slice.replace(/"emails"\s*:\s*\[[^\]]*]/, `"emails": ${emailsJson}`);
+    if (nextSlice === slice) return null;
+    return liveRaw.slice(0, bounds.start) + nextSlice + liveRaw.slice(bounds.end);
+  }
+  return null;
+}
+
 export function patchSubsUsersForMutation(
   liveRaw: string,
   row: { display_name: string; token: string },
   mutation: RelaySubscriberMutation,
   linksForAdd: string[],
   emailsForAdd?: string[],
-  rotateExtraPairs?: CredentialReplacePair[],
+  rotatePairs?: CredentialReplacePair[],
 ): string | null {
   if (mutation.kind === "rotate") {
     return rotateSubsUsersEntryCredentials(
       liveRaw,
       mutation.previousToken,
       row.token,
-      rotateExtraPairs ?? [],
+      [],
+      rotatePairs,
     );
   }
   if (mutation.kind === "remove") {

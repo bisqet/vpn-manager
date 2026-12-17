@@ -1,0 +1,123 @@
+import { readHy2UsersFromSnapshot } from "./entryFastJsonPatch";
+import { hy2UserpassLineBounds } from "./relayHy2SidecarPatch";
+import { panelImportedRowsForSubscriber } from "./relayPanelClientMerge";
+import {
+  credentialReplacePairs,
+  type CredentialReplacePair,
+} from "./relaySubscriberCredentialSubstitute";
+import { hy2UserNameForRow } from "./relaySubscriberDesired";
+import { tuicIdentityForSubscriber } from "./relayTuicSidecarPatch";
+import type { RelayPairConfig, RelayPairSecrets } from "./types";
+
+function hy2PasswordFromYaml(raw: string, hy2UserName: string): string | null {
+  const bounds = hy2UserpassLineBounds(raw);
+  if (!bounds) return null;
+  const body = raw.slice(bounds.bodyStart, bounds.bodyEnd);
+  for (const line of body.split("\n")) {
+    if (!line.trim() || !line.includes(":")) continue;
+    const trimmed = line.trim();
+    if (!trimmed.startsWith(`${hy2UserName}:`) && !trimmed.startsWith(`"${hy2UserName}":`)) continue;
+    const colon = line.indexOf(":");
+    if (colon < 0) continue;
+    const val = line.slice(colon + 1).trim();
+    try {
+      return JSON.parse(val) as string;
+    } catch {
+      return val.replace(/^["']|["']$/g, "");
+    }
+  }
+  return null;
+}
+
+function sidecarPath(config: RelayPairConfig | undefined, slot: "hy2" | "hy2b" | "tuic"): string | undefined {
+  return config?.adoption?.sidecarAdoptions?.find((a) => a.slot === slot)?.hostConfigPath;
+}
+
+export function collectRotateCredentialPairs(opts: {
+  previousToken: string;
+  newToken: string;
+  displayName: string;
+  secrets: RelayPairSecrets;
+  config?: RelayPairConfig;
+  onHostFiles?: Record<string, string>;
+}): CredentialReplacePair[] {
+  const extra: CredentialReplacePair[] = [];
+  const push = (from: string, to: string) => {
+    if (from && from !== to) extra.push({ from, to });
+  };
+
+  const hy2Name = hy2UserNameForRow(
+    { display_name: opts.displayName, token: opts.newToken },
+    opts.secrets,
+    { previousToken: opts.previousToken },
+  );
+
+  const imported = panelImportedRowsForSubscriber(
+    { token: opts.newToken, displayName: opts.displayName },
+    opts.secrets,
+    { includePreviousToken: opts.previousToken },
+  );
+  for (const row of imported) {
+    if (row.uuid) push(row.uuid, opts.newToken);
+  }
+
+  const oldHy2 = opts.secrets.hy2EntryUserPasswords?.[hy2Name];
+  push(oldHy2 ?? opts.previousToken, opts.newToken);
+
+  const files = opts.onHostFiles ?? {};
+  const fastRaw =
+    files["/etc/vpn-relay/fast.json"] ?? opts.secrets.entryFastJsonSnapshot ?? "";
+  if (fastRaw.trim()) {
+    const users = readHy2UsersFromSnapshot(fastRaw);
+    const entry = users?.find((u) => u.hy2UserName === hy2Name);
+    if (entry?.password) push(entry.password, opts.newToken);
+  }
+
+  for (const slot of ["hy2", "hy2b"] as const) {
+    const path = sidecarPath(opts.config, slot);
+    if (!path) continue;
+    const raw = files[path];
+    if (!raw?.trim()) continue;
+    const pw = hy2PasswordFromYaml(raw, hy2Name);
+    if (pw) push(pw, opts.newToken);
+  }
+
+  const tuicPath = sidecarPath(opts.config, "tuic");
+  const tuicRaw = tuicPath ? files[tuicPath] : undefined;
+  if (tuicRaw?.trim()) {
+    const identity = tuicIdentityForSubscriber(
+      { display_name: opts.displayName, token: opts.newToken },
+      tuicRaw,
+      opts.previousToken,
+    );
+    try {
+      const doc = JSON.parse(tuicRaw) as { inbounds?: { users?: { name?: string; uuid?: string; password?: string }[] }[] };
+      const list = doc.inbounds?.[0]?.users;
+      const match = Array.isArray(list)
+        ? list.find(
+            (u) =>
+              u.name === identity ||
+              u.uuid === opts.previousToken ||
+              u.password === opts.previousToken ||
+              u.uuid === opts.newToken,
+          )
+        : undefined;
+      if (match?.uuid) push(match.uuid, opts.newToken);
+      if (match?.password && match.password !== match.uuid) push(match.password, opts.newToken);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  return credentialReplacePairs(opts.previousToken, opts.newToken, extra);
+}
+
+export function v3PanelEmailForFlowGroup(baseEmail: string, flow: string, groupIndex: number): string {
+  if (groupIndex === 0) return baseEmail;
+  const at = baseEmail.lastIndexOf("@");
+  const local = at >= 0 ? baseEmail.slice(0, at) : baseEmail;
+  const domain = at >= 0 ? baseEmail.slice(at + 1) : "relay.local";
+  const slug =
+    flow.replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || `g${groupIndex}`;
+  return `${local}-${slug}@${domain}`;
+}

@@ -14,6 +14,7 @@ import { buildRelayDesiredState } from "./relayDesiredState";
 import { listRelaySubscribers } from "./relaySubscriberDb";
 import { provisionRelayExitPanel, syncRelayExitPanelSubscribers } from "./relayPanelProvision";
 import type { RelaySubscriberMutation } from "./relaySubscriberDesired";
+import { patchSubsUsersEntryEmails } from "./relaySubsUsersLivePatch";
 import { decryptXuiSecretsJson } from "../crypto/xuiSecrets";
 import { buildPanelHttpsUrl } from "../net/panelAddress";
 import { effectiveRelaySftpFileMode, fetchRemoteFileMeta } from "./relayRemoteFileMeta";
@@ -376,7 +377,25 @@ done
         ledger: panelLedger,
       });
       secrets = panelResult.secrets;
-      if (!fileDrift && !panelResult.changed) {
+      if (m.kind === "add") {
+        const subsPath = "/root/vpn-subs/subs-users.json";
+        const subsContent = exitChanged[subsPath] ?? exitDesired[subsPath];
+        const panelEmails =
+          secrets.subscriberPanelEmailsByToken?.[targetRow.token.toLowerCase()] ??
+          secrets.subscriberPanelEmailsByToken?.[targetRow.token];
+        if (subsContent && panelEmails?.length) {
+          const patched = patchSubsUsersEntryEmails(subsContent, targetRow.token, panelEmails);
+          if (patched && patched !== subsContent) {
+            exitChanged[subsPath] = patched;
+            exitChangedSet.add(subsPath);
+          }
+        }
+      }
+      if (
+        entryChangedSet.size === 0 &&
+        exitChangedSet.size === 0 &&
+        !panelResult.changed
+      ) {
         return { backupStamp: null, noop: true };
       }
     }

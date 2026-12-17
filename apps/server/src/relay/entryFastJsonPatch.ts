@@ -153,7 +153,7 @@ function hy2UsersMatch(
   return true;
 }
 
-function readHy2UsersFromSnapshot(snapshot: string): EntryFastHy2Subscriber[] | null {
+export function readHy2UsersFromSnapshot(snapshot: string): EntryFastHy2Subscriber[] | null {
   let doc: Record<string, unknown>;
   try {
     doc = JSON.parse(snapshot) as Record<string, unknown>;
