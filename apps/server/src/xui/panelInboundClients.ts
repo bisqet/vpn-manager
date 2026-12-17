@@ -1,5 +1,8 @@
-import { readPanelJson, requireSuccess } from "./panelLoginCookie";
-import type { PanelJson } from "./provisionChainClientAccess";
+import {
+  addPanelSubscriberClient,
+  delPanelSubscriberClient,
+  updatePanelSubscriberClient,
+} from "./panelClientApi";
 
 export async function addPanelInboundClient(input: {
   panelApiBase: string;
@@ -7,21 +10,16 @@ export async function addPanelInboundClient(input: {
   inboundId: number;
   clientSettingsJson: string;
   fetchFn?: typeof fetch;
-}): Promise<PanelJson> {
-  const fetchFn = input.fetchFn ?? fetch;
-  const url = new URL("panel/api/inbounds/addClient", input.panelApiBase).href;
-  const res = await fetchFn(url, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      accept: "application/json",
-      cookie: input.cookieHeader,
-    },
-    body: JSON.stringify({ id: input.inboundId, settings: input.clientSettingsJson }),
+}): Promise<import("./provisionChainClientAccess").PanelJson> {
+  const client = JSON.parse(input.clientSettingsJson) as Record<string, unknown>;
+  return addPanelSubscriberClient({
+    panelApiBase: input.panelApiBase,
+    cookieHeader: input.cookieHeader,
+    mode: "legacy",
+    inboundId: input.inboundId,
+    client,
+    fetchFn: input.fetchFn,
   });
-  const json = await readPanelJson(res);
-  requireSuccess(json, "addClient failed");
-  return json;
 }
 
 export async function updatePanelInboundClient(input: {
@@ -31,24 +29,19 @@ export async function updatePanelInboundClient(input: {
   clientId: string | number;
   clientSettingsJson: string;
   fetchFn?: typeof fetch;
-}): Promise<PanelJson> {
-  const fetchFn = input.fetchFn ?? fetch;
-  const url = new URL(
-    `panel/api/inbounds/updateClient/${encodeURIComponent(String(input.clientId))}`,
-    input.panelApiBase,
-  ).href;
-  const res = await fetchFn(url, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      accept: "application/json",
-      cookie: input.cookieHeader,
-    },
-    body: JSON.stringify({ id: input.inboundId, settings: input.clientSettingsJson }),
+}): Promise<import("./provisionChainClientAccess").PanelJson> {
+  const client = JSON.parse(input.clientSettingsJson) as Record<string, unknown>;
+  const email = String(client.email ?? "");
+  return updatePanelSubscriberClient({
+    panelApiBase: input.panelApiBase,
+    cookieHeader: input.cookieHeader,
+    mode: "legacy",
+    inboundId: input.inboundId,
+    clientId: input.clientId,
+    email,
+    client,
+    fetchFn: input.fetchFn,
   });
-  const json = await readPanelJson(res);
-  requireSuccess(json, "updateClient failed");
-  return json;
 }
 
 export async function delPanelInboundClient(input: {
@@ -57,22 +50,14 @@ export async function delPanelInboundClient(input: {
   inboundId: number;
   clientId: string | number;
   fetchFn?: typeof fetch;
-}): Promise<PanelJson> {
-  const fetchFn = input.fetchFn ?? fetch;
-  const url = new URL(
-    `panel/api/inbounds/delClient/${encodeURIComponent(String(input.clientId))}`,
-    input.panelApiBase,
-  ).href;
-  const res = await fetchFn(url, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      accept: "application/json",
-      cookie: input.cookieHeader,
-    },
-    body: JSON.stringify({ id: input.inboundId }),
+}): Promise<import("./provisionChainClientAccess").PanelJson> {
+  return delPanelSubscriberClient({
+    panelApiBase: input.panelApiBase,
+    cookieHeader: input.cookieHeader,
+    mode: "legacy",
+    inboundId: input.inboundId,
+    clientId: input.clientId,
+    email: String(input.clientId),
+    fetchFn: input.fetchFn,
   });
-  const json = await readPanelJson(res);
-  requireSuccess(json, "delClient failed");
-  return json;
 }

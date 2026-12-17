@@ -267,7 +267,57 @@ export function panelAdoptionFromDockerProbe(probe: DockerProbeResult): {
       adoptInboundTag: inboundTag,
     });
   }
-  return { panelInboundAdoptions, panelCatalog };
+  const subscriberDefaultPanelInboundTags = inferSubscriberDefaultPanelInboundTags(
+    probe,
+    panelInboundAdoptions,
+  );
+  return { panelInboundAdoptions, panelCatalog, subscriberDefaultPanelInboundTags };
+}
+
+const VPNMGR_SUB_PREFIX = "vpnmgr-sub-";
+
+export function inferSubscriberDefaultPanelInboundTags(
+  probe: DockerProbeResult,
+  adoptions: NonNullable<RelayAdoptionState["panelInboundAdoptions"]>,
+): string[] {
+  const importedUuids = new Set(
+    probe.panel.clients
+      .map((r) => String(r.uuid ?? r.id ?? "").toLowerCase())
+      .filter((v) => v.length > 0),
+  );
+  if (importedUuids.size === 0) return [];
+
+  const tags: string[] = [];
+  for (const adopt of adoptions) {
+    const row = probe.panel.inbounds.find((i) => Number(i.id) === adopt.existingInboundId);
+    if (!row) continue;
+    let clients: { email?: string; id?: string }[] = [];
+    try {
+      const settings = JSON.parse(String(row.settings ?? "{}")) as { clients?: unknown };
+      clients = Array.isArray(settings.clients) ? (settings.clients as typeof clients) : [];
+    } catch {
+      continue;
+    }
+    if (clients.length === 0) continue;
+
+    const hasImported = clients.some((c) => {
+      const id = String(c.id ?? "").toLowerCase();
+      return importedUuids.has(id);
+    });
+    if (!hasImported) continue;
+
+    const allUnrelatedOnly = clients.every((c) => {
+      const id = String(c.id ?? "").toLowerCase();
+      const email = String(c.email ?? "");
+      if (importedUuids.has(id)) return false;
+      if (email.startsWith(VPNMGR_SUB_PREFIX)) return false;
+      return email.length > 0;
+    });
+    if (allUnrelatedOnly) continue;
+
+    tags.push(adopt.catalogTag);
+  }
+  return tags;
 }
 
 export function parsePanelInboundsJson(raw: string | undefined): RelayAdoptionState["panelInboundAdoptions"] {

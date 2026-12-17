@@ -11,19 +11,24 @@ import { patchXrayServerRuexit, type XrayTemplate } from "./xrayRuexitPatch";
 import { buildRelayPanelInboundBody, panelRealityFromBootstrap } from "./relayPanelInboundBuild";
 import {
   clientFlowForInboundKind,
-  inboundIdsForSubscriber,
   mergeInboundClients,
-  panelEmailForSubscriber,
   parseInboundClients,
   parseStreamSettings,
   preserveRealityPrivateKey,
   subscriberToPanelClients,
 } from "./relayPanelClientMerge";
 import {
-  addPanelInboundClient,
-  delPanelInboundClient,
-  updatePanelInboundClient,
-} from "../xui/panelInboundClients";
+  addPanelSubscriberClient,
+  delPanelSubscriberClient,
+  resolvePanelClientApiMode,
+  updatePanelSubscriberClient,
+} from "../xui/panelClientApi";
+import {
+  inboundIdsForImportedSubscriber,
+  inboundIdsForNewSubscriber,
+  panelEmailsForSubscriber,
+  rotatePanelImportedClientTokens,
+} from "./relayPanelClientMerge";
 import type { RelaySubscriberMutation } from "./relaySubscriberDesired";
 import { relayExitPanelInboundCatalog } from "./relayPanelInboundCatalog";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
@@ -264,10 +269,10 @@ export async function syncRelayExitPanelSubscribers(input: {
   target: RelaySubscriberForPanel;
   mutation: RelaySubscriberMutation;
   fetchFn?: typeof fetch;
-}): Promise<{ changed: boolean }> {
+}): Promise<{ changed: boolean; secrets: RelayPairSecrets }> {
   const fetchFn = input.fetchFn ?? fetch;
   const adoptions = input.config.adoption?.panelInboundAdoptions ?? [];
-  if (adoptions.length === 0) return { changed: false };
+  if (adoptions.length === 0) return { changed: false, secrets: input.secrets };
 
   const { base, cookieHeader } = await loginCookie({
     panelBaseUrl: input.panelBaseUrl,
@@ -276,29 +281,27 @@ export async function syncRelayExitPanelSubscribers(input: {
     fetchFn,
   });
 
+  const apiMode = await resolvePanelClientApiMode({ panelApiBase: base, cookieHeader, fetchFn });
   const mutation = input.mutation;
   const subscriber = input.target;
+  let secrets = input.secrets;
   let changed = false;
-  const defaultInboundIds = adoptions.map((a) => a.existingInboundId);
 
   const catalog = relayExitPanelInboundCatalog(input.config);
-  const defaultTags =
-    input.config.adoption?.subscriberDefaultPanelInboundTags ??
-    adoptions.map((a) => a.catalogTag).slice(0, 2);
 
-  const emailFor = (s: RelaySubscriberForPanel) => panelEmailForSubscriber(s, input.secrets);
-  const inboundsFor = (s: RelaySubscriberForPanel) => {
-    const ids = inboundIdsForSubscriber(s, input.secrets, defaultInboundIds);
-    if (mutation.kind === "add") {
-      return ids.length > 0
-        ? ids
-        : adoptions.filter((a) => defaultTags.includes(a.catalogTag)).map((a) => a.existingInboundId);
-    }
-    return ids.length > 0 ? ids : defaultInboundIds;
+  const targetInboundIds = (s: RelaySubscriberForPanel): number[] => {
+    const imported = inboundIdsForImportedSubscriber(s, secrets);
+    if (imported.length > 0) return imported;
+    const narrowed = inboundIdsForNewSubscriber(input.config);
+    if (narrowed.length > 0) return narrowed;
+    return adoptions.map((a) => a.existingInboundId);
   };
 
-  const mutateKind = mutation.kind;
   const rotatePrevToken = mutation.kind === "rotate" ? mutation.previousToken : undefined;
+  const emails =
+    mutation.kind === "remove" || mutation.kind === "rotate"
+      ? panelEmailsForSubscriber(subscriber, secrets, { includePreviousToken: rotatePrevToken })
+      : panelEmailsForSubscriber(subscriber, secrets);
 
   for (const adopt of adoptions) {
     const row = await fetchInboundRowByTag({
@@ -316,98 +319,112 @@ export async function syncRelayExitPanelSubscribers(input: {
     const spec = catalog.find((c) => c.tag === adopt.catalogTag);
     const flow = clientFlowForInboundKind(spec?.kind);
 
-    if (mutateKind === "add" && !subscriber.disabled) {
-      if (!inboundsFor(subscriber).includes(adopt.existingInboundId)) continue;
-      const email = emailFor(subscriber);
-      if (findClientByEmail(clients, email)) continue;
-      const newClient = {
-        id: subscriber.token,
-        email,
-        enable: true,
-        flow,
-        limitIp: 0,
-        totalGB: 0,
-        expiryTime: 0,
-        tgId: 0,
-        subId: randomSubId(16),
-        comment: "",
-        reset: 0,
-      };
-      await addPanelInboundClient({
-        panelApiBase: base,
-        cookieHeader,
-        inboundId: adopt.existingInboundId,
-        clientSettingsJson: JSON.stringify(newClient),
-        fetchFn,
-      });
-      changed = true;
+    if (mutation.kind === "add" && !subscriber.disabled) {
+      if (!targetInboundIds(subscriber).includes(adopt.existingInboundId)) continue;
+      for (const email of emails) {
+        if (findClientByEmail(clients, email)) continue;
+        const newClient = {
+          id: subscriber.token,
+          email,
+          enable: true,
+          flow,
+          limitIp: 0,
+          totalGB: 0,
+          expiryTime: 0,
+          tgId: 0,
+          subId: randomSubId(16),
+          comment: "",
+          reset: 0,
+        };
+        await addPanelSubscriberClient({
+          panelApiBase: base,
+          cookieHeader,
+          mode: apiMode,
+          inboundId: adopt.existingInboundId,
+          inboundIds: targetInboundIds(subscriber),
+          client: newClient,
+          fetchFn,
+        });
+        changed = true;
+      }
       continue;
     }
 
-    if (mutateKind === "remove") {
-      const email = emailFor(subscriber);
-      if (!inboundsFor(subscriber).includes(adopt.existingInboundId)) continue;
-      const existing = findClientByEmail(clients, email);
-      if (existing?.id === undefined || existing.id === "") continue;
-      await delPanelInboundClient({
-        panelApiBase: base,
-        cookieHeader,
-        inboundId: adopt.existingInboundId,
-        clientId: existing.id,
-        fetchFn,
-      });
-      changed = true;
+    if (mutation.kind === "remove") {
+      if (!targetInboundIds(subscriber).includes(adopt.existingInboundId)) continue;
+      for (const email of emails) {
+        const existing = findClientByEmail(clients, email);
+        if (existing?.id === undefined || existing.id === "") continue;
+        await delPanelSubscriberClient({
+          panelApiBase: base,
+          cookieHeader,
+          mode: apiMode,
+          inboundId: adopt.existingInboundId,
+          clientId: existing.id,
+          email,
+          fetchFn,
+        });
+        changed = true;
+      }
       continue;
     }
 
-    if (mutateKind === "rotate" && rotatePrevToken) {
-      const prevAsSub = { token: rotatePrevToken, displayName: subscriber.displayName, disabled: false };
-      const email = emailFor(prevAsSub);
-      if (!inboundsFor(prevAsSub).includes(adopt.existingInboundId)) continue;
-      const existing = findClientByEmail(clients, email);
-      if (existing?.id === undefined || existing.id === "") continue;
-      const updated = {
-        ...existing,
-        id: subscriber.token,
-        enable: true,
-        flow: existing.flow ?? flow,
-      };
-      await updatePanelInboundClient({
-        panelApiBase: base,
-        cookieHeader,
-        inboundId: adopt.existingInboundId,
-        clientId: existing.id,
-        clientSettingsJson: JSON.stringify(updated),
-        fetchFn,
-      });
-      changed = true;
+    if (mutation.kind === "rotate" && rotatePrevToken) {
+      if (!targetInboundIds(subscriber).includes(adopt.existingInboundId)) continue;
+      for (const email of emails) {
+        const existing = findClientByEmail(clients, email);
+        if (existing?.id === undefined || existing.id === "") continue;
+        const updated = {
+          ...existing,
+          id: subscriber.token,
+          email,
+          enable: true,
+          flow: existing.flow ?? flow,
+        };
+        await updatePanelSubscriberClient({
+          panelApiBase: base,
+          cookieHeader,
+          mode: apiMode,
+          inboundId: adopt.existingInboundId,
+          clientId: existing.id,
+          email,
+          client: updated,
+          fetchFn,
+        });
+        changed = true;
+      }
       continue;
     }
 
-    if (
-      (mutateKind === "disable" || mutateKind === "update") &&
-      inboundsFor(subscriber).includes(adopt.existingInboundId)
-    ) {
-      const email = emailFor(subscriber);
-      const existing = findClientByEmail(clients, email);
-      if (existing?.id === undefined || existing.id === "") continue;
-      const enable = mutateKind === "disable" ? mutation.enabled : existing.enable !== false;
-      if (existing.enable === enable) continue;
-      const updated = { ...existing, enable };
-      await updatePanelInboundClient({
-        panelApiBase: base,
-        cookieHeader,
-        inboundId: adopt.existingInboundId,
-        clientId: existing.id,
-        clientSettingsJson: JSON.stringify(updated),
-        fetchFn,
-      });
-      changed = true;
+    if (mutation.kind === "disable" || mutation.kind === "update") {
+      if (!targetInboundIds(subscriber).includes(adopt.existingInboundId)) continue;
+      for (const email of emails) {
+        const existing = findClientByEmail(clients, email);
+        if (existing?.id === undefined || existing.id === "") continue;
+        const enable = mutation.kind === "disable" ? mutation.enabled : existing.enable !== false;
+        if (existing.enable === enable) continue;
+        const updated = { ...existing, enable };
+        await updatePanelSubscriberClient({
+          panelApiBase: base,
+          cookieHeader,
+          mode: apiMode,
+          inboundId: adopt.existingInboundId,
+          clientId: existing.id,
+          email,
+          client: updated,
+          fetchFn,
+        });
+        changed = true;
+      }
     }
+  }
+
+  if (mutation.kind === "rotate" && rotatePrevToken) {
+    secrets = rotatePanelImportedClientTokens(secrets, rotatePrevToken, subscriber.token);
   }
 
   if (changed) {
     await restartPanelXrayService({ panelBaseUrl: base, cookieHeader, fetchFn });
   }
-  return { changed };
+  return { changed, secrets };
 }

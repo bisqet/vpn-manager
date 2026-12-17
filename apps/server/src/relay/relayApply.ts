@@ -422,6 +422,7 @@ fi
           target: targetRow,
           mutation: subscriberApply.mutation,
         });
+        secrets = panelResult.secrets;
         if (!fileDrift && !panelResult.changed) {
           return { backupStamp: null, noop: true };
         }

@@ -4,6 +4,59 @@ import type { RelayPairSecrets } from "./types";
 
 const CLIENT_EMAIL_PREFIX = "vpnmgr-sub-";
 
+export function panelEmailsForSubscriber(
+  sub: { token: string; displayName: string },
+  secrets: RelayPairSecrets,
+  opts?: { includePreviousToken?: string },
+): string[] {
+  const tokens = new Set<string>([sub.token.toLowerCase()]);
+  if (opts?.includePreviousToken) tokens.add(opts.includePreviousToken.toLowerCase());
+  const emails = new Set<string>();
+  for (const row of secrets.panelImportedClients ?? []) {
+    const uuid = row.uuid?.toLowerCase();
+    if (uuid && tokens.has(uuid) && row.email) emails.add(row.email);
+    if (row.email === sub.displayName) emails.add(row.email);
+  }
+  if (emails.size === 0) emails.add(panelEmailForSubscriber(sub, secrets));
+  return [...emails];
+}
+
+export function inboundIdsForImportedSubscriber(
+  sub: { token: string },
+  secrets: RelayPairSecrets,
+): number[] {
+  const ids = secrets.panelImportedClients
+    ?.filter((c) => c.uuid && c.uuid.toLowerCase() === sub.token.toLowerCase())
+    .map((c) => c.inboundId);
+  return ids ? [...new Set(ids)] : [];
+}
+
+export function inboundIdsForNewSubscriber(
+  config: { adoption?: { subscriberDefaultPanelInboundTags?: string[]; panelInboundAdoptions?: { catalogTag: string; existingInboundId: number }[] } },
+): number[] {
+  const tags = config.adoption?.subscriberDefaultPanelInboundTags ?? [];
+  const adoptions = config.adoption?.panelInboundAdoptions ?? [];
+  if (tags.length === 0) return [];
+  return adoptions.filter((a) => tags.includes(a.catalogTag)).map((a) => a.existingInboundId);
+}
+
+export function rotatePanelImportedClientTokens(
+  secrets: RelayPairSecrets,
+  previousToken: string,
+  newToken: string,
+): RelayPairSecrets {
+  const prev = previousToken.toLowerCase();
+  const next = newToken.toLowerCase();
+  const rows = secrets.panelImportedClients;
+  if (!rows?.length) return secrets;
+  return {
+    ...secrets,
+    panelImportedClients: rows.map((r) =>
+      r.uuid?.toLowerCase() === prev ? { ...r, uuid: newToken } : r,
+    ),
+  };
+}
+
 export function panelEmailForSubscriber(
   sub: { token: string; displayName: string },
   secrets: RelayPairSecrets,
@@ -24,10 +77,8 @@ export function inboundIdsForSubscriber(
   secrets: RelayPairSecrets,
   fallbackInboundIds: number[],
 ): number[] {
-  const fromImport = secrets.panelImportedClients
-    ?.filter((c) => c.uuid && c.uuid.toLowerCase() === sub.token.toLowerCase())
-    .map((c) => c.inboundId);
-  if (fromImport && fromImport.length > 0) return [...new Set(fromImport)];
+  const fromImport = inboundIdsForImportedSubscriber(sub, secrets);
+  if (fromImport.length > 0) return fromImport;
   return fallbackInboundIds;
 }
 
