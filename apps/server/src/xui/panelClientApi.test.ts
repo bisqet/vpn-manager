@@ -27,6 +27,27 @@ describe("panelClientApi", () => {
     expect(settings.clients).toHaveLength(1);
   });
 
+  test("v3 clients/add wraps client fields under client key", async () => {
+    const calls: { body: string }[] = [];
+    const fetchFn = async (_url: string, init?: RequestInit) => {
+      calls.push({ body: String(init?.body ?? "") });
+      return new Response(JSON.stringify({ success: true }), { status: 200 });
+    };
+    await addPanelSubscriberClient({
+      panelApiBase: "https://panel.example.com/",
+      cookieHeader: "3x-ui=t",
+      mode: "v3",
+      inboundId: 2,
+      inboundIds: [2, 4],
+      client: { id: "tok", email: "a@b.local" },
+      fetchFn,
+    });
+    const parsed = JSON.parse(calls[0]!.body) as { client: { email: string }; inboundIds: number[] };
+    expect(parsed.client.email).toBe("a@b.local");
+    expect(parsed.inboundIds).toEqual([2, 4]);
+    expect((parsed as { id?: string }).id).toBeUndefined();
+  });
+
   test("resolvePanelClientApiMode caches v3 when clients/add exists", async () => {
     clearPanelClientApiModeCacheForTests();
     const fetchFn = async (url: string) => {

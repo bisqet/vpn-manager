@@ -701,14 +701,20 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       if (blocked) return c.json({ error: blocked }, 409);
     }
     const existing = db
-      .query<{ id: number }, [number, number]>(
-        `SELECT id FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`,
+      .query<{ id: number; display_name: string; disabled: number }, [number, number]>(
+        `SELECT id, display_name, disabled FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`,
       )
       .get(subId, id);
     if (!existing) return c.json({ error: "not found" }, 404);
+    const nameUnchanged = displayName === undefined || displayName === existing.display_name;
+    const disabledUnchanged =
+      disabled === undefined || (disabled ? 1 : 0) === existing.disabled;
+    if (nameUnchanged && disabledUnchanged) {
+      return c.json({ ok: true, noop: true });
+    }
     db.exec("BEGIN IMMEDIATE");
     try {
-      if (displayName !== undefined) {
+      if (displayName !== undefined && displayName !== existing.display_name) {
         db.query(`UPDATE relay_subscribers SET display_name = ?, updated_at = datetime('now') WHERE id = ?`).run(
           displayName,
           subId,
@@ -721,6 +727,10 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
           subId,
         );
         mutation = { kind: "disable", subId, enabled: !disabled };
+      }
+      if (mutation.kind === "update") {
+        db.exec("COMMIT");
+        return c.json({ ok: true, noop: true });
       }
       const deploy = await deploySubscriberChange(opts, db, id, mutation);
       if (deploy.blocked) {

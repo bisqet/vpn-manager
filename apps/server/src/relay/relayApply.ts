@@ -18,9 +18,28 @@ import { decryptXuiSecretsJson } from "../crypto/xuiSecrets";
 import { buildPanelHttpsUrl } from "../net/panelAddress";
 import { defaultRelaySecretFileMode, fetchRemoteFileMeta } from "./relayRemoteFileMeta";
 import { filterChangedFiles, relayBackupPathsForSide } from "./relayApplyPaths";
-import type { RelayPairConfig } from "./types";
+import type { RelayHealthSnapshot, RelayPairConfig } from "./types";
+import { compensatePanelMutations, type PanelMutationLedgerEntry } from "../xui/panelClientCompensate";
 
 const e2eXrayConfigPath = "/usr/local/etc/xray/e2e-config.json";
+
+function assertRelayApplyHealthOrThrow(snapshot: RelayHealthSnapshot): void {
+  if (process.env.RELAY_E2E_LOCAL_XRAY === "1") return;
+  const detail = snapshot.detail ?? "";
+  if (/entry_relay:0/.test(detail) || /entry_fast:0/.test(detail)) {
+    throw new Error("post-apply health probe failed (entry)");
+  }
+  if (/(?:^|; )relay:0/.test(detail) || / fast:0/.test(detail)) {
+    throw new Error("post-apply health probe failed (exit)");
+  }
+  const active = snapshot.backboneActive;
+  if (active === "v6" && snapshot.backboneV6Healthy === false) {
+    throw new Error("post-apply health probe failed (v6 backbone)");
+  }
+  if (active === "v4" && snapshot.backboneV4Healthy === false) {
+    throw new Error("post-apply health probe failed (v4 backbone)");
+  }
+}
 
 const sftpUpload = buildSftpUploadFn();
 
@@ -231,8 +250,18 @@ done
   await writeCreatedManifest(entryConn, entryCreated);
   await writeCreatedManifest(exitConn, exitCreated);
 
+  let panelLedger: PanelMutationLedgerEntry[] = [];
+  let panelSession: { panelApiBase: string; cookieHeader: string } | null = null;
+
   const runRollback = async (phaseErr: unknown): Promise<never> => {
     const { buildRelayRollbackScript } = await import("./relayRollback");
+    if (panelSession && panelLedger.length > 0) {
+      await compensatePanelMutations({
+        panelApiBase: panelSession.panelApiBase,
+        cookieHeader: panelSession.cookieHeader,
+        ledger: panelLedger,
+      });
+    }
     try {
       if (entryChangedSet.size > 0) {
         await runPhases(
@@ -281,6 +310,88 @@ done
   };
 
   try {
+  const exitPanelRow = opts.db
+    .query<
+      {
+        panel_hostname: string;
+        xui_web_base_path: string | null;
+        xui_panel_port: number | null;
+        xui_secrets_ciphertext: Uint8Array | null;
+        xui_secrets_nonce: Uint8Array | null;
+        operational_status: string;
+      },
+      [number]
+    >(
+      `SELECT panel_hostname, xui_web_base_path, xui_panel_port, xui_secrets_ciphertext, xui_secrets_nonce, operational_status
+       FROM vpn_profiles WHERE id = ?`,
+    )
+    .get(row.exit_profile_id);
+
+  if (
+    subscriberApply?.mutation &&
+    skipExitSubsPipeline &&
+    exitPanelRow &&
+    exitPanelRow.operational_status === "working" &&
+    exitPanelRow.xui_secrets_ciphertext &&
+    exitPanelRow.xui_secrets_nonce
+  ) {
+    const xui = await decryptXuiSecretsJson(
+      opts.masterKey,
+      exitPanelRow.xui_secrets_ciphertext,
+      exitPanelRow.xui_secrets_nonce,
+    );
+    const panelUrl = buildPanelHttpsUrl(
+      exitPanelRow.panel_hostname,
+      exitPanelRow.xui_web_base_path,
+      exitPanelRow.xui_panel_port,
+    );
+    if (panelUrl && xui.v === 1) {
+      const subs = listRelaySubscribers(opts.db, opts.relayPairId).map((s) => ({
+        token: s.token,
+        displayName: s.display_name,
+        disabled: s.disabled === 1,
+      }));
+      const m = subscriberApply.mutation;
+      const targetRow = (() => {
+        if (m.kind === "remove") {
+          return { token: m.token, displayName: m.displayName, disabled: false };
+        }
+        const subRow = opts.db
+          .query<{ display_name: string; token: string; disabled: number }, [number, number]>(
+            `SELECT display_name, token, disabled FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`,
+          )
+          .get(m.subId, opts.relayPairId);
+        if (!subRow) return null;
+        return { token: subRow.token, displayName: subRow.display_name, disabled: subRow.disabled === 1 };
+      })();
+      if (!targetRow) {
+        throw new Error("subscriber apply: target row missing after DB mutation");
+      }
+      const { loginCookie } = await import("../xui/panelLoginCookie");
+      const { base, cookieHeader } = await loginCookie({
+        panelBaseUrl: panelUrl,
+        adminUsername: xui.adminUsername,
+        adminPassword: xui.adminPassword,
+      });
+      panelSession = { panelApiBase: base, cookieHeader };
+      const panelResult = await syncRelayExitPanelSubscribers({
+        panelBaseUrl: panelUrl,
+        adminUsername: xui.adminUsername,
+        adminPassword: xui.adminPassword,
+        config,
+        secrets,
+        subscribers: subs,
+        target: targetRow,
+        mutation: m,
+      });
+      panelLedger = panelResult.ledger;
+      secrets = panelResult.secrets;
+      if (!fileDrift && !panelResult.changed) {
+        return { backupStamp: null, noop: true };
+      }
+    }
+  }
+
   const entryMeta =
     entryChangedSet.size > 0
       ? await fetchRemoteFileMeta(opts.sshExec, entryConn, Object.keys(entryChanged))
@@ -355,39 +466,23 @@ fi
     }
   }
 
-  const exitPanel = opts.db
-    .query<
-      {
-        panel_hostname: string;
-        xui_web_base_path: string | null;
-        xui_panel_port: number | null;
-        xui_secrets_ciphertext: Uint8Array | null;
-        xui_secrets_nonce: Uint8Array | null;
-        operational_status: string;
-      },
-      [number]
-    >(
-      `SELECT panel_hostname, xui_web_base_path, xui_panel_port, xui_secrets_ciphertext, xui_secrets_nonce, operational_status
-       FROM vpn_profiles WHERE id = ?`,
-    )
-    .get(row.exit_profile_id);
-
   if (
     subscriberApply &&
-    exitPanel &&
-    exitPanel.operational_status === "working" &&
-    exitPanel.xui_secrets_ciphertext &&
-    exitPanel.xui_secrets_nonce
+    !skipExitSubsPipeline &&
+    exitPanelRow &&
+    exitPanelRow.operational_status === "working" &&
+    exitPanelRow.xui_secrets_ciphertext &&
+    exitPanelRow.xui_secrets_nonce
   ) {
     const xui = await decryptXuiSecretsJson(
       opts.masterKey,
-      exitPanel.xui_secrets_ciphertext,
-      exitPanel.xui_secrets_nonce,
+      exitPanelRow.xui_secrets_ciphertext,
+      exitPanelRow.xui_secrets_nonce,
     );
     const panelUrl = buildPanelHttpsUrl(
-      exitPanel.panel_hostname,
-      exitPanel.xui_web_base_path,
-      exitPanel.xui_panel_port,
+      exitPanelRow.panel_hostname,
+      exitPanelRow.xui_web_base_path,
+      exitPanelRow.xui_panel_port,
     );
     if (panelUrl && xui.v === 1) {
       const subs = listRelaySubscribers(opts.db, opts.relayPairId).map((s) => ({
@@ -395,68 +490,35 @@ fi
         displayName: s.display_name,
         disabled: s.disabled === 1,
       }));
-      if (skipExitSubsPipeline && subscriberApply.mutation) {
-        const targetRow = (() => {
-          const m = subscriberApply.mutation!;
-          if (m.kind === "remove") {
-            return { token: m.token, displayName: m.displayName, disabled: false };
-          }
-          const row = opts.db
-            .query<{ display_name: string; token: string; disabled: number }, [number, number]>(
-              `SELECT display_name, token, disabled FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`,
-            )
-            .get(m.subId, opts.relayPairId);
-          if (!row) return null;
-          return { token: row.token, displayName: row.display_name, disabled: row.disabled === 1 };
-        })();
-        if (!targetRow) {
-          throw new Error("subscriber apply: target row missing after DB mutation");
-        }
-        const panelResult = await syncRelayExitPanelSubscribers({
-          panelBaseUrl: panelUrl,
-          adminUsername: xui.adminUsername,
-          adminPassword: xui.adminPassword,
-          config,
-          secrets,
-          subscribers: subs,
-          target: targetRow,
-          mutation: subscriberApply.mutation,
-        });
-        secrets = panelResult.secrets;
-        if (!fileDrift && !panelResult.changed) {
-          return { backupStamp: null, noop: true };
-        }
-      } else {
-        const panel = await provisionRelayExitPanel({
-          panelBaseUrl: panelUrl,
-          adminUsername: xui.adminUsername,
-          adminPassword: xui.adminPassword,
-          config,
-          secrets,
-          subscribers: subs,
-        });
-        secrets = panel.secrets;
-      }
+      const panel = await provisionRelayExitPanel({
+        panelBaseUrl: panelUrl,
+        adminUsername: xui.adminUsername,
+        adminPassword: xui.adminPassword,
+        config,
+        secrets,
+        subscribers: subs,
+      });
+      secrets = panel.secrets;
     }
   } else if (
     !subscriberApply &&
     !skipExitSubsPipeline &&
     !dockerE2e &&
-    exitPanel &&
-    exitPanel.operational_status === "working" &&
-    exitPanel.xui_secrets_ciphertext &&
-    exitPanel.xui_secrets_nonce &&
+    exitPanelRow &&
+    exitPanelRow.operational_status === "working" &&
+    exitPanelRow.xui_secrets_ciphertext &&
+    exitPanelRow.xui_secrets_nonce &&
     exitChangedSet.size > 0
   ) {
     const xui = await decryptXuiSecretsJson(
       opts.masterKey,
-      exitPanel.xui_secrets_ciphertext,
-      exitPanel.xui_secrets_nonce,
+      exitPanelRow.xui_secrets_ciphertext,
+      exitPanelRow.xui_secrets_nonce,
     );
     const panelUrl = buildPanelHttpsUrl(
-      exitPanel.panel_hostname,
-      exitPanel.xui_web_base_path,
-      exitPanel.xui_panel_port,
+      exitPanelRow.panel_hostname,
+      exitPanelRow.xui_web_base_path,
+      exitPanelRow.xui_panel_port,
     );
     if (panelUrl && xui.v === 1) {
       const subs = listRelaySubscribers(opts.db, opts.relayPairId).map((s) => ({
@@ -483,12 +545,13 @@ fi
     )
     .run(enc.ciphertext, enc.nonce, opts.relayPairId);
 
-  await probeRelayPairHealth({
+  const health = await probeRelayPairHealth({
     db: opts.db,
     masterKey: opts.masterKey,
     relayPairId: opts.relayPairId,
     sshExec: opts.sshExec,
   });
+  assertRelayApplyHealthOrThrow(health);
 
   recordRelayBackupRows(opts.db, opts.relayPairId, stamp, {
     entry: entryChangedSet.size > 0,

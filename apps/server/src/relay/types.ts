@@ -204,6 +204,7 @@ export const relayPairSecretsSchema = z.object({
         inboundId: z.number().int().positive(),
         enable: z.boolean(),
         uuid: z.string().optional(),
+        clientId: z.string().optional(),
         password: z.string().optional(),
         subId: z.string().optional(),
       }),

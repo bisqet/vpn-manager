@@ -177,6 +177,11 @@ function inferPanelKindFromRow(row: Record<string, unknown>): string | undefined
 export function panelClientsFromDockerProbe(
   probe: DockerProbeResult,
 ): NonNullable<RelayPairSecrets["panelImportedClients"]> {
+  const subscriberUuids = new Set(
+    probe.panel.clients
+      .map((r) => String(r.uuid ?? r.id ?? "").toLowerCase())
+      .filter((v) => v.length > 0),
+  );
   const inboundByClientId = new Map<number, number>();
   for (const link of probe.panel.clientInbounds) {
     const clientId = Number(link.clientId ?? link.client_id);
@@ -184,16 +189,75 @@ export function panelClientsFromDockerProbe(
     if (clientId && inboundId) inboundByClientId.set(clientId, inboundId);
   }
   const out: NonNullable<RelayPairSecrets["panelImportedClients"]> = [];
+  const seen = new Set<string>();
+
+  const pushRow = (input: {
+    email: string;
+    inboundId: number;
+    enable: boolean;
+    uuid?: string;
+    clientId?: string;
+    password?: string;
+    subId?: string;
+  }) => {
+    const email = input.email.trim();
+    if (!email || !input.inboundId) return;
+    const key = `${input.inboundId}:${email.toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({
+      email,
+      inboundId: input.inboundId,
+      enable: input.enable,
+      uuid: input.uuid,
+      clientId: input.clientId,
+      password: input.password,
+      subId: input.subId,
+    });
+  };
+
+  for (const inbound of probe.panel.inbounds) {
+    const inboundId = Number(inbound.id);
+    if (!inboundId) continue;
+    let clients: { id?: string; email?: string; enable?: boolean | number | string; subId?: string; password?: string }[] =
+      [];
+    try {
+      const settings = JSON.parse(String(inbound.settings ?? "{}")) as { clients?: unknown };
+      clients = Array.isArray(settings.clients) ? (settings.clients as typeof clients) : [];
+    } catch {
+      continue;
+    }
+    for (const c of clients) {
+      const clientId = String(c.id ?? "").trim();
+      const uuid = clientId.toLowerCase();
+      if (!uuid || !subscriberUuids.has(uuid)) continue;
+      const email = String(c.email ?? "").trim();
+      if (!email) continue;
+      const enableRaw = c.enable ?? true;
+      pushRow({
+        email,
+        inboundId,
+        enable: enableRaw === true || enableRaw === 1 || enableRaw === "true",
+        uuid: clientId,
+        clientId,
+        password: c.password ? String(c.password) : undefined,
+        subId: c.subId ? String(c.subId) : undefined,
+      });
+    }
+  }
+
   for (const row of probe.panel.clients) {
     const id = Number(row.id);
     const email = String(row.email ?? row.Email ?? "").trim();
-    if (!id || !email) continue;
+    const uuid = String(row.uuid ?? row.id ?? "").toLowerCase();
+    if (!email || !subscriberUuids.has(uuid)) continue;
     const enableRaw = row.enable ?? row.Enable ?? true;
-    out.push({
+    pushRow({
       email,
       inboundId: inboundByClientId.get(id) ?? Math.max(1, Number(row.inboundId ?? row.inbound_id ?? 1)),
       enable: enableRaw === true || enableRaw === 1 || enableRaw === "true",
-      uuid: row.uuid ? String(row.uuid) : row.id ? String(row.id) : undefined,
+      uuid: uuid || undefined,
+      clientId: row.id ? String(row.id) : undefined,
       password: row.password ? String(row.password) : undefined,
       subId: row.subId ? String(row.subId) : row.sub_id ? String(row.sub_id) : undefined,
     });
@@ -285,7 +349,13 @@ export function inferSubscriberDefaultPanelInboundTags(
       .map((r) => String(r.uuid ?? r.id ?? "").toLowerCase())
       .filter((v) => v.length > 0),
   );
-  if (importedUuids.size === 0) return [];
+  const importedEmails = new Set(
+    probe.panel.clients
+      .map((r) => String(r.email ?? r.Email ?? "").toLowerCase())
+      .filter((v) => v.length > 0),
+  );
+  const subscriberCount = Math.max(1, importedUuids.size);
+  const threshold = Math.ceil(subscriberCount * 0.5);
 
   const tags: string[] = [];
   for (const adopt of adoptions) {
@@ -299,21 +369,17 @@ export function inferSubscriberDefaultPanelInboundTags(
       continue;
     }
     if (clients.length === 0) continue;
+    if (clients.length === 1) continue;
 
-    const hasImported = clients.some((c) => {
+    const subscribersInInbound = new Set<string>();
+    for (const c of clients) {
       const id = String(c.id ?? "").toLowerCase();
-      return importedUuids.has(id);
-    });
-    if (!hasImported) continue;
-
-    const allUnrelatedOnly = clients.every((c) => {
-      const id = String(c.id ?? "").toLowerCase();
-      const email = String(c.email ?? "");
-      if (importedUuids.has(id)) return false;
-      if (email.startsWith(VPNMGR_SUB_PREFIX)) return false;
-      return email.length > 0;
-    });
-    if (allUnrelatedOnly) continue;
+      const email = String(c.email ?? "").toLowerCase();
+      if (id && importedUuids.has(id)) subscribersInInbound.add(id);
+      else if (email && importedEmails.has(email)) subscribersInInbound.add(email);
+    }
+    if (subscribersInInbound.size < threshold) continue;
+    if (subscribersInInbound.size < importedUuids.size && clients.length >= 4) continue;
 
     tags.push(adopt.catalogTag);
   }

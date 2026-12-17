@@ -4,31 +4,55 @@ import type { RelayPairSecrets } from "./types";
 
 const CLIENT_EMAIL_PREFIX = "vpnmgr-sub-";
 
+export function panelImportedRowsForSubscriber(
+  sub: { token: string; displayName: string },
+  secrets: RelayPairSecrets,
+  opts?: { includePreviousToken?: string },
+): NonNullable<RelayPairSecrets["panelImportedClients"]> {
+  const tokens = new Set<string>([sub.token.toLowerCase()]);
+  if (opts?.includePreviousToken) tokens.add(opts.includePreviousToken.toLowerCase());
+  const rows = secrets.panelImportedClients ?? [];
+  return rows.filter((r) => {
+    const uuid = r.uuid?.toLowerCase();
+    if (uuid && tokens.has(uuid)) return true;
+    return r.email === sub.displayName;
+  });
+}
+
 export function panelEmailsForSubscriber(
   sub: { token: string; displayName: string },
   secrets: RelayPairSecrets,
   opts?: { includePreviousToken?: string },
 ): string[] {
-  const tokens = new Set<string>([sub.token.toLowerCase()]);
-  if (opts?.includePreviousToken) tokens.add(opts.includePreviousToken.toLowerCase());
-  const emails = new Set<string>();
-  for (const row of secrets.panelImportedClients ?? []) {
-    const uuid = row.uuid?.toLowerCase();
-    if (uuid && tokens.has(uuid) && row.email) emails.add(row.email);
-    if (row.email === sub.displayName) emails.add(row.email);
-  }
+  const imported = panelImportedRowsForSubscriber(sub, secrets, opts);
+  const emails = new Set<string>(imported.map((r) => r.email).filter(Boolean));
   if (emails.size === 0) emails.add(panelEmailForSubscriber(sub, secrets));
   return [...emails];
 }
 
+export function legacyPanelEmailForInbound(
+  sub: { token: string; displayName: string },
+  adopt: { catalogTag: string; existingInboundTag: string; existingInboundId: number },
+  secrets: RelayPairSecrets,
+): string {
+  const imported = panelImportedRowsForSubscriber(sub, secrets).find(
+    (r) => r.inboundId === adopt.existingInboundId,
+  );
+  if (imported?.email) return imported.email;
+  const tag = adopt.existingInboundTag || adopt.catalogTag;
+  const slug = tag.replace(/[^a-zA-Z0-9_-]+/g, "-").slice(0, 24);
+  return `${CLIENT_EMAIL_PREFIX}${sub.token.slice(0, 12)}-${slug}@relay.local`;
+}
+
 export function inboundIdsForImportedSubscriber(
-  sub: { token: string },
+  sub: { token: string; displayName?: string },
   secrets: RelayPairSecrets,
 ): number[] {
-  const ids = secrets.panelImportedClients
-    ?.filter((c) => c.uuid && c.uuid.toLowerCase() === sub.token.toLowerCase())
-    .map((c) => c.inboundId);
-  return ids ? [...new Set(ids)] : [];
+  const rows = panelImportedRowsForSubscriber(
+    { token: sub.token, displayName: sub.displayName ?? "" },
+    secrets,
+  );
+  return [...new Set(rows.map((c) => c.inboundId))];
 }
 
 export function inboundIdsForNewSubscriber(
