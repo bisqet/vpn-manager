@@ -6,6 +6,7 @@ import { enrichRelaySubscriberArtifacts } from "./relaySubscriberRealityEnrich";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { patchHy2YamlUserpass } from "./relayHy2SidecarPatch";
 import { patchSubsUsersForMutation } from "./relaySubsUsersLivePatch";
+import { patchTuicConfigUserInPlace, tuicIdentityForSubscriber } from "./relayTuicSidecarPatch";
 
 export type RelaySubscriberMutation =
   | { kind: "add"; subId: number }
@@ -22,14 +23,32 @@ function sidecarHostPath(config: RelayPairConfig, slot: "hy2" | "hy2b" | "tuic")
 export function hy2UserNameForRow(
   row: { display_name: string; token: string },
   secrets: RelayPairSecrets,
+  opts?: { previousToken?: string },
 ): string {
   const map = secrets.hy2EntryUserPasswords ?? {};
   if (map[row.display_name]) return row.display_name;
-  const byPassword = Object.entries(map).find(([, pw]) => pw === row.token);
-  if (byPassword) return byPassword[0];
-  const importedEmail = secrets.panelImportedClients?.find((c) => c.uuid?.toLowerCase() === row.token.toLowerCase());
-  if (importedEmail?.email && map[importedEmail.email.split("@")[0] ?? ""]) {
-    return importedEmail.email.split("@")[0]!;
+  const hy2Inbound = secrets.entryHy2FastInbound as
+    | { users?: { name?: string; password?: string; uuid?: string }[] }
+    | undefined;
+  const tokenHints = [row.token, opts?.previousToken].filter(Boolean) as string[];
+  for (const hint of tokenHints) {
+    const byPassword = Object.entries(map).find(([, pw]) => pw === hint);
+    if (byPassword) return byPassword[0];
+    for (const u of hy2Inbound?.users ?? []) {
+      if (u.password === hint || u.uuid === hint) {
+        if (u.name) return u.name;
+      }
+    }
+  }
+  for (const [name, pw] of Object.entries(map)) {
+    if (pw === row.token) return name;
+  }
+  const importedEmail = secrets.panelImportedClients?.find(
+    (c) => c.uuid?.toLowerCase() === row.token.toLowerCase(),
+  );
+  if (importedEmail?.email) {
+    const local = importedEmail.email.split("@")[0] ?? "";
+    if (local && map[local]) return local;
   }
   return row.display_name;
 }
@@ -85,47 +104,6 @@ function buildSubscriberLinks(
   return plain ? plain.split("\n").filter(Boolean) : [];
 }
 
-function patchTuicConfigUser(
-  raw: string,
-  userName: string,
-  token: string,
-  mode: "add" | "remove" | "rotate",
-  previousToken?: string,
-): string | null {
-  let doc: {
-    inbounds?: { users?: { name?: string; uuid?: string; password?: string }[] }[];
-  };
-  try {
-    doc = JSON.parse(raw) as typeof doc;
-  } catch {
-    return null;
-  }
-  const inbound = doc.inbounds?.[0];
-  if (!inbound?.users) return null;
-  const users = [...inbound.users];
-  const idx = users.findIndex(
-    (u) =>
-      u.name === userName ||
-      u.name === token ||
-      (previousToken && (u.name === previousToken || u.uuid === previousToken)),
-  );
-  if (mode === "remove") {
-    if (idx < 0) return null;
-    users.splice(idx, 1);
-  } else if (mode === "rotate") {
-    if (idx < 0) return null;
-    const row = users[idx]!;
-    users[idx] = { ...row, name: userName, uuid: token, password: token };
-  } else {
-    if (idx >= 0) return null;
-    users.push({ name: userName, uuid: token, password: token });
-  }
-  const next = { ...doc, inbounds: [{ ...inbound, users }] };
-  const text = `${JSON.stringify(next, null, 2)}\n`;
-  if (text === raw) return null;
-  return text;
-}
-
 /** Provisioning-style full exit bundle (greenfield / docker e2e). */
 export async function buildProvisionSubscriberExitFiles(input: {
   db: Database;
@@ -152,11 +130,13 @@ export function buildAdoptedSubscriberApplyPatches(input: {
 
   const liveEntryFast = input.onHostFiles["/etc/vpn-relay/fast.json"]?.trim();
   let snap = secrets.entryFastJsonSnapshot?.trim() ? secrets.entryFastJsonSnapshot! : liveEntryFast ?? "";
-  if (snap && input.mutation) {
+  if (snap && input.mutation && input.mutation.kind !== "update") {
     const rows = loadSubscribers(input.db, input.relayPairId);
     const row = rows.find((r) => r.id === input.mutation!.subId);
     if (row) {
-      const hy2UserName = hy2UserNameForRow(row, secrets);
+      const rotatePrev =
+        input.mutation.kind === "rotate" ? input.mutation.previousToken : undefined;
+      const hy2UserName = hy2UserNameForRow(row, secrets, { previousToken: rotatePrev });
       const password = secrets.hy2EntryUserPasswords?.[hy2UserName] ?? row.token;
       let patch;
       switch (input.mutation.kind) {
@@ -210,7 +190,7 @@ export function buildAdoptedSubscriberApplyPatches(input: {
   const subsLive =
     input.onHostFiles["/root/vpn-subs/subs-users.json"] ??
     input.config.adoption?.subsUsersJsonSnapshot?.trim();
-  if (subsLive && input.mutation) {
+  if (subsLive && input.mutation && input.mutation.kind !== "update") {
     const rows = loadSubscribers(input.db, input.relayPairId);
     const mutated = rows.find((r) => r.id === input.mutation!.subId);
     if (mutated || input.mutation.kind === "remove") {
@@ -241,7 +221,7 @@ export function buildAdoptedSubscriberApplyPatches(input: {
   const hy2bPath = sidecarHostPath(input.config, "hy2b");
   const tuicPath = sidecarHostPath(input.config, "tuic");
   const hosts = [hy2Path, hy2bPath].filter(Boolean) as string[];
-  if (input.mutation) {
+  if (input.mutation && input.mutation.kind !== "update") {
     const rows = loadSubscribers(input.db, input.relayPairId);
     const row = rows.find((r) => r.id === input.mutation!.subId) ?? {
       display_name: input.mutation.kind === "remove" ? input.mutation.displayName : "",
@@ -253,7 +233,9 @@ export function buildAdoptedSubscriberApplyPatches(input: {
       traffic_total: 0,
       traffic_expire: 0,
     };
-    const hy2UserName = hy2UserNameForRow(row, secrets);
+    const rotatePrev =
+      input.mutation.kind === "rotate" ? input.mutation.previousToken : undefined;
+    const hy2UserName = hy2UserNameForRow(row, secrets, { previousToken: rotatePrev });
     const password = secrets.hy2EntryUserPasswords?.[hy2UserName] ?? row.token;
     for (const path of hosts) {
       const raw = input.onHostFiles[path] ?? "";
@@ -268,14 +250,20 @@ export function buildAdoptedSubscriberApplyPatches(input: {
     }
     const tuicRaw = tuicPath ? (input.onHostFiles[tuicPath] ?? "") : "";
     if (tuicRaw.trim() && tuicPath) {
-      const tuicUser = row.token;
+      const tuicIdentity = tuicIdentityForSubscriber(row, tuicRaw);
       const rotatePrev = input.mutation.kind === "rotate" ? input.mutation.previousToken : undefined;
       let tuicMode: "add" | "remove" | "rotate" = "add";
       if (input.mutation.kind === "remove") tuicMode = "remove";
       else if (input.mutation.kind === "rotate") tuicMode = "rotate";
       else if (input.mutation.kind === "disable" && !input.mutation.enabled) tuicMode = "remove";
       else if (input.mutation.kind === "disable" && input.mutation.enabled) tuicMode = "add";
-      const tuicNext = patchTuicConfigUser(tuicRaw, tuicUser, row.token, tuicMode, rotatePrev);
+      const tuicNext = patchTuicConfigUserInPlace(
+        tuicRaw,
+        tuicIdentity,
+        row.token,
+        tuicMode,
+        rotatePrev,
+      );
       if (tuicNext && tuicNext !== tuicRaw) exit[tuicPath] = tuicNext;
     }
   }

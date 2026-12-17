@@ -55,9 +55,10 @@ export async function addPanelSubscriberClient(input: {
   const fetchFn = input.fetchFn ?? fetch;
   if (input.mode === "v3") {
     const url = new URL("panel/api/clients/add", input.panelApiBase).href;
+    const inboundIds = input.inboundIds ?? [input.inboundId];
     const body = {
-      ...input.client,
-      inboundIds: input.inboundIds ?? [input.inboundId],
+      client: input.client,
+      inboundIds,
     };
     const res = await fetchFn(url, {
       method: "POST",

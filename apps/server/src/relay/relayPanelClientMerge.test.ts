@@ -37,38 +37,69 @@ describe("relayPanelClientMerge adopted panel scope", () => {
 });
 
 describe("inferSubscriberDefaultPanelInboundTags", () => {
-  test("excludes empty and unrelated-only inbounds", () => {
+  test("keeps only inbounds shared by most imported subscribers", () => {
+    const subA = "aaaa1111-1111-4111-8111-111111111111";
+    const subB = "bbbb2222-2222-4222-8222-222222222222";
+    const foreignClients = Array.from({ length: 8 }, (_, i) => ({
+      id: `cccc3333-3333-4333-8333-3333333333${i.toString().padStart(2, "0")}`,
+      email: `foreign-${i}@operator.example`,
+    }));
     const probe = {
       panel: {
         inbounds: [
-          { id: 1, tag: "empty", port: 10443, settings: JSON.stringify({ clients: [] }) },
-          {
-            id: 2,
-            tag: "shared",
-            port: 443,
-            settings: JSON.stringify({
-              clients: [{ id: "aaaa1111-1111-4111-8111-111111111111", email: "sub@local" }],
-            }),
-          },
+          { id: 1, tag: "empty-a", port: 10440, settings: JSON.stringify({ clients: [] }) },
+          { id: 2, tag: "empty-b", port: 10441, settings: JSON.stringify({ clients: [] }) },
           {
             id: 3,
-            tag: "foreign-only",
-            port: 5443,
+            tag: "shared-one",
+            port: 443,
             settings: JSON.stringify({
-              clients: [{ id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", email: "operator@foreign.example" }],
+              clients: [
+                { id: subA, email: "sub-a@relay.local" },
+                { id: subB, email: "sub-b@relay.local" },
+              ],
             }),
           },
+          {
+            id: 4,
+            tag: "shared-two",
+            port: 444,
+            settings: JSON.stringify({
+              clients: [
+                { id: subA, email: "sub-a-vis@relay.local" },
+                { id: subB, email: "sub-b-vis@relay.local" },
+              ],
+            }),
+          },
+          {
+            id: 5,
+            tag: "unrelated",
+            port: 5443,
+            settings: JSON.stringify({ clients: foreignClients }),
+          },
+          {
+            id: 6,
+            tag: "single-sub",
+            port: 6453,
+            settings: JSON.stringify({ clients: [{ id: subA, email: "solo@relay.local" }] }),
+          },
         ],
-        clients: [{ id: "aaaa1111-1111-4111-8111-111111111111", uuid: "aaaa1111-1111-4111-8111-111111111111", email: "sub@local" }],
+        clients: [
+          { id: subA, uuid: subA, email: "sub-a@relay.local" },
+          { id: subB, uuid: subB, email: "sub-b@relay.local" },
+        ],
         clientInbounds: [],
       },
     } as unknown as DockerProbeResult;
     const adoptions = [
-      { catalogTag: "empty", existingInboundId: 1, existingInboundTag: "empty", port: 10443, kind: "vision-reality-tcp" },
-      { catalogTag: "shared", existingInboundId: 2, existingInboundTag: "shared", port: 443, kind: "vision-reality-tcp" },
-      { catalogTag: "foreign", existingInboundId: 3, existingInboundTag: "foreign-only", port: 5443, kind: "vision-reality-tcp" },
+      { catalogTag: "empty-a", existingInboundId: 1, existingInboundTag: "empty-a", port: 10440, kind: "vision-reality-tcp" },
+      { catalogTag: "empty-b", existingInboundId: 2, existingInboundTag: "empty-b", port: 10441, kind: "vision-reality-tcp" },
+      { catalogTag: "shared-one", existingInboundId: 3, existingInboundTag: "shared-one", port: 443, kind: "vision-reality-tcp" },
+      { catalogTag: "shared-two", existingInboundId: 4, existingInboundTag: "shared-two", port: 444, kind: "vision-reality-tcp" },
+      { catalogTag: "unrelated", existingInboundId: 5, existingInboundTag: "unrelated", port: 5443, kind: "vision-reality-tcp" },
+      { catalogTag: "single-sub", existingInboundId: 6, existingInboundTag: "single-sub", port: 6453, kind: "vision-reality-tcp" },
     ];
     const tags = inferSubscriberDefaultPanelInboundTags(probe, adoptions);
-    expect(tags).toEqual(["shared"]);
+    expect(tags.sort()).toEqual(["shared-one", "shared-two"].sort());
   });
 });

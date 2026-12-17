@@ -26,9 +26,12 @@ import {
 import {
   inboundIdsForImportedSubscriber,
   inboundIdsForNewSubscriber,
+  legacyPanelEmailForInbound,
   panelEmailsForSubscriber,
+  panelImportedRowsForSubscriber,
   rotatePanelImportedClientTokens,
 } from "./relayPanelClientMerge";
+import type { PanelMutationLedgerEntry } from "../xui/panelClientCompensate";
 import type { RelaySubscriberMutation } from "./relaySubscriberDesired";
 import { relayExitPanelInboundCatalog } from "./relayPanelInboundCatalog";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
@@ -269,10 +272,10 @@ export async function syncRelayExitPanelSubscribers(input: {
   target: RelaySubscriberForPanel;
   mutation: RelaySubscriberMutation;
   fetchFn?: typeof fetch;
-}): Promise<{ changed: boolean; secrets: RelayPairSecrets }> {
+}): Promise<{ changed: boolean; secrets: RelayPairSecrets; ledger: PanelMutationLedgerEntry[] }> {
   const fetchFn = input.fetchFn ?? fetch;
   const adoptions = input.config.adoption?.panelInboundAdoptions ?? [];
-  if (adoptions.length === 0) return { changed: false, secrets: input.secrets };
+  if (adoptions.length === 0) return { changed: false, secrets: input.secrets, ledger: [] };
 
   const { base, cookieHeader } = await loginCookie({
     panelBaseUrl: input.panelBaseUrl,
@@ -286,6 +289,7 @@ export async function syncRelayExitPanelSubscribers(input: {
   const subscriber = input.target;
   let secrets = input.secrets;
   let changed = false;
+  const ledger: PanelMutationLedgerEntry[] = [];
 
   const catalog = relayExitPanelInboundCatalog(input.config);
 
@@ -298,31 +302,69 @@ export async function syncRelayExitPanelSubscribers(input: {
   };
 
   const rotatePrevToken = mutation.kind === "rotate" ? mutation.previousToken : undefined;
-  const emails =
-    mutation.kind === "remove" || mutation.kind === "rotate"
-      ? panelEmailsForSubscriber(subscriber, secrets, { includePreviousToken: rotatePrevToken })
-      : panelEmailsForSubscriber(subscriber, secrets);
 
-  for (const adopt of adoptions) {
-    const row = await fetchInboundRowByTag({
-      panelApiBase: base,
-      cookieHeader,
-      inboundTag: adopt.existingInboundTag,
-      fetchFn,
-    });
-    if (!row?.id) continue;
+  const flowForAdopt = (catalogTag: string) => {
+    const spec = catalog.find((c) => c.tag === catalogTag);
+    return clientFlowForInboundKind(spec?.kind);
+  };
 
-    const settingsObj = parseInboundSettingsObject(
-      typeof row.settings === "string" ? row.settings : undefined,
-    );
-    const clients = Array.isArray(settingsObj.clients) ? (settingsObj.clients as PanelClientRow[]) : [];
-    const spec = catalog.find((c) => c.tag === adopt.catalogTag);
-    const flow = clientFlowForInboundKind(spec?.kind);
+  const importedRows = panelImportedRowsForSubscriber(subscriber, secrets, {
+    includePreviousToken: rotatePrevToken,
+  });
 
-    if (mutation.kind === "add" && !subscriber.disabled) {
-      if (!targetInboundIds(subscriber).includes(adopt.existingInboundId)) continue;
-      for (const email of emails) {
+  if (mutation.kind === "add" && !subscriber.disabled) {
+    const inboundIds = targetInboundIds(subscriber);
+    const activeAdoptions = adoptions.filter((a) => inboundIds.includes(a.existingInboundId));
+    if (apiMode === "v3") {
+      const email = panelEmailsForSubscriber(subscriber, secrets)[0]!;
+      const flow = flowForAdopt(activeAdoptions[0]?.catalogTag ?? "");
+      const newClient = {
+        id: subscriber.token,
+        email,
+        enable: true,
+        flow,
+        limitIp: 0,
+        totalGB: 0,
+        expiryTime: 0,
+        tgId: 0,
+        subId: randomSubId(16),
+        comment: "",
+        reset: 0,
+      };
+      await addPanelSubscriberClient({
+        panelApiBase: base,
+        cookieHeader,
+        mode: apiMode,
+        inboundId: inboundIds[0] ?? activeAdoptions[0]?.existingInboundId ?? 1,
+        inboundIds,
+        client: newClient,
+        fetchFn,
+      });
+      ledger.push({
+        op: "add",
+        mode: apiMode,
+        inboundId: inboundIds[0] ?? 1,
+        inboundIds,
+        email,
+        client: newClient,
+      });
+      changed = true;
+    } else {
+      for (const adopt of activeAdoptions) {
+        const email = legacyPanelEmailForInbound(subscriber, adopt, secrets);
+        const row = await fetchInboundRowByTag({
+          panelApiBase: base,
+          cookieHeader,
+          inboundTag: adopt.existingInboundTag,
+          fetchFn,
+        });
+        if (!row?.id) continue;
+        const settingsObj = parseInboundSettingsObject(
+          typeof row.settings === "string" ? row.settings : undefined,
+        );
+        const clients = Array.isArray(settingsObj.clients) ? (settingsObj.clients as PanelClientRow[]) : [];
         if (findClientByEmail(clients, email)) continue;
+        const flow = flowForAdopt(adopt.catalogTag);
         const newClient = {
           id: subscriber.token,
           email,
@@ -341,90 +383,161 @@ export async function syncRelayExitPanelSubscribers(input: {
           cookieHeader,
           mode: apiMode,
           inboundId: adopt.existingInboundId,
-          inboundIds: targetInboundIds(subscriber),
+          inboundIds: [adopt.existingInboundId],
           client: newClient,
           fetchFn,
         });
-        changed = true;
-      }
-      continue;
-    }
-
-    if (mutation.kind === "remove") {
-      if (!targetInboundIds(subscriber).includes(adopt.existingInboundId)) continue;
-      for (const email of emails) {
-        const existing = findClientByEmail(clients, email);
-        if (existing?.id === undefined || existing.id === "") continue;
-        await delPanelSubscriberClient({
-          panelApiBase: base,
-          cookieHeader,
+        ledger.push({
+          op: "add",
           mode: apiMode,
           inboundId: adopt.existingInboundId,
-          clientId: existing.id,
+          inboundIds: [adopt.existingInboundId],
           email,
-          fetchFn,
-        });
-        changed = true;
-      }
-      continue;
-    }
-
-    if (mutation.kind === "rotate" && rotatePrevToken) {
-      if (!targetInboundIds(subscriber).includes(adopt.existingInboundId)) continue;
-      for (const email of emails) {
-        const existing = findClientByEmail(clients, email);
-        if (existing?.id === undefined || existing.id === "") continue;
-        const updated = {
-          ...existing,
-          id: subscriber.token,
-          email,
-          enable: true,
-          flow: existing.flow ?? flow,
-        };
-        await updatePanelSubscriberClient({
-          panelApiBase: base,
-          cookieHeader,
-          mode: apiMode,
-          inboundId: adopt.existingInboundId,
-          clientId: existing.id,
-          email,
-          client: updated,
-          fetchFn,
-        });
-        changed = true;
-      }
-      continue;
-    }
-
-    if (mutation.kind === "disable" || mutation.kind === "update") {
-      if (!targetInboundIds(subscriber).includes(adopt.existingInboundId)) continue;
-      for (const email of emails) {
-        const existing = findClientByEmail(clients, email);
-        if (existing?.id === undefined || existing.id === "") continue;
-        const enable = mutation.kind === "disable" ? mutation.enabled : existing.enable !== false;
-        if (existing.enable === enable) continue;
-        const updated = { ...existing, enable };
-        await updatePanelSubscriberClient({
-          panelApiBase: base,
-          cookieHeader,
-          mode: apiMode,
-          inboundId: adopt.existingInboundId,
-          clientId: existing.id,
-          email,
-          client: updated,
-          fetchFn,
+          client: newClient,
         });
         changed = true;
       }
     }
-  }
-
-  if (mutation.kind === "rotate" && rotatePrevToken) {
+  } else if (mutation.kind === "remove") {
+    const seenEmailInbound = new Set<string>();
+    for (const imp of importedRows) {
+      const key = `${imp.inboundId}:${imp.email}`;
+      if (seenEmailInbound.has(key)) continue;
+      seenEmailInbound.add(key);
+      const row = await fetchInboundRowByTag({
+        panelApiBase: base,
+        cookieHeader,
+        inboundTag:
+          adoptions.find((a) => a.existingInboundId === imp.inboundId)?.existingInboundTag ??
+          adoptTagForInbound(adoptions, imp.inboundId),
+        fetchFn,
+      });
+      if (!row?.id) continue;
+      const settingsObj = parseInboundSettingsObject(
+        typeof row.settings === "string" ? row.settings : undefined,
+      );
+      const clients = Array.isArray(settingsObj.clients) ? (settingsObj.clients as PanelClientRow[]) : [];
+      const existing = findClientByEmail(clients, imp.email);
+      if (existing?.id === undefined || existing.id === "") continue;
+      await delPanelSubscriberClient({
+        panelApiBase: base,
+        cookieHeader,
+        mode: apiMode,
+        inboundId: imp.inboundId,
+        clientId: existing.id,
+        email: imp.email,
+        fetchFn,
+      });
+      ledger.push({
+        op: "del",
+        mode: apiMode,
+        inboundId: imp.inboundId,
+        inboundIds: [imp.inboundId],
+        email: imp.email,
+        clientId: existing.id,
+        deletedClient: { ...existing },
+      });
+      changed = true;
+    }
+  } else if (mutation.kind === "rotate" && rotatePrevToken) {
+    for (const imp of importedRows) {
+      const row = await fetchInboundRowByTag({
+        panelApiBase: base,
+        cookieHeader,
+        inboundTag:
+          adoptions.find((a) => a.existingInboundId === imp.inboundId)?.existingInboundTag ??
+          adoptTagForInbound(adoptions, imp.inboundId),
+        fetchFn,
+      });
+      if (!row?.id) continue;
+      const settingsObj = parseInboundSettingsObject(
+        typeof row.settings === "string" ? row.settings : undefined,
+      );
+      const clients = Array.isArray(settingsObj.clients) ? (settingsObj.clients as PanelClientRow[]) : [];
+      const existing = findClientByEmail(clients, imp.email);
+      if (existing?.id === undefined || existing.id === "") continue;
+      const flow = flowForAdopt(
+        adoptions.find((a) => a.existingInboundId === imp.inboundId)?.catalogTag ?? "",
+      );
+      const updated = {
+        ...existing,
+        id: subscriber.token,
+        email: imp.email,
+        enable: true,
+        flow: existing.flow ?? flow,
+      };
+      await updatePanelSubscriberClient({
+        panelApiBase: base,
+        cookieHeader,
+        mode: apiMode,
+        inboundId: imp.inboundId,
+        clientId: existing.id,
+        email: imp.email,
+        client: updated,
+        fetchFn,
+      });
+      ledger.push({
+        op: "update",
+        mode: apiMode,
+        inboundId: imp.inboundId,
+        email: imp.email,
+        clientId: existing.id,
+        previousClient: { ...existing },
+      });
+      changed = true;
+    }
     secrets = rotatePanelImportedClientTokens(secrets, rotatePrevToken, subscriber.token);
+  } else if (mutation.kind === "disable") {
+    for (const imp of importedRows) {
+      const row = await fetchInboundRowByTag({
+        panelApiBase: base,
+        cookieHeader,
+        inboundTag:
+          adoptions.find((a) => a.existingInboundId === imp.inboundId)?.existingInboundTag ??
+          adoptTagForInbound(adoptions, imp.inboundId),
+        fetchFn,
+      });
+      if (!row?.id) continue;
+      const settingsObj = parseInboundSettingsObject(
+        typeof row.settings === "string" ? row.settings : undefined,
+      );
+      const clients = Array.isArray(settingsObj.clients) ? (settingsObj.clients as PanelClientRow[]) : [];
+      const existing = findClientByEmail(clients, imp.email);
+      if (existing?.id === undefined || existing.id === "") continue;
+      const enable = mutation.enabled;
+      if (existing.enable === enable) continue;
+      const updated = { ...existing, enable };
+      await updatePanelSubscriberClient({
+        panelApiBase: base,
+        cookieHeader,
+        mode: apiMode,
+        inboundId: imp.inboundId,
+        clientId: existing.id,
+        email: imp.email,
+        client: updated,
+        fetchFn,
+      });
+      ledger.push({
+        op: "update",
+        mode: apiMode,
+        inboundId: imp.inboundId,
+        email: imp.email,
+        clientId: existing.id,
+        previousClient: { ...existing },
+      });
+      changed = true;
+    }
   }
 
   if (changed) {
     await restartPanelXrayService({ panelBaseUrl: base, cookieHeader, fetchFn });
   }
-  return { changed, secrets };
+  return { changed, secrets, ledger };
+}
+
+function adoptTagForInbound(
+  adoptions: { existingInboundId: number; existingInboundTag: string }[],
+  inboundId: number,
+): string {
+  return adoptions.find((a) => a.existingInboundId === inboundId)?.existingInboundTag ?? "inbound";
 }

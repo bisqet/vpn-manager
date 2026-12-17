@@ -82,27 +82,38 @@ function spliceHy2UserObject(
   );
 
   if (mutation.kind === "remove") {
-    const m = objRe.exec(arrayBody);
-    if (!m) return null;
-    let nextBody = arrayBody.slice(0, m.index) + arrayBody.slice(m.index + m[0].length);
+    const nameNeedle = `"name": ${JSON.stringify(hy2UserName)}`;
+    const nameAt = arrayBody.indexOf(nameNeedle);
+    if (nameAt < 0) return null;
+    const open = arrayBody.lastIndexOf("{", nameAt);
+    let close = arrayBody.indexOf("}", nameAt);
+    if (open < 0 || close < 0) return null;
+    let end = close + 1;
+    while (arrayBody[end] === "," || arrayBody[end] === " " || arrayBody[end] === "\n") {
+      end += 1;
+    }
+    if (arrayBody[end - 1] === ",") end -= 1;
+    let nextBody = arrayBody.slice(0, open) + arrayBody.slice(close + 1);
     nextBody = nextBody.replace(/,\s*,/g, ",").replace(/,\s*$/m, "");
-    return (
-      snapshot.slice(0, bounds.arrayStart) + nextBody + snapshot.slice(bounds.arrayEnd)
-    );
+    return snapshot.slice(0, bounds.arrayStart) + nextBody + snapshot.slice(bounds.arrayEnd);
   }
 
   if (mutation.kind === "rotate") {
-    const m = objRe.exec(arrayBody);
-    if (!m) return null;
-    const objText = m[0];
+    const nameNeedle = `"name": ${JSON.stringify(hy2UserName)}`;
+    const nameAt = arrayBody.indexOf(nameNeedle);
+    if (nameAt < 0) return null;
+    const open = arrayBody.lastIndexOf("{", nameAt);
+    const close = arrayBody.indexOf("}", nameAt);
+    if (open < 0 || close < 0) return null;
+    const objText = arrayBody.slice(open, close + 1);
     const pwRe = /("password"\s*:\s*)"[^"]*"/;
     if (!pwRe.test(objText)) return null;
     const newObj = objText.replace(pwRe, `$1${JSON.stringify(mutation.newPassword)}`);
     return (
       snapshot.slice(0, bounds.arrayStart) +
-      arrayBody.slice(0, m.index) +
+      arrayBody.slice(0, open) +
       newObj +
-      arrayBody.slice(m.index + m[0].length) +
+      arrayBody.slice(close + 1) +
       snapshot.slice(bounds.arrayEnd)
     );
   }

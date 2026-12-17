@@ -110,10 +110,18 @@ class PanelHandler(BaseHTTPRequestHandler):
             if not isinstance(inbound_ids, list) or len(inbound_ids) < 1:
                 self._send_json(200, {"success": False, "msg": "inboundIds required"})
                 return
-            if not payload.get("id") or not payload.get("email"):
-                self._send_json(200, {"success": False, "msg": "client id and email required"})
+            if any(k in payload for k in ("id", "email")):
+                self._send_json(200, {"success": False, "msg": "client object required"})
                 return
-            client = {k: v for k, v in payload.items() if k != "inboundIds"}
+            client = payload.get("client")
+            if not isinstance(client, dict) or not client.get("id") or not client.get("email"):
+                self._send_json(200, {"success": False, "msg": "client email is required"})
+                return
+            email = str(client.get("email"))
+            err = self._email_conflict_error(email)
+            if err:
+                self._send_json(200, {"success": False, "msg": err})
+                return
             for inbound_id in inbound_ids:
                 self._mutate_clients(int(inbound_id), "add", client)
             self._send_json(200, {"success": True, "msg": "ok"})
@@ -157,7 +165,13 @@ class PanelHandler(BaseHTTPRequestHandler):
             if not isinstance(settings.get("clients"), list) or not settings["clients"]:
                 self._send_json(200, {"success": False, "msg": "legacy settings.clients required"})
                 return
-            self._mutate_clients(inbound_id, "add", settings["clients"][0])
+            client = settings["clients"][0]
+            email = str(client.get("email") or "")
+            err = self._email_conflict_error(email)
+            if err:
+                self._send_json(200, {"success": False, "msg": err})
+                return
+            self._mutate_clients(inbound_id, "add", client)
             self._send_json(200, {"success": True, "msg": "ok"})
             return
 
@@ -221,6 +235,21 @@ class PanelHandler(BaseHTTPRequestHandler):
                 return {}
         parsed = urllib.parse.parse_qs(raw.decode("utf-8"))
         return {k: (v[0] if v else "") for k, v in parsed.items()}
+
+    def _email_conflict_error(self, email: str) -> str | None:
+        if not email:
+            return "email required"
+        state = load_state()
+        for inbound in state["inbounds"]:
+            settings_raw = inbound.get("settings") or "{}"
+            settings = json.loads(settings_raw) if isinstance(settings_raw, str) else dict(settings_raw)
+            clients = settings.get("clients")
+            if not isinstance(clients, list):
+                continue
+            for row in clients:
+                if str(row.get("email") or "").lower() == email.lower():
+                    return "email already in use"
+        return None
 
     def _mutate_all_inbounds_by_email(self, email: str, op: str, client: dict[str, Any]) -> None:
         state = load_state()

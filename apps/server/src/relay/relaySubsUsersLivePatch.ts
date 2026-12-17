@@ -58,14 +58,27 @@ export function appendSubsUsersEntry(
 }
 
 export function removeSubsUsersEntryByToken(liveRaw: string, token: string): string | null {
+  const tokenNeedle = `"token": ${JSON.stringify(token)}`;
+  const at = liveRaw.indexOf(tokenNeedle);
+  if (at >= 0) {
+    let start = liveRaw.lastIndexOf("\n  {", at);
+    if (start < 0) start = liveRaw.indexOf("[{");
+    let end = liveRaw.indexOf("\n  }", at);
+    if (end < 0) return null;
+    end += "\n  }".length;
+    let slice = liveRaw.slice(start, end);
+    if (!slice.includes(tokenNeedle)) return null;
+    let next = liveRaw.slice(0, start) + liveRaw.slice(end);
+    next = next.replace(/,\s*\n\s*]/, "\n]");
+    next = next.replace(/\[\s*,/, "[");
+    return next === liveRaw ? null : next;
+  }
   try {
     const arr = JSON.parse(liveRaw) as Record<string, unknown>[];
     if (!Array.isArray(arr)) return null;
     const next = arr.filter((u) => String(u.token ?? "") !== token);
     if (next.length === arr.length) return null;
-    const hadPretty = /\n\s+".+":/.test(liveRaw);
-    if (!hadPretty) return `${JSON.stringify(next)}\n`;
-    return `${JSON.stringify(next, null, 2)}\n`;
+    return `${JSON.stringify(next)}\n`;
   } catch {
     return null;
   }

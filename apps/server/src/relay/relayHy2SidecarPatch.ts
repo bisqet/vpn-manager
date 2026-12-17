@@ -6,13 +6,17 @@ export function hy2UserpassLineBounds(raw: string): {
   blockStart: number;
   bodyStart: number;
   bodyEnd: number;
-  lineIndent: string;
+  userLineIndent: string;
 } | null {
   const header = /(^|\n)([ \t]*)auth:\s*\n\2[ \t]*type:\s*userpass\s*\n\2[ \t]*userpass:\s*\n/m.exec(raw);
   if (!header) return null;
   const lineIndent = header[2] ?? "  ";
-  const userLinePrefix = `${lineIndent}  `;
   const bodyStart = header.index! + header[0].length - (header[1] === "\n" ? 1 : 0);
+  let bodyEnd = bodyStart;
+  const bodyPrefix = raw.slice(bodyStart);
+  const userIndentMatch = bodyPrefix.match(/^([ \t]+)\S/m);
+  const userLineIndent = userIndentMatch?.[1] ?? `${lineIndent}  `;
+
   let i = bodyStart;
   while (i < raw.length) {
     const lineEnd = raw.indexOf("\n", i);
@@ -22,16 +26,18 @@ export function hy2UserpassLineBounds(raw: string): {
       i = lineEnd === -1 ? raw.length : lineEnd + 1;
       continue;
     }
-    if (!line.startsWith(userLinePrefix)) break;
+    if (!line.startsWith(userLineIndent)) break;
     i = lineEnd === -1 ? raw.length : lineEnd + 1;
   }
-  return { blockStart: header.index!, bodyStart, bodyEnd: i, lineIndent };
+  bodyEnd = i;
+  return { blockStart: header.index!, bodyStart, bodyEnd, userLineIndent };
 }
 
-function userpassLineForUser(body: string, hy2UserName: string, _entryIndent: string): string | null {
+function userpassLineForUser(body: string, hy2UserName: string, userLineIndent: string): string | null {
   for (const line of body.split("\n")) {
     if (!line.trim()) continue;
-    const trimmed = line.trim();
+    if (!line.startsWith(userLineIndent)) continue;
+    const trimmed = line.slice(userLineIndent.length).trim();
     if (trimmed.startsWith(`${hy2UserName}:`) || trimmed.startsWith(`"${hy2UserName}":`)) {
       return line;
     }
@@ -48,18 +54,15 @@ export function patchHy2YamlUserpass(
   const bounds = hy2UserpassLineBounds(raw);
   if (!bounds) return null;
   const body = raw.slice(bounds.bodyStart, bounds.bodyEnd);
-  const entryIndent = `${bounds.lineIndent}  `;
-  const existingLine = userpassLineForUser(body, hy2UserName, entryIndent);
-  const newLine = `${entryIndent}${hy2UserName}: ${JSON.stringify(password)}`;
+  const { userLineIndent } = bounds;
+  const existingLine = userpassLineForUser(body, hy2UserName, userLineIndent);
+  const newLine = `${userLineIndent}${hy2UserName}: ${JSON.stringify(password)}`;
 
   if (mode === "remove") {
     if (!existingLine) return null;
     const idx = body.indexOf(existingLine);
     let nextBody = body.slice(0, idx) + body.slice(idx + existingLine.length);
     nextBody = nextBody.replace(/\n\n+/g, "\n");
-    if (nextBody.trim() === "") {
-      return raw.slice(0, bounds.bodyStart) + nextBody + raw.slice(bounds.bodyEnd);
-    }
     return raw.slice(0, bounds.bodyStart) + nextBody + raw.slice(bounds.bodyEnd);
   }
 

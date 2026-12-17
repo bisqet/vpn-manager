@@ -53,6 +53,22 @@ describe("patchHy2YamlUserpass", () => {
     expect(next).toContain("masquerade:");
   });
 
+  test("uses 4-space userpass entry indent from live yaml", () => {
+    const fourSpace = `auth:
+  type: userpass
+  userpass:
+    alice: "pw-a"
+outbounds:
+  - name: direct
+    type: direct
+`;
+    const next = patchHy2YamlUserpass(fourSpace, "bob", "pw-b", "add");
+    expect(next).not.toBeNull();
+    expect(next).toContain("    bob:");
+    expect(next).not.toMatch(/\n  bob:/);
+    expect(next).toContain("    alice:");
+  });
+
   test("remove drops only target user line", () => {
     const next = patchHy2YamlUserpass(FULL_HY2, "user-beta", "", "remove");
     expect(next).not.toBeNull();
