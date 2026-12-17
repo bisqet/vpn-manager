@@ -7,6 +7,7 @@ describe("defaultRelaySecretFileMode", () => {
     expect(defaultRelaySecretFileMode("/etc/vpn-relay/fast.v4.json")).toBe(0o600);
     expect(defaultRelaySecretFileMode("/root/vpn-subs/subs-users.json")).toBe(0o600);
     expect(defaultRelaySecretFileMode("/etc/vpn-subs/synckey")).toBe(0o600);
+    expect(defaultRelaySecretFileMode("/root/vpn-relay/tuic-server.json")).toBe(0o600);
   });
 
   test("non-secret paths default to 644", () => {

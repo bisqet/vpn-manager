@@ -24,6 +24,7 @@ import {
   updatePanelSubscriberClient,
 } from "../xui/panelClientApi";
 import {
+  appendPanelImportedClientsForSubscriber,
   inboundIdsForImportedSubscriber,
   inboundIdsForNewSubscriber,
   legacyPanelEmailForInbound,
@@ -272,6 +273,7 @@ export async function syncRelayExitPanelSubscribers(input: {
   target: RelaySubscriberForPanel;
   mutation: RelaySubscriberMutation;
   fetchFn?: typeof fetch;
+  ledger?: PanelMutationLedgerEntry[];
 }): Promise<{ changed: boolean; secrets: RelayPairSecrets; ledger: PanelMutationLedgerEntry[] }> {
   const fetchFn = input.fetchFn ?? fetch;
   const adoptions = input.config.adoption?.panelInboundAdoptions ?? [];
@@ -289,7 +291,10 @@ export async function syncRelayExitPanelSubscribers(input: {
   const subscriber = input.target;
   let secrets = input.secrets;
   let changed = false;
-  const ledger: PanelMutationLedgerEntry[] = [];
+  const ledger: PanelMutationLedgerEntry[] = input.ledger ?? [];
+  const recordLedger = (entry: PanelMutationLedgerEntry) => {
+    ledger.push(entry);
+  };
 
   const catalog = relayExitPanelInboundCatalog(input.config);
 
@@ -298,7 +303,12 @@ export async function syncRelayExitPanelSubscribers(input: {
     if (imported.length > 0) return imported;
     const narrowed = inboundIdsForNewSubscriber(input.config);
     if (narrowed.length > 0) return narrowed;
-    return adoptions.map((a) => a.existingInboundId);
+    if (mutation.kind === "add") {
+      throw new Error(
+        "no default subscriber panel inbounds configured (subscriberDefaultPanelInboundTags empty); refusing add to all adopted inbounds",
+      );
+    }
+    return [];
   };
 
   const rotatePrevToken = mutation.kind === "rotate" ? mutation.previousToken : undefined;
@@ -315,6 +325,7 @@ export async function syncRelayExitPanelSubscribers(input: {
   if (mutation.kind === "add" && !subscriber.disabled) {
     const inboundIds = targetInboundIds(subscriber);
     const activeAdoptions = adoptions.filter((a) => inboundIds.includes(a.existingInboundId));
+    const createdRows: NonNullable<RelayPairSecrets["panelImportedClients"]> = [];
     if (apiMode === "v3") {
       const email = panelEmailsForSubscriber(subscriber, secrets)[0]!;
       const flow = flowForAdopt(activeAdoptions[0]?.catalogTag ?? "");
@@ -340,7 +351,7 @@ export async function syncRelayExitPanelSubscribers(input: {
         client: newClient,
         fetchFn,
       });
-      ledger.push({
+      recordLedger({
         op: "add",
         mode: apiMode,
         inboundId: inboundIds[0] ?? 1,
@@ -348,6 +359,15 @@ export async function syncRelayExitPanelSubscribers(input: {
         email,
         client: newClient,
       });
+      for (const inboundId of inboundIds) {
+        createdRows.push({
+          email,
+          inboundId,
+          enable: true,
+          uuid: subscriber.token,
+          subscriberToken: subscriber.token,
+        });
+      }
       changed = true;
     } else {
       for (const adopt of activeAdoptions) {
@@ -387,7 +407,7 @@ export async function syncRelayExitPanelSubscribers(input: {
           client: newClient,
           fetchFn,
         });
-        ledger.push({
+        recordLedger({
           op: "add",
           mode: apiMode,
           inboundId: adopt.existingInboundId,
@@ -395,8 +415,18 @@ export async function syncRelayExitPanelSubscribers(input: {
           email,
           client: newClient,
         });
+        createdRows.push({
+          email,
+          inboundId: adopt.existingInboundId,
+          enable: true,
+          uuid: subscriber.token,
+          subscriberToken: subscriber.token,
+        });
         changed = true;
       }
+    }
+    if (createdRows.length > 0) {
+      secrets = appendPanelImportedClientsForSubscriber(secrets, subscriber.token, createdRows);
     }
   } else if (mutation.kind === "remove") {
     const seenEmailInbound = new Set<string>();
@@ -428,7 +458,7 @@ export async function syncRelayExitPanelSubscribers(input: {
         email: imp.email,
         fetchFn,
       });
-      ledger.push({
+      recordLedger({
         op: "del",
         mode: apiMode,
         inboundId: imp.inboundId,
@@ -476,7 +506,7 @@ export async function syncRelayExitPanelSubscribers(input: {
         client: updated,
         fetchFn,
       });
-      ledger.push({
+      recordLedger({
         op: "update",
         mode: apiMode,
         inboundId: imp.inboundId,
@@ -517,7 +547,7 @@ export async function syncRelayExitPanelSubscribers(input: {
         client: updated,
         fetchFn,
       });
-      ledger.push({
+      recordLedger({
         op: "update",
         mode: apiMode,
         inboundId: imp.inboundId,

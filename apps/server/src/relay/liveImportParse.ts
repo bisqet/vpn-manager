@@ -174,13 +174,36 @@ function inferPanelKindFromRow(row: Record<string, unknown>): string | undefined
   return undefined;
 }
 
+export function subscriberPanelEmailsByTokenFromSubsRaw(
+  subsUsersRaw: string | undefined,
+): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const u of parseSubsUsersJson(subsUsersRaw)) {
+    const emails = u.emails.length > 0 ? u.emails : [`${u.displayName}@relay.local`];
+    out[u.token.toLowerCase()] = emails;
+  }
+  return out;
+}
+
+export function subscriberEmailSetFromSubsRaw(subsUsersRaw: string | undefined): Set<string> {
+  const out = new Set<string>();
+  for (const emails of Object.values(subscriberPanelEmailsByTokenFromSubsRaw(subsUsersRaw))) {
+    for (const e of emails) out.add(e.toLowerCase());
+  }
+  return out;
+}
+
 export function panelClientsFromDockerProbe(
   probe: DockerProbeResult,
+  subsUsersRaw?: string,
 ): NonNullable<RelayPairSecrets["panelImportedClients"]> {
+  const emailToToken = new Map<string, string>();
+  for (const [token, emails] of Object.entries(subscriberPanelEmailsByTokenFromSubsRaw(subsUsersRaw))) {
+    for (const email of emails) emailToToken.set(email.toLowerCase(), token);
+  }
+  const subscriberEmailSet = subscriberEmailSetFromSubsRaw(subsUsersRaw);
   const subscriberUuids = new Set(
-    probe.panel.clients
-      .map((r) => String(r.uuid ?? r.id ?? "").toLowerCase())
-      .filter((v) => v.length > 0),
+    Object.keys(subscriberPanelEmailsByTokenFromSubsRaw(subsUsersRaw)).map((t) => t.toLowerCase()),
   );
   const inboundByClientId = new Map<number, number>();
   for (const link of probe.panel.clientInbounds) {
@@ -197,6 +220,7 @@ export function panelClientsFromDockerProbe(
     enable: boolean;
     uuid?: string;
     clientId?: string;
+    subscriberToken?: string;
     password?: string;
     subId?: string;
   }) => {
@@ -211,6 +235,7 @@ export function panelClientsFromDockerProbe(
       enable: input.enable,
       uuid: input.uuid,
       clientId: input.clientId,
+      subscriberToken: input.subscriberToken,
       password: input.password,
       subId: input.subId,
     });
@@ -228,18 +253,24 @@ export function panelClientsFromDockerProbe(
       continue;
     }
     for (const c of clients) {
-      const clientId = String(c.id ?? "").trim();
-      const uuid = clientId.toLowerCase();
-      if (!uuid || !subscriberUuids.has(uuid)) continue;
       const email = String(c.email ?? "").trim();
       if (!email) continue;
+      const emailLc = email.toLowerCase();
+      if (subscriberEmailSet.size > 0 && !subscriberEmailSet.has(emailLc)) continue;
+      const clientId = String(c.id ?? "").trim();
+      const subscriberToken = emailToToken.get(emailLc);
+      const uuid = subscriberToken ?? clientId;
+      if (subscriberEmailSet.size === 0 && subscriberUuids.size > 0 && !subscriberUuids.has(uuid.toLowerCase())) {
+        continue;
+      }
       const enableRaw = c.enable ?? true;
       pushRow({
         email,
         inboundId,
         enable: enableRaw === true || enableRaw === 1 || enableRaw === "true",
-        uuid: clientId,
+        uuid,
         clientId,
+        subscriberToken,
         password: c.password ? String(c.password) : undefined,
         subId: c.subId ? String(c.subId) : undefined,
       });
@@ -249,8 +280,11 @@ export function panelClientsFromDockerProbe(
   for (const row of probe.panel.clients) {
     const id = Number(row.id);
     const email = String(row.email ?? row.Email ?? "").trim();
-    const uuid = String(row.uuid ?? row.id ?? "").toLowerCase();
-    if (!email || !subscriberUuids.has(uuid)) continue;
+    const emailLc = email.toLowerCase();
+    if (subscriberEmailSet.size > 0 && !subscriberEmailSet.has(emailLc)) continue;
+    const subscriberToken = emailToToken.get(emailLc);
+    const uuid = (subscriberToken ?? String(row.uuid ?? row.id ?? "")).toLowerCase();
+    if (!email || (subscriberEmailSet.size === 0 && !subscriberUuids.has(uuid))) continue;
     const enableRaw = row.enable ?? row.Enable ?? true;
     pushRow({
       email,
@@ -258,6 +292,7 @@ export function panelClientsFromDockerProbe(
       enable: enableRaw === true || enableRaw === 1 || enableRaw === "true",
       uuid: uuid || undefined,
       clientId: row.id ? String(row.id) : undefined,
+      subscriberToken: emailToToken.get(emailLc),
       password: row.password ? String(row.password) : undefined,
       subId: row.subId ? String(row.subId) : row.sub_id ? String(row.sub_id) : undefined,
     });
@@ -296,9 +331,13 @@ export function secretsFromDockerProbe(probe: DockerProbeResult): Partial<RelayP
   return out;
 }
 
-export function panelAdoptionFromDockerProbe(probe: DockerProbeResult): {
+export function panelAdoptionFromDockerProbe(
+  probe: DockerProbeResult,
+  subsUsersRaw?: string,
+): {
   panelInboundAdoptions: NonNullable<RelayAdoptionState["panelInboundAdoptions"]>;
   panelCatalog: NonNullable<RelayAdoptionState["panelCatalog"]>;
+  subscriberDefaultPanelInboundTags: string[];
 } {
   if (probe.panel.error && probe.panel.inbounds.length === 0) {
     throw new Error(`3x-ui panel: ${probe.panel.error}`);
@@ -334,6 +373,7 @@ export function panelAdoptionFromDockerProbe(probe: DockerProbeResult): {
   const subscriberDefaultPanelInboundTags = inferSubscriberDefaultPanelInboundTags(
     probe,
     panelInboundAdoptions,
+    subsUsersRaw,
   );
   return { panelInboundAdoptions, panelCatalog, subscriberDefaultPanelInboundTags };
 }
@@ -343,18 +383,12 @@ const VPNMGR_SUB_PREFIX = "vpnmgr-sub-";
 export function inferSubscriberDefaultPanelInboundTags(
   probe: DockerProbeResult,
   adoptions: NonNullable<RelayAdoptionState["panelInboundAdoptions"]>,
+  subsUsersRaw?: string,
 ): string[] {
-  const importedUuids = new Set(
-    probe.panel.clients
-      .map((r) => String(r.uuid ?? r.id ?? "").toLowerCase())
-      .filter((v) => v.length > 0),
-  );
-  const importedEmails = new Set(
-    probe.panel.clients
-      .map((r) => String(r.email ?? r.Email ?? "").toLowerCase())
-      .filter((v) => v.length > 0),
-  );
-  const subscriberCount = Math.max(1, importedUuids.size);
+  const subsByToken = subscriberPanelEmailsByTokenFromSubsRaw(subsUsersRaw);
+  const subscriberTokens = Object.keys(subsByToken);
+  const subscriberEmailSet = subscriberEmailSetFromSubsRaw(subsUsersRaw);
+  const subscriberCount = Math.max(1, subscriberTokens.length);
   const threshold = Math.ceil(subscriberCount * 0.5);
 
   const tags: string[] = [];
@@ -371,15 +405,23 @@ export function inferSubscriberDefaultPanelInboundTags(
     if (clients.length === 0) continue;
     if (clients.length === 1) continue;
 
-    const subscribersInInbound = new Set<string>();
-    for (const c of clients) {
-      const id = String(c.id ?? "").toLowerCase();
-      const email = String(c.email ?? "").toLowerCase();
-      if (id && importedUuids.has(id)) subscribersInInbound.add(id);
-      else if (email && importedEmails.has(email)) subscribersInInbound.add(email);
+    if (subscriberEmailSet.size > 0) {
+      const hasForeign = clients.some((c) => {
+        const email = String(c.email ?? "").toLowerCase();
+        return email.length > 0 && !subscriberEmailSet.has(email);
+      });
+      if (hasForeign) continue;
     }
-    if (subscribersInInbound.size < threshold) continue;
-    if (subscribersInInbound.size < importedUuids.size && clients.length >= 4) continue;
+
+    const matchedTokens = new Set<string>();
+    for (const c of clients) {
+      const email = String(c.email ?? "").toLowerCase();
+      if (!email) continue;
+      for (const [token, emails] of Object.entries(subsByToken)) {
+        if (emails.some((e) => e.toLowerCase() === email)) matchedTokens.add(token);
+      }
+    }
+    if (matchedTokens.size < threshold) continue;
 
     tags.push(adopt.catalogTag);
   }
@@ -505,7 +547,10 @@ export function buildAdoptionFromLiveFiles(
         panel: probe,
         xuiContainer: null,
       };
-      const { panelCatalog, panelInboundAdoptions } = panelAdoptionFromDockerProbe(wrapped);
+      const { panelCatalog, panelInboundAdoptions } = panelAdoptionFromDockerProbe(
+        wrapped,
+        subsRaw,
+      );
       adoption.panelInboundAdoptions = panelInboundAdoptions;
       adoption.panelCatalog = panelCatalog;
     } catch {
@@ -590,6 +635,7 @@ export function mergeImportedSecrets(...partials: Partial<RelayPairSecrets>[]): 
     hy2EntryUserPasswords: m.hy2EntryUserPasswords,
     entryHy2FastInbound: m.entryHy2FastInbound,
     panelImportedClients: m.panelImportedClients,
+    subscriberPanelEmailsByToken: m.subscriberPanelEmailsByToken,
     entryFastJsonSnapshot: m.entryFastJsonSnapshot,
   };
 }

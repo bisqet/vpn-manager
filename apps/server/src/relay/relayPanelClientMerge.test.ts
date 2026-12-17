@@ -2,9 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { inferSubscriberDefaultPanelInboundTags } from "./liveImportParse";
 import type { DockerProbeResult } from "./liveImportDockerProbe";
 import {
+  appendPanelImportedClientsForSubscriber,
   inboundIdsForNewSubscriber,
   panelEmailsForSubscriber,
+  panelImportedRowsForSubscriber,
 } from "./relayPanelClientMerge";
+import type { RelayPairSecrets } from "./types";
 
 describe("relayPanelClientMerge adopted panel scope", () => {
   const secrets = {
@@ -20,6 +23,36 @@ describe("relayPanelClientMerge adopted panel scope", () => {
       secrets,
     );
     expect(emails.sort()).toEqual(["sub-a-vis@relay.local", "sub-a@relay.local"].sort());
+  });
+
+  test("panelImportedRowsForSubscriber uses subscriberPanelEmailsByToken", () => {
+    const secrets: RelayPairSecrets = {
+      subscriberPanelEmailsByToken: {
+        "aaaa1111-1111-4111-8111-111111111111": ["sub-a@relay.local", "sub-a-vis@relay.local"],
+      },
+      panelImportedClients: [
+        { email: "sub-a@relay.local", inboundId: 2, enable: true, uuid: "x", subscriberToken: "aaaa1111-1111-4111-8111-111111111111" },
+        { email: "sub-a-vis@relay.local", inboundId: 4, enable: true, uuid: "x", subscriberToken: "aaaa1111-1111-4111-8111-111111111111" },
+        { email: "foreign@operator.example", inboundId: 9, enable: true, uuid: "y" },
+      ],
+    };
+    const rows = panelImportedRowsForSubscriber(
+      { token: "aaaa1111-1111-4111-8111-111111111111", displayName: "Sub A" },
+      secrets,
+    );
+    expect(rows.map((r) => r.email).sort()).toEqual(["sub-a-vis@relay.local", "sub-a@relay.local"].sort());
+  });
+
+  test("appendPanelImportedClientsForSubscriber stores created clients for rotate/delete", () => {
+    const secrets: RelayPairSecrets = {};
+    const next = appendPanelImportedClientsForSubscriber(secrets, "bbbb2222-2222-4222-8222-222222222222", [
+      { email: "vpnmgr-sub-bbbb@relay.local", inboundId: 2, enable: true, uuid: "bbbb2222-2222-4222-8222-222222222222" },
+    ]);
+    const rows = panelImportedRowsForSubscriber(
+      { token: "bbbb2222-2222-4222-8222-222222222222", displayName: "New" },
+      next,
+    );
+    expect(rows).toHaveLength(1);
   });
 
   test("inboundIdsForNewSubscriber respects subscriberDefaultPanelInboundTags", () => {
@@ -99,7 +132,27 @@ describe("inferSubscriberDefaultPanelInboundTags", () => {
       { catalogTag: "unrelated", existingInboundId: 5, existingInboundTag: "unrelated", port: 5443, kind: "vision-reality-tcp" },
       { catalogTag: "single-sub", existingInboundId: 6, existingInboundTag: "single-sub", port: 6453, kind: "vision-reality-tcp" },
     ];
-    const tags = inferSubscriberDefaultPanelInboundTags(probe, adoptions);
+    const subsUsers = JSON.stringify([
+      {
+        name: "Sub A",
+        token: subA,
+        emails: ["sub-a@relay.local", "sub-a-vis@relay.local"],
+        links: [],
+        xray: {},
+        singbox: {},
+        clash: null,
+      },
+      {
+        name: "Sub B",
+        token: subB,
+        emails: ["sub-b@relay.local", "sub-b-vis@relay.local"],
+        links: [],
+        xray: {},
+        singbox: {},
+        clash: null,
+      },
+    ]);
+    const tags = inferSubscriberDefaultPanelInboundTags(probe, adoptions, subsUsers);
     expect(tags.sort()).toEqual(["shared-one", "shared-two"].sort());
   });
 });

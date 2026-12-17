@@ -54,7 +54,7 @@ export function buildAdoptExistingPairFixture(): {
     {
       name: "De-frankfurt-TEST",
       token: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-      emails: ["test@example.com"],
+      emails: ["test@example.com", "test-vision2@example.com"],
       links: [Buffer.from("vless://example@203.0.113.10:9443#test", "utf8").toString("base64")],
       upload: 4096,
       download: 8192,

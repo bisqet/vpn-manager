@@ -197,6 +197,8 @@ export const relayPairSecretsSchema = z.object({
   entryHy2FastInbound: z.record(z.string(), z.unknown()).optional(),
   /** Verbatim imported entry /etc/vpn-relay/fast.json (secrets refreshed on render). */
   entryFastJsonSnapshot: z.string().optional(),
+  /** subs-users.json token -> panel email identities for that subscriber */
+  subscriberPanelEmailsByToken: z.record(z.string(), z.array(z.string())).optional(),
   panelImportedClients: z
     .array(
       z.object({
@@ -205,6 +207,7 @@ export const relayPairSecretsSchema = z.object({
         enable: z.boolean(),
         uuid: z.string().optional(),
         clientId: z.string().optional(),
+        subscriberToken: z.string().optional(),
         password: z.string().optional(),
         subId: z.string().optional(),
       }),

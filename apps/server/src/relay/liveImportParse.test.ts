@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   enrichSubsUserTrafficFromPanel,
   panelAdoptionFromDockerProbe,
+  panelClientsFromDockerProbe,
   parseSecretsFromEntryFiles,
   parseSubsUsersJson,
 } from "./liveImportParse";
@@ -149,5 +150,55 @@ describe("liveImportParse", () => {
     };
     const panel = panelAdoptionFromDockerProbe(probe);
     expect(panel.panelInboundAdoptions[0]?.kind).toBe("xhttp-tls");
+  });
+
+  test("panelClientsFromDockerProbe ignores unrelated panel clients", () => {
+    const subTok = "aaaa1111-1111-4111-8111-111111111111";
+    const subsRaw = JSON.stringify([
+      {
+        name: "Sub",
+        token: subTok,
+        emails: ["sub-only@relay.local"],
+        links: [],
+        xray: {},
+        singbox: {},
+        clash: null,
+      },
+    ]);
+    const probe = {
+      containers: [],
+      sidecar: {},
+      ss: "",
+      awgSystemd: false,
+      xuiContainer: null,
+      panel: {
+        inbounds: [
+          {
+            id: 3,
+            tag: "shared",
+            port: 443,
+            settings: JSON.stringify({
+              clients: [{ id: subTok, email: "sub-only@relay.local" }],
+            }),
+          },
+          {
+            id: 9,
+            tag: "foreign",
+            port: 5443,
+            settings: JSON.stringify({
+              clients: Array.from({ length: 8 }, (_, i) => ({
+                id: `foreign-${i}`,
+                email: `foreign-${i}@operator.example`,
+              })),
+            }),
+          },
+        ],
+        clients: [],
+        clientInbounds: [],
+      },
+    } as DockerProbeResult;
+    const imported = panelClientsFromDockerProbe(probe, subsRaw);
+    expect(imported).toHaveLength(1);
+    expect(imported[0]?.email).toBe("sub-only@relay.local");
   });
 });

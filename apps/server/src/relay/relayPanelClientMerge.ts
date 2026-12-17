@@ -4,6 +4,28 @@ import type { RelayPairSecrets } from "./types";
 
 const CLIENT_EMAIL_PREFIX = "vpnmgr-sub-";
 
+export function subscriberEmailsForPanel(
+  sub: { token: string; displayName: string },
+  secrets: RelayPairSecrets,
+): Set<string> {
+  const emails = new Set<string>();
+  const fromMap = secrets.subscriberPanelEmailsByToken?.[sub.token.toLowerCase()];
+  if (fromMap?.length) {
+    for (const e of fromMap) emails.add(e.toLowerCase());
+    return emails;
+  }
+  for (const row of secrets.panelImportedClients ?? []) {
+    if (
+      row.subscriberToken?.toLowerCase() === sub.token.toLowerCase() ||
+      row.uuid?.toLowerCase() === sub.token.toLowerCase()
+    ) {
+      emails.add(row.email.toLowerCase());
+    }
+  }
+  if (emails.size === 0 && sub.displayName.includes("@")) emails.add(sub.displayName.toLowerCase());
+  return emails;
+}
+
 export function panelImportedRowsForSubscriber(
   sub: { token: string; displayName: string },
   secrets: RelayPairSecrets,
@@ -11,11 +33,17 @@ export function panelImportedRowsForSubscriber(
 ): NonNullable<RelayPairSecrets["panelImportedClients"]> {
   const tokens = new Set<string>([sub.token.toLowerCase()]);
   if (opts?.includePreviousToken) tokens.add(opts.includePreviousToken.toLowerCase());
+  const emailSet = new Set<string>();
+  for (const t of tokens) {
+    const mapped = secrets.subscriberPanelEmailsByToken?.[t];
+    if (mapped) for (const e of mapped) emailSet.add(e.toLowerCase());
+  }
   const rows = secrets.panelImportedClients ?? [];
   return rows.filter((r) => {
-    const uuid = r.uuid?.toLowerCase();
-    if (uuid && tokens.has(uuid)) return true;
-    return r.email === sub.displayName;
+    if (r.subscriberToken && tokens.has(r.subscriberToken.toLowerCase())) return true;
+    if (r.uuid && tokens.has(r.uuid.toLowerCase())) return true;
+    if (emailSet.size > 0 && emailSet.has(r.email.toLowerCase())) return true;
+    return false;
   });
 }
 
@@ -42,6 +70,31 @@ export function legacyPanelEmailForInbound(
   const tag = adopt.existingInboundTag || adopt.catalogTag;
   const slug = tag.replace(/[^a-zA-Z0-9_-]+/g, "-").slice(0, 24);
   return `${CLIENT_EMAIL_PREFIX}${sub.token.slice(0, 12)}-${slug}@relay.local`;
+}
+
+export function appendPanelImportedClientsForSubscriber(
+  secrets: RelayPairSecrets,
+  subscriberToken: string,
+  created: NonNullable<RelayPairSecrets["panelImportedClients"]>,
+): RelayPairSecrets {
+  const tokenLc = subscriberToken.toLowerCase();
+  const existing = secrets.panelImportedClients ?? [];
+  const seen = new Set(existing.map((r) => `${r.inboundId}:${r.email.toLowerCase()}`));
+  const merged = [...existing];
+  for (const row of created) {
+    const key = `${row.inboundId}:${row.email.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push({ ...row, subscriberToken: row.subscriberToken ?? subscriberToken, uuid: row.uuid ?? subscriberToken });
+  }
+  const emailsByToken = { ...(secrets.subscriberPanelEmailsByToken ?? {}) };
+  const prior = new Set((emailsByToken[tokenLc] ?? []).map((e) => e.toLowerCase()));
+  for (const row of created) prior.add(row.email.toLowerCase());
+  emailsByToken[tokenLc] = [...prior].map((e) => {
+    const orig = created.find((r) => r.email.toLowerCase() === e)?.email;
+    return orig ?? e;
+  });
+  return { ...secrets, panelImportedClients: merged, subscriberPanelEmailsByToken: emailsByToken };
 }
 
 export function inboundIdsForImportedSubscriber(
@@ -72,12 +125,26 @@ export function rotatePanelImportedClientTokens(
   const prev = previousToken.toLowerCase();
   const next = newToken.toLowerCase();
   const rows = secrets.panelImportedClients;
-  if (!rows?.length) return secrets;
+  const prevEmails = new Set(
+    (secrets.subscriberPanelEmailsByToken?.[prev] ?? []).map((e) => e.toLowerCase()),
+  );
+  const emailsByToken = { ...(secrets.subscriberPanelEmailsByToken ?? {}) };
+  if (emailsByToken[prev]) {
+    emailsByToken[next] = emailsByToken[prev]!;
+    delete emailsByToken[prev];
+  }
+  if (!rows?.length) return { ...secrets, subscriberPanelEmailsByToken: emailsByToken };
   return {
     ...secrets,
-    panelImportedClients: rows.map((r) =>
-      r.uuid?.toLowerCase() === prev ? { ...r, uuid: newToken } : r,
-    ),
+    subscriberPanelEmailsByToken: emailsByToken,
+    panelImportedClients: rows.map((r) => {
+      const owned =
+        r.subscriberToken?.toLowerCase() === prev ||
+        r.uuid?.toLowerCase() === prev ||
+        prevEmails.has(r.email.toLowerCase());
+      if (!owned) return r;
+      return { ...r, uuid: newToken, subscriberToken: newToken };
+    }),
   };
 }
 
@@ -87,6 +154,7 @@ export function panelEmailForSubscriber(
 ): string {
   const imported = secrets.panelImportedClients?.find(
     (c) =>
+      c.subscriberToken?.toLowerCase() === sub.token.toLowerCase() ||
       (c.uuid && c.uuid.toLowerCase() === sub.token.toLowerCase()) ||
       c.email === sub.displayName ||
       c.email.startsWith(`${CLIENT_EMAIL_PREFIX}${sub.token.slice(0, 20)}`),

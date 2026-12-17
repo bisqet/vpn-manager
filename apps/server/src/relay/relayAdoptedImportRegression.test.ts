@@ -14,6 +14,7 @@ import {
   enrichSubsUserTrafficFromPanel,
   mergeImportedSecrets,
   panelClientsFromDockerProbe,
+  subscriberPanelEmailsByTokenFromSubsRaw,
   parseSecretsFromEntryFiles,
   parseSecretsFromExitFiles,
   parseSubsUsersJson,
@@ -79,7 +80,15 @@ ExecStart=/usr/local/bin/hysteria server -c /root/test-hy2/config.yaml
       parseSecretsFromEntryFiles(liveEntry),
       parseSecretsFromExitFiles(liveExit),
       secretsFromDockerProbe(probe),
-      { panelImportedClients: panelClientsFromDockerProbe(probe) },
+      {
+        panelImportedClients: panelClientsFromDockerProbe(
+          probe,
+          liveExit["/root/vpn-subs/subs-users.json"],
+        ),
+        subscriberPanelEmailsByToken: subscriberPanelEmailsByTokenFromSubsRaw(
+          liveExit["/root/vpn-subs/subs-users.json"],
+        ),
+      },
     );
     importedSecrets.entryFastJsonSnapshot = liveEntry["/etc/vpn-relay/fast.json"];
 
