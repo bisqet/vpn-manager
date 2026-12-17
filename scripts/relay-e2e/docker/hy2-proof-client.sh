@@ -3,8 +3,16 @@
 set -eu
 trap 'echo "--- /tmp/hy2-client.log ---"; tail -40 /tmp/hy2-client.log 2>/dev/null || true' EXIT
 SERVER="${HY2_SERVER:?}"
-TOKEN="${HY2_TOKEN:?}"
+TOKEN="${HY2_TOKEN:-}"
 OBFS="${HY2_OBFS:?}"
+if [ -n "${HY2_AUTH:-}" ]; then
+  AUTH="${HY2_AUTH}"
+elif [ -n "$TOKEN" ]; then
+  AUTH="${TOKEN}:${TOKEN}"
+else
+  echo "HY2_AUTH or HY2_TOKEN required" >&2
+  exit 2
+fi
 MARKER_URL="${HY2_MARKER_URL:-http://172.30.0.20:18881/}"
 SOCKS_PORT="${HY2_SOCKS_PORT:-11082}"
 
@@ -13,7 +21,7 @@ pgrep -f 'hysteria server' >/dev/null
 cat > /tmp/hy2-client.yaml <<EOF
 logLevel: info
 server: ${SERVER}
-auth: ${TOKEN}:${TOKEN}
+auth: ${AUTH}
 obfs:
   type: salamander
   salamander:

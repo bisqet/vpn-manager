@@ -18,14 +18,104 @@ function detectJsonFormat(snapshot: string): { indent: string; endsWithNewline: 
   return { indent, endsWithNewline: snapshot.endsWith("\n") };
 }
 
-function serializeHy2Users(users: EntryFastHy2Subscriber[], indent: string): string {
-  if (users.length === 0) return "[]";
-  const inner = indent + indent;
-  const lines = users.map(
-    (u) =>
-      `${inner}{\n${inner}${indent}"name": ${JSON.stringify(u.hy2UserName)},\n${inner}${indent}"password": ${JSON.stringify(u.password)}\n${inner}}`,
+function hy2UsersBlockBounds(
+  snapshot: string,
+): { usersKey: number; arrayStart: number; arrayEnd: number; innerIndent: string } | null {
+  const usersRe =
+    /("tag"\s*:\s*"hy2-fast"[\s\S]*?"users"\s*:\s*)\[/m;
+  const altRe =
+    /("type"\s*:\s*"hysteria2"[\s\S]*?"users"\s*:\s*)\[/m;
+  const m = usersRe.exec(snapshot) ?? altRe.exec(snapshot);
+  if (!m) return null;
+  const arrayStart = m.index + m[0].length;
+  let depth = 1;
+  let i = arrayStart;
+  let inStr: string | null = null;
+  let esc = false;
+  for (; i < snapshot.length; i++) {
+    const ch = snapshot[i]!;
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === "\\") esc = true;
+      else if (ch === inStr) inStr = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inStr = ch;
+      continue;
+    }
+    if (ch === "[") depth += 1;
+    if (ch === "]") {
+      depth -= 1;
+      if (depth === 0) break;
+    }
+  }
+  if (depth !== 0) return null;
+  const arrayEnd = i;
+  const lineBefore = snapshot.slice(0, arrayStart).split("\n").pop() ?? "";
+  const indent = lineBefore.match(/^(\s*)/)?.[1] ?? "  ";
+  return { usersKey: m.index, arrayStart, arrayEnd, innerIndent: `${indent}  ` };
+}
+
+function formatHy2UserObject(innerIndent: string, u: EntryFastHy2Subscriber): string {
+  const pad = `${innerIndent}  `;
+  return `${innerIndent}{\n${pad}"name": ${JSON.stringify(u.hy2UserName)},\n${pad}"password": ${JSON.stringify(u.password)}\n${innerIndent}}`;
+}
+
+function spliceHy2UserObject(
+  snapshot: string,
+  mutation: Exclude<EntryFastJsonPatchMutation, { kind: "sync" }>,
+): string | null {
+  const bounds = hy2UsersBlockBounds(snapshot);
+  if (!bounds) return null;
+  const arrayBody = snapshot.slice(bounds.arrayStart, bounds.arrayEnd);
+  const hy2UserName =
+    mutation.kind === "remove"
+      ? mutation.hy2UserName
+      : mutation.kind === "rotate"
+        ? mutation.hy2UserName
+        : mutation.subscriber.hy2UserName;
+
+  const objRe = new RegExp(
+    `${bounds.innerIndent}\\{[\\s\\S]*?"name"\\s*:\\s*${JSON.stringify(hy2UserName)}[\\s\\S]*?\\}(\\s*,)?`,
+    "m",
   );
-  return `[\n${lines.join(",\n")}\n${indent}]`;
+
+  if (mutation.kind === "remove") {
+    const m = objRe.exec(arrayBody);
+    if (!m) return null;
+    let nextBody = arrayBody.slice(0, m.index) + arrayBody.slice(m.index + m[0].length);
+    nextBody = nextBody.replace(/,\s*,/g, ",").replace(/,\s*$/m, "");
+    return (
+      snapshot.slice(0, bounds.arrayStart) + nextBody + snapshot.slice(bounds.arrayEnd)
+    );
+  }
+
+  if (mutation.kind === "rotate") {
+    const m = objRe.exec(arrayBody);
+    if (!m) return null;
+    const objText = m[0];
+    const pwRe = /("password"\s*:\s*)"[^"]*"/;
+    if (!pwRe.test(objText)) return null;
+    const newObj = objText.replace(pwRe, `$1${JSON.stringify(mutation.newPassword)}`);
+    return (
+      snapshot.slice(0, bounds.arrayStart) +
+      arrayBody.slice(0, m.index) +
+      newObj +
+      arrayBody.slice(m.index + m[0].length) +
+      snapshot.slice(bounds.arrayEnd)
+    );
+  }
+
+  if (mutation.kind === "add") {
+    if (objRe.test(arrayBody)) return null;
+    const trimmed = arrayBody.trim();
+    const addition = formatHy2UserObject(bounds.innerIndent, mutation.subscriber);
+    const nextBody = trimmed.length === 0 ? `\n${addition}\n${bounds.innerIndent.slice(2)}` : `${arrayBody.replace(/\s*$/, "")},\n${addition}\n${bounds.innerIndent.slice(2)}`;
+    return snapshot.slice(0, bounds.arrayStart) + nextBody + snapshot.slice(bounds.arrayEnd);
+  }
+
+  return null;
 }
 
 function hy2UsersMatch(
@@ -111,25 +201,17 @@ export function patchEntryFastJsonHy2Users(
     return { text: snapshot, secrets: nextSecrets, changed: false };
   }
 
-  const usersJson = serializeHy2Users(desired, detectJsonFormat(snapshot).indent);
-  const usersRe =
-    /("tag"\s*:\s*"hy2-fast"[\s\S]*?"users"\s*:\s*)\[[\s\S]*?\](\s*[,}])/m;
-  const altRe =
-    /("type"\s*:\s*"hysteria2"[\s\S]*?"users"\s*:\s*)\[[\s\S]*?\](\s*[,}])/m;
-  const re = usersRe.test(snapshot) ? usersRe : altRe;
-  usersRe.lastIndex = 0;
-  altRe.lastIndex = 0;
-  if (!re.test(snapshot)) {
-    return { text: snapshot, secrets, changed: false };
+  if (mutation.kind !== "sync") {
+    const spliced = spliceHy2UserObject(snapshot, mutation);
+    if (spliced && spliced !== snapshot) {
+      for (const u of desired) {
+        nextSecrets.hy2EntryUserPasswords[u.hy2UserName] = u.password;
+      }
+      return { text: spliced, secrets: nextSecrets, changed: true };
+    }
   }
-  re.lastIndex = 0;
-  const { endsWithNewline } = detectJsonFormat(snapshot);
-  const patched = snapshot.replace(re, `$1${usersJson}$2`);
-  const text = endsWithNewline ? patched : `${patched}\n`;
-  for (const u of desired) {
-    nextSecrets.hy2EntryUserPasswords[u.hy2UserName] = u.password;
-  }
-  return { text, secrets: nextSecrets, changed: true };
+
+  return { text: snapshot, secrets: nextSecrets, changed: false };
 }
 
 /** @deprecated Use patchEntryFastJsonHy2Users on explicit subscriber apply only. */

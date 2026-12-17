@@ -148,23 +148,7 @@ export async function relayImportLive(opts: {
   const exitFiles = await fetchRemoteFiles(opts.sshExec, exitConn, EXIT_IMPORT_PATHS, 120_000, {
     requirePaths: dockerImportRequirePaths.filter((p) => (EXIT_IMPORT_PATHS as readonly string[]).includes(p)),
   });
-  const dockerProbe: DockerProbeResult = dockerE2e
-    ? {
-        containers: [],
-        sidecar: {},
-        ss: "",
-        awgSystemd: false,
-        panel: {
-          dbPath: null,
-          inbounds: [],
-          clients: [],
-          clientInbounds: [],
-          clientTraffics: [],
-          error: null,
-        },
-        xuiContainer: null,
-      }
-    : await fetchDockerProbe(opts.sshExec, exitConn);
+  const dockerProbe: DockerProbeResult = await fetchDockerProbe(opts.sshExec, exitConn);
   exitFiles["__xui_panel_probe__"] = JSON.stringify(dockerProbe.panel);
   if (dockerProbe.panel.inbounds.length > 0) {
     exitFiles["__xui_inbounds_json__"] = JSON.stringify(dockerProbe.panel.inbounds);

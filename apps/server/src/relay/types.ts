@@ -131,6 +131,8 @@ export const relayAdoptionStateSchema = z.object({
   subsUsersJsonSnapshot: z.string().optional(),
   sidecarAdoptions: z.array(relaySidecarAdoptionSchema).optional(),
   panelInboundAdoptions: z.array(relayPanelInboundAdoptionSchema).optional(),
+  /** Inbounds to add new subscribers on when they have no imported panel client rows. */
+  subscriberDefaultPanelInboundTags: z.array(z.string()).optional(),
   panelCatalog: z.array(relayPanelCatalogEntrySchema).optional(),
   /** Live entry rathole-server.toml captured at import */
   entryRatholeServerTomlSnapshot: z.string().optional(),

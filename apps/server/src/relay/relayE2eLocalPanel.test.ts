@@ -5,6 +5,8 @@ import { provisionRelayExitLocalPanel } from "./relayE2eLocalPanel";
 
 describe("relayE2eLocalPanel", () => {
   test("builds xray inbounds for catalog without panel HTTP", async () => {
+    const prev = process.env.RELAY_E2E_LOCAL_XRAY;
+    process.env.RELAY_E2E_LOCAL_XRAY = "1";
     const config = withDefaultRelayConfig({
       name: "e2e",
       entryAddresses: { ipv4: "172.30.0.10", ipv6: "fd90::10", wanInterface: "eth0" },
@@ -40,5 +42,20 @@ describe("relayE2eLocalPanel", () => {
     for (const c of xhttp?.settings?.clients ?? []) {
       expect(c.flow).toBeUndefined();
     }
+    const routing = JSON.parse(xrayJson) as {
+      routing: { rules: { ip?: string[]; outboundTag?: string }[] };
+    };
+    const directExit = routing.routing.rules.find(
+      (r) => r.outboundTag === "direct" && r.ip?.includes("172.30.0.20"),
+    );
+    expect(directExit).toBeDefined();
+    const visionDirect = routing.routing.rules.find(
+      (r) =>
+        r.outboundTag === "direct" &&
+        Array.isArray((r as { inboundTag?: string[] }).inboundTag) &&
+        (r as { inboundTag: string[] }).inboundTag.includes("relay-vision"),
+    );
+    expect(visionDirect).toBeDefined();
+    process.env.RELAY_E2E_LOCAL_XRAY = prev;
   });
 });

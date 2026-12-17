@@ -4,7 +4,7 @@ import type { SshExecFn } from "../vpn/sshExec";
 
 function encodeFile(path: string, body: string): string {
   const bytes = Buffer.byteLength(body, "utf8");
-  return `___FILE___${path}___\n___BYTES___${bytes}___\n${body}___END___`;
+  return `___FILE___${path}___\n___BYTES___${bytes}___\n${body}___END___\n___FETCH_DONE___`;
 }
 
 describe("fetchRemoteFiles", () => {
@@ -19,7 +19,7 @@ describe("fetchRemoteFiles", () => {
           stderr: "",
         };
       }
-      return { code: 0, stdout: "", stderr: "" };
+      return { code: 0, stdout: encodeFile("/big/file", big), stderr: "" };
     };
     const files = await fetchRemoteFiles(
       sshExec,
@@ -32,7 +32,7 @@ describe("fetchRemoteFiles", () => {
   test("throws when end marker missing (truncated capture)", async () => {
     const sshExec: SshExecFn = async () => ({
       code: 0,
-      stdout: "___FILE___/partial___\n___BYTES___10___\n12345",
+      stdout: "___FILE___/partial___\n___BYTES___10___\n12345\n___FETCH_DONE___",
       stderr: "",
     });
     await expect(
@@ -45,7 +45,7 @@ describe("fetchRemoteFiles", () => {
     const realBody = '{"ok":true}';
     const sshExec: SshExecFn = async () => ({
       code: 0,
-      stdout: `${encodeFile("/decoy.txt", decoy)}${encodeFile("/etc/vpn-relay/fast.json", realBody)}`,
+      stdout: `${encodeFile("/decoy.txt", decoy)}\n${encodeFile("/etc/vpn-relay/fast.json", realBody)}`,
       stderr: "",
     });
     const files = await fetchRemoteFiles(
@@ -59,7 +59,7 @@ describe("fetchRemoteFiles", () => {
 
   test("parses markers with CRLF line endings", async () => {
     const body = "# synthetic\r\n";
-    const encoded = `___FILE___/crlf___\r\n___BYTES___${Buffer.byteLength(body, "utf8")}___\r\n${body}___END___`;
+    const encoded = `___FILE___/crlf___\r\n___BYTES___${Buffer.byteLength(body, "utf8")}___\r\n${body}___END___\r\n___FETCH_DONE___`;
     const sshExec: SshExecFn = async () => ({
       code: 0,
       stdout: encoded,
@@ -75,10 +75,32 @@ describe("fetchRemoteFiles", () => {
     expect(files["/crlf"]).toBe(body);
   });
 
+  test("throws on non-zero SSH exit", async () => {
+    const sshExec: SshExecFn = async () => ({
+      code: 1,
+      stdout: "",
+      stderr: "permission denied",
+    });
+    await expect(
+      fetchRemoteFiles(sshExec, { host: "h", port: 22, user: "u", password: "p" }, ["/x"]),
+    ).rejects.toThrow(/SSH exit 1/);
+  });
+
+  test("throws when fetch done sentinel missing", async () => {
+    const sshExec: SshExecFn = async () => ({
+      code: 0,
+      stdout: `___MISSING___/x___`,
+      stderr: "",
+    });
+    await expect(
+      fetchRemoteFiles(sshExec, { host: "h", port: 22, user: "u", password: "p" }, ["/x"]),
+    ).rejects.toThrow(/FETCH_DONE/);
+  });
+
   test("throws on byte count mismatch", async () => {
     const sshExec: SshExecFn = async () => ({
       code: 0,
-      stdout: "___FILE___/bad___\n___BYTES___999___\nshort___END___",
+      stdout: "___FILE___/bad___\n___BYTES___999___\nshort___END___\n___FETCH_DONE___",
       stderr: "",
     });
     await expect(

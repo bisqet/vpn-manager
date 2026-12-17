@@ -1,4 +1,4 @@
-import { generateRealityClientMaterial } from "../xui/realityKeyMaterial";
+import { generateRealityClientMaterial, randomSubId } from "../xui/realityKeyMaterial";
 import { fetchInboundUsedPorts, type PanelJson, PanelRequestError } from "../xui/provisionChainClientAccess";
 import { loginCookie, readPanelJson, requireSuccess } from "../xui/panelLoginCookie";
 import { fetchInboundRowByTag, updatePanelInbound } from "../xui/panelInboundDelete";
@@ -10,11 +10,21 @@ import {
 import { patchXrayServerRuexit, type XrayTemplate } from "./xrayRuexitPatch";
 import { buildRelayPanelInboundBody, panelRealityFromBootstrap } from "./relayPanelInboundBuild";
 import {
+  clientFlowForInboundKind,
+  inboundIdsForSubscriber,
   mergeInboundClients,
+  panelEmailForSubscriber,
+  parseInboundClients,
   parseStreamSettings,
   preserveRealityPrivateKey,
   subscriberToPanelClients,
 } from "./relayPanelClientMerge";
+import {
+  addPanelInboundClient,
+  delPanelInboundClient,
+  updatePanelInboundClient,
+} from "../xui/panelInboundClients";
+import type { RelaySubscriberMutation } from "./relaySubscriberDesired";
 import { relayExitPanelInboundCatalog } from "./relayPanelInboundCatalog";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 
@@ -223,20 +233,42 @@ export async function provisionRelayExitPanel(input: {
   return { ensuredInbounds: ensured, secrets };
 }
 
-/** Adopted pairs: merge vpnmgr-managed clients only; preserve panel fields and never add inbounds. */
+function parseInboundSettingsObject(settings: string | undefined): Record<string, unknown> {
+  if (!settings?.trim()) return { clients: [] };
+  try {
+    const parsed = JSON.parse(settings) as unknown;
+    if (parsed && typeof parsed === "object") return parsed as Record<string, unknown>;
+  } catch {
+    /* ignore */
+  }
+  return { clients: [] };
+}
+
+type PanelClientRow = Record<string, unknown> & {
+  id?: number | string;
+  email?: string;
+};
+
+function findClientByEmail(clients: PanelClientRow[], email: string): PanelClientRow | undefined {
+  return clients.find((c) => c.email === email);
+}
+
+/** Adopted pairs: per-client panel API; preserve inbound settings and foreign clients. */
 export async function syncRelayExitPanelSubscribers(input: {
   panelBaseUrl: string;
   adminUsername: string;
   adminPassword: string;
   config: RelayPairConfig;
+  secrets: RelayPairSecrets;
   subscribers: RelaySubscriberForPanel[];
+  target: RelaySubscriberForPanel;
+  mutation: RelaySubscriberMutation;
   fetchFn?: typeof fetch;
-}): Promise<{ restarted: boolean }> {
+}): Promise<{ changed: boolean }> {
   const fetchFn = input.fetchFn ?? fetch;
   const adoptions = input.config.adoption?.panelInboundAdoptions ?? [];
-  if (adoptions.length === 0) return { restarted: false };
+  if (adoptions.length === 0) return { changed: false };
 
-  const desiredClients = subscriberToPanelClients(input.subscribers);
   const { base, cookieHeader } = await loginCookie({
     panelBaseUrl: input.panelBaseUrl,
     adminUsername: input.adminUsername,
@@ -244,7 +276,30 @@ export async function syncRelayExitPanelSubscribers(input: {
     fetchFn,
   });
 
-  let restarted = false;
+  const mutation = input.mutation;
+  const subscriber = input.target;
+  let changed = false;
+  const defaultInboundIds = adoptions.map((a) => a.existingInboundId);
+
+  const catalog = relayExitPanelInboundCatalog(input.config);
+  const defaultTags =
+    input.config.adoption?.subscriberDefaultPanelInboundTags ??
+    adoptions.map((a) => a.catalogTag).slice(0, 2);
+
+  const emailFor = (s: RelaySubscriberForPanel) => panelEmailForSubscriber(s, input.secrets);
+  const inboundsFor = (s: RelaySubscriberForPanel) => {
+    const ids = inboundIdsForSubscriber(s, input.secrets, defaultInboundIds);
+    if (mutation.kind === "add") {
+      return ids.length > 0
+        ? ids
+        : adoptions.filter((a) => defaultTags.includes(a.catalogTag)).map((a) => a.existingInboundId);
+    }
+    return ids.length > 0 ? ids : defaultInboundIds;
+  };
+
+  const mutateKind = mutation.kind;
+  const rotatePrevToken = mutation.kind === "rotate" ? mutation.previousToken : undefined;
+
   for (const adopt of adoptions) {
     const row = await fetchInboundRowByTag({
       panelApiBase: base,
@@ -252,57 +307,107 @@ export async function syncRelayExitPanelSubscribers(input: {
       inboundTag: adopt.existingInboundTag,
       fetchFn,
     });
-    if (!row) continue;
-    const merged = mergeInboundClients(
-      typeof row.settings === "string" ? row.settings : undefined,
-      desiredClients,
-    );
-    const existingParsed = parseInboundClients(
+    if (!row?.id) continue;
+
+    const settingsObj = parseInboundSettingsObject(
       typeof row.settings === "string" ? row.settings : undefined,
     );
-    const preservedClients = merged.map((c) => {
-      const prev = existingParsed.find((e) => e.email === c.email);
-      if (!prev || typeof prev !== "object") {
-        return {
-          id: c.id,
-          flow: c.flow,
-          email: c.email,
-          limitIp: 0,
-          totalGB: 0,
-          expiryTime: 0,
-          enable: c.enable,
-          tgId: 0,
-          subId: c.subId,
-          comment: "",
-          reset: 0,
-        };
-      }
-      return {
-        id: c.id,
-        flow: c.flow ?? prev.flow,
-        email: c.email,
-        limitIp: (prev as { limitIp?: number }).limitIp ?? 0,
-        totalGB: (prev as { totalGB?: number }).totalGB ?? 0,
-        expiryTime: (prev as { expiryTime?: number }).expiryTime ?? 0,
-        enable: c.enable,
-        tgId: (prev as { tgId?: number }).tgId ?? 0,
-        subId: typeof prev.subId === "string" ? prev.subId : c.subId,
-        comment: (prev as { comment?: string }).comment ?? "",
-        reset: (prev as { reset?: number }).reset ?? 0,
+    const clients = Array.isArray(settingsObj.clients) ? (settingsObj.clients as PanelClientRow[]) : [];
+    const spec = catalog.find((c) => c.tag === adopt.catalogTag);
+    const flow = clientFlowForInboundKind(spec?.kind);
+
+    if (mutateKind === "add" && !subscriber.disabled) {
+      if (!inboundsFor(subscriber).includes(adopt.existingInboundId)) continue;
+      const email = emailFor(subscriber);
+      if (findClientByEmail(clients, email)) continue;
+      const newClient = {
+        id: subscriber.token,
+        email,
+        enable: true,
+        flow,
+        limitIp: 0,
+        totalGB: 0,
+        expiryTime: 0,
+        tgId: 0,
+        subId: randomSubId(16),
+        comment: "",
+        reset: 0,
       };
-    });
-  const settingsStr = JSON.stringify({ clients: preservedClients });
-    if (settingsStr === row.settings) continue;
-    await updatePanelInbound({
-      panelApiBase: base,
-      cookieHeader,
-      inbound: { ...row, settings: settingsStr },
-      fetchFn,
-    });
-    restarted = true;
+      await addPanelInboundClient({
+        panelApiBase: base,
+        cookieHeader,
+        inboundId: adopt.existingInboundId,
+        clientSettingsJson: JSON.stringify(newClient),
+        fetchFn,
+      });
+      changed = true;
+      continue;
+    }
+
+    if (mutateKind === "remove") {
+      const email = emailFor(subscriber);
+      if (!inboundsFor(subscriber).includes(adopt.existingInboundId)) continue;
+      const existing = findClientByEmail(clients, email);
+      if (existing?.id === undefined || existing.id === "") continue;
+      await delPanelInboundClient({
+        panelApiBase: base,
+        cookieHeader,
+        inboundId: adopt.existingInboundId,
+        clientId: existing.id,
+        fetchFn,
+      });
+      changed = true;
+      continue;
+    }
+
+    if (mutateKind === "rotate" && rotatePrevToken) {
+      const prevAsSub = { token: rotatePrevToken, displayName: subscriber.displayName, disabled: false };
+      const email = emailFor(prevAsSub);
+      if (!inboundsFor(prevAsSub).includes(adopt.existingInboundId)) continue;
+      const existing = findClientByEmail(clients, email);
+      if (existing?.id === undefined || existing.id === "") continue;
+      const updated = {
+        ...existing,
+        id: subscriber.token,
+        enable: true,
+        flow: existing.flow ?? flow,
+      };
+      await updatePanelInboundClient({
+        panelApiBase: base,
+        cookieHeader,
+        inboundId: adopt.existingInboundId,
+        clientId: existing.id,
+        clientSettingsJson: JSON.stringify(updated),
+        fetchFn,
+      });
+      changed = true;
+      continue;
+    }
+
+    if (
+      (mutateKind === "disable" || mutateKind === "update") &&
+      inboundsFor(subscriber).includes(adopt.existingInboundId)
+    ) {
+      const email = emailFor(subscriber);
+      const existing = findClientByEmail(clients, email);
+      if (existing?.id === undefined || existing.id === "") continue;
+      const enable = mutateKind === "disable" ? mutation.enabled : existing.enable !== false;
+      if (existing.enable === enable) continue;
+      const updated = { ...existing, enable };
+      await updatePanelInboundClient({
+        panelApiBase: base,
+        cookieHeader,
+        inboundId: adopt.existingInboundId,
+        clientId: existing.id,
+        clientSettingsJson: JSON.stringify(updated),
+        fetchFn,
+      });
+      changed = true;
+    }
   }
-  if (restarted) {
+
+  if (changed) {
     await restartPanelXrayService({ panelBaseUrl: base, cookieHeader, fetchFn });
   }
-  return { restarted };
+  return { changed };
 }

@@ -8,6 +8,7 @@ import { buildAdoptExistingPairFixture } from "../relay/adoptExistingPairFixture
 import { encryptRelaySecrets } from "../relay/relaySecretsCrypto";
 import { withDefaultRelayConfig } from "../relay/defaults";
 import type { SshExecFn } from "../vpn/sshExec";
+import { mockRemoteFetchStdout } from "../relay/relayRemoteMock";
 
 const masterKey = crypto.getRandomValues(new Uint8Array(32));
 
@@ -44,14 +45,7 @@ describe("relay import live", () => {
         return { stdout: `${dockerProbeStdout}\n`, stderr: "", code: 0 };
       }
       const all = { ...entryFiles, ...exitFiles };
-      let stdout = "";
-      for (const [p, content] of Object.entries(all)) {
-        if (remoteScript.includes(`'${p}'`)) {
-          const bytes = Buffer.byteLength(content, "utf8");
-          stdout += `___FILE___${p}___\n___BYTES___${bytes}___\n${content}___END___`;
-        }
-      }
-      return { stdout, stderr: "", code: 0 };
+      return { stdout: mockRemoteFetchStdout(remoteScript, all), stderr: "", code: 0 };
     };
   });
 

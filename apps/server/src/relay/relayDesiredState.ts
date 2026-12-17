@@ -55,9 +55,11 @@ export async function buildRelayDesiredState(opts: {
   let e2eXrayJson: string | undefined;
   if (dockerE2e) {
     const onHost = exitActual[e2eXrayPath];
-    if (onHost !== undefined && onHost.length > 0) {
-      e2eXrayJson = onHost;
-    } else if (!skipExitSubsPipeline && subsRows.length > 0) {
+    const forceAdoptedE2eXray = process.env.RELAY_E2E_ADOPTED_FORCE_XRAY === "1";
+    const shouldProvisionE2eXray =
+      subsRows.length > 0 &&
+      (forceAdoptedE2eXray || (!skipExitSubsPipeline && !onHost?.trim()));
+    if (shouldProvisionE2eXray) {
       const subs = subsRows.map((s) => ({
         token: s.token,
         displayName: s.display_name,
@@ -70,6 +72,8 @@ export async function buildRelayDesiredState(opts: {
       });
       secrets = local.secrets;
       e2eXrayJson = local.xrayJson;
+    } else if (onHost !== undefined && onHost.length > 0) {
+      e2eXrayJson = onHost;
     }
   }
 
@@ -113,6 +117,16 @@ export async function buildRelayDesiredState(opts: {
       Object.assign(exitActual, await fetchRemoteFiles(opts.sshExec, opts.exitConn, missingOnHost));
     }
   } else if (opts.subscriberApply) {
+    const sidecarPaths = (opts.config.adoption?.sidecarAdoptions ?? [])
+      .map((a) => a.hostConfigPath)
+      .filter((p): p is string => Boolean(p?.trim()));
+    const prefetch = [
+      ...sidecarPaths,
+      "/root/vpn-subs/subs-users.json",
+    ].filter((p) => exitActual[p] === undefined);
+    if (prefetch.length > 0) {
+      Object.assign(exitActual, await fetchRemoteFiles(opts.sshExec, opts.exitConn, prefetch));
+    }
     const adopted = buildAdoptedSubscriberApplyPatches({
       db: opts.db,
       relayPairId: opts.relayPairId,

@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite";
 import { migrate } from "../db/migrate";
 import { encryptVpnPassword } from "../crypto/vpnSecret";
 import { buildAdoptExistingPairFixture } from "./adoptExistingPairFixture";
+import { mockRemoteFetchStdout } from "./relayRemoteMock";
 import {
   applyRatholeServiceOrder,
   mergeConfigAdoption,
@@ -22,8 +23,6 @@ import { parseDockerProbeJson } from "./liveImportDockerProbe";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
 import { encryptRelaySecrets } from "./relaySecretsCrypto";
 import { withDefaultRelayConfig } from "./defaults";
-import { buildRelayDesiredState } from "./relayDesiredState";
-import { filterChangedFiles } from "./relayApplyPaths";
 import { applyRelayPair } from "./relayApply";
 import { relayDryRunDiff } from "../routes/relayImport";
 import type { SshExecFn } from "../vpn/sshExec";
@@ -119,19 +118,7 @@ ExecStart=/usr/local/bin/hysteria server -c /root/test-hy2/config.yaml
       ...liveExit,
     };
 
-    const mockFetchStdout = (script: string, files: Record<string, string>) => {
-      const out: string[] = [];
-      for (const line of script.split("\n")) {
-        const m = line.match(/if \[ -f '([^']+)' \]/);
-        if (!m) continue;
-        const p = m[1]!;
-        const body = files[p];
-        if (body === undefined) continue;
-        const bytes = Buffer.byteLength(body, "utf8");
-        out.push(`___FILE___${p}___\n___BYTES___${bytes}___\n${body}___END___`);
-      }
-      return out.join("");
-    };
+    const mockFetchStdout = mockRemoteFetchStdout;
 
     sshExec = async ({ remoteScript }) => {
       phaseScripts.push(remoteScript);
@@ -147,6 +134,10 @@ ExecStart=/usr/local/bin/hysteria server -c /root/test-hy2/config.yaml
   });
 
   test("import + subscribers: wouldChange false and apply noop", async () => {
+    const prevLocalXray = process.env.RELAY_E2E_LOCAL_XRAY;
+    const prevForceXray = process.env.RELAY_E2E_ADOPTED_FORCE_XRAY;
+    delete process.env.RELAY_E2E_LOCAL_XRAY;
+    delete process.env.RELAY_E2E_ADOPTED_FORCE_XRAY;
     uploadCount = 0;
     phaseScripts = [];
     const diff = await relayDryRunDiff({
@@ -163,5 +154,7 @@ ExecStart=/usr/local/bin/hysteria server -c /root/test-hy2/config.yaml
     for (const e of [...diff.entry, ...diff.exit]) {
       expect(e.path).not.toMatch(/bbbbbbbb/);
     }
+    process.env.RELAY_E2E_LOCAL_XRAY = prevLocalXray;
+    process.env.RELAY_E2E_ADOPTED_FORCE_XRAY = prevForceXray;
   });
 });

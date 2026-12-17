@@ -74,13 +74,34 @@ export async function fetchRemoteFiles(
   timeoutMs = 120_000,
   opts?: { requirePaths?: readonly string[] },
 ): Promise<Record<string, string>> {
-  const script = paths
+  const script = `${paths
     .map(
       (p) =>
-        `if [ -f ${shellQuotePath(p)} ]; then echo "___FILE___${p}___"; bytes=$(wc -c < ${shellQuotePath(p)} | tr -d ' \\n'); echo "___BYTES___\${bytes}___"; cat ${shellQuotePath(p)}; echo "___END___"; fi`,
+        `if [ -f ${shellQuotePath(p)} ]; then echo "___FILE___${p}___"; bytes=$(wc -c < ${shellQuotePath(p)} | tr -d ' \\n'); echo "___BYTES___\${bytes}___"; cat ${shellQuotePath(p)}; echo "___END___"; else echo "___MISSING___${p}___"; fi`,
     )
-    .join("\n");
+    .join("\n")}
+echo "___FETCH_DONE___"`;
   const res = await sshExec({ ...conn, remoteScript: script, timeoutMs, stdoutLimit: 0 });
+  if (res.code !== 0) {
+    throw new Error(
+      `remote file fetch SSH exit ${res.code}${res.stderr?.trim() ? `: ${res.stderr.trim().slice(0, 400)}` : ""}`,
+    );
+  }
+  if (!res.stdout.includes("___FETCH_DONE___")) {
+    throw new Error("remote file fetch incomplete: missing ___FETCH_DONE___ sentinel (truncated SSH capture?)");
+  }
+  const require = new Set(opts?.requirePaths ?? []);
+  for (const p of paths) {
+    if (res.stdout.includes(`___MISSING___${p}___`)) {
+      if (require.has(p)) {
+        throw new Error(`remote file missing on host: ${p}`);
+      }
+      continue;
+    }
+    if (!res.stdout.includes(`___FILE___${p}___`)) {
+      throw new Error(`remote file fetch incomplete for ${p}: missing file marker`);
+    }
+  }
   return parseFetchedFileMap(res.stdout, paths, opts);
 }
 

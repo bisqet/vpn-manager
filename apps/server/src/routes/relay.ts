@@ -80,7 +80,7 @@ async function deploySubscriberChange(
   db: Database,
   relayPairId: number,
   mutation?: RelaySubscriberMutation,
-): Promise<{ blocked?: string; error?: string }> {
+): Promise<{ blocked?: string; error?: string; noop?: boolean }> {
   const pair = db
     .query<{ apply_status: string; config_json: string; exit_profile_id: number }, [number]>(
       "SELECT apply_status, config_json, exit_profile_id FROM relay_pairs WHERE id = ?",
@@ -97,13 +97,20 @@ async function deploySubscriberChange(
   if (blocked) return { blocked };
   if (!opts.sshExec) return { blocked: "SSH is not configured." };
   try {
-    await applyRelayPairAfterSubscriberChange({
+    const result = await applyRelayPairAfterSubscriberChange({
       db,
       masterKey: opts.masterKey,
       relayPairId,
       sshExec: opts.sshExec,
       mutation,
     });
+    if (mutation && result.noop) {
+      return {
+        error:
+          "subscriber change was not applied on relay hosts or exit panel (no file or panel changes detected)",
+        noop: true,
+      };
+    }
     return {};
   } catch (e) {
     return { error: e instanceof Error ? e.message : String(e) };
@@ -744,6 +751,15 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     }
     db.exec("BEGIN IMMEDIATE");
     try {
+      const existing = db
+        .query<{ display_name: string; token: string }, [number, number]>(
+          `SELECT display_name, token FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`,
+        )
+        .get(subId, id);
+      if (!existing) {
+        db.exec("ROLLBACK");
+        return c.json({ error: "not found" }, 404);
+      }
       const r = db
         .query(`DELETE FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`)
         .run(subId, id);
@@ -751,7 +767,12 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
         db.exec("ROLLBACK");
         return c.json({ error: "not found" }, 404);
       }
-      const deploy = await deploySubscriberChange(opts, db, id, { kind: "remove", subId });
+      const deploy = await deploySubscriberChange(opts, db, id, {
+        kind: "remove",
+        subId,
+        token: existing.token,
+        displayName: existing.display_name,
+      });
       if (deploy.blocked) {
         db.exec("ROLLBACK");
         return c.json({ error: deploy.blocked }, 409);
