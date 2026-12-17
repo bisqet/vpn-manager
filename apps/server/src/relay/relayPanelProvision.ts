@@ -276,7 +276,12 @@ export async function syncRelayExitPanelSubscribers(input: {
   mutation: RelaySubscriberMutation;
   fetchFn?: typeof fetch;
   ledger?: PanelMutationLedgerEntry[];
-}): Promise<{ changed: boolean; secrets: RelayPairSecrets; ledger: PanelMutationLedgerEntry[] }> {
+}): Promise<{
+  changed: boolean;
+  secrets: RelayPairSecrets;
+  ledger: PanelMutationLedgerEntry[];
+  preRotatePanelClientIds?: string[];
+}> {
   const fetchFn = input.fetchFn ?? fetch;
   const adoptions = input.config.adoption?.panelInboundAdoptions ?? [];
   if (adoptions.length === 0) return { changed: false, secrets: input.secrets, ledger: [] };
@@ -293,6 +298,7 @@ export async function syncRelayExitPanelSubscribers(input: {
   const subscriber = input.target;
   let secrets = input.secrets;
   let changed = false;
+  let preRotatePanelClientIds: string[] | undefined;
   const ledger: PanelMutationLedgerEntry[] = input.ledger ?? [];
   const recordLedger = (entry: PanelMutationLedgerEntry) => {
     ledger.push(entry);
@@ -501,6 +507,14 @@ export async function syncRelayExitPanelSubscribers(input: {
       changed = true;
     }
   } else if (mutation.kind === "rotate" && rotatePrevToken) {
+    const preRotateIds: string[] = [];
+    const notePreRotateId = (id: unknown) => {
+      const s = String(id ?? "").trim();
+      if (s && s !== subscriber.token) preRotateIds.push(s);
+    };
+    for (const imp of importedRows) {
+      notePreRotateId(imp.uuid);
+    }
     for (const imp of importedRows) {
       const row = await fetchInboundRowByTag({
         panelApiBase: base,
@@ -517,6 +531,7 @@ export async function syncRelayExitPanelSubscribers(input: {
       const clients = Array.isArray(settingsObj.clients) ? (settingsObj.clients as PanelClientRow[]) : [];
       const existing = findClientByEmail(clients, imp.email);
       if (existing?.id === undefined || existing.id === "") continue;
+      notePreRotateId(existing.id);
       const previousClient = JSON.parse(JSON.stringify(existing)) as Record<string, unknown>;
       const updated: Record<string, unknown> = { ...existing, email: imp.email };
       if (apiMode === "v3") {
@@ -535,17 +550,19 @@ export async function syncRelayExitPanelSubscribers(input: {
         client: updated,
         fetchFn,
       });
+      const ledgerClientId = String(updated.id ?? existing.id);
       recordLedger({
         op: "update",
         mode: apiMode,
         inboundId: imp.inboundId,
         email: imp.email,
-        clientId: existing.id,
+        clientId: ledgerClientId,
         previousClient,
       });
       changed = true;
     }
     secrets = rotatePanelImportedClientTokens(secrets, rotatePrevToken, subscriber.token);
+    preRotatePanelClientIds = preRotateIds;
   } else if (mutation.kind === "disable") {
     for (const imp of importedRows) {
       const row = await fetchInboundRowByTag({
@@ -591,7 +608,7 @@ export async function syncRelayExitPanelSubscribers(input: {
   if (changed) {
     await restartPanelXrayService({ panelBaseUrl: base, cookieHeader, fetchFn });
   }
-  return { changed, secrets, ledger };
+  return { changed, secrets, ledger, preRotatePanelClientIds };
 }
 
 function adoptTagForInbound(

@@ -76,4 +76,45 @@ describe("compensatePanelMutations rotate rollback", () => {
     expect(client?.id).toBe(42);
     expect(client?.flow).toBe("xtls-rprx-vision");
   });
+
+  test("legacy rotate rollback targets rotated client id in update URL", async () => {
+    const prev = {
+      id: "old-uuid-aaaa",
+      email: "sub@relay.local",
+      flow: "xtls-rprx-vision",
+      enable: true,
+    };
+    const rotatedId = "bbbb2222-2222-4222-8222-222222222222";
+    const urls: string[] = [];
+    const fetchFn = async (url: string, init?: RequestInit) => {
+      if (url.includes("/updateClient/")) {
+        urls.push(url);
+        const outer = JSON.parse(String(init?.body ?? "{}")) as { settings: string };
+        const settings = JSON.parse(outer.settings) as { clients: Record<string, unknown>[] };
+        expect(settings.clients[0]?.id).toBe(prev.id);
+        expect(settings.clients[0]?.flow).toBe(prev.flow);
+        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ success: true }), { status: 200 });
+    };
+    const ledger: PanelMutationLedgerEntry[] = [
+      {
+        op: "update",
+        mode: "legacy",
+        inboundId: 2,
+        email: prev.email,
+        clientId: rotatedId,
+        previousClient: { ...prev },
+      },
+    ];
+    await compensatePanelMutations({
+      panelApiBase: "https://panel.example.com/",
+      cookieHeader: "3x-ui=t",
+      ledger,
+      fetchFn,
+    });
+    expect(urls).toHaveLength(1);
+    expect(urls[0]).toContain(`/updateClient/${rotatedId}`);
+    expect(urls[0]).not.toContain(`/updateClient/${prev.id}`);
+  });
 });
