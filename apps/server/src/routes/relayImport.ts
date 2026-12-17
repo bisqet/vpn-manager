@@ -26,6 +26,7 @@ import {
   parseSecretsFromExitFiles,
   parseSubsUsersJson,
   secretsFromDockerProbe,
+  subscriberPanelEmailsByTokenFromSubsRaw,
 } from "../relay/liveImportParse";
 import { fetchRemoteFiles } from "../relay/relayRemote";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "../relay/renderRelayBundle";
@@ -161,7 +162,10 @@ export async function relayImportLive(opts: {
     detectSidecarAdoptionsFromDockerProbe(dockerProbe) ?? detectSidecarAdoptionsFromImportFiles(exitFiles);
   let panelPatch: Partial<RelayAdoptionState> = {};
   if (dockerProbe.panel.inbounds.length > 0) {
-    panelPatch = panelAdoptionFromDockerProbe(dockerProbe);
+    panelPatch = panelAdoptionFromDockerProbe(
+      dockerProbe,
+      exitFiles["/root/vpn-subs/subs-users.json"],
+    );
   }
 
   config = mergeConfigAdoption(config, {
@@ -197,8 +201,20 @@ export async function relayImportLive(opts: {
     parseSecretsFromExitFiles(exitFiles),
     secretsFromDockerProbe(dockerProbe),
     dockerProbe.panel.clients.length > 0
-      ? { panelImportedClients: panelClientsFromDockerProbe(dockerProbe) }
-      : {},
+      ? {
+          panelImportedClients: panelClientsFromDockerProbe(
+            dockerProbe,
+            exitFiles["/root/vpn-subs/subs-users.json"],
+          ),
+          subscriberPanelEmailsByToken: subscriberPanelEmailsByTokenFromSubsRaw(
+            exitFiles["/root/vpn-subs/subs-users.json"],
+          ),
+        }
+      : {
+          subscriberPanelEmailsByToken: subscriberPanelEmailsByTokenFromSubsRaw(
+            exitFiles["/root/vpn-subs/subs-users.json"],
+          ),
+        },
   );
   const enc = await encryptRelaySecrets(opts.masterKey, secrets);
   opts.db

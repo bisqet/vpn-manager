@@ -383,8 +383,8 @@ done
         subscribers: subs,
         target: targetRow,
         mutation: m,
+        ledger: panelLedger,
       });
-      panelLedger = panelResult.ledger;
       secrets = panelResult.secrets;
       if (!fileDrift && !panelResult.changed) {
         return { backupStamp: null, noop: true };

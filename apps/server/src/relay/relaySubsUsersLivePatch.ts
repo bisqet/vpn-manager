@@ -5,6 +5,10 @@ function findJsonStringValue(raw: string, key: string, value: string): number {
   return raw.search(pattern);
 }
 
+export function isCompactSubsUsersJson(liveRaw: string): boolean {
+  return !/\n/.test(liveRaw.trim());
+}
+
 /** In-place token update for array-format subs-users.json; preserves formatting and links. */
 export function patchSubsUsersJsonTokenInPlace(
   liveRaw: string,
@@ -51,6 +55,12 @@ export function appendSubsUsersEntry(
   }
   const trimmed = liveRaw.trimEnd();
   if (!trimmed.endsWith("]")) return null;
+  if (isCompactSubsUsersJson(liveRaw)) {
+    const inner = trimmed.slice(0, -1).trimEnd();
+    const needsComma = inner.length > 1 && inner.endsWith("}");
+    const addition = `${needsComma ? "," : ""}${JSON.stringify(filtered)}`;
+    return `${inner}${addition}]`;
+  }
   const inner = trimmed.slice(0, -1).trimEnd();
   const needsComma = inner.endsWith("}") || inner.endsWith("]");
   const addition = `${needsComma ? "," : ""}\n  ${JSON.stringify(filtered, null, 2).replace(/\n/g, "\n  ")}\n]`;
@@ -58,27 +68,43 @@ export function appendSubsUsersEntry(
 }
 
 export function removeSubsUsersEntryByToken(liveRaw: string, token: string): string | null {
+  if (isCompactSubsUsersJson(liveRaw)) {
+    try {
+      const arr = JSON.parse(liveRaw) as Record<string, unknown>[];
+      if (!Array.isArray(arr)) return null;
+      const next = arr.filter((u) => String(u.token ?? "") !== token);
+      if (next.length === arr.length) return null;
+      return JSON.stringify(next);
+    } catch {
+      return null;
+    }
+  }
+
   const tokenNeedle = `"token": ${JSON.stringify(token)}`;
   const at = liveRaw.indexOf(tokenNeedle);
   if (at >= 0) {
     let start = liveRaw.lastIndexOf("\n  {", at);
     if (start < 0) start = liveRaw.indexOf("[{");
     let end = liveRaw.indexOf("\n  }", at);
-    if (end < 0) return null;
-    end += "\n  }".length;
-    let slice = liveRaw.slice(start, end);
-    if (!slice.includes(tokenNeedle)) return null;
-    let next = liveRaw.slice(0, start) + liveRaw.slice(end);
-    next = next.replace(/,\s*\n\s*]/, "\n]");
-    next = next.replace(/\[\s*,/, "[");
-    return next === liveRaw ? null : next;
+    if (end >= 0) {
+      end += "\n  }".length;
+      const slice = liveRaw.slice(start, end);
+      if (slice.includes(tokenNeedle)) {
+        let next = liveRaw.slice(0, start) + liveRaw.slice(end);
+        next = next.replace(/,\s*\n\s*]/, "\n]");
+        next = next.replace(/\[\s*,/, "[");
+        return next === liveRaw ? null : next;
+      }
+    }
   }
   try {
     const arr = JSON.parse(liveRaw) as Record<string, unknown>[];
     if (!Array.isArray(arr)) return null;
     const next = arr.filter((u) => String(u.token ?? "") !== token);
     if (next.length === arr.length) return null;
-    return `${JSON.stringify(next)}\n`;
+    const hadPretty = /\n\s+".+":/.test(liveRaw);
+    if (!hadPretty) return `${JSON.stringify(next)}`;
+    return `${JSON.stringify(next, null, 2)}\n`;
   } catch {
     return null;
   }
@@ -88,12 +114,18 @@ export function minimalSubsUsersAddEntry(
   row: { display_name: string; token: string },
   links: string[],
   keys: Set<string>,
+  emails?: string[],
 ): Record<string, unknown> {
-  const emails = row.display_name.includes("@") ? [row.display_name] : [`${row.display_name}@relay.local`];
+  const resolvedEmails =
+    emails && emails.length > 0
+      ? emails
+      : row.display_name.includes("@")
+        ? [row.display_name]
+        : [`${row.display_name}@relay.local`];
   const base: Record<string, unknown> = {
     name: row.display_name,
     token: row.token,
-    emails,
+    emails: resolvedEmails,
     links,
   };
   const out: Record<string, unknown> = {};
@@ -111,6 +143,7 @@ export function patchSubsUsersForMutation(
   row: { display_name: string; token: string },
   mutation: RelaySubscriberMutation,
   linksForAdd: string[],
+  emailsForAdd?: string[],
 ): string | null {
   if (mutation.kind === "rotate") {
     return patchSubsUsersJsonTokenInPlace(liveRaw, mutation.previousToken, row.token);
@@ -121,7 +154,7 @@ export function patchSubsUsersForMutation(
   if (mutation.kind === "add") {
     const keys = subsUsersEntryKeysFromLive(liveRaw);
     if (!keys) return null;
-    const entry = minimalSubsUsersAddEntry(row, linksForAdd, keys);
+    const entry = minimalSubsUsersAddEntry(row, linksForAdd, keys, emailsForAdd);
     return appendSubsUsersEntry(liveRaw, entry);
   }
   return null;

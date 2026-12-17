@@ -47,6 +47,6 @@ export function defaultRelaySecretFileMode(remotePath: string): number {
   if (/rathole.*\.toml$/i.test(remotePath)) return 0o600;
   if (/\/fast(\.|$)/.test(remotePath) && remotePath.endsWith(".json")) return 0o600;
   if (remotePath.includes("/opt/vpn-manager/test-hy2") && remotePath.endsWith(".yaml")) return 0o600;
-  if (remotePath.includes("/opt/vpn-manager/test-tuic") && remotePath.endsWith(".json")) return 0o600;
+  if (remotePath.includes("tuic") && remotePath.endsWith(".json")) return 0o600;
   return 0o644;
 }

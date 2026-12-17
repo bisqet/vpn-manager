@@ -132,7 +132,21 @@ export function buildAdoptedSubscriberApplyPatches(input: {
   let snap = secrets.entryFastJsonSnapshot?.trim() ? secrets.entryFastJsonSnapshot! : liveEntryFast ?? "";
   if (snap && input.mutation && input.mutation.kind !== "update") {
     const rows = loadSubscribers(input.db, input.relayPairId);
-    const row = rows.find((r) => r.id === input.mutation!.subId);
+    const mutation = input.mutation;
+    const row =
+      rows.find((r) => r.id === mutation.subId) ??
+      (mutation.kind === "remove"
+        ? ({
+            id: mutation.subId,
+            display_name: mutation.displayName,
+            token: mutation.token,
+            disabled: 0,
+            traffic_upload: 0,
+            traffic_download: 0,
+            traffic_total: 0,
+            traffic_expire: 0,
+          } satisfies SubDbRow)
+        : undefined);
     if (row) {
       const rotatePrev =
         input.mutation.kind === "rotate" ? input.mutation.previousToken : undefined;
@@ -250,8 +264,8 @@ export function buildAdoptedSubscriberApplyPatches(input: {
     }
     const tuicRaw = tuicPath ? (input.onHostFiles[tuicPath] ?? "") : "";
     if (tuicRaw.trim() && tuicPath) {
-      const tuicIdentity = tuicIdentityForSubscriber(row, tuicRaw);
       const rotatePrev = input.mutation.kind === "rotate" ? input.mutation.previousToken : undefined;
+      const tuicIdentity = tuicIdentityForSubscriber(row, tuicRaw, rotatePrev);
       let tuicMode: "add" | "remove" | "rotate" = "add";
       if (input.mutation.kind === "remove") tuicMode = "remove";
       else if (input.mutation.kind === "rotate") tuicMode = "rotate";
