@@ -73,6 +73,32 @@ describe("collectRotateCredentialPairs", () => {
     expect(fromSet.has("tuic-old-pass")).toBe(true);
     for (const p of pairs) expect(p.to).toBe(next);
   });
+
+  test("preRotatePanelClientIds substitutes VLESS uuids after secrets were rewritten", () => {
+    const prev = "aaaa1111-1111-4111-8111-111111111111";
+    const next = "bbbb2222-2222-4222-8222-222222222222";
+    const pairs = collectRotateCredentialPairs({
+      previousToken: prev,
+      newToken: next,
+      displayName: "user-alpha",
+      secrets: {
+        panelImportedClients: [
+          {
+            email: "sub@relay.local",
+            inboundId: 2,
+            enable: true,
+            uuid: next,
+            subscriberToken: next,
+          },
+        ],
+      },
+      preRotatePanelClientIds: ["panel-old-id-1111", "old-uuid-aaaa"],
+    });
+    const fromSet = new Set(pairs.map((p) => p.from));
+    expect(fromSet.has("panel-old-id-1111")).toBe(true);
+    expect(fromSet.has("old-uuid-aaaa")).toBe(true);
+    expect(fromSet.has(next)).toBe(false);
+  });
 });
 
 describe("substituteLinksB64Field", () => {

@@ -14,7 +14,13 @@ import { buildRelayDesiredState } from "./relayDesiredState";
 import { listRelaySubscribers } from "./relaySubscriberDb";
 import { provisionRelayExitPanel, syncRelayExitPanelSubscribers } from "./relayPanelProvision";
 import type { RelaySubscriberMutation } from "./relaySubscriberDesired";
-import { patchSubsUsersEntryEmails } from "./relaySubsUsersLivePatch";
+import {
+  patchSubsUsersEntryEmails,
+  rotateSubsUsersEntryCredentials,
+} from "./relaySubsUsersLivePatch";
+import { collectRotateCredentialPairs } from "./relaySubscriberRotateCredentials";
+import { refreshRelaySubscriberArtifactsInDb } from "./relaySubscriberSync";
+import type { CredentialReplacePair } from "./relaySubscriberCredentialSubstitute";
 import { decryptXuiSecretsJson } from "../crypto/xuiSecrets";
 import { buildPanelHttpsUrl } from "../net/panelAddress";
 import { effectiveRelaySftpFileMode, fetchRemoteFileMeta } from "./relayRemoteFileMeta";
@@ -243,6 +249,7 @@ done
 
   let panelLedger: PanelMutationLedgerEntry[] = [];
   let panelSession: { panelApiBase: string; cookieHeader: string } | null = null;
+  let rotateCredentialPairs: CredentialReplacePair[] | undefined;
 
   const runRollback = async (phaseErr: unknown): Promise<never> => {
     const { buildRelayRollbackScript } = await import("./relayRollback");
@@ -365,6 +372,7 @@ done
         adminPassword: xui.adminPassword,
       });
       panelSession = { panelApiBase: base, cookieHeader };
+      const secretsBeforePanelSync = secrets;
       const panelResult = await syncRelayExitPanelSubscribers({
         panelBaseUrl: panelUrl,
         adminUsername: xui.adminUsername,
@@ -377,6 +385,35 @@ done
         ledger: panelLedger,
       });
       secrets = panelResult.secrets;
+      if (m.kind === "rotate") {
+        const preRotatePanelClientIds = [
+          ...new Set(panelResult.preRotatePanelClientIds ?? []),
+        ];
+        rotateCredentialPairs = collectRotateCredentialPairs({
+          previousToken: m.previousToken,
+          newToken: targetRow.token,
+          displayName: targetRow.displayName,
+          secrets: secretsBeforePanelSync,
+          config,
+          onHostFiles: { ...exitActual, ...entryActual },
+          preRotatePanelClientIds,
+        });
+        const subsPath = "/root/vpn-subs/subs-users.json";
+        const subsContent = exitChanged[subsPath] ?? exitDesired[subsPath];
+        if (subsContent) {
+          const patched = rotateSubsUsersEntryCredentials(
+            subsContent,
+            m.previousToken,
+            targetRow.token,
+            [],
+            rotateCredentialPairs,
+          );
+          if (patched && patched !== subsContent) {
+            exitChanged[subsPath] = patched;
+            exitChangedSet.add(subsPath);
+          }
+        }
+      }
       if (m.kind === "add") {
         const subsPath = "/root/vpn-subs/subs-users.json";
         const subsContent = exitChanged[subsPath] ?? exitDesired[subsPath];
@@ -566,6 +603,24 @@ fi
     entry: entryChangedSet.size > 0,
     exit: exitChangedSet.size > 0,
   });
+
+  const rotateMutation = subscriberApply?.mutation;
+  if (
+    rotateMutation?.kind === "rotate" &&
+    rotateCredentialPairs &&
+    rotateCredentialPairs.length > 0
+  ) {
+    refreshRelaySubscriberArtifactsInDb({
+      db: opts.db,
+      relayPairId: opts.relayPairId,
+      subId: rotateMutation.subId,
+      config,
+      secrets,
+      previousToken: rotateMutation.previousToken,
+      rotateCredentialPairs,
+    });
+  }
+
   return { backupStamp: stamp };
   } catch (phaseErr) {
     await runRollback(phaseErr);

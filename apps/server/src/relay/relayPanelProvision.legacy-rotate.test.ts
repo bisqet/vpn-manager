@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { clearPanelClientApiModeCacheForTests } from "../xui/panelClientApi";
+import type { PanelMutationLedgerEntry } from "../xui/panelClientCompensate";
 import { syncRelayExitPanelSubscribers } from "./relayPanelProvision";
 import { withDefaultRelayConfig } from "./defaults";
 
@@ -62,7 +63,9 @@ describe("legacy panel rotate", () => {
         ],
       },
     });
-    await syncRelayExitPanelSubscribers({
+    const ledger: PanelMutationLedgerEntry[] = [];
+    const newToken = "bbbb2222-2222-4222-8222-222222222222";
+    const result = await syncRelayExitPanelSubscribers({
       panelBaseUrl: "https://panel.example.com/",
       adminUsername: "admin",
       adminPassword: "pass",
@@ -80,7 +83,7 @@ describe("legacy panel rotate", () => {
       },
       subscribers: [],
       target: {
-        token: "bbbb2222-2222-4222-8222-222222222222",
+        token: newToken,
         displayName: "Sub",
         disabled: false,
       },
@@ -89,10 +92,17 @@ describe("legacy panel rotate", () => {
         subId: 1,
         previousToken: "aaaa1111-1111-4111-8111-111111111111",
       },
+      ledger,
       fetchFn,
     });
     expect(updates).toHaveLength(1);
-    expect(updates[0]?.id).toBe("bbbb2222-2222-4222-8222-222222222222");
+    expect(updates[0]?.id).toBe(newToken);
     expect(updates[0]?.flow).toBe("xtls-rprx-vision");
+    expect(ledger).toHaveLength(1);
+    expect(ledger[0]?.op).toBe("update");
+    if (ledger[0]?.op === "update") {
+      expect(ledger[0].clientId).toBe(newToken);
+    }
+    expect(result.preRotatePanelClientIds).toContain("old-uuid-aaaa");
   });
 });

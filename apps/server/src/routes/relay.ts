@@ -25,7 +25,6 @@ import {
   applyRelayPairAfterSubscriberChange,
   subscriberApplyBlockedReason,
 } from "../relay/relaySubscriberApply";
-import { refreshRelaySubscriberArtifactsInDb } from "../relay/relaySubscriberSync";
 import { relayDryRunDiff, relayImportLive } from "./relayImport";
 import { rollbackRelayPair } from "./relayOps";
 import { probeRelayPairHealth } from "../relay/relayHealth";
@@ -845,14 +844,6 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       db.query(`UPDATE relay_subscribers SET token = ?, updated_at = datetime('now') WHERE id = ?`).run(token, subId);
       const config = parseConfig(pairRow.config_json);
       const pairSecrets = await decryptRelaySecrets(opts.masterKey, pairRow.secrets_ciphertext, pairRow.secrets_nonce);
-      refreshRelaySubscriberArtifactsInDb({
-        db,
-        relayPairId: id,
-        subId,
-        config,
-        secrets: pairSecrets,
-        previousToken,
-      });
       const deploy = await deploySubscriberChange(opts, db, id, {
         kind: "rotate",
         subId,

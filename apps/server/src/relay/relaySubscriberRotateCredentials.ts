@@ -40,6 +40,7 @@ export function collectRotateCredentialPairs(opts: {
   secrets: RelayPairSecrets;
   config?: RelayPairConfig;
   onHostFiles?: Record<string, string>;
+  preRotatePanelClientIds?: string[];
 }): CredentialReplacePair[] {
   const extra: CredentialReplacePair[] = [];
   const push = (from: string, to: string) => {
@@ -52,13 +53,17 @@ export function collectRotateCredentialPairs(opts: {
     { previousToken: opts.previousToken },
   );
 
-  const imported = panelImportedRowsForSubscriber(
-    { token: opts.newToken, displayName: opts.displayName },
-    opts.secrets,
-    { includePreviousToken: opts.previousToken },
-  );
-  for (const row of imported) {
-    if (row.uuid) push(row.uuid, opts.newToken);
+  if (opts.preRotatePanelClientIds?.length) {
+    for (const id of opts.preRotatePanelClientIds) push(id, opts.newToken);
+  } else {
+    const imported = panelImportedRowsForSubscriber(
+      { token: opts.newToken, displayName: opts.displayName },
+      opts.secrets,
+      { includePreviousToken: opts.previousToken },
+    );
+    for (const row of imported) {
+      if (row.uuid) push(row.uuid, opts.newToken);
+    }
   }
 
   const oldHy2 = opts.secrets.hy2EntryUserPasswords?.[hy2Name];

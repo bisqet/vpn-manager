@@ -8,6 +8,7 @@ import {
   substituteLinksB64Field,
 } from "./relaySubscriberCredentialSubstitute";
 import { collectRotateCredentialPairs } from "./relaySubscriberRotateCredentials";
+import type { CredentialReplacePair } from "./relaySubscriberCredentialSubstitute";
 
 export function refreshRelaySubscriberArtifactsInDb(opts: {
   db: Database;
@@ -16,6 +17,9 @@ export function refreshRelaySubscriberArtifactsInDb(opts: {
   config: RelayPairConfig;
   secrets: Awaited<ReturnType<typeof decryptRelaySecrets>>;
   previousToken?: string;
+  rotateCredentialPairs?: CredentialReplacePair[];
+  preRotatePanelClientIds?: string[];
+  onHostFiles?: Record<string, string>;
 }): void {
   const sub = opts.db
     .query<
@@ -39,12 +43,17 @@ export function refreshRelaySubscriberArtifactsInDb(opts: {
   const prev = opts.previousToken;
   if (prev && prev !== sub.token) {
     const secrets = opts.secrets as RelayPairSecrets;
-    const pairs = collectRotateCredentialPairs({
-      previousToken: prev,
-      newToken: sub.token,
-      displayName: sub.display_name,
-      secrets,
-    });
+    const pairs =
+      opts.rotateCredentialPairs ??
+      collectRotateCredentialPairs({
+        previousToken: prev,
+        newToken: sub.token,
+        displayName: sub.display_name,
+        secrets,
+        config: opts.config,
+        onHostFiles: opts.onHostFiles,
+        preRotatePanelClientIds: opts.preRotatePanelClientIds,
+      });
     let xray: unknown = {};
     let singbox: unknown = {};
     let clash: unknown = null;
