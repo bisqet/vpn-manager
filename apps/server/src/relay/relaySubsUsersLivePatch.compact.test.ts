@@ -21,6 +21,14 @@ describe("subs-users compact JSON", () => {
     expect(next).toContain("00000000-0000-4000-8000-000000000001");
   });
 
+  test("compact delete preserves spacing style on remaining entry", () => {
+    const spaced = `[{"name": "Existing", "token": "00000000-0000-4000-8000-000000000001", "emails": ["existing@relay.local"], "links": ["vless://x"], "xray": {}, "singbox": {}, "clash": null}, {"name": "RemoveMe", "token": "00000000-0000-4000-8000-000000000002", "emails": [], "links": [], "xray": {}, "singbox": {}, "clash": null}]`;
+    const next = removeSubsUsersEntryByToken(spaced, "00000000-0000-4000-8000-000000000002");
+    expect(next).toBe(
+      `[{"name": "Existing", "token": "00000000-0000-4000-8000-000000000001", "emails": ["existing@relay.local"], "links": ["vless://x"], "xray": {}, "singbox": {}, "clash": null}]`,
+    );
+  });
+
   test("append keeps compact single-line file", () => {
     const one = `[{"name":"A","token":"00000000-0000-4000-8000-000000000011","emails":[],"links":[],"xray":{},"singbox":{},"clash":null}]`;
     const next = appendSubsUsersEntry(one, {

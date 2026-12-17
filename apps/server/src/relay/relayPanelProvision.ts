@@ -11,6 +11,7 @@ import { patchXrayServerRuexit, type XrayTemplate } from "./xrayRuexitPatch";
 import { buildRelayPanelInboundBody, panelRealityFromBootstrap } from "./relayPanelInboundBuild";
 import {
   clientFlowForInboundKind,
+  flowFromInboundSettingsClients,
   mergeInboundClients,
   parseInboundClients,
   parseStreamSettings,
@@ -328,47 +329,70 @@ export async function syncRelayExitPanelSubscribers(input: {
     const createdRows: NonNullable<RelayPairSecrets["panelImportedClients"]> = [];
     if (apiMode === "v3") {
       const email = panelEmailsForSubscriber(subscriber, secrets)[0]!;
-      const flow = flowForAdopt(activeAdoptions[0]?.catalogTag ?? "");
-      const newClient = {
-        id: subscriber.token,
-        email,
-        enable: true,
-        flow,
-        limitIp: 0,
-        totalGB: 0,
-        expiryTime: 0,
-        tgId: 0,
-        subId: randomSubId(16),
-        comment: "",
-        reset: 0,
-      };
-      await addPanelSubscriberClient({
-        panelApiBase: base,
-        cookieHeader,
-        mode: apiMode,
-        inboundId: inboundIds[0] ?? activeAdoptions[0]?.existingInboundId ?? 1,
-        inboundIds,
-        client: newClient,
-        fetchFn,
-      });
-      recordLedger({
-        op: "add",
-        mode: apiMode,
-        inboundId: inboundIds[0] ?? 1,
-        inboundIds,
-        email,
-        client: newClient,
-      });
+      const inboundFlowGroups = new Map<string, number[]>();
       for (const inboundId of inboundIds) {
-        createdRows.push({
-          email,
-          inboundId,
-          enable: true,
-          uuid: subscriber.token,
-          subscriberToken: subscriber.token,
-        });
+        const adopt = activeAdoptions.find((a) => a.existingInboundId === inboundId);
+        const catalogTag = adopt?.catalogTag ?? "";
+        const fallbackFlow = flowForAdopt(catalogTag);
+        let flow = fallbackFlow;
+        if (adopt) {
+          const row = await fetchInboundRowByTag({
+            panelApiBase: base,
+            cookieHeader,
+            inboundTag: adopt.existingInboundTag,
+            fetchFn,
+          });
+          const settingsObj = parseInboundSettingsObject(
+            typeof row?.settings === "string" ? row.settings : undefined,
+          );
+          flow = flowFromInboundSettingsClients(settingsObj, fallbackFlow);
+        }
+        const ids = inboundFlowGroups.get(flow) ?? [];
+        ids.push(inboundId);
+        inboundFlowGroups.set(flow, ids);
       }
-      changed = true;
+      for (const [flow, groupedInboundIds] of inboundFlowGroups) {
+        const newClient = {
+          id: subscriber.token,
+          email,
+          enable: true,
+          flow,
+          limitIp: 0,
+          totalGB: 0,
+          expiryTime: 0,
+          tgId: 0,
+          subId: randomSubId(16),
+          comment: "",
+          reset: 0,
+        };
+        await addPanelSubscriberClient({
+          panelApiBase: base,
+          cookieHeader,
+          mode: apiMode,
+          inboundId: groupedInboundIds[0] ?? activeAdoptions[0]?.existingInboundId ?? 1,
+          inboundIds: groupedInboundIds,
+          client: newClient,
+          fetchFn,
+        });
+        recordLedger({
+          op: "add",
+          mode: apiMode,
+          inboundId: groupedInboundIds[0] ?? 1,
+          inboundIds: groupedInboundIds,
+          email,
+          client: newClient,
+        });
+        for (const inboundId of groupedInboundIds) {
+          createdRows.push({
+            email,
+            inboundId,
+            enable: true,
+            uuid: subscriber.token,
+            subscriberToken: subscriber.token,
+          });
+        }
+        changed = true;
+      }
     } else {
       for (const adopt of activeAdoptions) {
         const email = legacyPanelEmailForInbound(subscriber, adopt, secrets);
@@ -486,16 +510,13 @@ export async function syncRelayExitPanelSubscribers(input: {
       const clients = Array.isArray(settingsObj.clients) ? (settingsObj.clients as PanelClientRow[]) : [];
       const existing = findClientByEmail(clients, imp.email);
       if (existing?.id === undefined || existing.id === "") continue;
-      const flow = flowForAdopt(
-        adoptions.find((a) => a.existingInboundId === imp.inboundId)?.catalogTag ?? "",
-      );
-      const updated = {
-        ...existing,
-        id: subscriber.token,
-        email: imp.email,
-        enable: true,
-        flow: existing.flow ?? flow,
-      };
+      const previousClient = JSON.parse(JSON.stringify(existing)) as Record<string, unknown>;
+      const updated: Record<string, unknown> = { ...existing, email: imp.email };
+      if (apiMode === "v3") {
+        updated.id = subscriber.token;
+      } else if ("password" in updated) {
+        updated.password = subscriber.token;
+      }
       await updatePanelSubscriberClient({
         panelApiBase: base,
         cookieHeader,
@@ -512,7 +533,7 @@ export async function syncRelayExitPanelSubscribers(input: {
         inboundId: imp.inboundId,
         email: imp.email,
         clientId: existing.id,
-        previousClient: { ...existing },
+        previousClient,
       });
       changed = true;
     }

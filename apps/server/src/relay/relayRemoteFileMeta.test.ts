@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { defaultRelaySecretFileMode } from "./relayRemoteFileMeta";
+import { defaultRelaySecretFileMode, effectiveRelaySftpFileMode } from "./relayRemoteFileMeta";
 
 describe("defaultRelaySecretFileMode", () => {
   test("secret-bearing paths default to 600", () => {
@@ -12,5 +12,11 @@ describe("defaultRelaySecretFileMode", () => {
 
   test("non-secret paths default to 644", () => {
     expect(defaultRelaySecretFileMode("/etc/nginx/conf.d/vpn-subs.conf")).toBe(0o644);
+  });
+
+  test("upload enforces 0600 over existing 0644 for tuic config", () => {
+    expect(
+      effectiveRelaySftpFileMode("/root/vpn-relay/tuic/config.json", "{}", 0o644),
+    ).toBe(0o600);
   });
 });

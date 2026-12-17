@@ -1,4 +1,9 @@
 import type { RelaySubscriberMutation } from "./relaySubscriberDesired";
+import {
+  credentialReplacePairs,
+  substituteCredentialsInText,
+  type CredentialReplacePair,
+} from "./relaySubscriberCredentialSubstitute";
 
 function findJsonStringValue(raw: string, key: string, value: string): number {
   const pattern = new RegExp(`"${key}"\\s*:\\s*"${value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`);
@@ -7,6 +12,49 @@ function findJsonStringValue(raw: string, key: string, value: string): number {
 
 export function isCompactSubsUsersJson(liveRaw: string): boolean {
   return !/\n/.test(liveRaw.trim());
+}
+
+function tokenNeedleVariants(token: string): string[] {
+  return [`"token": ${JSON.stringify(token)}`, `"token":${JSON.stringify(token)}`, `"token": "${token}"`];
+}
+
+export function findJsonObjectBoundsContaining(
+  raw: string,
+  needle: string,
+): { start: number; end: number } | null {
+  const at = raw.indexOf(needle);
+  if (at < 0) return null;
+  let open = raw.lastIndexOf("{", at);
+  if (open < 0) return null;
+  let depth = 0;
+  let inStr: string | null = null;
+  let esc = false;
+  let close = -1;
+  for (let i = open; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === "\\") esc = true;
+      else if (ch === inStr) inStr = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inStr = ch;
+      continue;
+    }
+    if (ch === "{") depth += 1;
+    if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        close = i;
+        break;
+      }
+    }
+  }
+  if (close < 0) return null;
+  let end = close + 1;
+  while (end < raw.length && (raw[end] === "," || raw[end] === " ")) end += 1;
+  return { start: open, end };
 }
 
 /** In-place token update for array-format subs-users.json; preserves formatting and links. */
@@ -25,6 +73,42 @@ export function patchSubsUsersJsonTokenInPlace(
   );
   if (replaced === after) return null;
   return before + replaced;
+}
+
+export function rotateSubsUsersEntryCredentials(
+  liveRaw: string,
+  previousToken: string,
+  newToken: string,
+  extraPairs: CredentialReplacePair[] = [],
+): string | null {
+  const pairs = credentialReplacePairs(previousToken, newToken, extraPairs);
+  let bounds: { start: number; end: number } | null = null;
+  for (const needle of tokenNeedleVariants(previousToken)) {
+    bounds = findJsonObjectBoundsContaining(liveRaw, needle);
+    if (bounds) break;
+  }
+  if (!bounds) {
+    for (const needle of tokenNeedleVariants(newToken)) {
+      bounds = findJsonObjectBoundsContaining(liveRaw, needle);
+      if (bounds) break;
+    }
+  }
+  if (!bounds) {
+    return patchSubsUsersJsonTokenInPlace(liveRaw, previousToken, newToken);
+  }
+  const slice = liveRaw.slice(bounds.start, bounds.end);
+  let nextSlice = substituteCredentialsInText(slice, pairs);
+  if (!nextSlice.includes(`"token":`)) {
+    nextSlice = substituteCredentialsInText(slice, pairs);
+  }
+  const tokenRe = new RegExp(
+    `"token"\\s*:\\s*"${previousToken.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"`,
+  );
+  if (tokenRe.test(nextSlice)) {
+    nextSlice = nextSlice.replace(tokenRe, `"token": ${JSON.stringify(newToken)}`);
+  }
+  if (nextSlice === slice && !liveRaw.includes(previousToken)) return null;
+  return liveRaw.slice(0, bounds.start) + nextSlice + liveRaw.slice(bounds.end);
 }
 
 export function subsUsersEntryKeysFromLive(liveRaw: string): Set<string> | null {
@@ -69,15 +153,14 @@ export function appendSubsUsersEntry(
 
 export function removeSubsUsersEntryByToken(liveRaw: string, token: string): string | null {
   if (isCompactSubsUsersJson(liveRaw)) {
-    try {
-      const arr = JSON.parse(liveRaw) as Record<string, unknown>[];
-      if (!Array.isArray(arr)) return null;
-      const next = arr.filter((u) => String(u.token ?? "") !== token);
-      if (next.length === arr.length) return null;
-      return JSON.stringify(next);
-    } catch {
-      return null;
+    for (const needle of tokenNeedleVariants(token)) {
+      const bounds = findJsonObjectBoundsContaining(liveRaw, needle);
+      if (!bounds) continue;
+      let next = liveRaw.slice(0, bounds.start) + liveRaw.slice(bounds.end);
+      next = next.replace(/,\s*,/g, ",").replace(/\[\s*,/, "[").replace(/,\s*]/, "]");
+      if (next !== liveRaw && JSON.parse(next)) return next;
     }
+    return null;
   }
 
   const tokenNeedle = `"token": ${JSON.stringify(token)}`;
@@ -144,9 +227,15 @@ export function patchSubsUsersForMutation(
   mutation: RelaySubscriberMutation,
   linksForAdd: string[],
   emailsForAdd?: string[],
+  rotateExtraPairs?: CredentialReplacePair[],
 ): string | null {
   if (mutation.kind === "rotate") {
-    return patchSubsUsersJsonTokenInPlace(liveRaw, mutation.previousToken, row.token);
+    return rotateSubsUsersEntryCredentials(
+      liveRaw,
+      mutation.previousToken,
+      row.token,
+      rotateExtraPairs ?? [],
+    );
   }
   if (mutation.kind === "remove") {
     return removeSubsUsersEntryByToken(liveRaw, row.token);

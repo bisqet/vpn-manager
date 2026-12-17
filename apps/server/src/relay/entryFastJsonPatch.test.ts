@@ -38,6 +38,87 @@ describe("patchEntryFastJsonHy2Users", () => {
     expect(text).toBe(snap);
   });
 
+  const twoUsers = `{
+  "inbounds": [
+    {
+      "type": "hysteria2",
+      "tag": "hy2-fast",
+      "users": [
+        { "name": "first-user", "password": "pass-first" },
+        { "name": "second-user", "password": "pass-second" }
+      ]
+    }
+  ]
+}`;
+
+  test("remove first hy2 user keeps valid JSON", () => {
+    const { text, changed } = patchEntryFastJsonHy2Users(
+      twoUsers,
+      { kind: "remove", hy2UserName: "first-user" },
+      { hy2EntryUserPasswords: { "first-user": "pass-first", "second-user": "pass-second" } },
+    );
+    expect(changed).toBe(true);
+    expect(() => JSON.parse(text)).not.toThrow();
+    expect(text).not.toMatch(/users":\s*\[\s*,/);
+    expect(text).toContain("second-user");
+    expect(text).not.toContain("first-user");
+  });
+
+  const threeUsers = `{
+  "inbounds": [
+    {
+      "type": "hysteria2",
+      "tag": "hy2-fast",
+      "users": [
+        { "name": "first-user", "password": "pass-first" },
+        { "name": "second-user", "password": "pass-second" },
+        { "name": "third-user", "password": "pass-third" }
+      ]
+    }
+  ]
+}`;
+
+  test("remove middle hy2 user keeps valid JSON", () => {
+    const three = threeUsers;
+    const { text } = patchEntryFastJsonHy2Users(
+      three,
+      { kind: "remove", hy2UserName: "second-user" },
+      {
+        hy2EntryUserPasswords: {
+          "first-user": "pass-first",
+          "second-user": "pass-second",
+          "third-user": "pass-third",
+        },
+      },
+    );
+    expect(() => JSON.parse(text)).not.toThrow();
+    expect(text).toContain("first-user");
+    expect(text).toContain("third-user");
+    expect(text).not.toContain("second-user");
+  });
+
+  test("remove last hy2 user keeps valid JSON", () => {
+    const { text } = patchEntryFastJsonHy2Users(
+      twoUsers,
+      { kind: "remove", hy2UserName: "second-user" },
+      { hy2EntryUserPasswords: { "first-user": "pass-first", "second-user": "pass-second" } },
+    );
+    expect(() => JSON.parse(text)).not.toThrow();
+    expect(text).toContain("first-user");
+    expect(text).not.toContain("second-user");
+  });
+
+  test("remove sole hy2 user empties users array", () => {
+    const { text } = patchEntryFastJsonHy2Users(
+      snap,
+      { kind: "remove", hy2UserName: "user-alpha" },
+      { hy2EntryUserPasswords: { "user-alpha": "pass-alpha" } },
+    );
+    expect(() => JSON.parse(text)).not.toThrow();
+    const doc = JSON.parse(text) as { inbounds: { users: unknown[] }[] };
+    expect(doc.inbounds[0]!.users).toEqual([]);
+  });
+
   test("rotate only changes password field", () => {
     const { text, changed } = patchEntryFastJsonHy2Users(
       snap,

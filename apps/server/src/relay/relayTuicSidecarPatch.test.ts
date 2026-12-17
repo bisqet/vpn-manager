@@ -3,6 +3,22 @@ import { isCompactTuicJson, patchTuicConfigUserInPlace, tuicIdentityForSubscribe
 
 const ARRAY_TUIC = `{"inbounds":[{"type":"tuic","users":[{"name":"tuic-user-alpha","uuid":"00000000-0000-4000-8000-0000000000aa","password":"00000000-0000-4000-8000-0000000000aa"}]}]}`;
 
+const ONE_SPACE_TUIC = `{
+ "inbounds": [
+  {
+   "type": "tuic",
+   "users": [
+    {
+     "name": "tuic-user-alpha",
+     "uuid": "00000000-0000-4000-8000-0000000000aa",
+     "password": "00000000-0000-4000-8000-0000000000aa"
+    }
+   ]
+  }
+ ]
+}
+`;
+
 describe("relayTuicSidecarPatch array users", () => {
   test("identity resolves tuic user name from live config by display_name", () => {
     const id = tuicIdentityForSubscriber(
@@ -26,6 +42,21 @@ describe("relayTuicSidecarPatch array users", () => {
     expect(isCompactTuicJson(next!)).toBe(true);
   });
 
+  test("rotate on 1-space-indented file changes only uuid/password fields", () => {
+    const next = patchTuicConfigUserInPlace(
+      ONE_SPACE_TUIC,
+      "tuic-user-alpha",
+      "00000000-0000-4000-8000-000000000099",
+      "rotate",
+      "00000000-0000-4000-8000-0000000000aa",
+    );
+    expect(next).not.toBeNull();
+    expect(next!.length - ONE_SPACE_TUIC.length).toBeLessThan(200);
+    expect(next).toContain("00000000-0000-4000-8000-000000000099");
+    expect(next).not.toContain('"0":');
+    expect(() => JSON.parse(next!)).not.toThrow();
+  });
+
   test("remove drops only target user", () => {
     const next = patchTuicConfigUserInPlace(
       ARRAY_TUIC,
@@ -33,6 +64,7 @@ describe("relayTuicSidecarPatch array users", () => {
       "",
       "remove",
     );
-    expect(next).toContain('"users":[]');
+    expect(next).not.toBeNull();
+    expect(next).toMatch(/"users"\s*:\s*\[\s*\]/);
   });
 });

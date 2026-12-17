@@ -851,6 +851,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
         subId,
         config,
         secrets: pairSecrets,
+        previousToken,
       });
       const deploy = await deploySubscriberChange(opts, db, id, {
         kind: "rotate",

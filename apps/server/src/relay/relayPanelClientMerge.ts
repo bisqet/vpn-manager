@@ -179,6 +179,19 @@ export function clientFlowForInboundKind(kind: string | undefined): string {
   return "";
 }
 
+export function flowFromInboundSettingsClients(
+  settingsObj: { clients?: unknown },
+  fallback: string,
+): string {
+  const clients = Array.isArray(settingsObj.clients) ? settingsObj.clients : [];
+  for (const c of clients) {
+    if (!c || typeof c !== "object") continue;
+    const flow = (c as { flow?: unknown }).flow;
+    if (typeof flow === "string" && flow !== "") return flow;
+  }
+  return fallback;
+}
+
 export function subscriberToPanelClients(subscribers: {
   token: string;
   displayName: string;

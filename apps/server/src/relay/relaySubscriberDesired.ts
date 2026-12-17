@@ -6,6 +6,7 @@ import { enrichRelaySubscriberArtifacts } from "./relaySubscriberRealityEnrich";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { patchHy2YamlUserpass } from "./relayHy2SidecarPatch";
 import { patchSubsUsersForMutation } from "./relaySubsUsersLivePatch";
+import type { CredentialReplacePair } from "./relaySubscriberCredentialSubstitute";
 import { patchTuicConfigUserInPlace, tuicIdentityForSubscriber } from "./relayTuicSidecarPatch";
 
 export type RelaySubscriberMutation =
@@ -224,7 +225,23 @@ export function buildAdoptedSubscriberApplyPatches(input: {
         input.mutation.kind === "add"
           ? buildSubscriberLinks(input.config, secrets, row)
           : [];
-      const patched = patchSubsUsersForMutation(subsLive, row, input.mutation, links);
+      const rotateExtra: CredentialReplacePair[] = [];
+      if (input.mutation.kind === "rotate") {
+        const hy2Name = hy2UserNameForRow(row, secrets, {
+          previousToken: input.mutation.previousToken,
+        });
+        const oldHy2 =
+          secrets.hy2EntryUserPasswords?.[hy2Name] ?? input.mutation.previousToken;
+        rotateExtra.push({ from: oldHy2, to: row.token });
+      }
+      const patched = patchSubsUsersForMutation(
+        subsLive,
+        row,
+        input.mutation,
+        links,
+        undefined,
+        rotateExtra,
+      );
       if (patched && patched !== subsLive) {
         exit["/root/vpn-subs/subs-users.json"] = patched;
       }
