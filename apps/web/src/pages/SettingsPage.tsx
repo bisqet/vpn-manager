@@ -9,6 +9,7 @@ import {
   type AppSettingsDto,
 } from "../api/client";
 import DiscordMonitoringPanel from "../components/DiscordMonitoringPanel";
+import SecuritySettingsPanel from "../components/SecuritySettingsPanel";
 
 function getErrorMessage(error: unknown) {
   if (error instanceof ApiError) {
@@ -135,6 +136,8 @@ export default function SettingsPage() {
           <span style={mutedStyle}>Last updated: {dto.updatedAt}</span>
         </div>
       </form>
+
+      <SecuritySettingsPanel settings={dto} />
 
       <DiscordMonitoringPanel />
     </div>

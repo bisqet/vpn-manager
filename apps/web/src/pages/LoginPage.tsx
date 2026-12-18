@@ -3,13 +3,19 @@ import type { CSSProperties, FormEvent } from "react";
 import { useState } from "react";
 import { Navigate, useNavigate } from "react-router-dom";
 import {
+  ApiError,
   authQueryKey,
+  fetchAuthCapabilities,
   fetchCurrentUser,
   login,
   type AuthResponse,
 } from "../api/client";
 
 const INVALID_CREDENTIALS = "Invalid username or password";
+
+function isPlainAuthBody(body: unknown): body is { totpRequired?: boolean } {
+  return typeof body === "object" && body !== null;
+}
 
 export default function LoginPage() {
   const navigate = useNavigate();
@@ -24,6 +30,16 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [totpCode, setTotpCode] = useState("");
+  const [totpRequired, setTotpRequired] = useState(false);
+
+  const capabilitiesQuery = useQuery({
+    queryKey: ["auth", "capabilities"],
+    queryFn: fetchAuthCapabilities,
+    retry: false,
+  });
+
+  const showTotpField = totpRequired || capabilitiesQuery.data?.totpRequired === true;
 
   if (sessionQuery.isPending) {
     return (
@@ -45,17 +61,24 @@ export default function LoginPage() {
     setIsSubmitting(true);
 
     try {
-      const response = await login(username, password);
+      const response = await login(username, password, totpCode.trim() || undefined);
       queryClient.setQueryData<AuthResponse>(authQueryKey, { user: response.user });
       navigate("/vpns", { replace: true });
-    } catch {
+    } catch (err) {
+      if (err instanceof ApiError && isPlainAuthBody(err.body) && err.body.totpRequired) {
+        setTotpRequired(true);
+      }
       setError(INVALID_CREDENTIALS);
     } finally {
       setIsSubmitting(false);
     }
   }
 
-  const isSubmitDisabled = isSubmitting || username.trim() === "" || password.trim() === "";
+  const isSubmitDisabled =
+    isSubmitting ||
+    username.trim() === "" ||
+    password.trim() === "" ||
+    (showTotpField && totpCode.trim() === "");
 
   return (
     <div style={pageStyle}>
@@ -87,6 +110,20 @@ export default function LoginPage() {
               value={password}
             />
           </label>
+
+          {showTotpField ? (
+            <label style={labelStyle}>
+              Authentication code
+              <input
+                autoComplete="one-time-code"
+                name="totp"
+                onChange={(event) => setTotpCode(event.target.value)}
+                style={inputStyle}
+                inputMode="numeric"
+                value={totpCode}
+              />
+            </label>
+          ) : null}
 
           {error ? <div style={errorStyle}>{error}</div> : null}
 

@@ -1,10 +1,10 @@
 import type { Database } from "bun:sqlite";
-import { join, relative, resolve } from "node:path";
+import { relative, resolve } from "node:path";
 import { Hono } from "hono";
 import { serveStatic, upgradeWebSocket, websocket } from "hono/bun";
-import { cors } from "hono/cors";
 import "./types";
 import { openDatabase } from "./db/client";
+import { ensureAutoWebBasePath, getAppSettings } from "./db/appSettings";
 import type { Env } from "./env";
 import { loadEnv } from "./env";
 import { requireAuth } from "./middleware/auth";
@@ -16,10 +16,20 @@ import { routingRoutes } from "./routes/routing";
 import { settingsRoutes } from "./routes/settings";
 import { monitoringRoutes } from "./routes/monitoring";
 import { startStabilityMonitor } from "./monitoring/stabilityMonitor";
-import { getAppSettings } from "./db/appSettings";
 import { relayRoutes } from "./routes/relay";
 import { buildSshExecUsingSpawn } from "./vpn/sshExec";
 import type { SshExecFn } from "./vpn/sshExec";
+import {
+  DEFAULT_TEST_SECURITY,
+  resolveSecurityConfig,
+  type ResolvedSecurityConfig,
+} from "./security/config";
+import { buildCorsMiddleware } from "./security/cors";
+import { csrfProtectionMiddleware } from "./security/csrf";
+import { securityHeadersMiddleware } from "./security/headers";
+import { ipAllowlistMiddleware } from "./security/ipAllowlist";
+import { silentNotFound } from "./security/silentNotFound";
+import { injectSpaBasePath, requestPathToRelative, safeStaticFilePath } from "./security/spa";
 
 // Dev note: set VPN_MANAGER_MASTER_KEY to the base64 of 32 random bytes before starting the server.
 export function createApp(
@@ -29,20 +39,23 @@ export function createApp(
     profiles?: ProfilesRoutesOptions;
     chains?: { sshExec?: SshExecFn };
     relay?: { sshExec?: SshExecFn };
+    security?: ResolvedSecurityConfig;
   },
 ) {
-  const app = new Hono();
+  const security = options?.security ?? DEFAULT_TEST_SECURITY;
 
-  app.use(
+  const site = new Hono();
+  site.use("*", buildCorsMiddleware(security.isProduction));
+  site.use(
     "*",
-    cors({
-      origin: ["http://localhost:5173", "http://127.0.0.1:5173"],
-      credentials: true,
+    csrfProtectionMiddleware({
+      isProduction: security.isProduction,
+      extraAllowedOrigins: security.corsOrigins,
     }),
   );
 
   const api = new Hono();
-  api.route("/auth", authRoutes(db));
+  api.route("/auth", authRoutes(db, { masterKey: env.masterKey, security }));
   api.route(
     "/profiles",
     profilesRoutes(db, env, { upgradeWebSocket, ...options?.profiles }),
@@ -56,7 +69,10 @@ export function createApp(
   );
   authed.route("/routing", routingRoutes(db));
   authed.route("/import", importRoutes(db, env));
-  authed.route("/settings", settingsRoutes(db));
+  authed.route(
+    "/settings",
+    settingsRoutes(db, { masterKey: env.masterKey, databasePath: env.databasePath ?? ":memory:" }),
+  );
   authed.route(
     "/monitoring",
     monitoringRoutes(db, { databasePath: env.databasePath ?? ":memory:", masterKey: env.masterKey }),
@@ -67,22 +83,27 @@ export function createApp(
   );
   api.route("/", authed);
 
-  app.route("/api", api);
+  site.route("/api", api);
 
   if (env.staticDir) {
     const staticDir = resolve(env.staticDir);
     const staticRoot = relative(process.cwd(), staticDir).replaceAll("\\", "/") || ".";
 
-    app.use("/*", serveStatic({ root: staticRoot }));
+    site.use("/*", serveStatic({ root: staticRoot }));
 
-    app.get("*", async (c) => {
-      if (c.req.path.startsWith("/api")) {
+    site.get("*", async (c) => {
+      const relPath = c.req.path;
+      if (relPath.startsWith("/api")) {
         return c.notFound();
       }
 
-      const requestPath = c.req.path === "/" ? "index.html" : c.req.path.slice(1);
-      const assetFile = Bun.file(join(staticDir, requestPath));
+      const requestPath = requestPathToRelative(relPath);
+      const filePath = safeStaticFilePath(staticDir, requestPath);
+      if (!filePath) {
+        return silentNotFound();
+      }
 
+      const assetFile = Bun.file(filePath);
       if (await assetFile.exists()) {
         return new Response(assetFile);
       }
@@ -92,13 +113,25 @@ export function createApp(
         return c.notFound();
       }
 
-      const indexFile = Bun.file(join(staticDir, "index.html"));
+      const indexFile = Bun.file(resolve(staticDir, "index.html"));
       if (await indexFile.exists()) {
-        return new Response(indexFile);
+        const html = await indexFile.text();
+        return c.html(injectSpaBasePath(html, security.webBasePathSlug));
       }
 
       return c.notFound();
     });
+  }
+
+  const app = new Hono();
+  app.use("*", securityHeadersMiddleware());
+  app.use("*", ipAllowlistMiddleware(security.ipAllowlist, security.trustProxy));
+
+  if (security.webBasePathSlug === "") {
+    app.route("/", site);
+  } else {
+    app.route(`/${security.webBasePathSlug}`, site);
+    app.all("*", () => silentNotFound());
   }
 
   return app;
@@ -113,14 +146,21 @@ function getServerState() {
 
   const env = loadEnv();
   const db = openDatabase(env.databasePath);
+  ensureAutoWebBasePath(db);
   const appSettings = getAppSettings(db);
+  const security = resolveSecurityConfig(db);
   const relaySshExec: SshExecFn | undefined = appSettings.vpnSshEnabled
     ? buildSshExecUsingSpawn()
     : undefined;
-  const app = createApp(db, { masterKey: env.masterKey, staticDir: env.staticDir }, {
-    relay: { sshExec: relaySshExec },
-    chains: { sshExec: relaySshExec },
-  });
+  const app = createApp(
+    db,
+    { masterKey: env.masterKey, staticDir: env.staticDir, databasePath: env.databasePath },
+    {
+      relay: { sshExec: relaySshExec },
+      chains: { sshExec: relaySshExec },
+      security,
+    },
+  );
   serverState = { app, env };
   if (process.env.VPN_MANAGER_MONITORING_DISABLED !== "1") {
     void startStabilityMonitor({ db, env: { databasePath: env.databasePath, masterKey: env.masterKey } });

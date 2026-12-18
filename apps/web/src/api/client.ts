@@ -1,4 +1,4 @@
-const API_BASE_URL = "";
+import { withAppBase } from "../basePath";
 
 export const authQueryKey = ["auth", "me"] as const;
 
@@ -76,7 +76,7 @@ export async function apiFetch<T>(path: string, init: ApiRequestInit = {}): Prom
     }
   }
 
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+  const response = await fetch(withAppBase(path), {
     ...rest,
     body: requestBody,
     credentials: "include",
@@ -99,10 +99,42 @@ export function fetchCurrentUser() {
   return apiFetch<AuthResponse>("/api/auth/me");
 }
 
-export function login(username: string, password: string) {
+export function login(username: string, password: string, totpCode?: string) {
   return apiFetch<LoginResponse>("/api/auth/login", {
     method: "POST",
-    body: { username, password },
+    body: { username, password, ...(totpCode ? { totpCode } : {}) },
+  });
+}
+
+export function fetchAuthCapabilities() {
+  return apiFetch<{ totpRequired: boolean }>("/api/auth/capabilities");
+}
+
+export function regenerateWebBasePath() {
+  return apiFetch<AppSettingsDto>("/api/settings/security/regenerate-web-base-path", { method: "POST" });
+}
+
+export function fetchLoginAudit(limit = 50) {
+  return apiFetch<{ entries: LoginAuditEntry[] }>(`/api/settings/security/login-audit?limit=${limit}`);
+}
+
+export function setupTotp() {
+  return apiFetch<{ secret: string; otpauthUri: string }>("/api/settings/security/totp/setup", {
+    method: "POST",
+  });
+}
+
+export function enableTotp(code: string) {
+  return apiFetch<{ ok: true; totpEnabled: boolean }>("/api/settings/security/totp/enable", {
+    method: "POST",
+    body: { code },
+  });
+}
+
+export function disableTotp(code: string) {
+  return apiFetch<{ ok: true; totpEnabled: boolean }>("/api/settings/security/totp/disable", {
+    method: "POST",
+    body: { code },
   });
 }
 
@@ -110,7 +142,19 @@ export type AppSettingsDto = {
   acmeEmail: string;
   vpnSshEnabled: boolean;
   sshKnownHostsFile: string | null;
+  webBasePath: string;
+  ipAllowlist: string;
+  totpEnabled: boolean;
   updatedAt: string;
+};
+
+export type LoginAuditEntry = {
+  id: number;
+  ip: string;
+  username: string;
+  outcome: "success" | "failure";
+  reason: string;
+  createdAtMs: number;
 };
 
 export const settingsQueryKey = ["settings"] as const;
@@ -120,7 +164,9 @@ export function fetchSettings() {
 }
 
 export function patchSettings(
-  patch: Partial<Pick<AppSettingsDto, "acmeEmail" | "vpnSshEnabled" | "sshKnownHostsFile">>,
+  patch: Partial<
+    Pick<AppSettingsDto, "acmeEmail" | "vpnSshEnabled" | "sshKnownHostsFile" | "webBasePath" | "ipAllowlist">
+  >,
 ) {
   return apiFetch<AppSettingsDto>("/api/settings", { method: "PATCH", body: patch });
 }
