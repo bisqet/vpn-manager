@@ -8,6 +8,8 @@ import { patchHy2YamlUserpass } from "./relayHy2SidecarPatch";
 import { patchSubsUsersForMutation } from "./relaySubsUsersLivePatch";
 import { collectRotateCredentialPairs } from "./relaySubscriberRotateCredentials";
 import { patchTuicConfigUserInPlace, tuicIdentityForSubscriber } from "./relayTuicSidecarPatch";
+import { activeCdnFallback } from "./cdnFallback/schema";
+import { appendCdnFallbackExitFiles, XRAY_CDN_CONFIG_PATH } from "./cdnFallback/render";
 
 export type RelaySubscriberMutation =
   | { kind: "add"; subId: number }
@@ -312,6 +314,20 @@ export function buildAdoptedSubscriberApplyPatches(input: {
         rotatePrev,
       );
       if (tuicNext && tuicNext !== tuicRaw) exit[tuicPath] = tuicNext;
+    }
+  }
+
+  if (activeCdnFallback(input.config) && input.mutation) {
+    const rows = loadSubscribers(input.db, input.relayPairId);
+    const cdnSubs = rows.map((r) => ({
+      token: r.token,
+      disabled: r.disabled === 1,
+      displayName: r.display_name,
+    }));
+    const cdnFiles: Record<string, string> = {};
+    appendCdnFallbackExitFiles(cdnFiles, input.config, secrets, cdnSubs);
+    if (cdnFiles[XRAY_CDN_CONFIG_PATH]) {
+      exit[XRAY_CDN_CONFIG_PATH] = cdnFiles[XRAY_CDN_CONFIG_PATH];
     }
   }
 

@@ -10,6 +10,7 @@ import {
 } from "./relaySubsExitSync";
 import { requireHy2ObfsSecrets, requireTuicTlsPaths } from "./relayRenderGuards";
 import { renderSubscriptionServerPy } from "./subscriptionServerPy";
+import { appendCdnFallbackExitFiles } from "./cdnFallback/render";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 
 const SYSTEMD = "/etc/systemd/system";
@@ -245,6 +246,8 @@ WantedBy=multi-user.target
     files[`${SYSTEMD}/vpn-geo-refresh-exit.timer`] = renderGeoRefreshTimerUnit();
     files[`${SYSTEMD}/vpn-geo-refresh-exit.service`] = renderGeoRefreshServiceUnit("exit");
   }
+
+  appendCdnFallbackExitFiles(files, config, secrets, subscribers);
 
   const out: Record<string, string> = {};
   for (const [p, c] of Object.entries(files)) {

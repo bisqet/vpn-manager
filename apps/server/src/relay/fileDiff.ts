@@ -20,6 +20,7 @@ export function redactForDiff(text: string): string {
     "$1=***",
   );
   out = out.replace(/(password:\s*)(\S+)/gi, "$1***");
+  out = out.replace(/^(\s+)[0-9a-f]{32}(\s+1;)$/gm, "$1***$2");
   out = out.replace(BASE64_BLOB, (m) => {
     if (m.length >= 20 && /^[A-Za-z0-9+/]+=*$/.test(m)) return "***";
     return m;

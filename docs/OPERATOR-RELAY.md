@@ -97,6 +97,10 @@ Install script creates a **self-signed** cert under `/opt/vpn-manager/test-tuic/
 
 Image **`amneziavpn/amnezia-wg`** is pinned by digest in apply install scripts. Server keys live in encrypted pair secrets; each subscriber gets a generated `amneziawg.conf` (API **GET** `.../subscribers/:id/amneziawg`).
 
+## CDN fallback (optional)
+
+For strict mobile IPv4 whitelists (БС mode), see [`CDN-FALLBACK.md`](./CDN-FALLBACK.md) and the **CDN fallback** panel on the relay pair page (`PATCH /api/relay-pairs/:id/cdn-fallback`). Disabled by default; does not change behavior until enabled and applied.
+
 ## Known limits
 
 - Docker e2e proves hy2 auth through the entry rathole and VLESS port reachability; full REALITY handshake is not exercised in CI.
