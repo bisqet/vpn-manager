@@ -8,6 +8,7 @@ import {
   settingsQueryKey,
   type AppSettingsDto,
 } from "../api/client";
+import DiscordMonitoringPanel from "../components/DiscordMonitoringPanel";
 
 function getErrorMessage(error: unknown) {
   if (error instanceof ApiError) {
@@ -134,12 +135,14 @@ export default function SettingsPage() {
           <span style={mutedStyle}>Last updated: {dto.updatedAt}</span>
         </div>
       </form>
+
+      <DiscordMonitoringPanel />
     </div>
   );
 }
 
 const pageWrapStyle: CSSProperties = {
-  maxWidth: "640px",
+  maxWidth: "960px",
 };
 
 const headerStyle: CSSProperties = {
