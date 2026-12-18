@@ -14,6 +14,8 @@ import { importRoutes } from "./routes/import";
 import { profilesRoutes, type ProfilesRoutesOptions } from "./routes/profiles";
 import { routingRoutes } from "./routes/routing";
 import { settingsRoutes } from "./routes/settings";
+import { monitoringRoutes } from "./routes/monitoring";
+import { startStabilityMonitor } from "./monitoring/stabilityMonitor";
 import { getAppSettings } from "./db/appSettings";
 import { relayRoutes } from "./routes/relay";
 import { buildSshExecUsingSpawn } from "./vpn/sshExec";
@@ -22,7 +24,7 @@ import type { SshExecFn } from "./vpn/sshExec";
 // Dev note: set VPN_MANAGER_MASTER_KEY to the base64 of 32 random bytes before starting the server.
 export function createApp(
   db: Database,
-  env: Pick<Env, "masterKey" | "staticDir">,
+  env: Pick<Env, "masterKey" | "staticDir"> & { databasePath?: string },
   options?: {
     profiles?: ProfilesRoutesOptions;
     chains?: { sshExec?: SshExecFn };
@@ -55,6 +57,10 @@ export function createApp(
   authed.route("/routing", routingRoutes(db));
   authed.route("/import", importRoutes(db, env));
   authed.route("/settings", settingsRoutes(db));
+  authed.route(
+    "/monitoring",
+    monitoringRoutes(db, { databasePath: env.databasePath ?? ":memory:", masterKey: env.masterKey }),
+  );
   authed.route(
     "/relay-pairs",
     relayRoutes(db, { masterKey: env.masterKey, sshExec: options?.relay?.sshExec }),
@@ -116,6 +122,9 @@ function getServerState() {
     chains: { sshExec: relaySshExec },
   });
   serverState = { app, env };
+  if (process.env.VPN_MANAGER_MONITORING_DISABLED !== "1") {
+    void startStabilityMonitor({ db, env: { databasePath: env.databasePath, masterKey: env.masterKey } });
+  }
   return serverState;
 }
 
