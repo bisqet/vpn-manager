@@ -45,6 +45,32 @@ function sidecarPath(config: RelayPairConfig | undefined, slot: "hy2" | "hy2b" |
   return config?.adoption?.sidecarAdoptions?.find((a) => a.slot === slot)?.hostConfigPath;
 }
 
+/** Hy2 rotate `from` must not be `name:secret` → bare newToken (drops the username in hy2 URLs). */
+export function hy2RotateCredentialFrom(raw: string, hy2UserName: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return trimmed;
+  const prefix = `${hy2UserName}:`;
+  if (trimmed.startsWith(prefix)) {
+    return trimmed.slice(prefix.length);
+  }
+  const colon = trimmed.indexOf(":");
+  if (colon > 0 && colon < trimmed.length - 1) {
+    return trimmed.slice(colon + 1);
+  }
+  return trimmed;
+}
+
+function pushHy2Password(
+  push: (from: string, to: string) => void,
+  raw: string | undefined,
+  hy2UserName: string,
+  newToken: string,
+) {
+  if (!raw?.trim()) return;
+  const from = hy2RotateCredentialFrom(raw, hy2UserName);
+  push(from, newToken);
+}
+
 export function collectRotateCredentialPairs(opts: {
   previousToken: string;
   newToken: string;
@@ -55,9 +81,6 @@ export function collectRotateCredentialPairs(opts: {
   preRotatePanelClientIds?: string[];
 }): CredentialReplacePair[] {
   const extra: CredentialReplacePair[] = [];
-  const push = (from: string, to: string) => {
-    if (from && from !== to) extra.push({ from, to });
-  };
 
   const hy2Name = hy2UserNameForRow(
     { display_name: opts.displayName, token: opts.newToken },
@@ -65,8 +88,12 @@ export function collectRotateCredentialPairs(opts: {
     { previousToken: opts.previousToken },
   );
 
+  const pushPlain = (from: string, to: string) => {
+    if (from && from !== to) extra.push({ from, to });
+  };
+
   if (opts.preRotatePanelClientIds?.length) {
-    for (const id of opts.preRotatePanelClientIds) push(id, opts.newToken);
+    for (const id of opts.preRotatePanelClientIds) pushPlain(id, opts.newToken);
   } else {
     const imported = panelImportedRowsForSubscriber(
       { token: opts.newToken, displayName: opts.displayName },
@@ -74,12 +101,16 @@ export function collectRotateCredentialPairs(opts: {
       { includePreviousToken: opts.previousToken },
     );
     for (const row of imported) {
-      if (row.uuid) push(row.uuid, opts.newToken);
+      if (row.uuid) pushPlain(row.uuid, opts.newToken);
     }
   }
 
   const oldHy2 = opts.secrets.hy2EntryUserPasswords?.[hy2Name];
-  push(oldHy2 ?? opts.previousToken, opts.newToken);
+  if (oldHy2?.trim()) {
+    pushHy2Password(pushPlain, oldHy2, hy2Name, opts.newToken);
+  } else {
+    pushPlain(opts.previousToken, opts.newToken);
+  }
 
   const files = opts.onHostFiles ?? {};
   const fastRaw =
@@ -87,7 +118,18 @@ export function collectRotateCredentialPairs(opts: {
   if (fastRaw.trim()) {
     const users = readHy2UsersFromSnapshot(fastRaw);
     const entry = users?.find((u) => u.hy2UserName === hy2Name);
-    if (entry?.password) push(entry.password, opts.newToken);
+    if (entry?.password) pushHy2Password(pushPlain, entry.password, hy2Name, opts.newToken);
+  }
+
+  const inboundUsers = (
+    opts.secrets.entryHy2FastInbound as { users?: { name?: string; password?: string }[] } | undefined
+  )?.users;
+  if (Array.isArray(inboundUsers)) {
+    for (const u of inboundUsers) {
+      if (u.name === hy2Name && u.password) {
+        pushHy2Password(pushPlain, u.password, hy2Name, opts.newToken);
+      }
+    }
   }
 
   for (const slot of ["hy2", "hy2b"] as const) {
@@ -96,7 +138,7 @@ export function collectRotateCredentialPairs(opts: {
     const raw = files[path];
     if (!raw?.trim()) continue;
     const pw = hy2PasswordFromYaml(raw, hy2Name);
-    if (pw) push(pw, opts.newToken);
+    if (pw) pushHy2Password(pushPlain, pw, hy2Name, opts.newToken);
   }
 
   const tuicPath = sidecarPath(opts.config, "tuic");
@@ -119,8 +161,8 @@ export function collectRotateCredentialPairs(opts: {
               u.uuid === opts.newToken,
           )
         : undefined;
-      if (match?.uuid) push(match.uuid, opts.newToken);
-      if (match?.password && match.password !== match.uuid) push(match.password, opts.newToken);
+      if (match?.uuid) pushPlain(match.uuid, opts.newToken);
+      if (match?.password && match.password !== match.uuid) pushPlain(match.password, opts.newToken);
     } catch {
       /* ignore */
     }
