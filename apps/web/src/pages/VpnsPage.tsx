@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CSSProperties, FormEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, type AuthUser, apiFetch } from "../api/client";
+import { withAppBase } from "../basePath";
 import { attachTerminalRightClickCopyPaste } from "../lib/attachTerminalRightClickCopyPaste";
 import { isFqdnPanel, isPublicIpLiteral } from "../lib/panelAddress";
 
@@ -506,7 +507,7 @@ function SshTerminalSheet({ profile, onClose }: SshTerminalSheetProps) {
     let detachRmb: (() => void) | undefined;
 
     void (async () => {
-      const preRes = await fetch("/api/profiles/ssh-terminal/preflight", {
+      const preRes = await fetch(withAppBase("/api/profiles/ssh-terminal/preflight"), {
         credentials: "include",
       });
       const preBody = (await preRes.json().catch(() => null)) as {
@@ -537,7 +538,7 @@ function SshTerminalSheet({ profile, onClose }: SshTerminalSheetProps) {
       }
 
       const wsProtocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const wsUrl = `${wsProtocol}//${window.location.host}/api/profiles/${profile.id}/ssh`;
+      const wsUrl = `${wsProtocol}//${window.location.host}${withAppBase(`/api/profiles/${profile.id}/ssh`)}`;
       const socket = new WebSocket(wsUrl);
       ws = socket;
       socket.binaryType = "arraybuffer";
@@ -730,7 +731,7 @@ function SetupTerminalSheet({ profile, onClose, onRunFinished }: SetupTerminalSh
     let detachRmb: (() => void) | undefined;
 
     const wsProtocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${wsProtocol}//${window.location.host}/api/profiles/${profile.id}/setup-terminal`;
+    const wsUrl = `${wsProtocol}//${window.location.host}${withAppBase(`/api/profiles/${profile.id}/setup-terminal`)}`;
     const socket = new WebSocket(wsUrl);
     ws = socket;
     socketRef.current = socket;
@@ -928,7 +929,7 @@ export default function VpnsPage({ authUser }: { authUser: AuthUser | null }) {
   const preflightQuery = useQuery({
     queryKey: ["profiles", "ssh-terminal-preflight"] as const,
     queryFn: async () => {
-      const res = await fetch("/api/profiles/ssh-terminal/preflight", {
+      const res = await fetch(withAppBase("/api/profiles/ssh-terminal/preflight"), {
         credentials: "include",
       });
       if (!res.ok) return false;

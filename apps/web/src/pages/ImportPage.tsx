@@ -1,6 +1,7 @@
 import type { CSSProperties, DragEvent } from "react";
 import { useRef, useState } from "react";
 import { ApiError } from "../api/client";
+import { withAppBase } from "../basePath";
 import { mergeParsedRootsToImportJson } from "../import/mergeImportSources";
 
 type FileEntry = {
@@ -191,7 +192,7 @@ export default function ImportPage() {
 
     setIsPreviewLoading(true);
     try {
-      const response = await fetch("/api/import/preview", {
+      const response = await fetch(withAppBase("/api/import/preview"), {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
@@ -249,7 +250,7 @@ export default function ImportPage() {
         body.panelHostnames = panelHostnames;
       }
 
-      const response = await fetch("/api/import/apply", {
+      const response = await fetch(withAppBase("/api/import/apply"), {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },

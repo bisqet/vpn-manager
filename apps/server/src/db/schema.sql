@@ -72,5 +72,21 @@ CREATE TABLE IF NOT EXISTS app_settings (
   acme_email TEXT NOT NULL DEFAULT '',
   vpn_ssh_enabled INTEGER NOT NULL DEFAULT 0 CHECK (vpn_ssh_enabled IN (0, 1)),
   ssh_known_hosts_file TEXT,
+  web_base_path TEXT NOT NULL DEFAULT '',
+  ip_allowlist TEXT NOT NULL DEFAULT '',
+  totp_enabled INTEGER NOT NULL DEFAULT 0 CHECK (totp_enabled IN (0, 1)),
+  totp_secret_ciphertext BLOB,
+  totp_secret_nonce BLOB,
+  totp_pending_ciphertext BLOB,
+  totp_pending_nonce BLOB,
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS login_audit_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ip TEXT NOT NULL,
+  username TEXT NOT NULL,
+  outcome TEXT NOT NULL CHECK (outcome IN ('success', 'failure')),
+  reason TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL
 );

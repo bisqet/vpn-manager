@@ -1,0 +1,202 @@
+import { beforeEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { hashPassword } from "../auth/password";
+import { SESSION_COOKIE } from "../auth/cookie";
+import { migrate } from "../db/migrate";
+import { putTestAppSettings } from "../db/appSettings";
+import { createApp } from "../index";
+import type { ResolvedSecurityConfig } from "./config";
+import { DEFAULT_TEST_SECURITY } from "./config";
+import { totpCode, verifyTotpCode } from "./totp";
+import { ipMatchesAllowlist } from "./ipAllowlist";
+import { checkLoginRateLimit, recordLoginAudit } from "./loginProtection";
+
+const masterKey = new Uint8Array(32).fill(7);
+
+function baseSecurity(overrides: Partial<ResolvedSecurityConfig> = {}): ResolvedSecurityConfig {
+  return { ...DEFAULT_TEST_SECURITY, ...overrides };
+}
+
+function makeApp(db: Database, security?: Partial<ResolvedSecurityConfig>) {
+  return createApp(
+    db,
+    { masterKey, databasePath: ":memory:" },
+    { security: baseSecurity(security) },
+  );
+}
+
+async function seedUser(db: Database, username: string, password: string) {
+  const passwordHash = await hashPassword(password);
+  db.run("INSERT INTO users (username, password_hash) VALUES (?, ?)", [username, passwordHash]);
+}
+
+describe("security hardening", () => {
+  let db: Database;
+
+  beforeEach(() => {
+    db = new Database(":memory:");
+    db.exec("PRAGMA foreign_keys = ON;");
+    migrate(db);
+    putTestAppSettings(db, {
+      acmeEmail: "",
+      vpnSshEnabled: false,
+      sshKnownHostsFile: null,
+    });
+  });
+
+  test("webBasePath mounts API under secret prefix and silences root", async () => {
+    const app = makeApp(db, { webBasePathSlug: "secretroute", webBasePathPrefix: "/secretroute", cookiePath: "/secretroute/" });
+    const root = await app.request("http://127.0.0.1/api/auth/capabilities");
+    expect(root.status).toBe(404);
+    expect(await root.text()).toBe("Not Found");
+    const ok = await app.request("http://127.0.0.1/secretroute/api/auth/capabilities");
+    expect(ok.status).toBe(200);
+  });
+
+  test("security headers are present on responses", async () => {
+    const app = makeApp(db);
+    const res = await app.request("http://127.0.0.1/api/auth/capabilities");
+    expect(res.headers.get("X-Frame-Options")).toBe("DENY");
+    expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(res.headers.get("Content-Security-Policy")).toContain("frame-ancestors 'none'");
+  });
+
+  test("CSRF rejects cross-origin POST in production", async () => {
+    const prior = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    const app = makeApp(db, { isProduction: true });
+    await seedUser(db, "alice", "password");
+    const res = await app.request("http://127.0.0.1/api/auth/login", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "https://evil.example",
+        Host: "127.0.0.1",
+      },
+      body: JSON.stringify({ username: "alice", password: "password" }),
+    });
+    process.env.NODE_ENV = prior;
+    expect(res.status).toBe(403);
+  });
+
+  test("login rate limit returns 429 with Retry-After", async () => {
+    const app = makeApp(db);
+    await seedUser(db, "bob", "password");
+    const now = Date.now();
+    for (let i = 0; i < 5; i++) {
+      recordLoginAudit(db, {
+        ip: "203.0.113.50",
+        username: "bob",
+        outcome: "failure",
+        reason: "bad_credentials",
+        createdAtMs: now - 1000,
+      });
+    }
+    const block = checkLoginRateLimit(db, "203.0.113.50", "bob", now);
+    expect(block.blocked).toBe(true);
+    const res = await app.request("http://127.0.0.1/api/auth/login", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://127.0.0.1:3000",
+        Host: "127.0.0.1:3000",
+        "X-Forwarded-For": "203.0.113.50",
+      },
+      body: JSON.stringify({ username: "bob", password: "wrong" }),
+    });
+    expect(res.status).toBe(429);
+    expect(res.headers.get("Retry-After")).toBeTruthy();
+  });
+
+  test("successful login sets Strict session cookie scoped to base path", async () => {
+    const app = makeApp(db, { webBasePathSlug: "abc", webBasePathPrefix: "/abc", cookiePath: "/abc/" });
+    await seedUser(db, "carol", "s3cret");
+    const res = await app.request("http://127.0.0.1/abc/api/auth/login", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://127.0.0.1:3000",
+        Host: "127.0.0.1:3000",
+      },
+      body: JSON.stringify({ username: "carol", password: "s3cret" }),
+    });
+    expect(res.status).toBe(200);
+    const setCookie = res.headers.get("set-cookie") ?? "";
+    expect(setCookie).toContain("SameSite=Strict");
+    expect(setCookie).toContain("Path=/abc/");
+  });
+
+  test("IP allowlist silent 404 for blocked client", async () => {
+    const app = makeApp(db, { ipAllowlist: ["198.51.100.0/24"] });
+    const res = await app.request("http://127.0.0.1/api/auth/capabilities", {
+      headers: { "X-Forwarded-For": "203.0.113.1" },
+    });
+    expect(res.status).toBe(404);
+    expect(ipMatchesAllowlist("198.51.100.10", ["198.51.100.0/24"])).toBe(true);
+  });
+
+  test("static path traversal is rejected", async () => {
+    const tmp = join(process.cwd(), ".tmp-security-static-test");
+    rmSync(tmp, { recursive: true, force: true });
+    mkdirSync(tmp, { recursive: true });
+    writeFileSync(join(tmp, "index.html"), "<html><head></head><body>ok</body></html>");
+    const app = createApp(
+      db,
+      { masterKey, staticDir: tmp, databasePath: ":memory:" },
+      { security: DEFAULT_TEST_SECURITY },
+    );
+    try {
+      const res = await app.request("http://127.0.0.1/../../../etc/passwd");
+      expect(res.status).toBe(404);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("TOTP verify accepts valid windowed code", () => {
+    const secret = "JBSWY3DPEHPK3PXP";
+    const code = totpCode(secret, 1_700_000_000_000);
+    expect(verifyTotpCode(secret, code, { timeMs: 1_700_000_000_000 })).toBe(true);
+  });
+});
+
+describe("login audit via settings API", () => {
+  let db: Database;
+
+  beforeEach(async () => {
+    db = new Database(":memory:");
+    db.exec("PRAGMA foreign_keys = ON;");
+    migrate(db);
+    putTestAppSettings(db, { acmeEmail: "", vpnSshEnabled: false, sshKnownHostsFile: null });
+    await seedUser(db, "admin", "pass");
+    db.run("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, 1, ?)", [
+      "tok",
+      Date.now() + 60_000,
+    ]);
+    recordLoginAudit(db, {
+      ip: "203.0.113.1",
+      username: "admin",
+      outcome: "success",
+      reason: "ok",
+    });
+  });
+
+  test("GET login audit requires auth", async () => {
+    const app = makeApp(db);
+    const res = await app.request("http://127.0.0.1/api/settings/security/login-audit");
+    expect(res.status).toBe(401);
+  });
+
+  test("GET login audit returns entries with session", async () => {
+    const app = makeApp(db);
+    const res = await app.request("http://127.0.0.1/api/settings/security/login-audit", {
+      headers: { Cookie: `${SESSION_COOKIE}=tok` },
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { entries: { username: string }[] };
+    expect(body.entries.length).toBeGreaterThan(0);
+    expect(body.entries[0]?.username).toBe("admin");
+  });
+});

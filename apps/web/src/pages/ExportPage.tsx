@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { CSSProperties } from "react";
 import { useEffect, useMemo, useState } from "react";
 import { ApiError, apiFetch } from "../api/client";
+import { withAppBase } from "../basePath";
 
 type Chain = {
   id: number;
@@ -43,7 +44,7 @@ async function readError(response: Response) {
 }
 
 async function fetchExportText(chainId: number, signal?: AbortSignal) {
-  const response = await fetch(`/api/chains/${chainId}/export`, {
+  const response = await fetch(withAppBase(`/api/chains/${chainId}/export`), {
     credentials: "include",
     signal,
   });
@@ -58,7 +59,7 @@ async function fetchExportText(chainId: number, signal?: AbortSignal) {
 }
 
 async function downloadExport(chainId: number) {
-  const response = await fetch(`/api/chains/${chainId}/export`, {
+  const response = await fetch(withAppBase(`/api/chains/${chainId}/export`), {
     credentials: "include",
   });
 
