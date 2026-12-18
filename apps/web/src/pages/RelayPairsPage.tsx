@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type CSSProperties } from "react";
 import { apiFetch } from "../api/client";
+import RelayCdnFallbackPanel from "../components/RelayCdnFallbackPanel";
 
 type RelayHealth = {
   backboneActive: string | null;
@@ -15,6 +16,14 @@ type RelayPair = {
   name: string;
   entryProfileId: number;
   exitProfileId: number;
+  config?: {
+    cdnFallback?: {
+      enabled?: boolean;
+      deliveryDomain?: string;
+      originLockdown?: string;
+      provider?: string;
+    };
+  };
   applyStatus: string;
   backboneActive: string | null;
   health: RelayHealth;
@@ -366,6 +375,13 @@ export default function RelayPairsPage() {
               </li>
             ))}
           </ul>
+
+          <RelayCdnFallbackPanel
+            pairId={selectedPair.id}
+            cdnEnabled={selectedPair.config?.cdnFallback?.enabled}
+            deliveryDomain={selectedPair.config?.cdnFallback?.deliveryDomain}
+            originLockdown={selectedPair.config?.cdnFallback?.originLockdown}
+          />
         </section>
       ) : null}
     </div>

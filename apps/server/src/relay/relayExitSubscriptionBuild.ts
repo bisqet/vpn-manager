@@ -2,6 +2,7 @@ import { normalizeVlessUuid } from "./relayPanelClientMerge";
 import { pickSubscriptionFormat } from "./subscriptionUa";
 import { buildUserSubscriptionBundle, encodeSubTxtBody } from "./subscriptionBuild";
 import { patchClashRuDirect, patchSingboxRuDirect, patchXrayRuDirect } from "./routingPatch";
+import { applyCdnFallbackToSubscriberArtifacts } from "./cdnFallback/subscription";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 
 export type RelaySubscriberBuildInput = {
@@ -126,27 +127,27 @@ export function buildRelaySubscriberArtifacts(
   const patchedSing = patchSingboxRuDirect(singbox as Parameters<typeof patchSingboxRuDirect>[0]);
   const patchedClash = patchClashRuDirect(clash as Parameters<typeof patchClashRuDirect>[0]);
 
-  const bundle = buildUserSubscriptionBundle({
-    name: input.displayName,
-    token: input.token,
-    upload: input.trafficUpload ?? 0,
-    download: input.trafficDownload ?? 0,
-    total: input.trafficTotal ?? 0,
-    expire: input.trafficExpire ?? 0,
-    subTxtBody: linksB64Lines,
-    xray: patchedXray,
-    singbox: patchedSing,
-    clash: patchedClash,
-  });
-
-  return {
+  const baseArtifacts: RelaySubscriberArtifacts = {
     linksB64Lines,
     xray: patchedXray as Record<string, unknown>,
     singbox: patchedSing as Record<string, unknown>,
     clash: patchedClash as Record<string, unknown>,
     amneziawgConfig: input.amneziawgConfig ?? null,
-    bundle,
+    bundle: buildUserSubscriptionBundle({
+      name: input.displayName,
+      token: input.token,
+      upload: input.trafficUpload ?? 0,
+      download: input.trafficDownload ?? 0,
+      total: input.trafficTotal ?? 0,
+      expire: input.trafficExpire ?? 0,
+      subTxtBody: linksB64Lines,
+      xray: patchedXray,
+      singbox: patchedSing,
+      clash: patchedClash,
+    }),
   };
+
+  return applyCdnFallbackToSubscriberArtifacts(config, _secrets, input, baseArtifacts);
 }
 
 export function subscriptionFormatBody(

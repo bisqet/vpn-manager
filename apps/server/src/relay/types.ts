@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { cdnFallbackEndpointSchema } from "./cdnFallback/schema";
 
 /** Public addressing for one relay side (entry or exit). */
 export const relayNodeAddressesSchema = z.object({
@@ -159,6 +160,8 @@ export const relayPairConfigSchema = z.object({
   adoption: relayAdoptionStateSchema.optional(),
   /** Lab/docker e2e: enables subs sync bundle host override in rendered scripts */
   relayE2eDockerMode: z.boolean().optional(),
+  /** Optional CDN fallback (off unless enabled — existing pairs stay no-op). */
+  cdnFallback: cdnFallbackEndpointSchema.optional(),
 });
 
 export type RelayPairConfig = z.infer<typeof relayPairConfigSchema>;
@@ -197,6 +200,10 @@ export const relayPairSecretsSchema = z.object({
   entryHy2FastInbound: z.record(z.string(), z.unknown()).optional(),
   /** Verbatim imported entry /etc/vpn-relay/fast.json (secrets refreshed on render). */
   entryFastJsonSnapshot: z.string().optional(),
+  /** CDN origin edge token (32 hex chars). */
+  cdnEdgeTokenHex: z.string().optional(),
+  cdnVlessencServerDecryption: z.string().optional(),
+  cdnVlessencClientEncryption: z.string().optional(),
   /** subs-users.json token -> panel email identities for that subscriber */
   subscriberPanelEmailsByToken: z.record(z.string(), z.array(z.string())).optional(),
   panelImportedClients: z

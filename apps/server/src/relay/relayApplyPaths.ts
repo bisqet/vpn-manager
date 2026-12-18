@@ -207,6 +207,9 @@ export function exitRelayUnitNames(): string[] {
     "test-tuic.service",
     "test-selfsteal-caddy.service",
     "vpn-ruexit-fw.service",
+    "xray-cdn.service",
+    "cdn-hc-delay.service",
+    "cdn-hc-delay-xray.service",
   ];
 }
 

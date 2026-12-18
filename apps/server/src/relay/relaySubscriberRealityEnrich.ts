@@ -1,6 +1,7 @@
 import { normalizeVlessUuid } from "./relayPanelClientMerge";
 import type { RelaySubscriberArtifacts } from "./relayExitSubscriptionBuild";
 import { buildUserSubscriptionBundle, encodeSubTxtBody } from "./subscriptionBuild";
+import { applyCdnFallbackToSubscriberArtifacts } from "./cdnFallback/subscription";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 
 export const E2E_STUB_RU_DOMAIN = "stub-ru.e2e";
@@ -181,11 +182,12 @@ export function enrichRelaySubscriberArtifacts(
     clash: built.clash as Record<string, unknown>,
   });
 
-  return {
+  const enriched = {
     ...built,
     linksB64Lines,
     xray,
     singbox,
     bundle,
   };
+  return applyCdnFallbackToSubscriberArtifacts(config, secrets, input, enriched);
 }

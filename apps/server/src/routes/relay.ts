@@ -17,6 +17,9 @@ import {
 } from "../relay/types";
 import { withDefaultRelayConfig } from "../relay/defaults";
 import { redactRelayConfigForApi } from "../relay/relayDto";
+import { cdnFallbackEndpointSchema } from "../relay/cdnFallback/schema";
+import { buildCdnProviderInstructions } from "../relay/cdnFallback/instructions";
+import { ensureCdnFallbackSecrets, maskSecret } from "../relay/cdnFallback/secrets";
 import { pickSubscriptionFormat, SUBSCRIPTION_FORMAT_FILES } from "../relay/subscriptionUa";
 import { buildEntryRelayApplyPhases, buildExitRelayApplyPhases, buildRelayTeardownScript } from "../relay/applyPhases";
 import { renderedRelayRemotePaths } from "../relay/relayApplyPaths";
@@ -970,6 +973,80 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       "profile-title": `base64:${profileTitleB64}`,
       "profile-update-interval": "1",
       "subscription-userinfo": `upload=${meta.upload}; download=${meta.download}; total=${meta.total}; expire=${meta.expire}`,
+    });
+  });
+
+  app.get("/:id/cdn-fallback/instructions", async (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) return c.json({ error: "invalid id" }, 400);
+    const reveal = c.req.query("revealSecrets") === "1";
+    const row = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id);
+    if (!row?.secrets_ciphertext || !row.secrets_nonce) return c.json({ error: "not found" }, 404);
+    const config = parseConfig(row.config_json);
+    const secrets = await decryptRelaySecrets(opts.masterKey, row.secrets_ciphertext, row.secrets_nonce);
+    const instructions = buildCdnProviderInstructions(config, secrets, { revealSecrets: reveal });
+    if (!instructions) return c.json({ error: "cdn fallback not configured" }, 404);
+    return c.json({
+      instructions,
+      secretsPreview: {
+        edgeToken: reveal ? secrets.cdnEdgeTokenHex : maskSecret(secrets.cdnEdgeTokenHex ?? ""),
+        vlessencClientEncryption: reveal
+          ? secrets.cdnVlessencClientEncryption
+          : maskSecret(secrets.cdnVlessencClientEncryption ?? "", 8),
+      },
+    });
+  });
+
+  app.patch("/:id/cdn-fallback", async (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) return c.json({ error: "invalid id" }, 400);
+    const body = await readJson(c);
+    if (!body || typeof body !== "object") return c.json({ error: "invalid body" }, 400);
+    const row = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id);
+    if (!row?.secrets_ciphertext || !row.secrets_nonce) return c.json({ error: "not found" }, 404);
+    let config = parseConfig(row.config_json);
+    let secrets = await decryptRelaySecrets(opts.masterKey, row.secrets_ciphertext, row.secrets_nonce);
+    const patchRaw = (body as { cdnFallback?: unknown }).cdnFallback ?? body;
+    const patch = cdnFallbackEndpointSchema.partial().parse(patchRaw);
+    const merged = { ...(config.cdnFallback ?? { enabled: false }), ...patch };
+    if (merged.enabled && !merged.deliveryDomain?.trim()) {
+      return c.json({ error: "deliveryDomain required when enabling CDN fallback" }, 400);
+    }
+    config = { ...config, cdnFallback: cdnFallbackEndpointSchema.parse(merged) };
+    relayPairConfigSchema.parse(config);
+    const ensured = merged.enabled ? ensureCdnFallbackSecrets(secrets) : { secrets, generated: false };
+    secrets = ensured.secrets;
+    if (ensured.generated) {
+      const enc = await encryptRelaySecrets(opts.masterKey, secrets);
+      db.query(
+        `UPDATE relay_pairs SET config_json = ?, secrets_ciphertext = ?, secrets_nonce = ?, updated_at = datetime('now') WHERE id = ?`,
+      ).run(JSON.stringify(config), enc.ciphertext, enc.nonce, id);
+    } else {
+      db.query(`UPDATE relay_pairs SET config_json = ?, updated_at = datetime('now') WHERE id = ?`).run(
+        JSON.stringify(config),
+        id,
+      );
+    }
+    const updated = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id)!;
+    return c.json({ relayPair: toDto(updated), secretsGenerated: ensured.generated });
+  });
+
+  app.post("/:id/cdn-fallback/probe", async (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) return c.json({ error: "invalid id" }, 400);
+    const row = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id);
+    if (!row) return c.json({ error: "not found" }, 404);
+    const config = parseConfig(row.config_json);
+    if (!config.cdnFallback?.enabled) return c.json({ error: "cdn fallback disabled" }, 400);
+    if (!opts.sshExec) {
+      return c.json({
+        ok: false,
+        message: "SSH not configured; run /usr/local/sbin/vpn-cdn-probe.sh on the exit host manually.",
+      });
+    }
+    return c.json({
+      ok: true,
+      message: "Re-run apply to deploy vpn-cdn-probe.sh, then execute it on the exit host after CDN rollout.",
     });
   });
 
