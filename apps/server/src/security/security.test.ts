@@ -137,6 +137,59 @@ describe("security hardening", () => {
     expect(ipMatchesAllowlist("198.51.100.10", ["198.51.100.0/24"])).toBe(true);
   });
 
+  test("webBasePath serves SPA and assets only under prefix", async () => {
+    const slug = "secret1234567890";
+    const tmp = join(process.cwd(), ".tmp-security-spa-base-test");
+    rmSync(tmp, { recursive: true, force: true });
+    mkdirSync(join(tmp, "assets"), { recursive: true });
+    writeFileSync(
+      join(tmp, "index.html"),
+      '<!doctype html><html><head><meta charset="utf-8" /><script src="./assets/app.js"></script><link rel="stylesheet" href="./assets/app.css" /></head><body>spa</body></html>',
+    );
+    writeFileSync(join(tmp, "assets", "app.js"), "console.log('ok');");
+    writeFileSync(join(tmp, "assets", "app.css"), "body { color: red; }");
+    const app = createApp(
+      db,
+      { masterKey, staticDir: tmp, databasePath: ":memory:" },
+      {
+        security: baseSecurity({
+          webBasePathSlug: slug,
+          webBasePathPrefix: `/${slug}`,
+          cookiePath: `/${slug}/`,
+        }),
+      },
+    );
+    try {
+      const noSlash = await app.request(`http://127.0.0.1/${slug}`);
+      expect(noSlash.status).toBe(308);
+      expect(noSlash.headers.get("location")).toBe(`/${slug}/`);
+
+      const home = await app.request(`http://127.0.0.1/${slug}/`);
+      expect(home.status).toBe(200);
+      const homeHtml = await home.text();
+      expect(homeHtml).toContain(`<base href="/${slug}/">`);
+      expect(homeHtml).toContain(`window.__VPN_MANAGER_BASE_PATH__="/${slug}"`);
+      const basePos = homeHtml.indexOf(`<base href="/${slug}/">`);
+      const scriptPos = homeHtml.indexOf("./assets/app.js");
+      expect(basePos).toBeLessThan(scriptPos);
+
+      const deep = await app.request(`http://127.0.0.1/${slug}/vpns`);
+      expect(deep.status).toBe(200);
+      expect(await deep.text()).toContain(`window.__VPN_MANAGER_BASE_PATH__="/${slug}"`);
+
+      const js = await app.request(`http://127.0.0.1/${slug}/assets/app.js`);
+      expect(js.status).toBe(200);
+      expect(await js.text()).toBe("console.log('ok');");
+
+      for (const path of ["/assets/app.js", "/vpns", "/", "/api/auth/me"]) {
+        const res = await app.request(`http://127.0.0.1${path}`);
+        expect(res.status).toBe(404);
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   test("static path traversal is rejected", async () => {
     const tmp = join(process.cwd(), ".tmp-security-static-test");
     rmSync(tmp, { recursive: true, force: true });
