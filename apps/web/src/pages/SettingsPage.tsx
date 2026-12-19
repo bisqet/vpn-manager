@@ -3,6 +3,8 @@ import type { CSSProperties, FormEvent } from "react";
 import { useEffect, useState } from "react";
 import {
   ApiError,
+  authQueryKey,
+  fetchCurrentUser,
   fetchSettings,
   patchSettings,
   settingsQueryKey,
@@ -26,6 +28,11 @@ export default function SettingsPage() {
   const settingsQuery = useQuery({
     queryKey: settingsQueryKey,
     queryFn: fetchSettings,
+  });
+
+  const sessionQuery = useQuery({
+    queryKey: authQueryKey,
+    queryFn: fetchCurrentUser,
   });
 
   const [acmeEmail, setAcmeEmail] = useState("");
@@ -137,7 +144,7 @@ export default function SettingsPage() {
         </div>
       </form>
 
-      <SecuritySettingsPanel settings={dto} />
+      <SecuritySettingsPanel settings={dto} currentUsername={sessionQuery.data?.user?.username ?? ""} />
 
       <DiscordMonitoringPanel />
     </div>
