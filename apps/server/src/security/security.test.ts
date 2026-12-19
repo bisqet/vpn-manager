@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { hashPassword } from "../auth/password";
+import { hashPassword, verifyPassword } from "../auth/password";
 import { SESSION_COOKIE } from "../auth/cookie";
 import { migrate } from "../db/migrate";
 import { putTestAppSettings } from "../db/appSettings";
@@ -251,5 +251,126 @@ describe("login audit via settings API", () => {
     const body = (await res.json()) as { entries: { username: string }[] };
     expect(body.entries.length).toBeGreaterThan(0);
     expect(body.entries[0]?.username).toBe("admin");
+  });
+});
+
+const CSRF_HEADERS = {
+  "Content-Type": "application/json",
+  Origin: "http://127.0.0.1:3000",
+  Host: "127.0.0.1:3000",
+} as const;
+
+describe("POST /api/auth/credentials", () => {
+  let db: Database;
+
+  beforeEach(async () => {
+    db = new Database(":memory:");
+    db.exec("PRAGMA foreign_keys = ON;");
+    migrate(db);
+    putTestAppSettings(db, { acmeEmail: "", vpnSshEnabled: false, sshKnownHostsFile: null });
+    await seedUser(db, "admin", "old-pass-12");
+    db.run("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, 1, ?)", [
+      "session-old",
+      Date.now() + 60_000,
+    ]);
+    db.run("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, 1, ?)", [
+      "session-other",
+      Date.now() + 60_000,
+    ]);
+  });
+
+  test("returns 401 when not authenticated", async () => {
+    const app = makeApp(db);
+    const res = await app.request("http://127.0.0.1/api/auth/credentials", {
+      method: "POST",
+      headers: CSRF_HEADERS,
+      body: JSON.stringify({ currentPassword: "old-pass-12", newUsername: "operator" }),
+    });
+    expect(res.status).toBe(401);
+  });
+
+  test("returns 401 for wrong current password", async () => {
+    const app = makeApp(db);
+    const res = await app.request("http://127.0.0.1/api/auth/credentials", {
+      method: "POST",
+      headers: { ...CSRF_HEADERS, Cookie: `${SESSION_COOKIE}=session-old` },
+      body: JSON.stringify({ currentPassword: "wrong-pass", newUsername: "operator" }),
+    });
+    expect(res.status).toBe(401);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toContain("Current password");
+  });
+
+  test("returns 400 for short new password", async () => {
+    const app = makeApp(db);
+    const res = await app.request("http://127.0.0.1/api/auth/credentials", {
+      method: "POST",
+      headers: { ...CSRF_HEADERS, Cookie: `${SESSION_COOKIE}=session-old` },
+      body: JSON.stringify({ currentPassword: "old-pass-12", newPassword: "short" }),
+    });
+    expect(res.status).toBe(400);
+  });
+
+  test("changes username and password, rotates sessions, and updates login", async () => {
+    const app = makeApp(db);
+    const res = await app.request("http://127.0.0.1/api/auth/credentials", {
+      method: "POST",
+      headers: { ...CSRF_HEADERS, Cookie: `${SESSION_COOKIE}=session-old` },
+      body: JSON.stringify({
+        currentPassword: "old-pass-12",
+        newUsername: "operator",
+        newPassword: "new-pass-12",
+      }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { user: { username: string } };
+    expect(body.user.username).toBe("operator");
+
+    const setCookie = res.headers.get("set-cookie") ?? "";
+    expect(setCookie).toContain("SameSite=Strict");
+    const match = /vm_session=([^;]+)/.exec(setCookie);
+    expect(match?.[1]).toBeTruthy();
+    const newToken = match![1];
+
+    const oldSession = db
+      .query<{ id: string }, [string]>("SELECT id FROM sessions WHERE id = ?")
+      .get("session-old");
+    expect(oldSession).toBeNull();
+    const otherSession = db
+      .query<{ id: string }, [string]>("SELECT id FROM sessions WHERE id = ?")
+      .get("session-other");
+    expect(otherSession).toBeNull();
+
+    const meOld = await app.request("http://127.0.0.1/api/auth/me", {
+      headers: { Cookie: `${SESSION_COOKIE}=session-old` },
+    });
+    const meOldBody = (await meOld.json()) as { user: null };
+    expect(meOldBody.user).toBeNull();
+
+    const meNew = await app.request("http://127.0.0.1/api/auth/me", {
+      headers: { Cookie: `${SESSION_COOKIE}=${newToken}` },
+    });
+    const meNewBody = (await meNew.json()) as { user: { username: string } };
+    expect(meNewBody.user?.username).toBe("operator");
+
+    const loginOld = await app.request("http://127.0.0.1/api/auth/login", {
+      method: "POST",
+      headers: CSRF_HEADERS,
+      body: JSON.stringify({ username: "admin", password: "old-pass-12" }),
+    });
+    expect(loginOld.status).toBe(401);
+
+    const loginNew = await app.request("http://127.0.0.1/api/auth/login", {
+      method: "POST",
+      headers: CSRF_HEADERS,
+      body: JSON.stringify({ username: "operator", password: "new-pass-12" }),
+    });
+    expect(loginNew.status).toBe(200);
+
+    const row = db
+      .query<{ password_hash: string }, [string]>("SELECT password_hash FROM users WHERE username = ?")
+      .get("operator");
+    expect(row).toBeTruthy();
+    expect(await verifyPassword("new-pass-12", row!.password_hash)).toBe(true);
   });
 });

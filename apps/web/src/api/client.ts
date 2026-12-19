@@ -106,6 +106,17 @@ export function login(username: string, password: string, totpCode?: string) {
   });
 }
 
+export function updateCredentials(body: {
+  currentPassword: string;
+  newUsername?: string;
+  newPassword?: string;
+}) {
+  return apiFetch<LoginResponse>("/api/auth/credentials", {
+    method: "POST",
+    body,
+  });
+}
+
 export function fetchAuthCapabilities() {
   return apiFetch<{ totpRequired: boolean }>("/api/auth/capabilities");
 }

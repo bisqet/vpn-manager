@@ -3,6 +3,7 @@ import type { CSSProperties, FormEvent } from "react";
 import { useEffect, useState } from "react";
 import {
   ApiError,
+  authQueryKey,
   disableTotp,
   enableTotp,
   fetchLoginAudit,
@@ -10,9 +11,14 @@ import {
   regenerateWebBasePath,
   settingsQueryKey,
   setupTotp,
+  updateCredentials,
   type AppSettingsDto,
   type LoginAuditEntry,
 } from "../api/client";
+import {
+  buildCredentialsRequestBody,
+  validateCredentialsForm,
+} from "./credentialsForm";
 import { getAppBaseHref } from "../basePath";
 
 function getErrorMessage(error: unknown) {
@@ -23,11 +29,18 @@ function getErrorMessage(error: unknown) {
 
 type Props = {
   settings: AppSettingsDto;
+  currentUsername: string;
 };
 
-export default function SecuritySettingsPanel({ settings }: Props) {
+export default function SecuritySettingsPanel({ settings, currentUsername }: Props) {
   const queryClient = useQueryClient();
   const [webBasePath, setWebBasePath] = useState(settings.webBasePath);
+  const [credentialCurrentPassword, setCredentialCurrentPassword] = useState("");
+  const [credentialNewUsername, setCredentialNewUsername] = useState(currentUsername);
+  const [credentialNewPassword, setCredentialNewPassword] = useState("");
+  const [credentialConfirmPassword, setCredentialConfirmPassword] = useState("");
+  const [credentialsError, setCredentialsError] = useState<string | null>(null);
+  const [credentialsMessage, setCredentialsMessage] = useState<string | null>(null);
   const [ipAllowlist, setIpAllowlist] = useState(settings.ipAllowlist);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [totpSecret, setTotpSecret] = useState<string | null>(null);
@@ -39,6 +52,10 @@ export default function SecuritySettingsPanel({ settings }: Props) {
     setWebBasePath(settings.webBasePath);
     setIpAllowlist(settings.ipAllowlist);
   }, [settings.webBasePath, settings.ipAllowlist]);
+
+  useEffect(() => {
+    setCredentialNewUsername(currentUsername);
+  }, [currentUsername]);
 
   const auditQuery = useQuery({
     queryKey: ["settings", "login-audit"],
@@ -101,6 +118,25 @@ export default function SecuritySettingsPanel({ settings }: Props) {
     onError: (e) => setSaveError(getErrorMessage(e)),
   });
 
+  const credentialsMutation = useMutation({
+    mutationFn: (fields: {
+      currentPassword: string;
+      newUsername: string;
+      newPassword: string;
+      confirmNewPassword: string;
+    }) => updateCredentials(buildCredentialsRequestBody(fields, currentUsername)),
+    onSuccess: (result) => {
+      setCredentialsError(null);
+      setCredentialCurrentPassword("");
+      setCredentialNewPassword("");
+      setCredentialConfirmPassword("");
+      setCredentialNewUsername(result.user.username);
+      setCredentialsMessage("Username and password updated. Other sessions were signed out.");
+      void queryClient.setQueryData(authQueryKey, { user: result.user });
+    },
+    onError: (e) => setCredentialsError(getErrorMessage(e)),
+  });
+
   const publicPath =
     webBasePath.trim() === "" ? "(site root — not recommended on the public internet)" : `/${webBasePath.trim()}/`;
   const effectiveUrl =
@@ -114,6 +150,24 @@ export default function SecuritySettingsPanel({ settings }: Props) {
     saveMutation.mutate();
   }
 
+  function handleCredentialsSubmit(e: FormEvent) {
+    e.preventDefault();
+    setCredentialsError(null);
+    setCredentialsMessage(null);
+    const fields = {
+      currentPassword: credentialCurrentPassword,
+      newUsername: credentialNewUsername,
+      newPassword: credentialNewPassword,
+      confirmNewPassword: credentialConfirmPassword,
+    };
+    const validationError = validateCredentialsForm(fields, currentUsername);
+    if (validationError) {
+      setCredentialsError(validationError);
+      return;
+    }
+    credentialsMutation.mutate(fields);
+  }
+
   return (
     <section style={cardStyle}>
       <h2 style={sectionTitleStyle}>Security</h2>
@@ -121,6 +175,66 @@ export default function SecuritySettingsPanel({ settings }: Props) {
         Harden public deployments with a secret URL prefix (like 3x-ui), optional IP allowlist, TOTP 2FA, and login
         audit history.
       </p>
+
+      <form onSubmit={handleCredentialsSubmit} style={formGridStyle}>
+        <h3 style={subheadingStyle}>Change username &amp; password</h3>
+        <p style={mutedStyle}>
+          Confirm your current password to update login credentials. Other active sessions are signed out after a
+          successful change.
+        </p>
+        <label style={labelStyle}>
+          Current password
+          <input
+            type="password"
+            name="currentPassword"
+            autoComplete="current-password"
+            value={credentialCurrentPassword}
+            onChange={(ev) => setCredentialCurrentPassword(ev.target.value)}
+            style={inputStyle}
+          />
+        </label>
+        <label style={labelStyle}>
+          New username
+          <input
+            type="text"
+            name="newUsername"
+            autoComplete="username"
+            placeholder={currentUsername || "admin"}
+            value={credentialNewUsername}
+            onChange={(ev) => setCredentialNewUsername(ev.target.value)}
+            style={inputStyle}
+          />
+        </label>
+        <label style={labelStyle}>
+          New password (optional if only changing username)
+          <input
+            type="password"
+            name="newPassword"
+            autoComplete="new-password"
+            value={credentialNewPassword}
+            onChange={(ev) => setCredentialNewPassword(ev.target.value)}
+            style={inputStyle}
+          />
+        </label>
+        <label style={labelStyle}>
+          Confirm new password
+          <input
+            type="password"
+            name="confirmNewPassword"
+            autoComplete="new-password"
+            value={credentialConfirmPassword}
+            onChange={(ev) => setCredentialConfirmPassword(ev.target.value)}
+            style={inputStyle}
+          />
+        </label>
+        <button type="submit" style={primaryButtonStyle} disabled={credentialsMutation.isPending}>
+          {credentialsMutation.isPending ? "Updating…" : "Update Credentials"}
+        </button>
+        {credentialsError ? <p style={errorStyle}>{credentialsError}</p> : null}
+        {credentialsMessage ? <p style={okStyle}>{credentialsMessage}</p> : null}
+      </form>
+
+      <hr style={dividerStyle} />
 
       <form onSubmit={handleSecuritySubmit} style={formGridStyle}>
         <label style={labelStyle}>

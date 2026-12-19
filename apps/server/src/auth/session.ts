@@ -28,3 +28,7 @@ export function getSessionUserId(db: Database, token: string | undefined): numbe
 export function deleteSession(db: Database, token: string): void {
   db.query("DELETE FROM sessions WHERE id = ?").run(token);
 }
+
+export function deleteSessionsForUser(db: Database, userId: number): void {
+  db.query("DELETE FROM sessions WHERE user_id = ?").run(userId);
+}

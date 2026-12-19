@@ -3,7 +3,13 @@ import { Hono } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { SESSION_COOKIE } from "../auth/cookie";
 import { hashPassword, verifyPassword } from "../auth/password";
-import { createSession, deleteSession, getSessionUserId } from "../auth/session";
+import { requireAuth } from "../middleware/auth";
+import {
+  createSession,
+  deleteSession,
+  deleteSessionsForUser,
+  getSessionUserId,
+} from "../auth/session";
 import { isTotpEnabled, verifyUserTotpCode } from "../db/totpSettings";
 import type { ResolvedSecurityConfig } from "../security/config";
 import { getClientIp } from "../security/clientIp";
@@ -25,6 +31,13 @@ type MeRow = {
 };
 
 const INVALID_CREDENTIALS = "Invalid username or password";
+const USERNAME_PATTERN = /^[a-zA-Z0-9._-]{3,64}$/;
+
+function parseOptionalTrimmedString(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed === "" ? undefined : trimmed;
+}
 
 let dummyPasswordHash: string | null = null;
 
@@ -139,6 +152,127 @@ export function authRoutes(db: Database, deps: AuthRouteDeps) {
     }
 
     return c.json({ user });
+  });
+
+  app.post("/credentials", requireAuth(db), async (c) => {
+    const userId = c.get("userId");
+    const ip = getClientIp(c.req.raw.headers, security.trustProxy);
+
+    let body: { currentPassword?: unknown; newUsername?: unknown; newPassword?: unknown };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: "Request body must be JSON." }, 400);
+    }
+
+    const currentPassword = typeof body.currentPassword === "string" ? body.currentPassword : "";
+    if (!currentPassword) {
+      return c.json({ error: "Current password is required." }, 400);
+    }
+
+    const newUsername = parseOptionalTrimmedString(body.newUsername);
+    const newPassword = typeof body.newPassword === "string" ? body.newPassword : undefined;
+
+    const user = db
+      .query<UserRow, [number]>("SELECT id, username, password_hash FROM users WHERE id = ?")
+      .get(userId);
+    if (!user) {
+      return c.json({ error: "Unauthorized" }, 401);
+    }
+
+    const usernameChanging = newUsername !== undefined && newUsername !== user.username;
+    const passwordChanging = newPassword !== undefined && newPassword !== "";
+
+    if (!usernameChanging && !passwordChanging) {
+      return c.json(
+        { error: "Provide a new username and/or new password (at least one must change)." },
+        400,
+      );
+    }
+
+    if (newUsername !== undefined) {
+      if (!USERNAME_PATTERN.test(newUsername)) {
+        return c.json(
+          {
+            error:
+              "New username must be 3–64 characters and contain only letters, numbers, periods, underscores, or hyphens.",
+          },
+          400,
+        );
+      }
+      if (usernameChanging) {
+        const taken = db.query<{ id: number }, [string]>("SELECT id FROM users WHERE username = ?").get(newUsername);
+        if (taken) {
+          return c.json({ error: "That username is already taken." }, 409);
+        }
+      }
+    }
+
+    if (passwordChanging) {
+      if (newPassword!.length < 8 || newPassword!.length > 128) {
+        return c.json({ error: "New password must be between 8 and 128 characters." }, 400);
+      }
+    }
+
+    const block = checkLoginRateLimit(db, ip, user.username);
+    if (block.blocked) {
+      const retry = block.retryAfterSec ?? 900;
+      c.header("Retry-After", String(retry));
+      return c.json({ error: "Too many attempts. Try again later." }, 429);
+    }
+
+    const currentOk = await verifyPassword(currentPassword, user.password_hash);
+    if (!currentOk) {
+      recordLoginAudit(db, {
+        ip,
+        username: user.username,
+        outcome: "failure",
+        reason: "bad_current_password",
+      });
+      return c.json({ error: "Current password is incorrect." }, 401);
+    }
+
+    const sets: string[] = [];
+    const params: (string | number)[] = [];
+    if (usernameChanging && newUsername) {
+      sets.push("username = ?");
+      params.push(newUsername);
+    }
+    if (passwordChanging && newPassword) {
+      sets.push("password_hash = ?");
+      params.push(await hashPassword(newPassword));
+    }
+    params.push(userId);
+    db.run(`UPDATE users SET ${sets.join(", ")} WHERE id = ?`, params);
+
+    deleteSessionsForUser(db, userId);
+    const { token, expiresAt } = createSession(db, userId);
+    const maxAge = Math.max(0, Math.floor((expiresAt - Date.now()) / 1000));
+
+    setCookie(c, SESSION_COOKIE, token, {
+      httpOnly: true,
+      sameSite: "Strict",
+      secure: resolveCookieSecure(c, {
+        isProduction: security.isProduction,
+        trustProxy: security.trustProxy,
+      }),
+      path: security.cookiePath,
+      maxAge,
+    });
+
+    const updated = db.query<MeRow, [number]>("SELECT id, username FROM users WHERE id = ?").get(userId);
+    if (!updated) {
+      return c.json({ error: "Unauthorized" }, 401);
+    }
+
+    recordLoginAudit(db, {
+      ip,
+      username: updated.username,
+      outcome: "success",
+      reason: "credentials_updated",
+    });
+
+    return c.json({ user: { id: updated.id, username: updated.username } });
   });
 
   return app;
