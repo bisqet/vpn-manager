@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
-import { relative, resolve } from "node:path";
+import { resolve } from "node:path";
 import { Hono } from "hono";
-import { serveStatic, upgradeWebSocket, websocket } from "hono/bun";
+import { upgradeWebSocket, websocket } from "hono/bun";
 import "./types";
 import { openDatabase } from "./db/client";
 import { ensureAutoWebBasePath, getAppSettings } from "./db/appSettings";
@@ -29,7 +29,13 @@ import { csrfProtectionMiddleware } from "./security/csrf";
 import { securityHeadersMiddleware } from "./security/headers";
 import { ipAllowlistMiddleware } from "./security/ipAllowlist";
 import { silentNotFound } from "./security/silentNotFound";
-import { injectSpaBasePath, requestPathToRelative, safeStaticFilePath } from "./security/spa";
+import {
+  injectSpaBasePath,
+  isSpaFallbackPath,
+  requestPathToRelative,
+  safeStaticFilePath,
+  stripMountedWebBasePath,
+} from "./security/spa";
 
 // Dev note: set VPN_MANAGER_MASTER_KEY to the base64 of 32 random bytes before starting the server.
 export function createApp(
@@ -87,12 +93,9 @@ export function createApp(
 
   if (env.staticDir) {
     const staticDir = resolve(env.staticDir);
-    const staticRoot = relative(process.cwd(), staticDir).replaceAll("\\", "/") || ".";
-
-    site.use("/*", serveStatic({ root: staticRoot }));
 
     site.get("*", async (c) => {
-      const relPath = c.req.path;
+      const relPath = stripMountedWebBasePath(c.req.path, security.webBasePathSlug);
       if (relPath.startsWith("/api")) {
         return c.notFound();
       }
@@ -105,12 +108,15 @@ export function createApp(
 
       const assetFile = Bun.file(filePath);
       if (await assetFile.exists()) {
+        if (requestPath === "index.html") {
+          const html = await assetFile.text();
+          return c.html(injectSpaBasePath(html, security.webBasePathSlug));
+        }
         return new Response(assetFile);
       }
 
-      const acceptsHtml = (c.req.header("accept") ?? "").includes("text/html");
-      if (!acceptsHtml) {
-        return c.notFound();
+      if (!isSpaFallbackPath(requestPath)) {
+        return silentNotFound();
       }
 
       const indexFile = Bun.file(resolve(staticDir, "index.html"));
@@ -130,7 +136,9 @@ export function createApp(
   if (security.webBasePathSlug === "") {
     app.route("/", site);
   } else {
-    app.route(`/${security.webBasePathSlug}`, site);
+    const slug = security.webBasePathSlug;
+    app.get(`/${slug}`, (c) => c.redirect(`/${slug}/`, 308));
+    app.route(`/${slug}`, site);
     app.all("*", () => silentNotFound());
   }
 
