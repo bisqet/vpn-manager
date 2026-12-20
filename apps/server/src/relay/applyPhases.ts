@@ -16,6 +16,12 @@ export type RelayApplyPhase = {
   script: string;
 };
 
+export type CdnApplyPrereqs = {
+  installXray?: boolean;
+  installNginx?: boolean;
+  installNftables?: boolean;
+};
+
 export type RelayApplyPhaseOpts = {
   backupStamp: string;
   backupPaths: string[];
@@ -25,7 +31,92 @@ export type RelayApplyPhaseOpts = {
   changedPaths?: Set<string>;
   backboneActive?: "v4" | "v6";
   healthProbe?: { entryIpv4: string; entryIpv6?: string; controlPort: number };
+  cdnPrereqs?: CdnApplyPrereqs;
 };
+
+export function renderCoreBinsInstallScript(opts: {
+  dockerE2e?: boolean;
+  cdnPrereqs?: CdnApplyPrereqs;
+}): string {
+  if (opts.dockerE2e) {
+    return `set -euo pipefail
+command -v rathole >/dev/null || { echo "Install rathole to /usr/local/bin/rathole first"; exit 1; }
+command -v sing-box >/dev/null || { echo "Install sing-box to /usr/local/bin/sing-box first"; exit 1; }
+mkdir -p ${RELAY_ETC_DIR}
+`;
+  }
+  const wantXray = opts.cdnPrereqs?.installXray === true;
+  const wantNginx = opts.cdnPrereqs?.installNginx === true;
+  const wantNft = opts.cdnPrereqs?.installNftables === true;
+  return `set -euo pipefail
+mkdir -p ${RELAY_ETC_DIR}
+if [ -f /docker/e2e-mode ]; then
+  command -v rathole >/dev/null
+  command -v sing-box >/dev/null
+  exit 0
+fi
+
+missing_apt=""
+command -v curl >/dev/null 2>&1 || missing_apt="$missing_apt curl"
+command -v unzip >/dev/null 2>&1 || missing_apt="$missing_apt unzip"
+command -v tar >/dev/null 2>&1 || missing_apt="$missing_apt tar"
+command -v python3 >/dev/null 2>&1 || missing_apt="$missing_apt python3"
+command -v openssl >/dev/null 2>&1 || missing_apt="$missing_apt openssl"
+${wantNft ? 'command -v nft >/dev/null 2>&1 || missing_apt="$missing_apt nftables"' : ""}
+${wantNginx ? 'command -v nginx >/dev/null 2>&1 || missing_apt="$missing_apt nginx"' : ""}
+if [ -n "$missing_apt" ] && command -v apt-get >/dev/null 2>&1; then
+  apt-get update -qq
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates $missing_apt
+fi
+
+arch=$(uname -m)
+if ! command -v rathole >/dev/null 2>&1; then
+  case "$arch" in
+    x86_64|amd64) rh_arch="x86_64-unknown-linux-gnu" ;;
+    aarch64|arm64) rh_arch="aarch64-unknown-linux-gnu" ;;
+    *) echo "Unsupported arch for rathole: $arch" >&2; exit 1 ;;
+  esac
+  tmp="/tmp/vpnmgr-rathole.zip"
+  curl -fsSL --max-time 180 -o "$tmp" "https://github.com/rathole-org/rathole/releases/download/v0.5.0/rathole-\${rh_arch}.zip"
+  unzip -oj "$tmp" rathole -d /usr/local/bin
+  chmod +x /usr/local/bin/rathole
+  rm -f "$tmp"
+fi
+
+if ! command -v sing-box >/dev/null 2>&1; then
+  case "$arch" in
+    x86_64|amd64) sb_arch="amd64" ;;
+    aarch64|arm64) sb_arch="arm64" ;;
+    *) echo "Unsupported arch for sing-box: $arch" >&2; exit 1 ;;
+  esac
+  tmp="/tmp/vpnmgr-sing-box.tar.gz"
+  curl -fsSL --max-time 180 -o "$tmp" "https://github.com/SagerNet/sing-box/releases/download/v1.11.5/sing-box-1.11.5-linux-\${sb_arch}.tar.gz"
+  tar -xzf "$tmp" -C /tmp "sing-box-1.11.5-linux-\${sb_arch}/sing-box"
+  mv "/tmp/sing-box-1.11.5-linux-\${sb_arch}/sing-box" /usr/local/bin/sing-box
+  chmod +x /usr/local/bin/sing-box
+  rm -rf "$tmp" "/tmp/sing-box-1.11.5-linux-\${sb_arch}"
+fi
+${wantXray ? `
+if ! command -v xray >/dev/null 2>&1; then
+  case "$arch" in
+    x86_64|amd64) xr_arch="64" ;;
+    aarch64|arm64) xr_arch="arm64-v8a" ;;
+    *) echo "Unsupported arch for xray: $arch" >&2; exit 1 ;;
+  esac
+  tmp="/tmp/vpnmgr-xray.zip"
+  curl -fsSL --max-time 180 -o "$tmp" "https://github.com/XTLS/Xray-core/releases/download/v25.8.3/Xray-linux-\${xr_arch}.zip"
+  unzip -oj "$tmp" xray -d /usr/local/bin
+  chmod +x /usr/local/bin/xray
+  rm -f "$tmp"
+fi
+` : ""}
+command -v rathole >/dev/null
+command -v sing-box >/dev/null
+${wantXray ? "command -v xray >/dev/null" : ""}
+${wantNginx ? "command -v nginx >/dev/null" : ""}
+${wantNft ? "command -v nft >/dev/null" : ""}
+`;
+}
 
 function hasChanged(opts: RelayApplyPhaseOpts, matchers: (p: string) => boolean): boolean {
   if (!opts.changedPaths || opts.changedPaths.size === 0) return true;
@@ -58,11 +149,7 @@ export function buildEntryRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayAppl
     {
       id: "install_bins",
       title: "Ensure rathole and sing-box are installed",
-      script: `set -euo pipefail
-command -v rathole >/dev/null || { echo "Install rathole to /usr/local/bin/rathole first"; exit 1; }
-command -v sing-box >/dev/null || { echo "Install sing-box to /usr/local/bin/sing-box first"; exit 1; }
-mkdir -p ${RELAY_ETC_DIR}
-`,
+      script: renderCoreBinsInstallScript({ dockerE2e: opts.dockerE2e }),
     },
   ];
   if (hasChanged(opts, (p) => p.startsWith("/etc/vpn-relay/"))) {
@@ -141,12 +228,8 @@ export function buildExitRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayApply
     },
     {
       id: "install_bins",
-      title: "Ensure rathole and sing-box",
-      script: `set -euo pipefail
-command -v rathole >/dev/null
-command -v sing-box >/dev/null
-mkdir -p ${RELAY_ETC_DIR}
-`,
+      title: "Ensure rathole, sing-box, and optional CDN prerequisites are installed",
+      script: renderCoreBinsInstallScript({ dockerE2e: opts.dockerE2e, cdnPrereqs: opts.cdnPrereqs }),
     },
   ];
   if (!opts.skipSidecarInstall) {
@@ -282,16 +365,19 @@ export function buildEntryPreflightPhases(opts: Pick<RelayApplyPhaseOpts, "skipS
 }
 
 export function buildExitPreflightPhases(
-  opts: Pick<RelayApplyPhaseOpts, "skipSidecarInstall" | "skipExitSubsPipeline" | "dockerE2e">,
+  opts: Pick<RelayApplyPhaseOpts, "skipSidecarInstall" | "skipExitSubsPipeline" | "dockerE2e" | "cdnPrereqs">,
 ): RelayApplyPhase[] {
+  // Only install core binaries in preflight; sidecar install script is uploaded via SFTP
+  // right after preflight and then executed in buildExitRelayApplyPhases.
   return buildExitRelayApplyPhases({
     backupStamp: "preflight",
     backupPaths: [],
     skipSidecarInstall: opts.skipSidecarInstall,
     skipExitSubsPipeline: opts.skipExitSubsPipeline,
     dockerE2e: opts.dockerE2e,
+    cdnPrereqs: opts.cdnPrereqs,
     changedPaths: new Set(["/etc/vpn-relay/fast.v6.json"]),
-  }).filter((p) => p.id === "install_bins" || p.id === "install_sidecars");
+  }).filter((p) => p.id === "install_bins");
 }
 
 export function buildRelayTeardownScript(side: "entry" | "exit"): string {

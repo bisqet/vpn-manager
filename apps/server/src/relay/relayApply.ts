@@ -25,6 +25,7 @@ import { decryptXuiSecretsJson } from "../crypto/xuiSecrets";
 import { buildPanelHttpsUrl } from "../net/panelAddress";
 import { effectiveRelaySftpFileMode, fetchRemoteFileMeta } from "./relayRemoteFileMeta";
 import { filterChangedFiles, relayBackupPathsForSide } from "./relayApplyPaths";
+import { activeCdnFallback } from "./cdnFallback/schema";
 import type { RelayHealthSnapshot, RelayPairConfig } from "./types";
 import { compensatePanelMutations, type PanelMutationLedgerEntry } from "../xui/panelClientCompensate";
 
@@ -184,11 +185,20 @@ export async function applyRelayPair(opts: {
     return { backupStamp: null, noop: true };
   }
 
+  const activeCdn = activeCdnFallback(config);
+  const cdnPrereqs = activeCdn
+    ? {
+        installXray: !activeCdn.skipXrayService,
+        installNginx: !activeCdn.skipNginxOrigin,
+        installNftables: activeCdn.quotaGuardEnabled,
+      }
+    : undefined;
   const phaseOpts = {
     skipSidecarInstall: config.adoption?.skipSidecarInstallScript === true,
     skipExitSubsPipeline,
     dockerE2e,
     backboneActive,
+    cdnPrereqs,
     healthProbe: {
       entryIpv4: config.entryAddresses.ipv4,
       entryIpv6: config.entryAddresses.ipv6,

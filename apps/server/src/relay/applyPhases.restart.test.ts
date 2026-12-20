@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildEntryRelayApplyPhases, buildExitRelayApplyPhases } from "./applyPhases";
+import { buildEntryRelayApplyPhases, buildExitPreflightPhases, buildExitRelayApplyPhases, renderCoreBinsInstallScript } from "./applyPhases";
 
 describe("apply phase targeted restarts", () => {
   test("entry nginx-only change skips vpn-relay restart", () => {
@@ -54,5 +54,24 @@ describe("apply phase targeted restarts", () => {
       changedPaths: new Set(["/root/vpn-subs/users/tok/xray.json"]),
     });
     expect(phases.some((p) => p.id === "publish_subs")).toBe(true);
+  });
+  test("renderCoreBinsInstallScript auto-installs rathole, sing-box, and optional CDN prereqs on real hosts", () => {
+    const baseScript = renderCoreBinsInstallScript({ dockerE2e: false });
+    expect(baseScript).toContain("rathole-org/rathole");
+    expect(baseScript).toContain("SagerNet/sing-box");
+    expect(baseScript).not.toContain("XTLS/Xray-core");
+
+    const cdnScript = renderCoreBinsInstallScript({
+      dockerE2e: false,
+      cdnPrereqs: { installXray: true, installNginx: true, installNftables: true },
+    });
+    expect(cdnScript).toContain("XTLS/Xray-core");
+    expect(cdnScript).toContain("nginx");
+    expect(cdnScript).toContain("nftables");
+  });
+
+  test("buildExitPreflightPhases runs only install_bins before SFTP uploads sidecar script", () => {
+    const preflight = buildExitPreflightPhases({ dockerE2e: false });
+    expect(preflight.map((p) => p.id)).toEqual(["install_bins"]);
   });
 });

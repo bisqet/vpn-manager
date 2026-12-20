@@ -24,4 +24,30 @@ describe("renderHy2ServerYaml", () => {
     expect(yaml).toContain("_vpnmgr_locked:");
     expect(yaml).not.toContain("11111111-1111-4111-8111-111111111111");
   });
+
+  test("omits geoip:ru by default so hysteria never downloads geoip.dat on startup", () => {
+    const yaml = renderHy2ServerYaml({
+      listenPort: 443,
+      obfsPassword: "obfs-test",
+      subscribers: [{ token: "11111111-1111-4111-8111-111111111111", disabled: false }],
+      ruSocksPort: 10881,
+    });
+    expect(yaml).not.toContain("geoip:ru");
+    expect(yaml).not.toContain("geoip:");
+    expect(yaml).toContain("- ruexit(suffix:ru)");
+    expect(yaml).toContain("- ruexit(suffix:rf)");
+    expect(yaml).toContain("- direct(all)");
+  });
+
+  test("emits acl.geoip and geoip:ru only when explicit local geoipPath is provided", () => {
+    const yaml = renderHy2ServerYaml({
+      listenPort: 443,
+      obfsPassword: "obfs-test",
+      subscribers: [{ token: "11111111-1111-4111-8111-111111111111", disabled: false }],
+      ruSocksPort: 10881,
+      geoipPath: "/usr/local/share/xray/geoip.dat",
+    });
+    expect(yaml).toContain("geoip: /usr/local/share/xray/geoip.dat");
+    expect(yaml).toContain("- ruexit(geoip:ru)");
+  });
 });

@@ -60,6 +60,8 @@ export function renderHy2ServerYaml(input: {
   ruSocksPort: number;
   tlsCertPath?: string;
   tlsKeyPath?: string;
+  /** Optional local geoip.dat path; omitted by default so hysteria never attempts external geoip.dat downloads on startup. */
+  geoipPath?: string;
   /** When no enabled subscribers, derive non-published lock userpass from this. */
   lockSeed?: string;
 }): string {
@@ -89,10 +91,10 @@ outbounds:
       addr: 127.0.0.1:${input.ruSocksPort}
   - name: direct
     type: direct
-acl:
+acl:${input.geoipPath ? `\n  geoip: ${input.geoipPath}` : ""}
   inline:
     - ruexit(suffix:ru)
-    - ruexit(geoip:ru)
+    - ruexit(suffix:rf)${input.geoipPath ? "\n    - ruexit(geoip:ru)" : ""}
     - direct(all)
 ${input.tlsCertPath && input.tlsKeyPath ? `tls:\n  cert: ${input.tlsCertPath}\n  key: ${input.tlsKeyPath}\n` : ""}`;
 }

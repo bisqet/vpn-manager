@@ -1,7 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type CSSProperties } from "react";
 import { apiFetch } from "../api/client";
-import RelayCdnFallbackPanel from "../components/RelayCdnFallbackPanel";
+import RelayCdnFallbackPanel, { type CdnFallbackConfig } from "../components/RelayCdnFallbackPanel";
+
+type VpnProfileOption = {
+  id: number;
+  label: string;
+  host: string;
+  panelHostname?: string;
+  operationalStatus: "pending" | "working";
+};
 
 type RelayHealth = {
   backboneActive: string | null;
@@ -17,12 +25,7 @@ type RelayPair = {
   entryProfileId: number;
   exitProfileId: number;
   config?: {
-    cdnFallback?: {
-      enabled?: boolean;
-      deliveryDomain?: string;
-      originLockdown?: string;
-      provider?: string;
-    };
+    cdnFallback?: CdnFallbackConfig;
   };
   applyStatus: string;
   backboneActive: string | null;
@@ -46,15 +49,24 @@ type DiffResponse = {
 
 export default function RelayPairsPage() {
   const qc = useQueryClient();
-  const [entryProfileId, setEntryProfileId] = useState("1");
-  const [exitProfileId, setExitProfileId] = useState("2");
+  const [pairName, setPairName] = useState("");
+  const [entryProfileId, setEntryProfileId] = useState("");
+  const [exitProfileId, setExitProfileId] = useState("");
   const [entryIpv4, setEntryIpv4] = useState("");
   const [exitIpv4, setExitIpv4] = useState("");
+  const [entryIpv6, setEntryIpv6] = useState("");
+  const [exitIpv6, setExitIpv6] = useState("");
+  const [exitTlsName, setExitTlsName] = useState("");
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [rollbackStamp, setRollbackStamp] = useState("");
   const [newSubName, setNewSubName] = useState("");
   const [diffResult, setDiffResult] = useState<DiffResponse | null>(null);
   const [opsMessage, setOpsMessage] = useState<string | null>(null);
+
+  const profilesQuery = useQuery({
+    queryKey: ["profiles"],
+    queryFn: () => apiFetch<VpnProfileOption[]>("/api/profiles"),
+  });
 
   const listQuery = useQuery({
     queryKey: ["relay-pairs"],
@@ -94,30 +106,57 @@ export default function RelayPairsPage() {
     }
   };
 
+  function handleSelectEntryProfile(idStr: string) {
+    setEntryProfileId(idStr);
+    const found = profilesQuery.data?.find((p) => String(p.id) === idStr);
+    if (found?.host) setEntryIpv4(found.host);
+  }
+
+  function handleSelectExitProfile(idStr: string) {
+    setExitProfileId(idStr);
+    const found = profilesQuery.data?.find((p) => String(p.id) === idStr);
+    if (found?.host) setExitIpv4(found.host);
+    if (found?.panelHostname) setExitTlsName(found.panelHostname);
+  }
+
   const createMutation = useMutation({
     mutationFn: async () => {
+      const entryAddresses: Record<string, string> = { ipv4: entryIpv4.trim() };
+      if (entryIpv6.trim()) entryAddresses.ipv6 = entryIpv6.trim();
+      const exitAddresses: Record<string, string> = { ipv4: exitIpv4.trim() };
+      if (exitIpv6.trim()) exitAddresses.ipv6 = exitIpv6.trim();
+      if (exitTlsName.trim()) exitAddresses.tlsName = exitTlsName.trim();
       return apiFetch<{ relayPair: RelayPair }>("/api/relay-pairs", {
         method: "POST",
         body: JSON.stringify({
-          name: "Relay pair",
+          name: pairName.trim() || "Relay pair",
           entryProfileId: Number(entryProfileId),
           exitProfileId: Number(exitProfileId),
           config: {
-            entryAddresses: { ipv4: entryIpv4 },
-            exitAddresses: { ipv4: exitIpv4 },
+            entryAddresses,
+            exitAddresses,
           },
         }),
       });
     },
     onSuccess: (data) => {
+      setOpsMessage(`Created relay pair #${data.relayPair.id}. Click Apply to provision both servers.`);
       invalidatePair();
       setSelectedId(data.relayPair.id);
     },
+    onError: (e: Error) => setOpsMessage(`Create failed: ${e.message}`),
   });
 
   const applyMutation = useMutation({
     mutationFn: (id: number) => apiFetch(`/api/relay-pairs/${id}/apply`, { method: "POST" }),
-    onSuccess: invalidatePair,
+    onSuccess: (_data, id) => {
+      setOpsMessage(`Apply completed for pair #${id}.`);
+      invalidatePair();
+    },
+    onError: (e: Error) => {
+      setOpsMessage(`Apply failed: ${e.message}`);
+      invalidatePair();
+    },
   });
 
   const importMutation = useMutation({
@@ -127,7 +166,7 @@ export default function RelayPairsPage() {
         body: JSON.stringify({ importSubscribers: true }),
       }),
     onSuccess: () => {
-      setOpsMessage("Imported secrets and subscribers from live servers.");
+      setOpsMessage("Imported live state from entry/exit hosts.");
       invalidatePair();
     },
     onError: (e: Error) => setOpsMessage(e.message),
@@ -172,8 +211,10 @@ export default function RelayPairsPage() {
       }),
     onSuccess: () => {
       setNewSubName("");
+      setOpsMessage("Subscriber added.");
       invalidatePair();
     },
+    onError: (e: Error) => setOpsMessage(`Add subscriber failed: ${e.message}`),
   });
 
   const patchSubMutation = useMutation({
@@ -183,25 +224,29 @@ export default function RelayPairsPage() {
         body: JSON.stringify({ disabled }),
       }),
     onSuccess: invalidatePair,
+    onError: (e: Error) => setOpsMessage(e.message),
   });
 
   const deleteSubMutation = useMutation({
     mutationFn: (subId: number) =>
       apiFetch(`/api/relay-pairs/${selectedId}/subscribers/${subId}`, { method: "DELETE" }),
     onSuccess: invalidatePair,
+    onError: (e: Error) => setOpsMessage(e.message),
   });
 
   const rotateSubMutation = useMutation({
     mutationFn: async (subId: number) => {
-      const res = await apiFetch<{ token: string }>(`/api/relay-pairs/${selectedId}/subscribers/${subId}/rotate-token`, {
-        method: "POST",
-      });
+      const res = await apiFetch<{ token: string }>(
+        `/api/relay-pairs/${selectedId}/subscribers/${subId}/rotate-token`,
+        { method: "POST" },
+      );
       return res.token;
     },
     onSuccess: (token) => {
       setOpsMessage(`Rotated token: ${token}`);
       invalidatePair();
     },
+    onError: (e: Error) => setOpsMessage(e.message),
   });
 
   const copySubUrlMutation = useMutation({
@@ -216,24 +261,86 @@ export default function RelayPairsPage() {
     onError: (e: Error) => setOpsMessage(e.message),
   });
 
+  const profiles = profilesQuery.data ?? [];
+  const canCreate =
+    Number(entryProfileId) > 0 &&
+    Number(exitProfileId) > 0 &&
+    entryIpv4.trim().length > 0 &&
+    exitIpv4.trim().length > 0 &&
+    !createMutation.isPending;
+
   return (
     <div>
       <h1 style={{ marginTop: 0 }}>Entry → exit relays</h1>
       <p style={{ color: "#4b5563", maxWidth: 720 }}>
-        RU entry → remote exit relay pairs (rathole, WireGuard backbone, subscriptions). Operator guide:{" "}
-        <code>docs/OPERATOR-RELAY.md</code>.
+        RU entry → remote exit relay pairs (rathole, WireGuard backbone, subscriptions, and optional CDN fallback /
+        обход БС). Missing binaries (<code>rathole</code>, <code>sing-box</code>, <code>hysteria</code>,{" "}
+        <code>caddy</code>, <code>xray</code>) are installed automatically on Apply.
       </p>
+
+      {opsMessage ? (
+        <p style={{ padding: "8px 12px", background: "#f3f4f6", borderRadius: 8, color: "#111827" }}>{opsMessage}</p>
+      ) : null}
 
       <section style={cardStyle}>
         <h2 style={h2}>New pair</h2>
         <div style={gridStyle}>
           <label>
-            Entry profile id
-            <input value={entryProfileId} onChange={(e) => setEntryProfileId(e.target.value)} style={inputStyle} />
+            Pair name (optional)
+            <input
+              value={pairName}
+              onChange={(e) => setPairName(e.target.value)}
+              placeholder="e.g. RU → DE relay"
+              style={inputStyle}
+            />
           </label>
           <label>
-            Exit profile id
-            <input value={exitProfileId} onChange={(e) => setExitProfileId(e.target.value)} style={inputStyle} />
+            Entry server (VPN profile)
+            {profiles.length > 0 ? (
+              <select
+                value={entryProfileId}
+                onChange={(e) => handleSelectEntryProfile(e.target.value)}
+                style={inputStyle}
+              >
+                <option value="">Select entry profile…</option>
+                {profiles.map((p) => (
+                  <option key={p.id} value={String(p.id)}>
+                    #{p.id} — {p.label} ({p.host})
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                value={entryProfileId}
+                onChange={(e) => setEntryProfileId(e.target.value)}
+                placeholder="Profile ID"
+                style={inputStyle}
+              />
+            )}
+          </label>
+          <label>
+            Exit server (VPN profile)
+            {profiles.length > 0 ? (
+              <select
+                value={exitProfileId}
+                onChange={(e) => handleSelectExitProfile(e.target.value)}
+                style={inputStyle}
+              >
+                <option value="">Select exit profile…</option>
+                {profiles.map((p) => (
+                  <option key={p.id} value={String(p.id)}>
+                    #{p.id} — {p.label} ({p.host})
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                value={exitProfileId}
+                onChange={(e) => setExitProfileId(e.target.value)}
+                placeholder="Profile ID"
+                style={inputStyle}
+              />
+            )}
           </label>
           <label>
             Entry IPv4
@@ -243,14 +350,26 @@ export default function RelayPairsPage() {
             Exit IPv4
             <input value={exitIpv4} onChange={(e) => setExitIpv4(e.target.value)} style={inputStyle} />
           </label>
+          <label>
+            Entry IPv6 (optional — leave blank for IPv4-only)
+            <input value={entryIpv6} onChange={(e) => setEntryIpv6(e.target.value)} style={inputStyle} />
+          </label>
+          <label>
+            Exit IPv6 (optional — leave blank for IPv4-only)
+            <input value={exitIpv6} onChange={(e) => setExitIpv6(e.target.value)} style={inputStyle} />
+          </label>
+          <label>
+            Exit TLS hostname (optional)
+            <input
+              value={exitTlsName}
+              onChange={(e) => setExitTlsName(e.target.value)}
+              placeholder="exit.example.com"
+              style={inputStyle}
+            />
+          </label>
         </div>
-        <button
-          type="button"
-          style={buttonStyle}
-          disabled={!entryIpv4 || !exitIpv4 || createMutation.isPending}
-          onClick={() => createMutation.mutate()}
-        >
-          Create relay pair
+        <button type="button" style={buttonStyle} disabled={!canCreate} onClick={() => createMutation.mutate()}>
+          {createMutation.isPending ? "Creating…" : "Create relay pair"}
         </button>
       </section>
 
@@ -267,12 +386,18 @@ export default function RelayPairsPage() {
                 </button>{" "}
                 — {p.applyStatus}
                 {p.backboneActive ? ` (backbone ${p.backboneActive})` : ""}
+                {p.config?.cdnFallback?.enabled ? " · CDN fallback on" : ""}
                 {p.lastApplyError ? (
                   <span style={{ color: "#b91c1c" }}> — {p.lastApplyError}</span>
                 ) : null}
               </div>
-              <button type="button" style={buttonStyle} onClick={() => applyMutation.mutate(p.id)}>
-                Apply
+              <button
+                type="button"
+                style={buttonStyle}
+                disabled={applyMutation.isPending}
+                onClick={() => applyMutation.mutate(p.id)}
+              >
+                {applyMutation.isPending && applyMutation.variables === p.id ? "Applying…" : "Apply"}
               </button>
             </li>
           ))}
@@ -282,15 +407,37 @@ export default function RelayPairsPage() {
       {selectedPair ? (
         <section style={{ ...cardStyle, marginTop: 16 }}>
           <h2 style={h2}>Pair #{selectedPair.id} operations</h2>
-          {opsMessage ? <p style={{ color: "#374151" }}>{opsMessage}</p> : null}
           <div style={btnRow}>
-            <button type="button" style={buttonStyle} onClick={() => importMutation.mutate(selectedPair.id)}>
+            <button
+              type="button"
+              style={buttonStyle}
+              disabled={applyMutation.isPending}
+              onClick={() => applyMutation.mutate(selectedPair.id)}
+            >
+              {applyMutation.isPending && applyMutation.variables === selectedPair.id ? "Applying…" : "Apply"}
+            </button>
+            <button
+              type="button"
+              style={buttonStyle}
+              disabled={importMutation.isPending}
+              onClick={() => importMutation.mutate(selectedPair.id)}
+            >
               Import live
             </button>
-            <button type="button" style={buttonStyle} onClick={() => diffMutation.mutate(selectedPair.id)}>
+            <button
+              type="button"
+              style={buttonStyle}
+              disabled={diffMutation.isPending}
+              onClick={() => diffMutation.mutate(selectedPair.id)}
+            >
               Dry-run diff
             </button>
-            <button type="button" style={buttonStyle} onClick={() => healthMutation.mutate(selectedPair.id)}>
+            <button
+              type="button"
+              style={buttonStyle}
+              disabled={healthMutation.isPending}
+              onClick={() => healthMutation.mutate(selectedPair.id)}
+            >
               Health probe
             </button>
           </div>
@@ -336,34 +483,36 @@ export default function RelayPairsPage() {
               placeholder="Display name"
               value={newSubName}
               onChange={(e) => setNewSubName(e.target.value)}
-              style={{ ...inputStyle, flex: 1 }}
+              style={{ ...inputStyle, width: 220, marginTop: 0 }}
             />
             <button
               type="button"
-              style={buttonStyle}
-              disabled={!newSubName || createSubMutation.isPending}
+              style={{ ...buttonStyle, marginTop: 0 }}
+              disabled={!newSubName.trim() || createSubMutation.isPending}
               onClick={() => createSubMutation.mutate()}
             >
-              Add user
+              Add subscriber
             </button>
           </div>
-          <ul style={{ listStyle: "none", padding: 0 }}>
+          <ul style={{ listStyle: "none", padding: 0, marginTop: 12 }}>
             {subsQuery.data?.map((s) => (
-              <li key={s.id} style={{ ...rowStyle, flexWrap: "wrap", gap: 8 }}>
-                <span>
-                  {s.displayName}
-                  {s.disabled ? " (disabled)" : ""}
-                </span>
+              <li key={s.id} style={rowStyle}>
+                <div>
+                  <strong>{s.displayName}</strong> ({s.disabled ? "disabled" : "active"})
+                  <div style={{ fontSize: "0.8rem", color: "#6b7280" }}>
+                    <code>{s.token}</code>
+                  </div>
+                </div>
                 <div style={btnRow}>
+                  <button type="button" style={smallBtn} onClick={() => copySubUrlMutation.mutate(s.id)}>
+                    Copy sub URL
+                  </button>
                   <button
                     type="button"
                     style={smallBtn}
                     onClick={() => patchSubMutation.mutate({ subId: s.id, disabled: !s.disabled })}
                   >
                     {s.disabled ? "Enable" : "Disable"}
-                  </button>
-                  <button type="button" style={smallBtn} onClick={() => copySubUrlMutation.mutate(s.id)}>
-                    Copy sub URL
                   </button>
                   <button type="button" style={smallBtn} onClick={() => rotateSubMutation.mutate(s.id)}>
                     Rotate token
@@ -377,10 +526,10 @@ export default function RelayPairsPage() {
           </ul>
 
           <RelayCdnFallbackPanel
+            key={selectedPair.id}
             pairId={selectedPair.id}
-            cdnEnabled={selectedPair.config?.cdnFallback?.enabled}
-            deliveryDomain={selectedPair.config?.cdnFallback?.deliveryDomain}
-            originLockdown={selectedPair.config?.cdnFallback?.originLockdown}
+            cdnFallback={selectedPair.config?.cdnFallback}
+            onApplied={invalidatePair}
           />
         </section>
       ) : null}
@@ -397,7 +546,7 @@ const cardStyle: CSSProperties = {
 
 const h2: CSSProperties = { margin: "0 0 12px", fontSize: "1.1rem" };
 const gridStyle: CSSProperties = { display: "grid", gap: 12, maxWidth: 480 };
-const inputStyle: CSSProperties = { display: "block", width: "100%", marginTop: 4, padding: 8 };
+const inputStyle: CSSProperties = { display: "block", width: "100%", marginTop: 4, padding: 8, boxSizing: "border-box" };
 const buttonStyle: CSSProperties = {
   marginTop: 12,
   padding: "8px 14px",
