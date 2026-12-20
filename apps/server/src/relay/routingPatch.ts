@@ -55,6 +55,7 @@ type XrayConfig = {
 
 type SingboxConfig = {
   dns: { rules?: unknown[] };
+  outbounds?: { tag?: string }[];
   route: { rules: Record<string, unknown>[]; rule_set?: unknown[] };
 };
 
@@ -108,7 +109,13 @@ export function patchXrayRuDirect(xray: XrayConfig): XrayConfig {
 
 export function patchSingboxRuDirect(singbox: SingboxConfig): SingboxConfig {
   const s = deepClone(singbox);
-  const sel = "select";
+  const tags = new Set((s.outbounds ?? []).map((o) => o.tag).filter((t): t is string => typeof t === "string"));
+  const sel =
+    tags.size === 0 || tags.has("select")
+      ? "select"
+      : tags.has("auto")
+        ? "auto"
+        : "direct";
   s.dns ??= { servers: ["1.1.1.1"], rules: [] };
   s.route ??= { rules: [] };
   s.dns.rules = [
@@ -134,13 +141,21 @@ export function patchSingboxRuDirect(singbox: SingboxConfig): SingboxConfig {
       update_interval: "3d",
     },
   ];
-  const i = rt.rules.findIndex((v) => v.ip_is_private === true);
-  const at = i >= 0 ? i + 1 : rt.rules.length;
-  rt.rules.splice(at, 0, {
-    rule_set: ["ru-domains", "geosite-category-ru", "geoip-ru"],
-    action: "route",
-    outbound: "direct",
-  });
+  const alreadyHasRuDirect = rt.rules.some(
+    (v) =>
+      v.outbound === "direct" &&
+      Array.isArray(v.rule_set) &&
+      (v.rule_set as unknown[]).includes("ru-domains"),
+  );
+  if (!alreadyHasRuDirect) {
+    const i = rt.rules.findIndex((v) => v.ip_is_private === true);
+    const at = i >= 0 ? i + 1 : rt.rules.length;
+    rt.rules.splice(at, 0, {
+      rule_set: ["ru-domains", "geosite-category-ru", "geoip-ru"],
+      action: "route",
+      outbound: "direct",
+    });
+  }
   return s;
 }
 

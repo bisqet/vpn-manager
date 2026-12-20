@@ -42,6 +42,20 @@ describe("routingPatch", () => {
     expect(Array.isArray(s.route?.rules)).toBe(true);
   });
 
+  test("patchSingbox is idempotent and picks existing download_detour", () => {
+    const once = patchSingboxRuDirect({
+      dns: {},
+      outbounds: [{ tag: "auto" }, { tag: "direct" }],
+      route: { rules: [] },
+    });
+    const twice = patchSingboxRuDirect(once);
+    expect(twice.route.rules).toHaveLength(1);
+    const remote = (twice.route.rule_set as { type: string; download_detour?: string }[]).filter(
+      (r) => r.type === "remote",
+    );
+    expect(remote.every((r) => r.download_detour === "auto")).toBe(true);
+  });
+
   test("patchClash inserts before MATCH", () => {
     const c = patchClashRuDirect({ rules: ["MATCH,PROXY"], dns: {} });
     expect(c.rules[0]).toContain("DOMAIN-SUFFIX,ru,DIRECT");

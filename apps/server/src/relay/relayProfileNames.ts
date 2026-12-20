@@ -54,6 +54,7 @@ export function buildRelayClashConfig(input: {
       obfs: "salamander",
       "obfs-password": input.obfsPassword,
       sni: "relay",
+      "skip-cert-verify": true,
     },
     {
       name: relayProfileName(config, displayName, "tuic"),
@@ -64,6 +65,7 @@ export function buildRelayClashConfig(input: {
       password: token,
       sni: config.exitAddresses.tlsName ?? "relay.test",
       "congestion-controller": "bbr",
+      "skip-cert-verify": true,
     },
   ];
   if (input.includeVision !== false) {
@@ -116,12 +118,15 @@ export function clashConfigLooksLegacy(raw: string | null): boolean {
   if (!raw?.trim()) return false;
   try {
     const doc = JSON.parse(raw) as {
-      proxies?: { name?: string; type?: string; port?: number }[];
+      proxies?: { name?: string; type?: string; port?: number; "skip-cert-verify"?: boolean }[];
       "proxy-groups"?: { proxies?: string[] }[];
     };
     const proxies = doc.proxies ?? [];
     const keys = new Set(proxies.map((p) => `${p.type}:${p.port}`));
     if (keys.size !== proxies.length) return true;
+    if (proxies.some((p) => (p.type === "hysteria2" || p.type === "tuic") && p["skip-cert-verify"] !== true)) {
+      return true;
+    }
     const group = doc["proxy-groups"]?.[0]?.proxies ?? [];
     return proxies.some((p) => !group.includes(p.name ?? ""));
   } catch {

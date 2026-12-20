@@ -113,8 +113,8 @@ export function enrichRelaySubscriberArtifacts(
   }
   const hy2Auth = `${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}`;
   lines.push(
-    `hysteria2://${hy2Auth}@${host}:${hy2Port}/?obfs=salamander&obfs-password=${encodeURIComponent(obfs)}&sni=relay${shareLinkFragment(relayProfileName(config, input.displayName, "hysteria2"))}`,
-    `tuic://${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}@${host}:${tuicPort}/?sni=${config.exitAddresses.tlsName ?? "relay.test"}&congestion_control=bbr${shareLinkFragment(relayProfileName(config, input.displayName, "tuic"))}`,
+    `hysteria2://${hy2Auth}@${host}:${hy2Port}/?obfs=salamander&obfs-password=${encodeURIComponent(obfs)}&sni=relay&insecure=1${shareLinkFragment(relayProfileName(config, input.displayName, "hysteria2"))}`,
+    `tuic://${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}@${host}:${tuicPort}/?sni=${config.exitAddresses.tlsName ?? "relay.test"}&congestion_control=bbr&allow_insecure=1${shareLinkFragment(relayProfileName(config, input.displayName, "tuic"))}`,
   );
 
   const linksB64Lines = encodeSubTxtBody(lines.join("\n"));
