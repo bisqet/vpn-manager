@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { injectSpaBasePath, isSpaFallbackPath } from "./spa";
+import { injectSpaBasePath, isPublicSpaPath, isSpaFallbackPath } from "./spa";
 
 describe("isSpaFallbackPath", () => {
   test("allows app routes and rejects traversal-like paths", () => {
@@ -7,6 +7,16 @@ describe("isSpaFallbackPath", () => {
     expect(isSpaFallbackPath("settings/security")).toBe(true);
     expect(isSpaFallbackPath("etc/passwd")).toBe(false);
     expect(isSpaFallbackPath("assets/app.js")).toBe(false);
+  });
+});
+
+describe("isPublicSpaPath", () => {
+  test("allows only login route without session", () => {
+    expect(isPublicSpaPath("login")).toBe(true);
+    expect(isPublicSpaPath("vpns")).toBe(false);
+    expect(isPublicSpaPath("chains")).toBe(false);
+    expect(isPublicSpaPath("index.html")).toBe(false);
+    expect(isPublicSpaPath("")).toBe(false);
   });
 });
 

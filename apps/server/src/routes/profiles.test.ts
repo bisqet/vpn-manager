@@ -154,13 +154,27 @@ describe("profilesRoutes", () => {
     expect(res.status).toBe(400);
   });
 
-  test("allows unauthenticated GET /api/profiles", async () => {
+  test("rejects unauthenticated requests to all /api/profiles endpoints", async () => {
     const app = createApp(db, env);
 
-    const res = await app.request("/api/profiles");
+    const checks: Array<[string, RequestInit?]> = [
+      ["/api/profiles"],
+      ["/api/profiles", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ label: "x" }) }],
+      ["/api/profiles/1", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ label: "y" }) }],
+      ["/api/profiles/1", { method: "DELETE" }],
+      ["/api/profiles/1/setup", { method: "POST" }],
+      ["/api/profiles/1/clear-server", { method: "POST" }],
+      ["/api/profiles/1/panel-reachability-check", { method: "POST" }],
+      ["/api/profiles/ssh-terminal/preflight"],
+      ["/api/profiles/1/panel-login"],
+      ["/api/profiles/1/ssh", { headers: { Upgrade: "websocket" } }],
+      ["/api/profiles/1/setup-terminal", { headers: { Upgrade: "websocket" } }],
+    ];
 
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual([]);
+    for (const [path, init] of checks) {
+      const res = await app.request(path, init);
+      expect(res.status).toBe(401);
+    }
   });
 
   test("creates, lists, updates, and deletes profiles without exposing passwords", async () => {
@@ -529,7 +543,7 @@ describe("profilesRoutes", () => {
     expect((err as Error).message).toBe("live_setup_requires_setup_terminal");
   });
 
-  test("GET /api/profiles returns panelUrl null without session when profile working", async () => {
+  test("GET /api/profiles returns 401 without session even when working profiles exist, and returns panelUrl with session", async () => {
     putTestAppSettings(db, {
       acmeEmail: "ops@example.com",
       vpnSshEnabled: true,
@@ -555,10 +569,15 @@ describe("profilesRoutes", () => {
 
     await seedWorkingProfileAfterInstall(db, env.masterKey, 1);
 
-    const listRes = await app.request("/api/profiles");
-    expect(listRes.status).toBe(200);
-    const listed = (await listRes.json()) as { panelUrl: string | null }[];
-    expect(listed[0]!.panelUrl).toBeNull();
+    const unauthRes = await app.request("/api/profiles");
+    expect(unauthRes.status).toBe(401);
+
+    const authRes = await app.request("/api/profiles", {
+      headers: { Cookie: `${SESSION_COOKIE}=session-token` },
+    });
+    expect(authRes.status).toBe(200);
+    const listed = (await authRes.json()) as { panelUrl: string | null }[];
+    expect(listed[0]!.panelUrl).toBeTruthy();
   });
 
   test("GET /api/profiles/:id/panel-login returns 401 without session", async () => {

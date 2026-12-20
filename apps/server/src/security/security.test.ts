@@ -164,16 +164,40 @@ describe("security hardening", () => {
       expect(noSlash.status).toBe(308);
       expect(noSlash.headers.get("location")).toBe(`/${slug}/`);
 
-      const home = await app.request(`http://127.0.0.1/${slug}/`);
+      // Unauthenticated protected SPA routes redirect to login
+      for (const protectedPath of ["/", "/index.html", "/vpns", "/relays", "/chains", "/routing", "/import", "/export", "/settings"]) {
+        const res = await app.request(`http://127.0.0.1/${slug}${protectedPath}`);
+        expect(res.status).toBe(302);
+        expect(res.headers.get("location")).toBe(`/${slug}/login`);
+      }
+
+      // Login page is publicly accessible with injected base path
+      const loginPage = await app.request(`http://127.0.0.1/${slug}/login`);
+      expect(loginPage.status).toBe(200);
+      const loginHtml = await loginPage.text();
+      expect(loginHtml).toContain(`<base href="/${slug}/">`);
+      expect(loginHtml).toContain(`window.__VPN_MANAGER_BASE_PATH__="/${slug}"`);
+      const basePos = loginHtml.indexOf(`<base href="/${slug}/">`);
+      const scriptPos = loginHtml.indexOf("./assets/app.js");
+      expect(basePos).toBeLessThan(scriptPos);
+
+      // Authenticated session can access home and deep SPA routes
+      await seedUser(db, "spauser", "password123");
+      const userRow = db.query<{ id: number }, [string]>("SELECT id FROM users WHERE username = ?").get("spauser")!;
+      db.query("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)").run(
+        "spa-session-token",
+        userRow.id,
+        Date.now() + 60_000,
+      );
+      const authHeaders = { Cookie: `${SESSION_COOKIE}=spa-session-token` };
+
+      const home = await app.request(`http://127.0.0.1/${slug}/`, { headers: authHeaders });
       expect(home.status).toBe(200);
       const homeHtml = await home.text();
       expect(homeHtml).toContain(`<base href="/${slug}/">`);
       expect(homeHtml).toContain(`window.__VPN_MANAGER_BASE_PATH__="/${slug}"`);
-      const basePos = homeHtml.indexOf(`<base href="/${slug}/">`);
-      const scriptPos = homeHtml.indexOf("./assets/app.js");
-      expect(basePos).toBeLessThan(scriptPos);
 
-      const deep = await app.request(`http://127.0.0.1/${slug}/vpns`);
+      const deep = await app.request(`http://127.0.0.1/${slug}/vpns`, { headers: authHeaders });
       expect(deep.status).toBe(200);
       expect(await deep.text()).toContain(`window.__VPN_MANAGER_BASE_PATH__="/${slug}"`);
 
@@ -203,6 +227,62 @@ describe("security hardening", () => {
     try {
       const res = await app.request("http://127.0.0.1/../../../etc/passwd");
       expect(res.status).toBe(404);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("fail-closed auth blocks all protected API endpoints with and without webBasePath", async () => {
+    const protectedEndpoints: Array<[string, RequestInit?]> = [
+      ["/api/profiles"],
+      ["/api/profiles", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }],
+      ["/api/chains"],
+      ["/api/routing/by-hop/1"],
+      ["/api/import/preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }],
+      ["/api/settings"],
+      ["/api/monitoring/status"],
+      ["/api/relay-pairs"],
+      ["/api/auth/credentials", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }],
+    ];
+
+    // Root mount
+    const rootApp = makeApp(db);
+    for (const [ep, init] of protectedEndpoints) {
+      const res = await rootApp.request(`http://127.0.0.1${ep}`, init);
+      expect(res.status).toBe(401);
+    }
+
+    // Secret webBasePath mount
+    const slug = "secretprefix9999";
+    const prefixedApp = makeApp(db, {
+      webBasePathSlug: slug,
+      webBasePathPrefix: `/${slug}`,
+      cookiePath: `/${slug}/`,
+    });
+    for (const [ep, init] of protectedEndpoints) {
+      const res = await prefixedApp.request(`http://127.0.0.1/${slug}${ep}`, init);
+      expect(res.status).toBe(401);
+    }
+  });
+
+  test("root deploy redirects unauthenticated SPA routes to /login while serving /login", async () => {
+    const tmp = join(process.cwd(), ".tmp-security-root-spa-test");
+    rmSync(tmp, { recursive: true, force: true });
+    mkdirSync(tmp, { recursive: true });
+    writeFileSync(join(tmp, "index.html"), "<html><head></head><body>spa</body></html>");
+    const app = createApp(
+      db,
+      { masterKey, staticDir: tmp, databasePath: ":memory:" },
+      { security: DEFAULT_TEST_SECURITY },
+    );
+    try {
+      for (const path of ["/", "/vpns", "/chains", "/relays", "/settings"]) {
+        const res = await app.request(`http://127.0.0.1${path}`);
+        expect(res.status).toBe(302);
+        expect(res.headers.get("location")).toBe("/login");
+      }
+      const loginRes = await app.request("http://127.0.0.1/login");
+      expect(loginRes.status).toBe(200);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

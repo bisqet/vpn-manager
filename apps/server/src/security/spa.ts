@@ -27,6 +27,12 @@ export function isSpaFallbackPath(requestPath: string): boolean {
   return SPA_ROUTE_ROOTS.has(root);
 }
 
+/** Whether an SPA page route may be served without an authenticated session. */
+export function isPublicSpaPath(requestPath: string): boolean {
+  const segments = requestPath.split("/").filter(Boolean);
+  return segments[0] === "login";
+}
+
 export function injectSpaBasePath(html: string, webBasePathSlug: string): string {
   const baseHref = webBasePathSlug === "" ? "/" : `/${webBasePathSlug}/`;
   const windowBase = webBasePathSlug === "" ? "/" : `/${webBasePathSlug}`;
