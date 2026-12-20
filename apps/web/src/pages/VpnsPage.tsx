@@ -4,7 +4,7 @@ import { Terminal } from "@xterm/xterm";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CSSProperties, FormEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ApiError, type AuthUser, apiFetch } from "../api/client";
+import { ApiError, apiFetch } from "../api/client";
 import { withAppBase } from "../basePath";
 import { attachTerminalRightClickCopyPaste } from "../lib/attachTerminalRightClickCopyPaste";
 import { isFqdnPanel, isPublicIpLiteral } from "../lib/panelAddress";
@@ -912,7 +912,7 @@ function SetupTerminalSheet({ profile, onClose, onRunFinished }: SetupTerminalSh
   );
 }
 
-export default function VpnsPage({ authUser }: { authUser: AuthUser | null }) {
+export default function VpnsPage() {
   const queryClient = useQueryClient();
   const profilesQuery = useQuery({
     queryKey: profilesQueryKey,
@@ -1343,14 +1343,12 @@ export default function VpnsPage({ authUser }: { authUser: AuthUser | null }) {
                           >
                             Open
                           </a>
-                        ) : !authUser && profile.operationalStatus === "working" ? (
-                          <span style={guestSshHintStyle}>Sign in to open panel</span>
                         ) : (
                           "—"
                         )}
                       </td>
                       <td style={tableBodyCellStyle}>
-                        {authUser && profile.operationalStatus === "working" ? (
+                        {profile.operationalStatus === "working" ? (
                           <button
                             aria-busy={panelLoginBusy}
                             aria-label="Copy panel admin username"
@@ -1361,14 +1359,12 @@ export default function VpnsPage({ authUser }: { authUser: AuthUser | null }) {
                           >
                             <ClipboardIcon />
                           </button>
-                        ) : !authUser && profile.operationalStatus === "working" ? (
-                          <span style={guestSshHintStyle}>Sign in to copy</span>
                         ) : (
                           "—"
                         )}
                       </td>
                       <td style={tableBodyCellStyle}>
-                        {authUser && profile.operationalStatus === "working" ? (
+                        {profile.operationalStatus === "working" ? (
                           <button
                             aria-busy={panelLoginBusy}
                             aria-label="Copy panel admin password"
@@ -1379,8 +1375,6 @@ export default function VpnsPage({ authUser }: { authUser: AuthUser | null }) {
                           >
                             <ClipboardIcon />
                           </button>
-                        ) : !authUser && profile.operationalStatus === "working" ? (
-                          <span style={guestSshHintStyle}>Sign in to copy</span>
                         ) : (
                           "—"
                         )}
@@ -1409,21 +1403,19 @@ export default function VpnsPage({ authUser }: { authUser: AuthUser | null }) {
                                     ? "Panel: unreachable"
                                     : "Panel: not checked"}
                             </span>
-                            {authUser ? (
-                              <button
-                                aria-busy={panelRecheckBusy}
-                                aria-label={`Recheck panel HTTPS reachability for ${profile.label}`}
-                                disabled={panelRecheckBusy}
-                                onClick={() => {
-                                  panelReachabilityCheckMutation.mutate(profile.id);
-                                }}
-                                style={panelReachabilityRefreshButtonStyle}
-                                title="Check panel now"
-                                type="button"
-                              >
-                                <PanelReachabilityRefreshIcon />
-                              </button>
-                            ) : null}
+                            <button
+                              aria-busy={panelRecheckBusy}
+                              aria-label={`Recheck panel HTTPS reachability for ${profile.label}`}
+                              disabled={panelRecheckBusy}
+                              onClick={() => {
+                                panelReachabilityCheckMutation.mutate(profile.id);
+                              }}
+                              style={panelReachabilityRefreshButtonStyle}
+                              title="Check panel now"
+                              type="button"
+                            >
+                              <PanelReachabilityRefreshIcon />
+                            </button>
                           </div>
                         </div>
                       </td>
@@ -1440,16 +1432,13 @@ export default function VpnsPage({ authUser }: { authUser: AuthUser | null }) {
                             </button>
                           ) : null}
                           <button
-                            disabled={editDisabled || !authUser}
+                            disabled={editDisabled}
                             onClick={() => setSshProfile(profile)}
                             style={secondaryButtonStyle}
                             type="button"
                           >
                             SSH
                           </button>
-                          {!authUser ? (
-                            <span style={guestSshHintStyle}>Sign in to SSH</span>
-                          ) : null}
                           <button
                             disabled={editDisabled}
                             onClick={() => setModalState({ mode: "edit", profile })}
@@ -1633,7 +1622,7 @@ export default function VpnsPage({ authUser }: { authUser: AuthUser | null }) {
                   Boolean(modalState.profile.lastSetupError?.trim()))) ? (
                 <div style={{ marginTop: "4px" }}>
                   <button
-                    disabled={isSaving || clearServerMutation.isPending || !authUser}
+                    disabled={isSaving || clearServerMutation.isPending}
                     onClick={() => void handleClearServerClick()}
                     style={dangerButtonStyle}
                     type="button"
@@ -1871,12 +1860,6 @@ const sshDisconnectedOverlayStyle: CSSProperties = {
   color: "#e2e8f0",
   fontSize: "1rem",
   fontWeight: 600,
-};
-
-const guestSshHintStyle: CSSProperties = {
-  fontSize: "0.8rem",
-  color: "#6b7280",
-  alignSelf: "center",
 };
 
 const formStyle: CSSProperties = {

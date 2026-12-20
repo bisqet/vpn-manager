@@ -2,11 +2,14 @@ import type { Database } from "bun:sqlite";
 import { resolve } from "node:path";
 import { Hono } from "hono";
 import { upgradeWebSocket, websocket } from "hono/bun";
+import { getCookie } from "hono/cookie";
 import "./types";
 import { openDatabase } from "./db/client";
 import { ensureAutoWebBasePath, getAppSettings } from "./db/appSettings";
 import type { Env } from "./env";
 import { loadEnv } from "./env";
+import { SESSION_COOKIE } from "./auth/cookie";
+import { getSessionUserId } from "./auth/session";
 import { requireAuth } from "./middleware/auth";
 import { authRoutes } from "./routes/auth";
 import { chainsRoutes } from "./routes/chains";
@@ -31,6 +34,7 @@ import { ipAllowlistMiddleware } from "./security/ipAllowlist";
 import { silentNotFound } from "./security/silentNotFound";
 import {
   injectSpaBasePath,
+  isPublicSpaPath,
   isSpaFallbackPath,
   requestPathToRelative,
   safeStaticFilePath,
@@ -62,13 +66,13 @@ export function createApp(
 
   const api = new Hono();
   api.route("/auth", authRoutes(db, { masterKey: env.masterKey, security }));
-  api.route(
-    "/profiles",
-    profilesRoutes(db, env, { upgradeWebSocket, ...options?.profiles }),
-  );
 
   const authed = new Hono();
   authed.use("*", requireAuth(db));
+  authed.route(
+    "/profiles",
+    profilesRoutes(db, env, { upgradeWebSocket, ...options?.profiles }),
+  );
   authed.route(
     "/chains",
     chainsRoutes(db, { masterKey: env.masterKey, sshExec: options?.chains?.sshExec }),
@@ -106,9 +110,15 @@ export function createApp(
         return silentNotFound();
       }
 
+      const loginPath = security.webBasePathSlug === "" ? "/login" : `/${security.webBasePathSlug}/login`;
+      const isAuthenticated = () => getSessionUserId(db, getCookie(c, SESSION_COOKIE)) !== null;
+
       const assetFile = Bun.file(filePath);
       if (await assetFile.exists()) {
         if (requestPath === "index.html") {
+          if (!isAuthenticated()) {
+            return c.redirect(loginPath, 302);
+          }
           const html = await assetFile.text();
           return c.html(injectSpaBasePath(html, security.webBasePathSlug));
         }
@@ -117,6 +127,10 @@ export function createApp(
 
       if (!isSpaFallbackPath(requestPath)) {
         return silentNotFound();
+      }
+
+      if (!isPublicSpaPath(requestPath) && !isAuthenticated()) {
+        return c.redirect(loginPath, 302);
       }
 
       const indexFile = Bun.file(resolve(staticDir, "index.html"));
