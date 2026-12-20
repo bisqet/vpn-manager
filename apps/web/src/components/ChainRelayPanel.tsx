@@ -3,6 +3,15 @@ import type { CSSProperties, FormEvent } from "react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { ApiError, apiFetch } from "../api/client";
+import {
+  createVpnUser,
+  fetchVpnUsers,
+  resolvePublicSubscriptionUrl,
+  summarizeSyncResults,
+  updateVpnUser,
+  vpnUsersQueryKey,
+  type VpnUser,
+} from "../api/users";
 
 export type ChainRelayHealth = {
   backboneActive: "v4" | "v6" | null;
@@ -26,14 +35,6 @@ export type ChainRelaySummary = {
   cdnDeliveryDomain: string | null;
   cdnXhttpPath: string | null;
   protocols: string[];
-};
-
-export type RelaySubscriber = {
-  id: number;
-  displayName: string;
-  token: string;
-  disabled: boolean;
-  hasAmneziawg: boolean;
 };
 
 type ChainRelayPanelProps = {
@@ -83,9 +84,10 @@ export function ChainRelayPanel({
   const queryClient = useQueryClient();
   const relayPairId = relay?.relayPairId ?? null;
 
-  const [newSubscriberName, setNewSubscriberName] = useState("");
-  const [revealedUrls, setRevealedUrls] = useState<Record<number, string>>({});
-  const [copiedSubId, setCopiedSubId] = useState<number | null>(null);
+  const [newUserName, setNewUserName] = useState("");
+  const [selectedExistingUserId, setSelectedExistingUserId] = useState("");
+  const [revealedUserId, setRevealedUserId] = useState<string | null>(null);
+  const [copiedUserId, setCopiedUserId] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -98,8 +100,9 @@ export function ChainRelayPanel({
   const [cdnPath, setCdnPath] = useState(relay?.cdnXhttpPath || "/assets/v2/feed");
 
   useEffect(() => {
-    setRevealedUrls({});
-    setCopiedSubId(null);
+    setRevealedUserId(null);
+    setCopiedUserId(null);
+    setSelectedExistingUserId("");
     setActionMessage(null);
     setActionError(null);
     setCdnEnabled(Boolean(relay?.cdnFallbackEnabled));
@@ -109,12 +112,14 @@ export function ChainRelayPanel({
     setCdnPath(relay?.cdnXhttpPath || "/assets/v2/feed");
   }, [chainId, relayPairId, relay?.cdnFallbackEnabled, relay?.cdnProvider, relay?.cdnDeliveryDomain, relay?.cdnXhttpPath]);
 
-  const subscribersQuery = useQuery({
-    queryKey: ["relay-pairs", relayPairId, "subscribers"],
-    queryFn: () =>
-      apiFetch<{ subscribers: RelaySubscriber[] }>(`/api/relay-pairs/${relayPairId}/subscribers`),
-    enabled: relayPairId !== null,
+  const usersQuery = useQuery({
+    queryKey: vpnUsersQueryKey,
+    queryFn: fetchVpnUsers,
   });
+
+  const allUsers = usersQuery.data?.users ?? [];
+  const assignedUsers = allUsers.filter((u) => u.chainIds.includes(chainId));
+  const unassignedUsers = allUsers.filter((u) => !u.chainIds.includes(chainId));
 
   async function ensureRelayPairId(): Promise<number> {
     if (relayPairId !== null) {
@@ -139,9 +144,7 @@ export function ChainRelayPanel({
     },
     onSuccess: async (res) => {
       await onChainUpdated();
-      if (relayPairId !== null) {
-        await queryClient.invalidateQueries({ queryKey: ["relay-pairs", relayPairId, "subscribers"] });
-      }
+      await queryClient.invalidateQueries({ queryKey: vpnUsersQueryKey });
       setActionMessage(
         res.noop
           ? "Servers are already up to date."
@@ -169,75 +172,52 @@ export function ChainRelayPanel({
     },
   });
 
-  const addSubscriberMutation = useMutation({
-    mutationFn: async (displayName: string) => {
+  const addUserMutation = useMutation({
+    mutationFn: async (name: string) => {
       setActionError(null);
       setActionMessage(null);
-      const pairId = await ensureRelayPairId();
-      const created = await apiFetch<{ id: number; token: string }>(
-        `/api/relay-pairs/${pairId}/subscribers`,
-        {
-          method: "POST",
-          body: { displayName },
-        },
-      );
-      return { pairId, ...created };
+      await ensureRelayPairId();
+      return createVpnUser({ name, chainIds: [chainId] });
     },
-    onSuccess: async ({ pairId }) => {
-      setNewSubscriberName("");
+    onSuccess: async (res) => {
+      setNewUserName("");
       await onChainUpdated();
-      await queryClient.invalidateQueries({ queryKey: ["relay-pairs", pairId, "subscribers"] });
-      setActionMessage("Subscriber added.");
+      await queryClient.invalidateQueries({ queryKey: vpnUsersQueryKey });
+      const syncNote = summarizeSyncResults(res.syncResults);
+      setActionMessage(
+        syncNote
+          ? `User "${res.user.name}" added (${syncNote}).`
+          : `User "${res.user.name}" added.`,
+      );
     },
     onError: (err) => {
       setActionError(getErrorMessage(err));
     },
   });
 
-  const rotateSubscriberMutation = useMutation({
-    mutationFn: async (subId: number) => {
+  const toggleUserAccessMutation = useMutation({
+    mutationFn: async ({ user, grant }: { user: VpnUser; grant: boolean }) => {
       setActionError(null);
-      if (relayPairId === null) throw new Error("Relay pair not initialized.");
-      return apiFetch<{ token: string }>(
-        `/api/relay-pairs/${relayPairId}/subscribers/${subId}/rotate-token`,
-        { method: "POST" },
-      );
-    },
-    onSuccess: async (_data, subId) => {
-      setRevealedUrls((prev) => {
-        const next = { ...prev };
-        delete next[subId];
-        return next;
-      });
-      if (relayPairId !== null) {
-        await queryClient.invalidateQueries({ queryKey: ["relay-pairs", relayPairId, "subscribers"] });
+      setActionMessage(null);
+      if (grant) {
+        await ensureRelayPairId();
       }
-      setActionMessage("Subscription link rotated.");
+      const nextChainIds = grant
+        ? [...user.chainIds, chainId]
+        : user.chainIds.filter((id) => id !== chainId);
+      return updateVpnUser(user.id, { chainIds: nextChainIds });
     },
-    onError: (err) => {
-      setActionError(getErrorMessage(err));
-    },
-  });
-
-  const deleteSubscriberMutation = useMutation({
-    mutationFn: async (subId: number) => {
-      setActionError(null);
-      if (relayPairId === null) throw new Error("Relay pair not initialized.");
-      return apiFetch<{ ok: true }>(`/api/relay-pairs/${relayPairId}/subscribers/${subId}`, {
-        method: "DELETE",
-      });
-    },
-    onSuccess: async (_data, subId) => {
-      setRevealedUrls((prev) => {
-        const next = { ...prev };
-        delete next[subId];
-        return next;
-      });
+    onSuccess: async (res, vars) => {
+      setSelectedExistingUserId("");
       await onChainUpdated();
-      if (relayPairId !== null) {
-        await queryClient.invalidateQueries({ queryKey: ["relay-pairs", relayPairId, "subscribers"] });
-      }
-      setActionMessage("Subscriber removed.");
+      await queryClient.invalidateQueries({ queryKey: vpnUsersQueryKey });
+      const syncNote = summarizeSyncResults(res.syncResults);
+      const verb = vars.grant ? "Granted access to" : "Revoked access for";
+      setActionMessage(
+        syncNote
+          ? `${verb} "${res.user.name}" (${syncNote}).`
+          : `${verb} "${res.user.name}".`,
+      );
     },
     onError: (err) => {
       setActionError(getErrorMessage(err));
@@ -278,43 +258,45 @@ export function ChainRelayPanel({
     },
   });
 
-  async function handleCopySubscriptionUrl(subId: number) {
-    if (relayPairId === null) return;
-    setActionError(null);
-    try {
-      const res = await apiFetch<{ subscriptionUrl: string }>(
-        `/api/relay-pairs/${relayPairId}/subscribers/${subId}/subscription-url`,
-      );
-      setRevealedUrls((prev) => ({ ...prev, [subId]: res.subscriptionUrl }));
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(res.subscriptionUrl);
-        setCopiedSubId(subId);
-        setTimeout(() => {
-          setCopiedSubId((cur) => (cur === subId ? null : cur));
-        }, 2500);
-      }
-    } catch (err) {
-      setActionError(getErrorMessage(err));
-    }
+  function handleAddUser(event: FormEvent) {
+    event.preventDefault();
+    const trimmed = newUserName.trim();
+    if (!trimmed || addUserMutation.isPending) return;
+    addUserMutation.mutate(trimmed);
   }
 
-  function handleAddSubscriber(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const trimmed = newSubscriberName.trim();
-    if (!trimmed) return;
-    addSubscriberMutation.mutate(trimmed);
+  function handleGrantExistingUser() {
+    const user = unassignedUsers.find((u) => u.id === selectedExistingUserId);
+    if (!user || toggleUserAccessMutation.isPending) return;
+    toggleUserAccessMutation.mutate({ user, grant: true });
+  }
+
+  async function handleCopySubscriptionUrl(user: VpnUser) {
+    const url = resolvePublicSubscriptionUrl(user);
+    setRevealedUserId(user.id);
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+      }
+      setCopiedUserId(user.id);
+      setTimeout(() => {
+        setCopiedUserId((cur) => (cur === user.id ? null : cur));
+      }, 2000);
+    } catch {
+      setActionMessage("Subscription URL shown below — copy it manually.");
+    }
   }
 
   const badge = statusBadgeInfo(relay, applyMutation.isPending);
   const protocols = relay?.protocols ?? ["Hysteria2", "TUIC", "VLESS Vision"];
-  const subscribers = subscribersQuery.data?.subscribers ?? [];
   const backboneHealthy =
     relay?.health.backboneV4Healthy === true || relay?.health.backboneV6Healthy === true;
   const backboneUnhealthy =
-    relay?.health.backboneV4Healthy === false && relay?.health.backboneV6Healthy !== true;
+    relay?.health.backboneV4Healthy === false &&
+    (relay?.health.backboneV6Healthy === false || relay?.health.backboneV6Healthy === null);
 
   return (
-    <section style={panelCardStyle} data-testid="chain-relay-panel">
+    <section style={panelCardStyle}>
       <div style={topRowStyle}>
         <div>
           <div style={eyebrowStyle}>Multi-hop chain · {entryLabel} → {exitLabel}</div>
@@ -390,91 +372,109 @@ export function ChainRelayPanel({
       <div>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "12px", flexWrap: "wrap" }}>
           <div>
-            <h3 style={subTitleStyle}>Subscribers &amp; subscriptions</h3>
+            <h3 style={subTitleStyle}>Users with access</h3>
             <p style={helperStyle}>
-              One link gives Hysteria2, TUIC, and VLESS Reality Vision (plus CDN Bypass when enabled) for Happ, v2rayN, Hiddify, Sing-box, and Clash.
+              Each user has one unified subscription URL combining all protocols from their assigned chains.
             </p>
           </div>
+          <Link to="/users" style={advancedLinkStyle}>
+            Manage users →
+          </Link>
         </div>
 
-        <form onSubmit={handleAddSubscriber} style={addSubFormStyle}>
+        {unassignedUsers.length > 0 ? (
+          <div style={addSubFormStyle}>
+            <select
+              value={selectedExistingUserId}
+              onChange={(e) => setSelectedExistingUserId(e.target.value)}
+              style={inputStyle}
+            >
+              <option value="">Grant access to an existing user...</option>
+              {unassignedUsers.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={!selectedExistingUserId || toggleUserAccessMutation.isPending}
+              onClick={handleGrantExistingUser}
+              style={secondaryButtonStyle}
+            >
+              Grant access
+            </button>
+          </div>
+        ) : null}
+
+        <form onSubmit={handleAddUser} style={addSubFormStyle}>
           <input
             type="text"
-            placeholder="Subscriber name (e.g. phone, laptop)"
-            value={newSubscriberName}
-            onChange={(e) => setNewSubscriberName(e.target.value)}
+            placeholder="New user name (e.g. phone, laptop)"
+            value={newUserName}
+            onChange={(e) => setNewUserName(e.target.value)}
             style={inputStyle}
           />
           <button
             type="submit"
-            disabled={addSubscriberMutation.isPending || !newSubscriberName.trim()}
+            disabled={addUserMutation.isPending || !newUserName.trim()}
             style={primaryButtonStyle}
           >
-            {addSubscriberMutation.isPending ? "Adding..." : "Add subscriber"}
+            {addUserMutation.isPending ? "Adding..." : "Add user"}
           </button>
         </form>
 
-        {relayPairId === null ? (
+        {usersQuery.isPending ? (
+          <div style={emptySubStyle}>Loading users...</div>
+        ) : assignedUsers.length === 0 ? (
           <div style={emptySubStyle}>
-            No subscribers yet. Add one above or click <strong>Apply chain</strong> to provision servers.
+            No users have access to this chain yet. Add a user above or assign chains in{" "}
+            <Link to="/users">Users</Link>.
           </div>
-        ) : subscribersQuery.isPending ? (
-          <div style={emptySubStyle}>Loading subscribers...</div>
-        ) : subscribers.length === 0 ? (
-          <div style={emptySubStyle}>No subscribers yet. Add one above to get a subscription link.</div>
         ) : (
           <div style={{ display: "grid", gap: "10px", marginTop: "12px" }}>
-            {subscribers.map((sub) => {
-              const revealedUrl = revealedUrls[sub.id];
+            {assignedUsers.map((user) => {
+              const showUrl = revealedUserId === user.id;
               return (
-                <div key={sub.id} style={subRowStyle}>
+                <div key={user.id} style={subRowStyle}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                      <span style={{ fontWeight: 600, color: "#111827" }}>{sub.displayName}</span>
-                      {sub.disabled ? (
+                    <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                      <span style={{ fontWeight: 600, color: "#111827" }}>{user.name}</span>
+                      {!user.enabled ? (
                         <span style={{ ...pillStyle, background: "#f3f4f6", color: "#6b7280", borderColor: "#d1d5db" }}>
                           Disabled
                         </span>
                       ) : null}
+                      <span style={{ fontSize: "12px", color: "#6b7280" }}>
+                        {user.chainIds.length} {user.chainIds.length === 1 ? "chain" : "chains"}
+                      </span>
                     </div>
                     <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                       <button
                         type="button"
-                        onClick={() => void handleCopySubscriptionUrl(sub.id)}
+                        onClick={() => void handleCopySubscriptionUrl(user)}
                         style={primarySmallButtonStyle}
                       >
-                        {copiedSubId === sub.id ? "Copied!" : "Copy subscription URL"}
+                        {copiedUserId === user.id ? "Copied!" : "Copy subscription URL"}
                       </button>
                       <button
                         type="button"
-                        disabled={rotateSubscriberMutation.isPending}
+                        disabled={toggleUserAccessMutation.isPending}
                         onClick={() => {
-                          if (window.confirm(`Rotate subscription link for "${sub.displayName}"? The old link will stop working.`)) {
-                            rotateSubscriberMutation.mutate(sub.id);
-                          }
-                        }}
-                        style={secondarySmallButtonStyle}
-                      >
-                        Rotate link
-                      </button>
-                      <button
-                        type="button"
-                        disabled={deleteSubscriberMutation.isPending}
-                        onClick={() => {
-                          if (window.confirm(`Remove subscriber "${sub.displayName}"?`)) {
-                            deleteSubscriberMutation.mutate(sub.id);
+                          if (window.confirm(`Revoke "${user.name}" access to "${chainName}"?`)) {
+                            toggleUserAccessMutation.mutate({ user, grant: false });
                           }
                         }}
                         style={dangerSmallButtonStyle}
                       >
-                        Remove
+                        Revoke access
                       </button>
                     </div>
                   </div>
-                  {revealedUrl ? (
+                  {showUrl ? (
                     <div style={urlBoxStyle}>
                       <code style={{ wordBreak: "break-all", fontSize: "12px", color: "#111827" }}>
-                        {revealedUrl}
+                        {resolvePublicSubscriptionUrl(user)}
                       </code>
                     </div>
                   ) : null}
@@ -805,16 +805,6 @@ const primarySmallButtonStyle: CSSProperties = {
   cursor: "pointer",
 };
 
-const secondarySmallButtonStyle: CSSProperties = {
-  padding: "6px 10px",
-  borderRadius: "8px",
-  border: "1px solid #d1d5db",
-  background: "#ffffff",
-  color: "#111827",
-  fontSize: "13px",
-  fontWeight: 500,
-  cursor: "pointer",
-};
 
 const dangerSmallButtonStyle: CSSProperties = {
   padding: "6px 10px",

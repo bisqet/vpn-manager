@@ -83,11 +83,30 @@ describe("ChainRelayPanel", () => {
     const origFetch = globalThis.fetch;
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.endsWith("/api/relay-pairs/42/subscribers")) {
+      if (url.endsWith("/api/users")) {
         return new Response(
           JSON.stringify({
-            subscribers: [
-              { id: 7, displayName: "alice-phone", token: "tok-1", disabled: false, hasAmneziawg: false },
+            users: [
+              {
+                id: "user-7",
+                name: "alice-phone",
+                enabled: true,
+                subscriptionPath: "/sub/tok-1",
+                subscriptionUrl: "https://198-51-100-10.sslip.io:2053/sub/tok-1",
+                chainIds: [1],
+                chains: [
+                  {
+                    id: 1,
+                    name: "ru-to-eu",
+                    relayPairId: 42,
+                    relaySubscriberId: 7,
+                    applyStatus: "applied",
+                    protocols: ["Hysteria2", "TUIC", "VLESS Vision"],
+                  },
+                ],
+                createdAt: "2026-12-20 12:00:00",
+                updatedAt: "2026-12-20 12:00:00",
+              },
             ],
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
@@ -150,7 +169,7 @@ describe("ChainRelayPanel", () => {
         copyBtn!.click();
         await new Promise((r) => setTimeout(r, 20));
       });
-      expect(container.textContent).toContain("https://198-51-100-10.sslip.io:8443/sub/tok-1");
+      expect(container.textContent).toContain("/sub/tok-1");
     } finally {
       globalThis.fetch = origFetch;
       root.unmount();

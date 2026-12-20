@@ -1,0 +1,118 @@
+import { describe, expect, test } from "bun:test";
+import { act } from "react";
+import ReactDOM from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
+import UsersPage from "./UsersPage";
+
+describe("UsersPage", () => {
+  test("renders create user form, user list, chain access checkboxes, and copy URL button", async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/users")) {
+        return new Response(
+          JSON.stringify({
+            users: [
+              {
+                id: "u-1",
+                name: "Alice",
+                enabled: true,
+                subscriptionPath: "/sub/11111111-2222-4333-8444-555555555555",
+                subscriptionUrl: "https://example.com/sub/11111111-2222-4333-8444-555555555555",
+                chainIds: [1],
+                chains: [
+                  {
+                    id: 1,
+                    name: "DE Frankfurt",
+                    relayPairId: 10,
+                    relaySubscriberId: 100,
+                    applyStatus: "applied",
+                    protocols: ["Hysteria2", "TUIC", "VLESS Vision"],
+                  },
+                ],
+                createdAt: "2026-12-20 00:00:00",
+                updatedAt: "2026-12-20 00:00:00",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/chains")) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 1,
+              name: "DE Frankfurt",
+              hops: [
+                { position: 0, vpnProfileId: 1, vpnProfileLabel: "entry-ru" },
+                { position: 1, vpnProfileId: 2, vpnProfileLabel: "exit-de" },
+              ],
+              relay: {
+                relayPairId: 10,
+                applyStatus: "applied",
+                protocols: ["Hysteria2", "TUIC", "VLESS Vision"],
+                cdnFallbackEnabled: false,
+              },
+            },
+            {
+              id: 2,
+              name: "NL Amsterdam",
+              hops: [
+                { position: 0, vpnProfileId: 1, vpnProfileLabel: "entry-ru" },
+                { position: 1, vpnProfileId: 3, vpnProfileLabel: "exit-nl" },
+              ],
+              relay: {
+                relayPairId: 11,
+                applyStatus: "draft",
+                protocols: ["Hysteria2", "TUIC", "VLESS Vision"],
+                cdnFallbackEnabled: false,
+              },
+            },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    }) as typeof fetch;
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = ReactDOM.createRoot(container);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    try {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={queryClient}>
+            <MemoryRouter>
+              <UsersPage />
+            </MemoryRouter>
+          </QueryClientProvider>,
+        );
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+      });
+
+      expect(container.textContent).toContain("Users");
+      expect(container.textContent).toContain("Alice");
+      expect(container.textContent).toContain("DE Frankfurt");
+      expect(container.textContent).toContain("NL Amsterdam");
+      expect(container.textContent).toContain("Copy subscription URL");
+      expect(container.querySelector('input[name="userName"]')).toBeTruthy();
+
+      const checkboxes = Array.from(container.querySelectorAll('input[type="checkbox"]')) as HTMLInputElement[];
+      expect(checkboxes.length).toBe(4);
+      expect(checkboxes[2]?.checked).toBe(true);
+      expect(checkboxes[3]?.checked).toBe(false);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+      globalThis.fetch = origFetch;
+    }
+  });
+});

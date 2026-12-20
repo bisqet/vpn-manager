@@ -9,11 +9,13 @@ import LoginPage from "./pages/LoginPage";
 import RoutingPage from "./pages/RoutingPage";
 import RelayPairsPage from "./pages/RelayPairsPage";
 import SettingsPage from "./pages/SettingsPage";
+import UsersPage from "./pages/UsersPage";
 import VpnsPage from "./pages/VpnsPage";
 
 const navItems = [
   { path: "/vpns", label: "VPNs" },
   { path: "/chains", label: "Chains" },
+  { path: "/users", label: "Users" },
   { path: "/routing", label: "Routing" },
   { path: "/import", label: "Import" },
   { path: "/export", label: "Export" },
@@ -29,6 +31,7 @@ export default function App() {
         <Route path="/vpns" element={<VpnsPage />} />
         <Route path="/relays" element={<RelayPairsPage />} />
         <Route path="/chains" element={<ChainsPage />} />
+        <Route path="/users" element={<UsersPage />} />
         <Route path="/routing" element={<RoutingPage />} />
         <Route path="/import" element={<ImportPage />} />
         <Route path="/export" element={<ExportPage />} />
