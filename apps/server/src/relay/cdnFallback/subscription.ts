@@ -1,5 +1,6 @@
 import { normalizeVlessUuid } from "../relayPanelClientMerge";
 import type { RelaySubscriberArtifacts } from "../relayExitSubscriptionBuild";
+import { relayProfileName, shareLinkFragment } from "../relayProfileNames";
 import { buildUserSubscriptionBundle, encodeSubTxtBody } from "../subscriptionBuild";
 import type { RelayPairConfig, RelayPairSecrets } from "../types";
 import { activeCdnFallback, CDN_HEALTHCHECK_PROBE_DOMAINS } from "./schema";
@@ -19,6 +20,8 @@ export function buildCdnVlessShareLink(input: {
   scMaxEachPostBytes: number;
   scMinPostsIntervalMs: number;
   displayName: string;
+  /** Readable profile name for the #fragment (defaults to "<displayName>-cdn"). */
+  profileName?: string;
 }): string {
   const q = new URLSearchParams({
     security: "tls",
@@ -42,7 +45,7 @@ export function buildCdnVlessShareLink(input: {
     scMinPostsIntervalMs: input.scMinPostsIntervalMs,
   };
   q.set("extra", JSON.stringify(extra));
-  return `vless://${input.uuid}@${input.cdnDomain}:443?${q.toString()}#${encodeURIComponent(`${input.displayName}-cdn`)}`;
+  return `vless://${input.uuid}@${input.cdnDomain}:443?${q.toString()}${shareLinkFragment(input.profileName ?? `${input.displayName}-cdn`)}`;
 }
 
 /** Augment subscriber artifacts with CDN fallback profile when enabled. */
@@ -67,6 +70,7 @@ export function applyCdnFallbackToSubscriberArtifacts(
     scMaxEachPostBytes: cf.scMaxEachPostBytes,
     scMinPostsIntervalMs: cf.scMinPostsIntervalMs,
     displayName: input.displayName,
+    profileName: relayProfileName(config, input.displayName, "cdn"),
   });
 
   const plain = Buffer.from(built.linksB64Lines, "base64").toString("utf8").trim();
