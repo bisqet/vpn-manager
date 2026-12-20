@@ -5,6 +5,17 @@ import type { Context } from "hono";
 import { Hono } from "hono";
 import { decryptVpnPassword } from "../crypto/vpnSecret";
 import { decryptXuiSecretsJson } from "../crypto/xuiSecrets";
+import { encryptRelaySecrets } from "../relay/relaySecretsCrypto";
+import { cdnFallbackEndpointSchema } from "../relay/cdnFallback/schema";
+import {
+  buildChainRelaySummary,
+  type ChainRelaySummary,
+  deriveProfileNamePrefix,
+  ipToSslipIo,
+} from "../relay/chainLink";
+import { withDefaultRelayConfig } from "../relay/defaults";
+import { ensureVisionRealityMaterial, generateRelayPairSecrets } from "../relay/keys";
+import { relayPairConfigSchema } from "../relay/types";
 import { getAppSettings } from "../db/appSettings";
 import { buildExportV2, ExportNotFoundError } from "../export/buildExport";
 import { buildPanelHttpsUrl } from "../net/panelAddress";
@@ -66,6 +77,7 @@ type ChainDto = {
   name: string;
   vpnProfileIds: number[];
   hops: ChainHopDto[];
+  relay?: ChainRelaySummary;
 };
 
 type ChainCreateBody = {
@@ -214,7 +226,7 @@ function allVpnProfilesExist(db: Database, ids: number[]) {
   return rows.length === ids.length;
 }
 
-function chainDtoFromRows(rows: ChainListRow[]): ChainDto | null {
+function chainDtoFromRows(db: Database, rows: ChainListRow[]): ChainDto | null {
   if (rows.length === 0) {
     return null;
   }
@@ -241,12 +253,19 @@ function chainDtoFromRows(rows: ChainListRow[]): ChainDto | null {
     vpnProfileIds.push(row.vpn_profile_id);
   }
 
-  return {
+  const dto: ChainDto = {
     id: rows[0].chain_id,
     name: rows[0].chain_name,
     vpnProfileIds,
     hops,
   };
+  if (hops.length === 2) {
+    const relay = buildChainRelaySummary(db, hops[0].vpnProfileId, hops[1].vpnProfileId);
+    if (relay) {
+      dto.relay = relay;
+    }
+  }
+  return dto;
 }
 
 function listChains(db: Database): ChainDto[] {
@@ -277,7 +296,7 @@ function listChains(db: Database): ChainDto[] {
   }
 
   return [...chains.values()].flatMap((group) => {
-    const dto = chainDtoFromRows(group);
+    const dto = chainDtoFromRows(db, group);
     return dto ? [dto] : [];
   });
 }
@@ -300,7 +319,7 @@ function getChainById(db: Database, id: number): ChainDto | null {
     )
     .all(id);
 
-  return chainDtoFromRows(rows);
+  return chainDtoFromRows(db, rows);
 }
 
 function insertRoutingProfilesForHops(db: Database, chainId: number, chainName: string, hopCount: number) {
@@ -604,6 +623,126 @@ export function chainsRoutes(
       // Do not forward panel or transport exception text to the client (avoid leaking internals).
       return c.json({ error: "Panel request failed." }, 502);
     }
+  });
+
+  app.post("/:id/relay", async (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) {
+      return c.json({ error: "Invalid chain id" }, 400);
+    }
+
+    const chain = getChainById(db, id);
+    if (!chain) {
+      return c.json({ error: "Chain not found" }, 404);
+    }
+
+    if (chain.hops.length !== 2) {
+      return c.json({ error: "Relay setup requires a 2-hop chain (Entry -> Exit)" }, 400);
+    }
+
+    const entryProfileId = chain.hops[0].vpnProfileId;
+    const exitProfileId = chain.hops[1].vpnProfileId;
+
+    const entryProfile = db
+      .query<{ id: number; label: string; host: string }, [number]>(
+        "SELECT id, label, host FROM vpn_profiles WHERE id = ?",
+      )
+      .get(entryProfileId);
+    const exitProfile = db
+      .query<{ id: number; label: string; host: string }, [number]>(
+        "SELECT id, label, host FROM vpn_profiles WHERE id = ?",
+      )
+      .get(exitProfileId);
+
+    if (!entryProfile || !exitProfile) {
+      return c.json({ error: "Entry or exit VPN profile not found" }, 404);
+    }
+
+    const body = await readJson(c);
+    let parsedCdnFallback: ReturnType<typeof cdnFallbackEndpointSchema.parse> | undefined;
+    if (isRecord(body) && "cdnFallback" in body && body.cdnFallback !== undefined) {
+      if (body.cdnFallback === null) {
+        parsedCdnFallback = cdnFallbackEndpointSchema.parse({ enabled: false });
+      } else {
+        const res = cdnFallbackEndpointSchema.safeParse(body.cdnFallback);
+        if (!res.success) {
+          return c.json({ error: "Invalid cdnFallback configuration" }, 400);
+        }
+        if (res.data.enabled && !res.data.deliveryDomain?.trim()) {
+          return c.json({ error: "Delivery domain is required when CDN bypass is enabled" }, 400);
+        }
+        parsedCdnFallback = res.data;
+      }
+    }
+
+    const existingPair = db
+      .query<{ id: number; config_json: string }, [number, number]>(
+        "SELECT id, config_json FROM relay_pairs WHERE entry_profile_id = ? AND exit_profile_id = ?",
+      )
+      .get(entryProfileId, exitProfileId);
+
+    if (existingPair) {
+      if (parsedCdnFallback) {
+        const existingConfig = relayPairConfigSchema.parse(JSON.parse(existingPair.config_json));
+        const nextConfig = relayPairConfigSchema.parse({
+          ...existingConfig,
+          cdnFallback: parsedCdnFallback,
+        });
+        db.query(
+          "UPDATE relay_pairs SET config_json = ?, updated_at = datetime('now') WHERE id = ?",
+        ).run(JSON.stringify(nextConfig), existingPair.id);
+      }
+      return c.json({
+        chain: getChainById(db, id)!,
+        relayPairId: existingPair.id,
+        created: false,
+      });
+    }
+
+    const entryIpv4 = entryProfile.host.trim();
+    const exitIpv4 = exitProfile.host.trim();
+    const config = withDefaultRelayConfig({
+      name: chain.name,
+      profileNamePrefix: deriveProfileNamePrefix(exitProfile.label, chain.name),
+      entryUserspaceWireguard: true,
+      entryAddresses: {
+        ipv4: entryIpv4,
+        tlsName: ipToSslipIo(entryIpv4),
+      },
+      exitAddresses: {
+        ipv4: exitIpv4,
+        wanInterface: "ens3",
+        tlsName: ipToSslipIo(exitIpv4),
+      },
+      ...(parsedCdnFallback ? { cdnFallback: parsedCdnFallback } : {}),
+    });
+    relayPairConfigSchema.parse(config);
+
+    const secrets = await ensureVisionRealityMaterial(await generateRelayPairSecrets());
+    const enc = await encryptRelaySecrets(env.masterKey, secrets);
+
+    const inserted = db
+      .query(
+        `INSERT INTO relay_pairs (name, entry_profile_id, exit_profile_id, config_json, secrets_ciphertext, secrets_nonce)
+         VALUES (?, ?, ?, ?, ?, ?) RETURNING id`,
+      )
+      .get(
+        chain.name,
+        entryProfileId,
+        exitProfileId,
+        JSON.stringify(config),
+        enc.ciphertext,
+        enc.nonce,
+      ) as { id: number };
+
+    return c.json(
+      {
+        chain: getChainById(db, id)!,
+        relayPairId: inserted.id,
+        created: true,
+      },
+      201,
+    );
   });
 
   app.patch("/:id", async (c) => {

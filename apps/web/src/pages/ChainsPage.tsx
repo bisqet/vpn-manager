@@ -3,6 +3,11 @@ import type { CSSProperties, FormEvent } from "react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ApiError, apiFetch } from "../api/client";
 import {
+  ChainRelayPanel,
+  type ChainRelaySummary,
+  statusBadgeInfo,
+} from "../components/ChainRelayPanel";
+import {
   ChainTrafficDiagram,
   type ChainTrafficDiagramHandle,
 } from "../components/ChainTrafficDiagram";
@@ -25,6 +30,7 @@ type Chain = {
   name: string;
   vpnProfileIds: number[];
   hops: ChainHop[];
+  relay?: ChainRelaySummary;
 };
 
 type DefaultAction = "use_chain" | "direct" | "block";
@@ -109,6 +115,23 @@ function deleteChain(id: number) {
   return apiFetch<{ ok: true }>(`/api/chains/${id}`, {
     method: "DELETE",
   });
+}
+
+function ensureChainRelay(
+  chainId: number,
+  body: {
+    cdnFallback?: {
+      enabled: boolean;
+      provider?: "yandex-cdn" | "vk-cdn" | "custom";
+      deliveryDomain?: string;
+      xhttpPath?: string;
+    };
+  } = {},
+) {
+  return apiFetch<{ chain: Chain; relayPairId: number; created: boolean }>(
+    `/api/chains/${chainId}/relay`,
+    { method: "POST", body },
+  );
 }
 
 function postGenerateProfile(chainId: number) {
@@ -215,6 +238,11 @@ export default function ChainsPage() {
   const [chainName, setChainName] = useState("");
   const [hopRows, setHopRows] = useState<HopRow[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
+  const userRequestedCreateRef = useRef(false);
+  const [createCdnEnabled, setCreateCdnEnabled] = useState(false);
+  const [createCdnProvider, setCreateCdnProvider] = useState<"yandex-cdn" | "vk-cdn" | "custom">("vk-cdn");
+  const [createCdnDomain, setCreateCdnDomain] = useState("");
+  const [createCdnPath, setCreateCdnPath] = useState("/assets/v2/feed");
 
   const profiles = profilesQuery.data ?? [];
   const chains = chainsQuery.data ?? [];
@@ -237,9 +265,18 @@ export default function ChainsPage() {
     }
 
     setChainName("");
-    setHopRows([]);
     setFormError(null);
-  }, [chains, editorState]);
+    if (profiles.length >= 2) {
+      setHopRows([
+        { key: nextHopKeyRef.current++, vpnProfileId: String(profiles[0].id) },
+        { key: nextHopKeyRef.current++, vpnProfileId: String(profiles[1].id) },
+      ]);
+    } else if (profiles.length === 1) {
+      setHopRows([{ key: nextHopKeyRef.current++, vpnProfileId: String(profiles[0].id) }]);
+    } else {
+      setHopRows([]);
+    }
+  }, [chains, editorState, profiles]);
 
   useEffect(() => {
     if (
@@ -250,6 +287,18 @@ export default function ChainsPage() {
       setEditorState({ mode: "create" });
     }
   }, [chains, chainsQuery.isSuccess, editorState]);
+
+  useEffect(() => {
+    if (
+      editorState.mode === "create" &&
+      !userRequestedCreateRef.current &&
+      chainsQuery.isSuccess &&
+      chains.length > 0
+    ) {
+      const preferred = chains.find((c) => c.relay) ?? chains[0];
+      setEditorState({ mode: "edit", chainId: preferred.id });
+    }
+  }, [chains, chainsQuery.isSuccess, editorState.mode]);
 
   const createMutation = useMutation({
     mutationFn: createChain,
@@ -464,7 +513,19 @@ export default function ChainsPage() {
   }
 
   function handleNewChain() {
+    userRequestedCreateRef.current = true;
     setEditorState({ mode: "create" });
+    setCreateCdnEnabled(false);
+    setCreateCdnDomain("");
+    setCreateCdnPath("/assets/v2/feed");
+    if (profiles.length >= 2) {
+      setHopRows([
+        { key: nextHopKeyRef.current++, vpnProfileId: String(profiles[0].id) },
+        { key: nextHopKeyRef.current++, vpnProfileId: String(profiles[1].id) },
+      ]);
+    } else if (profiles.length === 1) {
+      setHopRows([{ key: nextHopKeyRef.current++, vpnProfileId: String(profiles[0].id) }]);
+    }
   }
 
   function handleAddHop() {
@@ -509,8 +570,31 @@ export default function ChainsPage() {
     }
 
     if (editorState.mode === "create") {
+      if (result.payload.vpnProfileIds.length === 2 && createCdnEnabled && !createCdnDomain.trim()) {
+        setFormError("Delivery domain is required when Whitelist / CDN bypass is enabled.");
+        return;
+      }
       const created = await createMutation.mutateAsync(result.payload);
-      loadChainIntoEditor(created);
+      let nextChain = created;
+      if (result.payload.vpnProfileIds.length === 2) {
+        const ensured = await ensureChainRelay(
+          created.id,
+          createCdnEnabled
+            ? {
+                cdnFallback: {
+                  enabled: true,
+                  provider: createCdnProvider,
+                  deliveryDomain: createCdnDomain.trim(),
+                  xhttpPath: createCdnPath.trim() || "/assets/v2/feed",
+                },
+              }
+            : {},
+        );
+        nextChain = ensured.chain;
+        await queryClient.invalidateQueries({ queryKey: chainsQueryKey });
+      }
+      userRequestedCreateRef.current = false;
+      loadChainIntoEditor(nextChain);
       return;
     }
 
@@ -587,8 +671,8 @@ export default function ChainsPage() {
             <div style={eyebrowStyle}>Chains</div>
             <h2 style={pageTitleStyle}>VPN chains</h2>
             <p style={helperTextStyle}>
-              Build ordered multi-hop routes by combining the VPN profiles you already
-              manage.
+              Set up multi-hop VPN chains (Entry → Exit), apply protocols, and share
+              subscription links from one place.
             </p>
           </div>
           <button
@@ -639,10 +723,39 @@ export default function ChainsPage() {
                   >
                     <div style={chainCardContentStyle}>
                       <div>
-                        <h3 style={chainNameStyle}>{chain.name}</h3>
+                        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                          <h3 style={chainNameStyle}>{chain.name}</h3>
+                          {chain.hops.length === 2 ? (() => {
+                            const st = statusBadgeInfo(chain.relay);
+                            return (
+                              <span
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  padding: "2px 8px",
+                                  borderRadius: "999px",
+                                  fontSize: "11px",
+                                  fontWeight: 600,
+                                  background: st.bg,
+                                  color: st.fg,
+                                  border: `1px solid ${st.border}`,
+                                }}
+                              >
+                                {st.label}
+                              </span>
+                            );
+                          })() : null}
+                        </div>
                         <div style={chainMetaStyle}>
-                          {chain.vpnProfileIds.length}{" "}
-                          {chain.vpnProfileIds.length === 1 ? "hop" : "hops"}
+                          {chain.hops.length > 0
+                            ? [...chain.hops]
+                                .sort((a, b) => a.position - b.position)
+                                .map((h) => h.label)
+                                .join(" → ")
+                            : `${chain.vpnProfileIds.length} ${chain.vpnProfileIds.length === 1 ? "hop" : "hops"}`}
+                          {chain.relay
+                            ? ` · ${chain.relay.subscriberCount} ${chain.relay.subscriberCount === 1 ? "subscriber" : "subscribers"}`
+                            : ""}
                         </div>
                       </div>
                       <div
@@ -663,6 +776,7 @@ export default function ChainsPage() {
                           >
                             {isSelected ? "Editing" : "Edit"}
                           </button>
+                          {!chain.relay ? (
                           <button
                             disabled={
                               !canGenerateProfile ||
@@ -681,6 +795,7 @@ export default function ChainsPage() {
                           >
                             {isGeneratingThisChain ? "Generating..." : "Generate profile"}
                           </button>
+                          ) : null}
                           <button
                             disabled={isDeletingThisChain}
                             onClick={() => void handleDelete(chain)}
@@ -712,6 +827,19 @@ export default function ChainsPage() {
           </div>
         )}
       </section>
+
+      {!isCreateMode && selectedChain && selectedChain.hops.length === 2 ? (
+        <ChainRelayPanel
+          chainId={selectedChain.id}
+          chainName={selectedChain.name}
+          entryLabel={sortedHopsForDiagram[0]?.label ?? "Entry"}
+          exitLabel={sortedHopsForDiagram[1]?.label ?? "Exit"}
+          relay={selectedChain.relay}
+          onChainUpdated={async () => {
+            await queryClient.invalidateQueries({ queryKey: chainsQueryKey });
+          }}
+        />
+      ) : null}
 
       <section style={cardStyle}>
         <div style={editorHeaderStyle}>
@@ -778,7 +906,13 @@ export default function ChainsPage() {
 
                 return (
                   <div key={row.key} style={hopRowStyle}>
-                    <div style={hopIndexStyle}>Hop {index + 1}</div>
+                    <div style={hopIndexStyle}>
+                      {hopRows.length === 2
+                        ? index === 0
+                          ? "Entry (Hop 1)"
+                          : "Exit (Hop 2)"
+                        : `Hop ${index + 1}`}
+                    </div>
                     <select
                       onChange={(event) => handleHopChange(row.key, event.target.value)}
                       style={selectStyle}
@@ -825,6 +959,82 @@ export default function ChainsPage() {
               })}
             </div>
           )}
+
+          {isCreateMode && hopRows.length === 2 ? (
+            <div
+              style={{
+                padding: "14px",
+                borderRadius: "12px",
+                border: "1px solid #e5e7eb",
+                background: "#f9fafb",
+                display: "grid",
+                gap: "10px",
+              }}
+            >
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "8px",
+                  fontSize: "14px",
+                  fontWeight: 600,
+                  color: "#111827",
+                  cursor: "pointer",
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={createCdnEnabled}
+                  onChange={(e) => setCreateCdnEnabled(e.target.checked)}
+                />
+                Whitelist / CDN bypass (Обход БС) — optional
+              </label>
+              {createCdnEnabled ? (
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+                    gap: "10px",
+                  }}
+                >
+                  <label style={labelStyle}>
+                    Delivery domain
+                    <input
+                      type="text"
+                      placeholder="cdn.example.com"
+                      value={createCdnDomain}
+                      onChange={(e) => setCreateCdnDomain(e.target.value)}
+                      style={inputStyle}
+                    />
+                  </label>
+                  <label style={labelStyle}>
+                    Provider
+                    <select
+                      value={createCdnProvider}
+                      onChange={(e) =>
+                        setCreateCdnProvider(e.target.value as "yandex-cdn" | "vk-cdn" | "custom")
+                      }
+                      style={selectStyle}
+                    >
+                      <option value="vk-cdn">VK CDN</option>
+                      <option value="yandex-cdn">Yandex CDN</option>
+                      <option value="custom">Custom CDN</option>
+                    </select>
+                  </label>
+                  <label style={labelStyle}>
+                    XHTTP path
+                    <input
+                      type="text"
+                      placeholder="/assets/v2/feed"
+                      value={createCdnPath}
+                      onChange={(e) => setCreateCdnPath(e.target.value)}
+                      style={inputStyle}
+                    />
+                  </label>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
 
           {formError ? <div style={errorStyle}>{formError}</div> : null}
 

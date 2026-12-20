@@ -1,0 +1,160 @@
+import { describe, expect, test } from "bun:test";
+import { act } from "react";
+import ReactDOM from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router-dom";
+import { ChainRelayPanel, statusBadgeInfo, type ChainRelaySummary } from "./ChainRelayPanel";
+
+describe("ChainRelayPanel", () => {
+  test("statusBadgeInfo maps relay statuses cleanly", () => {
+    expect(statusBadgeInfo(undefined).label).toBe("Not applied");
+    expect(statusBadgeInfo(undefined, true).label).toBe("Applying...");
+    expect(
+      statusBadgeInfo({
+        relayPairId: 1,
+        name: "pair",
+        applyStatus: "applied",
+        backboneActive: "v4",
+        health: {
+          backboneActive: "v4",
+          backboneV4Healthy: true,
+          backboneV6Healthy: null,
+          lastCheckedAt: null,
+          detail: null,
+        },
+        lastApplyError: null,
+        lastApplyAt: "2026-12-20 12:00:00",
+        subscriberCount: 1,
+        cdnFallbackEnabled: false,
+        cdnProvider: null,
+        cdnDeliveryDomain: null,
+        cdnXhttpPath: null,
+        protocols: ["Hysteria2", "TUIC", "VLESS Vision"],
+      }).label,
+    ).toBe("Ready");
+    expect(
+      statusBadgeInfo({
+        relayPairId: 1,
+        name: "pair",
+        applyStatus: "error",
+        backboneActive: null,
+        health: {
+          backboneActive: null,
+          backboneV4Healthy: false,
+          backboneV6Healthy: null,
+          lastCheckedAt: null,
+          detail: "ssh failed",
+        },
+        lastApplyError: "ssh failed",
+        lastApplyAt: null,
+        subscriberCount: 0,
+        cdnFallbackEnabled: false,
+        cdnProvider: null,
+        cdnDeliveryDomain: null,
+        cdnXhttpPath: null,
+        protocols: ["Hysteria2", "TUIC", "VLESS Vision"],
+      }).label,
+    ).toBe("Error");
+  });
+
+  test("renders applied chain status, protocols, subscribers, and copy subscription URL", async () => {
+    const relay: ChainRelaySummary = {
+      relayPairId: 42,
+      name: "ru-to-eu",
+      applyStatus: "applied",
+      backboneActive: "v4",
+      health: {
+        backboneActive: "v4",
+        backboneV4Healthy: true,
+        backboneV6Healthy: null,
+        lastCheckedAt: "2026-12-20T12:00:00Z",
+        detail: null,
+      },
+      lastApplyError: null,
+      lastApplyAt: "2026-12-20 12:00:00",
+      subscriberCount: 1,
+      cdnFallbackEnabled: false,
+      cdnProvider: null,
+      cdnDeliveryDomain: null,
+      cdnXhttpPath: null,
+      protocols: ["Hysteria2", "TUIC", "VLESS Vision"],
+    };
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/relay-pairs/42/subscribers")) {
+        return new Response(
+          JSON.stringify({
+            subscribers: [
+              { id: 7, displayName: "alice-phone", token: "tok-1", disabled: false, hasAmneziawg: false },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/relay-pairs/42/subscribers/7/subscription-url")) {
+        return new Response(
+          JSON.stringify({ subscriptionUrl: "https://198-51-100-10.sslip.io:8443/sub/tok-1" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = ReactDOM.createRoot(container);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    try {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={queryClient}>
+            <MemoryRouter>
+              <ChainRelayPanel
+                chainId={1}
+                chainName="ru-to-eu"
+                entryLabel="ru-node"
+                exitLabel="eu-node"
+                relay={relay}
+                onChainUpdated={() => {}}
+              />
+            </MemoryRouter>
+          </QueryClientProvider>,
+        );
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+      });
+
+      const text = container.textContent ?? "";
+      expect(text).toContain("Ready");
+      expect(text).toContain("Backbone OK");
+      expect(text).toContain("Hysteria2");
+      expect(text).toContain("TUIC");
+      expect(text).toContain("VLESS Vision");
+      expect(text).toContain("Re-apply");
+      expect(text).toContain("alice-phone");
+      expect(text).toContain("Advanced relay settings");
+
+      // Click Copy subscription URL and verify the URL is revealed inline
+      const copyBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Copy subscription URL"),
+      );
+      expect(copyBtn).toBeTruthy();
+      await act(async () => {
+        copyBtn!.click();
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      expect(container.textContent).toContain("https://198-51-100-10.sslip.io:8443/sub/tok-1");
+    } finally {
+      globalThis.fetch = origFetch;
+      root.unmount();
+      document.body.removeChild(container);
+    }
+  });
+});

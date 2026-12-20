@@ -1,3 +1,4 @@
+import { backfillChainsForRelayPairs } from "../relay/chainLink";
 import type { Database } from "bun:sqlite";
 
 type TableInfoRow = { name: string };
@@ -71,4 +72,5 @@ SET apply_status = 'error',
     last_apply_error = COALESCE(last_apply_error, 'interrupted while applying')
 WHERE apply_status = 'applying';
 `);
+  backfillChainsForRelayPairs(db);
 }
