@@ -26,4 +26,9 @@ describe("entryRestartUnitsForChangedPaths", () => {
     expect(entryUnits).toContain("cdn-quota-guard.timer");
     expect(entryUnits).not.toContain("cdn-quota-guard.service");
   });
+
+  test("vpn-fast-check.sh change restarts vpn-fast.service", () => {
+    const units = entryRestartUnitsForChangedPaths(new Set(["/usr/local/sbin/vpn-fast-check.sh"]));
+    expect(units).toEqual(["vpn-fast.service"]);
+  });
 });

@@ -175,21 +175,28 @@ chmod +x /usr/local/sbin/vpn-relay-fw.sh
   const entryChanged = opts.changedPaths ?? new Set<string>();
   const entryRestartUnits = entryRestartUnitsForChangedPaths(entryChanged);
   const entryEnable = systemdEnableNowShell(entryChanged);
+  const entryChmodLines = [
+    entryChanged.has("/usr/local/sbin/vpn-fast-check.sh") ? "chmod +x /usr/local/sbin/vpn-fast-check.sh" : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
   if (opts.dockerE2e) {
-    if (entryRestartUnits.length > 0 || entryEnable.length > 0) {
+    if (entryRestartUnits.length > 0 || entryEnable.length > 0 || entryChmodLines.length > 0) {
       phases.push({
         id: "systemd",
         title: "Activate entry relay stack (docker e2e)",
         script: `set -euo pipefail
+${entryChmodLines}
 if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh entry; fi
 `,
       });
     }
-  } else if (entryRestartUnits.length > 0 || entryEnable.length > 0) {
+  } else if (entryRestartUnits.length > 0 || entryEnable.length > 0 || entryChmodLines.length > 0) {
     phases.push({
       id: "systemd",
       title: "Reload systemd and restart affected entry units",
       script: `set -euo pipefail
+${entryChmodLines}
 systemctl daemon-reload
 ${entryEnable}
 ${buildRestartUnitsShell(entryRestartUnits, { daemonReload: false })}`,

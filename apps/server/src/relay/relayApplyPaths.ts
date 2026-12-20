@@ -228,6 +228,7 @@ export function entryRestartUnitsForChangedPaths(changed: Set<string>): string[]
       }
     }
     if (p === "/usr/local/sbin/vpn-relay-fw.sh") add("vpn-relay-fw.service");
+    if (p === "/usr/local/sbin/vpn-fast-check.sh") add("vpn-fast.service");
     if (p.includes("vpn-subs") && !(p.includes("nginx") && p.endsWith(".conf"))) {
       add("vpn-subs-http.service");
       add("vpn-subs-sync.timer");
