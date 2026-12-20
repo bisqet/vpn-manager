@@ -52,6 +52,11 @@ function singboxOutboundNeedsRebuild(outbounds: unknown): boolean {
         return true;
       }
     }
+    if (o.type === "urltest") {
+      if (o.interval === "30s" || o.interrupt_exist_connections !== false || typeof o.tolerance !== "number") {
+        return true;
+      }
+    }
   }
   return false;
 }

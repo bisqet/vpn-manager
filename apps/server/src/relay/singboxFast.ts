@@ -161,7 +161,7 @@ function entryFastJson(
 
   const dns: Json = {
     servers: [
-      { tag: "local", address: "udp://1.1.1.1" },
+      { tag: "local", address: "udp://1.1.1.1", detour: "wg-fra" },
       { tag: "yandex", address: "udp://77.88.8.8" },
     ],
     strategy: "ipv4_only",

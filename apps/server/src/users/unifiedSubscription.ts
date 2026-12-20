@@ -333,11 +333,13 @@ export async function renderUnifiedUserSubscription(input: {
         tag: "auto",
         outbounds: allSingboxProxyTags,
         url: "https://www.google.com/generate_204",
-        interval: "30s",
+        interval: "3m",
+        tolerance: 150,
+        interrupt_exist_connections: false,
       });
     }
     const singboxDoc = patchSingboxRuDirect({
-      dns: { servers: [{ type: "udp", tag: "local", server: "1.1.1.1" }], rules: [] },
+      dns: { servers: [{ tag: "local", address: "1.1.1.1" }], rules: [] },
       outbounds,
       route: { rules: [], final: allSingboxProxyTags.length > 0 ? "auto" : "direct" },
     });
