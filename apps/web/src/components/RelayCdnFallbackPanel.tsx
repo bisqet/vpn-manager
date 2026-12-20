@@ -276,7 +276,7 @@ export default function RelayCdnFallbackPanel({ pairId, cdnFallback, onApplied }
             style={input}
           />
         </label>
-        <div style={twoCol}>
+        <div className="vm-grid-2" style={twoCol}>
           <label>
             Uplink HTTP method
             <select

@@ -120,7 +120,7 @@ export default function SettingsPage() {
         </p>
       </header>
 
-      <form onSubmit={handleSubmit} style={cardStyle}>
+      <form onSubmit={handleSubmit} className="vm-card" style={cardStyle}>
         <label style={labelStyle}>
           {"ACME contact email (optional; Let's Encrypt registrant contact)"}
           <input
@@ -168,7 +168,7 @@ export default function SettingsPage() {
       </form>
 
 
-      <form onSubmit={handleSubSubmit} style={{ ...cardStyle, marginTop: "20px" }}>
+      <form onSubmit={handleSubSubmit} className="vm-card" style={{ ...cardStyle, marginTop: "20px" }}>
         <div>
           <h2 style={{ margin: "0 0 6px", fontSize: "1.2rem", color: "#111827" }}>
             Subscription domain / base URL

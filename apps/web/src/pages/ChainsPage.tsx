@@ -665,8 +665,8 @@ export default function ChainsPage() {
 
   return (
     <div style={chainsPageRootStackStyle}>
-      <section style={cardStyle}>
-        <div style={headerRowStyle}>
+      <section className="vm-card" style={cardStyle}>
+        <div className="vm-page-header" style={headerRowStyle}>
           <div>
             <div style={eyebrowStyle}>Chains</div>
             <h2 style={pageTitleStyle}>VPN chains</h2>
@@ -713,6 +713,7 @@ export default function ChainsPage() {
                 return (
                   <article
                     key={chain.id}
+                    className="vm-chain-rail-card"
                     style={{
                       ...chainCardStyle,
                       borderColor: isSelected ? "#111827" : "#e5e7eb",
@@ -721,7 +722,7 @@ export default function ChainsPage() {
                       flex: "0 0 auto",
                     }}
                   >
-                    <div style={chainCardContentStyle}>
+                    <div className="vm-chain-rail-card-content" style={chainCardContentStyle}>
                       <div>
                         <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                           <h3 style={chainNameStyle}>{chain.name}</h3>
@@ -841,7 +842,7 @@ export default function ChainsPage() {
         />
       ) : null}
 
-      <section style={cardStyle}>
+      <section className="vm-card" style={cardStyle}>
         <div style={editorHeaderStyle}>
           <div>
             <div style={eyebrowStyle}>
@@ -905,7 +906,7 @@ export default function ChainsPage() {
                 );
 
                 return (
-                  <div key={row.key} style={hopRowStyle}>
+                  <div key={row.key} className="vm-hop-row" style={hopRowStyle}>
                     <div style={hopIndexStyle}>
                       {hopRows.length === 2
                         ? index === 0
@@ -1058,7 +1059,7 @@ export default function ChainsPage() {
         </form>
       </section>
 
-      <section style={cardStyle}>
+      <section className="vm-card" style={cardStyle}>
         <div style={sectionHeaderStyle}>
           <h3 style={{ ...sectionTitleStyle, margin: 0 }}>Traffic diagram</h3>
           <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
@@ -1106,6 +1107,7 @@ export default function ChainsPage() {
 
       {diagramModalOpen ? (
         <div
+          className="vm-modal-backdrop"
           role="presentation"
           style={{
             position: "fixed",
@@ -1119,6 +1121,7 @@ export default function ChainsPage() {
           }}
         >
           <div
+            className="vm-modal-dialog"
             role="dialog"
             aria-modal="true"
             aria-labelledby="traffic-diagram-dialog-title"
@@ -1186,6 +1189,7 @@ export default function ChainsPage() {
 
       {clientAccessModalOpen && clientAccessPayload ? (
         <div
+          className="vm-modal-backdrop"
           role="presentation"
           style={{
             position: "fixed",
@@ -1199,6 +1203,7 @@ export default function ChainsPage() {
           }}
         >
           <div
+            className="vm-modal-dialog"
             role="dialog"
             aria-modal="true"
             aria-labelledby="client-access-dialog-title"

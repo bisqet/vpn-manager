@@ -169,7 +169,7 @@ export default function SecuritySettingsPanel({ settings, currentUsername }: Pro
   }
 
   return (
-    <section style={cardStyle}>
+    <section className="vm-card" style={cardStyle}>
       <h2 style={sectionTitleStyle}>Security</h2>
       <p style={mutedStyle}>
         Harden public deployments with a secret URL prefix (like 3x-ui), optional IP allowlist, TOTP 2FA, and login
@@ -367,7 +367,7 @@ function LoginAuditTable({ entries }: { entries: LoginAuditEntry[] }) {
     return <p style={mutedStyle}>No login attempts recorded yet.</p>;
   }
   return (
-    <div style={tableWrapStyle}>
+    <div className="vm-table-scroll" style={tableWrapStyle}>
       <table style={tableStyle}>
         <thead>
           <tr>

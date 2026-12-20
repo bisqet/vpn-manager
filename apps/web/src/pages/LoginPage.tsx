@@ -44,7 +44,7 @@ export default function LoginPage() {
   if (sessionQuery.isPending) {
     return (
       <div style={pageStyle}>
-        <section style={cardStyle}>
+        <section className="vm-card" style={cardStyle}>
           <h1 style={titleStyle}>Checking session...</h1>
         </section>
       </div>
@@ -82,7 +82,7 @@ export default function LoginPage() {
 
   return (
     <div style={pageStyle}>
-      <section style={cardStyle}>
+      <section className="vm-card" style={cardStyle}>
         <div style={eyebrowStyle}>VPN Manager</div>
         <h1 style={titleStyle}>Sign in</h1>
         <p style={copyStyle}>Use your local admin credentials to access VPN profiles and routing.</p>
