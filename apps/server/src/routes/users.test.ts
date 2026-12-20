@@ -311,3 +311,50 @@ describe("global vpn users and unified multi-chain subscriptions", () => {
     expect(remainingSubs.count).toBe(0);
   });
 });
+
+describe("custom subscriptionBaseUrl", () => {
+  test("uses configured subscriptionBaseUrl and serves root /sub/<token> even when webBasePathSlug is set", async () => {
+    const db = new Database(":memory:");
+    db.exec("PRAGMA foreign_keys = ON;");
+    migrate(db);
+    const { patchAppSettings } = await import("../db/appSettings");
+    const { DEFAULT_TEST_SECURITY } = await import("../security/config");
+    const { SESSION_COOKIE } = await import("../auth/cookie");
+
+    db.query("INSERT INTO users (username, password_hash) VALUES (?, ?)").run("admin", "hash");
+    db.query("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)").run(
+      "sess-sub-base",
+      1,
+      Date.now() + 60_000,
+    );
+    patchAppSettings(db, { subscriptionBaseUrl: "https://sub.example.test" });
+
+    const app = createApp(
+      db,
+      { port: 3000, databasePath: ":memory:", masterKey: new Uint8Array(32).fill(7) },
+      { security: { ...DEFAULT_TEST_SECURITY, webBasePathSlug: "secret-panel" } },
+    );
+
+    const createRes = await app.request("/secret-panel/api/users", {
+      method: "POST",
+      headers: {
+        Cookie: `${SESSION_COOKIE}=sess-sub-base`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ name: "Bob", chainIds: [] }),
+    });
+    expect(createRes.status).toBe(201);
+    const body = (await createRes.json()) as {
+      user: { subscriptionPath: string; subscriptionUrl: string; subscriptionBaseConfigured: boolean };
+    };
+    expect(body.user.subscriptionBaseConfigured).toBe(true);
+    expect(body.user.subscriptionPath.startsWith("/sub/")).toBe(true);
+    expect(body.user.subscriptionUrl).toBe(`https://sub.example.test${body.user.subscriptionPath}`);
+
+    // Root /sub/<token> works even though admin panel is under /secret-panel
+    const subRes = await app.request(body.user.subscriptionPath);
+    expect(subRes.status).toBe(200);
+    // Root /api still returns 404
+    expect((await app.request("/api/users")).status).toBe(404);
+  });
+});

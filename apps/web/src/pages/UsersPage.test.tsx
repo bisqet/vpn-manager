@@ -116,3 +116,21 @@ describe("UsersPage", () => {
     }
   });
 });
+
+test("resolvePublicSubscriptionUrl prefers configured custom subscription domain over window.location.origin", async () => {
+  const { resolvePublicSubscriptionUrl } = await import("../api/users");
+  expect(
+    resolvePublicSubscriptionUrl({
+      subscriptionPath: "/sub/tok-123",
+      subscriptionUrl: "https://sub.example.test/sub/tok-123",
+      subscriptionBaseConfigured: true,
+    }),
+  ).toBe("https://sub.example.test/sub/tok-123");
+  expect(
+    resolvePublicSubscriptionUrl({
+      subscriptionPath: "/panel/sub/tok-123",
+      subscriptionUrl: "https://fallback.example.test/panel/sub/tok-123",
+      subscriptionBaseConfigured: false,
+    }),
+  ).toBe(`${window.location.origin}/panel/sub/tok-123`);
+});

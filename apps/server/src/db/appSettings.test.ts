@@ -43,3 +43,48 @@ test("patchAppSettings happy path updates a field and updatedAt changes", async 
   expect(after.acmeEmail).toBe("new@example.com");
   expect(after.updatedAt).not.toBe(before.updatedAt);
 });
+
+test("normalizeSubscriptionBaseUrl validates and normalizes origins", async () => {
+  const { normalizeSubscriptionBaseUrl } = await import("./appSettings");
+  expect(normalizeSubscriptionBaseUrl("")).toBe("");
+  expect(normalizeSubscriptionBaseUrl("   ")).toBe("");
+  expect(normalizeSubscriptionBaseUrl("https://sub.example.test/")).toBe("https://sub.example.test");
+  expect(normalizeSubscriptionBaseUrl("https://sub.example.test:443")).toBe("https://sub.example.test");
+  expect(normalizeSubscriptionBaseUrl("https://sub.example.test:8443/")).toBe("https://sub.example.test:8443");
+  expect(normalizeSubscriptionBaseUrl("http://sub.example.test:8080")).toBe("http://sub.example.test:8080");
+  expect(() => normalizeSubscriptionBaseUrl("sub.example.test")).toThrow();
+  expect(() => normalizeSubscriptionBaseUrl("ftp://sub.example.test")).toThrow();
+  expect(() => normalizeSubscriptionBaseUrl("https://sub.example.test/sub")).toThrow();
+  expect(() => normalizeSubscriptionBaseUrl("https://sub.example.test?a=1")).toThrow();
+  expect(() => normalizeSubscriptionBaseUrl("https://user:pass@sub.example.test")).toThrow();
+});
+
+test("subscriptionBaseUrl DB override takes precedence over PUBLIC_SUBSCRIPTION_BASE_URL env and falls back when cleared", () => {
+  const prev = process.env.PUBLIC_SUBSCRIPTION_BASE_URL;
+  try {
+    process.env.PUBLIC_SUBSCRIPTION_BASE_URL = "https://env-sub.example.test/";
+    putTestAppSettings(db, { acmeEmail: "", vpnSshEnabled: false, sshKnownHostsFile: null });
+    const fromEnv = getAppSettings(db);
+    expect(fromEnv.subscriptionBaseUrl).toBe("");
+    expect(fromEnv.effectiveSubscriptionBaseUrl).toBe("https://env-sub.example.test");
+    expect(fromEnv.subscriptionBaseUrlSource).toBe("env");
+
+    const fromDb = patchAppSettings(db, { subscriptionBaseUrl: "https://db-sub.example.test:8443/" });
+    expect(fromDb.subscriptionBaseUrl).toBe("https://db-sub.example.test:8443");
+    expect(fromDb.effectiveSubscriptionBaseUrl).toBe("https://db-sub.example.test:8443");
+    expect(fromDb.subscriptionBaseUrlSource).toBe("database");
+
+    const cleared = patchAppSettings(db, { subscriptionBaseUrl: "" });
+    expect(cleared.subscriptionBaseUrl).toBe("");
+    expect(cleared.effectiveSubscriptionBaseUrl).toBe("https://env-sub.example.test");
+    expect(cleared.subscriptionBaseUrlSource).toBe("env");
+
+    delete process.env.PUBLIC_SUBSCRIPTION_BASE_URL;
+    const none = getAppSettings(db);
+    expect(none.effectiveSubscriptionBaseUrl).toBe("");
+    expect(none.subscriptionBaseUrlSource).toBe("none");
+  } finally {
+    if (prev === undefined) delete process.env.PUBLIC_SUBSCRIPTION_BASE_URL;
+    else process.env.PUBLIC_SUBSCRIPTION_BASE_URL = prev;
+  }
+});

@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
   totp_secret_nonce BLOB,
   totp_pending_ciphertext BLOB,
   totp_pending_nonce BLOB,
+  subscription_base_url TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 

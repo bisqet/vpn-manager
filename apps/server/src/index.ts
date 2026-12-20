@@ -164,6 +164,7 @@ export function createApp(
     const slug = security.webBasePathSlug;
     app.get(`/${slug}`, (c) => c.redirect(`/${slug}/`, 308));
     app.route(`/${slug}`, site);
+    app.route("/sub", publicSubscriptionRoutes(db, { masterKey: env.masterKey }));
     app.all("*", () => silentNotFound());
   }
 

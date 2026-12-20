@@ -45,6 +45,7 @@ export function settingsRoutes(db: Database, deps: SettingsRouteDeps) {
       sshKnownHostsFile?: string | null;
       webBasePath?: string;
       ipAllowlist?: string;
+      subscriptionBaseUrl?: string | null;
     } = {};
     if (typeof body.acmeEmail === "string") patch.acmeEmail = body.acmeEmail;
     if (typeof body.vpnSshEnabled === "boolean") patch.vpnSshEnabled = body.vpnSshEnabled;
@@ -53,8 +54,15 @@ export function settingsRoutes(db: Database, deps: SettingsRouteDeps) {
     }
     if (typeof body.webBasePath === "string") patch.webBasePath = body.webBasePath;
     if (typeof body.ipAllowlist === "string") patch.ipAllowlist = body.ipAllowlist;
-    const dto = patchAppSettings(db, patch);
-    return c.json(dto);
+    if (body.subscriptionBaseUrl === null || typeof body.subscriptionBaseUrl === "string") {
+      patch.subscriptionBaseUrl = body.subscriptionBaseUrl as string | null;
+    }
+    try {
+      const dto = patchAppSettings(db, patch);
+      return c.json(dto);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Invalid settings" }, 400);
+    }
   });
 
   app.post("/security/regenerate-web-base-path", (c) => {

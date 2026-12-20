@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { Hono } from "hono";
+import { resolveEffectiveSubscriptionBaseUrl } from "../db/appSettings";
 import { backfillVpnUsersFromRelaySubscribers } from "../db/migrateVpnUsers";
 import { activeCdnFallback } from "../relay/cdnFallback/schema";
 import { relayPairConfigSchema } from "../relay/types";
@@ -53,6 +54,7 @@ export type VpnUserDto = {
   enabled: boolean;
   subscriptionPath: string;
   subscriptionUrl: string;
+  subscriptionBaseConfigured: boolean;
   chainIds: number[];
   chains: VpnUserChainSummary[];
   createdAt: string;
@@ -63,7 +65,13 @@ function buildSubscriptionLinks(
   c: Context,
   token: string,
   webBasePathSlug: string,
-): { subscriptionPath: string; subscriptionUrl: string } {
+  effectiveSubscriptionBaseUrl: string,
+): { subscriptionPath: string; subscriptionUrl: string; subscriptionBaseConfigured: boolean } {
+  if (effectiveSubscriptionBaseUrl !== "") {
+    const subscriptionPath = `/sub/${encodeURIComponent(token)}`;
+    const subscriptionUrl = `${effectiveSubscriptionBaseUrl}${subscriptionPath}`;
+    return { subscriptionPath, subscriptionUrl, subscriptionBaseConfigured: true };
+  }
   const prefix = webBasePathSlug ? `/${webBasePathSlug}` : "";
   const subscriptionPath = `${prefix}/sub/${encodeURIComponent(token)}`;
   const url = new URL(c.req.url);
@@ -72,7 +80,7 @@ function buildSubscriptionLinks(
   const host = forwardedHost || c.req.header("host") || url.host;
   const proto = forwardedProto || url.protocol.replace(/:$/, "");
   const subscriptionUrl = `${proto}://${host}${subscriptionPath}`;
-  return { subscriptionPath, subscriptionUrl };
+  return { subscriptionPath, subscriptionUrl, subscriptionBaseConfigured: false };
 }
 
 function protocolsFromPairConfig(configJson: string | null): string[] {
@@ -129,10 +137,12 @@ function loadUserDto(
     protocols: protocolsFromPairConfig(cr.pair_config_json),
   }));
 
-  const { subscriptionPath, subscriptionUrl } = buildSubscriptionLinks(
+  const { effectiveSubscriptionBaseUrl } = resolveEffectiveSubscriptionBaseUrl(db);
+  const { subscriptionPath, subscriptionUrl, subscriptionBaseConfigured } = buildSubscriptionLinks(
     c,
     row.subscription_token,
     webBasePathSlug,
+    effectiveSubscriptionBaseUrl,
   );
 
   return {
@@ -141,6 +151,7 @@ function loadUserDto(
     enabled: row.enabled === 1,
     subscriptionPath,
     subscriptionUrl,
+    subscriptionBaseConfigured,
     chainIds: chains.map((ch) => ch.id),
     chains,
     createdAt: row.created_at,
