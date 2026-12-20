@@ -49,6 +49,11 @@ export function requireTuicTlsPaths(
   certPath: string;
   keyPath: string;
 } {
+  const overrideCert = config.sidecarTls?.certPath?.trim();
+  const overrideKey = config.sidecarTls?.keyPath?.trim();
+  if (overrideCert && overrideKey) {
+    return { certPath: overrideCert, keyPath: overrideKey };
+  }
   if (isSidecarSlotAdopted(config, "tuic")) {
     return {
       certPath: secrets.tuicTlsCertPath ?? "",

@@ -12,7 +12,7 @@ import { listRelaySubscribers } from "./relaySubscriberDb";
 import { renderExitSubsUsersJson } from "./relaySubsExitSync";
 import { relayApplyPreferActualContent } from "./fileDiff";
 import { ensureVisionRealityMaterial } from "./keys";
-import { clashConfigLooksLegacy, shareLinksLackNames } from "./relayProfileNames";
+import { clashConfigLooksLegacy, resolveSidecarTls, shareLinksLackNames, type ResolvedSidecarTls } from "./relayProfileNames";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 
 type SubRow = {
@@ -35,7 +35,7 @@ function decodeLinksB64(lines: string | null): string {
   return Buffer.from(lines, "base64").toString("utf8");
 }
 
-function singboxOutboundNeedsRebuild(outbounds: unknown): boolean {
+function singboxOutboundNeedsRebuild(outbounds: unknown, expectedTls?: ResolvedSidecarTls): boolean {
   if (!Array.isArray(outbounds) || outbounds.length === 0) return true;
   for (const item of outbounds) {
     if (!item || typeof item !== "object") continue;
@@ -46,9 +46,15 @@ function singboxOutboundNeedsRebuild(outbounds: unknown): boolean {
       if (tls?.enabled !== true || typeof o.password !== "string" || !o.password || typeof obfs?.password !== "string" || !obfs.password) {
         return true;
       }
+      if (expectedTls && (tls?.insecure !== !expectedTls.verified || tls?.server_name !== expectedTls.hy2Sni)) {
+        return true;
+      }
     }
     if (o.type === "tuic") {
       if (tls?.enabled !== true || typeof o.uuid !== "string" || !o.uuid || typeof o.password !== "string" || !o.password) {
+        return true;
+      }
+      if (expectedTls && (tls?.insecure !== !expectedTls.verified || tls?.server_name !== expectedTls.tuicSni)) {
         return true;
       }
     }
@@ -61,7 +67,7 @@ function singboxOutboundNeedsRebuild(outbounds: unknown): boolean {
   return false;
 }
 
-function subscriberArtifactNeedsRebuild(raw: string | null, kind: "xray" | "singbox"): boolean {
+function subscriberArtifactNeedsRebuild(raw: string | null, kind: "xray" | "singbox", expectedTls?: ResolvedSidecarTls): boolean {
   if (!raw?.trim() || raw.trim() === "{}") return true;
   try {
     const doc = JSON.parse(raw) as Record<string, unknown>;
@@ -73,7 +79,7 @@ function subscriberArtifactNeedsRebuild(raw: string | null, kind: "xray" | "sing
       if (Array.isArray(dnsServers) && dnsServers.some((s) => typeof s === "object" && s !== null && "type" in s)) {
         return true;
       }
-      return singboxOutboundNeedsRebuild(doc.outbounds);
+      return singboxOutboundNeedsRebuild(doc.outbounds, expectedTls);
     }
     const outbounds = doc.outbounds;
     return !Array.isArray(outbounds) || outbounds.length === 0;
@@ -230,16 +236,22 @@ export async function buildExitSubsSftpFiles(input: {
       }
     }
 
+    const expectedTls = resolveSidecarTls(input.config);
     const needsXray = subscriberArtifactNeedsRebuild(xrayText, "xray");
-    const needsSingbox = subscriberArtifactNeedsRebuild(singText, "singbox") || missingSingboxReality;
-    const missingSelfSignedInsecure =
+    const needsSingbox = subscriberArtifactNeedsRebuild(singText, "singbox", expectedTls) || missingSingboxReality;
+    const tlsFlagMismatch =
       !input.config.adoption &&
       Boolean(links) &&
-      ((links.includes("hysteria2://") && !links.includes("insecure=1")) ||
-        (links.includes("tuic://") && !links.includes("allow_insecure=1")));
-    // Legacy rows (pre profile naming, pre Reality key backfill, or missing self-signed TLS flags): rebuild and persist.
-    const legacyLinks = (Boolean(links) && shareLinksLackNames(links)) || missingLinksReality || missingSelfSignedInsecure;
-    const legacyClash = clashConfigLooksLegacy(clashText) || missingClashReality;
+      (expectedTls.verified
+        ? links.includes("insecure=1") ||
+          links.includes("allow_insecure=1") ||
+          (links.includes("hysteria2://") && !links.includes(`sni=${encodeURIComponent(expectedTls.hy2Sni)}`)) ||
+          (links.includes("tuic://") && !links.includes(`sni=${encodeURIComponent(expectedTls.tuicSni)}`))
+        : (links.includes("hysteria2://") && !links.includes("insecure=1")) ||
+          (links.includes("tuic://") && !links.includes("allow_insecure=1")));
+    // Legacy rows (pre profile naming, pre Reality key backfill, or mismatched TLS flags): rebuild and persist.
+    const legacyLinks = (Boolean(links) && shareLinksLackNames(links)) || missingLinksReality || tlsFlagMismatch;
+    const legacyClash = clashConfigLooksLegacy(clashText, !expectedTls.verified) || missingClashReality;
     let rebuiltLinksB64: string | null = null;
     if (!links || needsXray || needsSingbox || legacyLinks || legacyClash) {
       const built = enrichRelaySubscriberArtifacts(

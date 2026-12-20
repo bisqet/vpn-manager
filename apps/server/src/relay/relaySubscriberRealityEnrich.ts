@@ -3,7 +3,7 @@ import type { RelaySubscriberArtifacts } from "./relayExitSubscriptionBuild";
 import { buildUserSubscriptionBundle, encodeSubTxtBody } from "./subscriptionBuild";
 import { applyCdnFallbackToSubscriberArtifacts } from "./cdnFallback/subscription";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
-import { buildRelayClashConfig, relayProfileName, shareLinkFragment } from "./relayProfileNames";
+import { buildRelayClashConfig, relayProfileName, resolveSidecarTls, shareLinkFragment } from "./relayProfileNames";
 
 export const E2E_STUB_RU_DOMAIN = "stub-ru.e2e";
 export const E2E_STUB_FOREIGN_DOMAIN = "stub-foreign.e2e";
@@ -111,10 +111,13 @@ export function enrichRelaySubscriberArtifacts(
   if (!obfs) {
     throw new Error("subscriber enrich: missing hy2ObfsPassword in pair secrets");
   }
+  const sidecarTls = resolveSidecarTls(config);
+  const hy2InsecureQuery = sidecarTls.verified ? "" : "&insecure=1";
+  const tuicInsecureQuery = sidecarTls.verified ? "" : "&allow_insecure=1";
   const hy2Auth = `${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}`;
   lines.push(
-    `hysteria2://${hy2Auth}@${host}:${hy2Port}/?obfs=salamander&obfs-password=${encodeURIComponent(obfs)}&sni=relay&insecure=1${shareLinkFragment(relayProfileName(config, input.displayName, "hysteria2"))}`,
-    `tuic://${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}@${host}:${tuicPort}/?sni=${config.exitAddresses.tlsName ?? "relay.test"}&congestion_control=bbr&allow_insecure=1${shareLinkFragment(relayProfileName(config, input.displayName, "tuic"))}`,
+    `hysteria2://${hy2Auth}@${host}:${hy2Port}/?obfs=salamander&obfs-password=${encodeURIComponent(obfs)}&sni=${encodeURIComponent(sidecarTls.hy2Sni)}${hy2InsecureQuery}${shareLinkFragment(relayProfileName(config, input.displayName, "hysteria2"))}`,
+    `tuic://${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}@${host}:${tuicPort}/?sni=${encodeURIComponent(sidecarTls.tuicSni)}&congestion_control=bbr${tuicInsecureQuery}${shareLinkFragment(relayProfileName(config, input.displayName, "tuic"))}`,
   );
 
   const linksB64Lines = encodeSubTxtBody(lines.join("\n"));
