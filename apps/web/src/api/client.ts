@@ -149,6 +149,8 @@ export function disableTotp(code: string) {
   });
 }
 
+export type SubscriptionBaseUrlSource = "database" | "env" | "none";
+
 export type AppSettingsDto = {
   acmeEmail: string;
   vpnSshEnabled: boolean;
@@ -156,6 +158,9 @@ export type AppSettingsDto = {
   webBasePath: string;
   ipAllowlist: string;
   totpEnabled: boolean;
+  subscriptionBaseUrl: string;
+  effectiveSubscriptionBaseUrl: string;
+  subscriptionBaseUrlSource: SubscriptionBaseUrlSource;
   updatedAt: string;
 };
 
@@ -176,7 +181,10 @@ export function fetchSettings() {
 
 export function patchSettings(
   patch: Partial<
-    Pick<AppSettingsDto, "acmeEmail" | "vpnSshEnabled" | "sshKnownHostsFile" | "webBasePath" | "ipAllowlist">
+    Pick<
+      AppSettingsDto,
+      "acmeEmail" | "vpnSshEnabled" | "sshKnownHostsFile" | "webBasePath" | "ipAllowlist" | "subscriptionBaseUrl"
+    >
   >,
 ) {
   return apiFetch<AppSettingsDto>("/api/settings", { method: "PATCH", body: patch });

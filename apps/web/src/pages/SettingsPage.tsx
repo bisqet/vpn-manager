@@ -10,6 +10,7 @@ import {
   settingsQueryKey,
   type AppSettingsDto,
 } from "../api/client";
+import { vpnUsersQueryKey } from "../api/users";
 import DiscordMonitoringPanel from "../components/DiscordMonitoringPanel";
 import SecuritySettingsPanel from "../components/SecuritySettingsPanel";
 
@@ -38,7 +39,9 @@ export default function SettingsPage() {
   const [acmeEmail, setAcmeEmail] = useState("");
   const [vpnSshEnabled, setVpnSshEnabled] = useState(false);
   const [sshKnownHostsPath, setSshKnownHostsPath] = useState("");
+  const [subscriptionBaseUrl, setSubscriptionBaseUrl] = useState("");
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [subError, setSubError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!settingsQuery.data) return;
@@ -46,6 +49,7 @@ export default function SettingsPage() {
     setAcmeEmail(d.acmeEmail);
     setVpnSshEnabled(d.vpnSshEnabled);
     setSshKnownHostsPath(d.sshKnownHostsFile ?? "");
+    setSubscriptionBaseUrl(d.subscriptionBaseUrl ?? "");
   }, [settingsQuery.data]);
 
   const saveMutation = useMutation({
@@ -63,6 +67,25 @@ export default function SettingsPage() {
       setSaveError(getErrorMessage(e));
     },
   });
+
+  const subSaveMutation = useMutation({
+    mutationFn: (nextUrl: string) => patchSettings({ subscriptionBaseUrl: nextUrl }),
+    onSuccess: (updated) => {
+      setSubError(null);
+      setSubscriptionBaseUrl(updated.subscriptionBaseUrl ?? "");
+      void queryClient.invalidateQueries({ queryKey: settingsQueryKey });
+      void queryClient.invalidateQueries({ queryKey: vpnUsersQueryKey });
+    },
+    onError: (e) => {
+      setSubError(getErrorMessage(e));
+    },
+  });
+
+  function handleSubSubmit(e: FormEvent) {
+    e.preventDefault();
+    setSubError(null);
+    subSaveMutation.mutate(subscriptionBaseUrl);
+  }
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -141,6 +164,83 @@ export default function SettingsPage() {
             {saveMutation.isPending ? "Saving…" : "Save"}
           </button>
           <span style={mutedStyle}>Last updated: {dto.updatedAt}</span>
+        </div>
+      </form>
+
+
+      <form onSubmit={handleSubSubmit} style={{ ...cardStyle, marginTop: "20px" }}>
+        <div>
+          <h2 style={{ margin: "0 0 6px", fontSize: "1.2rem", color: "#111827" }}>
+            Subscription domain / base URL
+          </h2>
+          <p style={mutedStyle}>
+            Optional public origin used to build user subscription links (for example{" "}
+            <code>https://sub.example.com</code>). Leave empty to fall back to{" "}
+            <code>PUBLIC_SUBSCRIPTION_BASE_URL</code> or the current panel origin.
+          </p>
+        </div>
+
+        <div style={{ fontSize: "0.9rem", color: "#374151" }}>
+          <strong>Effective base URL: </strong>
+          {dto.effectiveSubscriptionBaseUrl ? (
+            <code>{dto.effectiveSubscriptionBaseUrl}</code>
+          ) : (
+            <span style={mutedStyle}>Panel origin (default)</span>
+          )}{" "}
+          <span style={mutedStyle}>
+            (
+            {dto.subscriptionBaseUrlSource === "database"
+              ? "saved in database"
+              : dto.subscriptionBaseUrlSource === "env"
+                ? "from PUBLIC_SUBSCRIPTION_BASE_URL"
+                : "not configured"}
+            )
+          </span>
+        </div>
+
+        <label style={labelStyle}>
+          Custom subscription base URL override
+          <input
+            type="url"
+            value={subscriptionBaseUrl}
+            onChange={(ev) => setSubscriptionBaseUrl(ev.target.value)}
+            style={inputStyle}
+            placeholder="https://sub.example.com"
+            autoComplete="off"
+          />
+        </label>
+
+        {subError ? <p style={errorStyle}>{subError}</p> : null}
+
+        <div style={actionsStyle}>
+          <button
+            type="submit"
+            disabled={subSaveMutation.isPending}
+            style={saveButtonStyle}
+          >
+            {subSaveMutation.isPending ? "Saving…" : "Save domain"}
+          </button>
+          {dto.subscriptionBaseUrl ? (
+            <button
+              type="button"
+              disabled={subSaveMutation.isPending}
+              onClick={() => {
+                setSubError(null);
+                subSaveMutation.mutate("");
+              }}
+              style={{
+                padding: "10px 16px",
+                borderRadius: "10px",
+                border: "1px solid #d1d5db",
+                background: "#ffffff",
+                color: "#374151",
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              Clear override
+            </button>
+          ) : null}
         </div>
       </form>
 

@@ -15,6 +15,7 @@ export type VpnUser = {
   enabled: boolean;
   subscriptionPath: string;
   subscriptionUrl: string;
+  subscriptionBaseConfigured?: boolean;
   chainIds: number[];
   chains: VpnUserChainSummary[];
   createdAt: string;
@@ -86,7 +87,12 @@ export function deleteVpnUser(userId: string) {
   );
 }
 
-export function resolvePublicSubscriptionUrl(user: Pick<VpnUser, "subscriptionPath" | "subscriptionUrl">): string {
+export function resolvePublicSubscriptionUrl(
+  user: Pick<VpnUser, "subscriptionPath" | "subscriptionUrl" | "subscriptionBaseConfigured">,
+): string {
+  if (user.subscriptionBaseConfigured && user.subscriptionUrl) {
+    return user.subscriptionUrl;
+  }
   if (typeof window !== "undefined" && window.location?.origin && user.subscriptionPath) {
     return `${window.location.origin}${user.subscriptionPath}`;
   }

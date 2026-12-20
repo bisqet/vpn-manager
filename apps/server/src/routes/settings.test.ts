@@ -65,4 +65,53 @@ describe("settingsRoutes", () => {
     expect(body.vpnSshEnabled).toBe(true);
     expect(body.acmeEmail).toBe("");
   });
+
+  test("PATCH validates, saves, and clears subscriptionBaseUrl", async () => {
+    const app = createApp(db, baseEnv);
+    const badRes = await app.request("/api/settings", {
+      method: "PATCH",
+      headers: {
+        Cookie: `${SESSION_COOKIE}=session-token`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ subscriptionBaseUrl: "https://sub.example.test/extra-path" }),
+    });
+    expect(badRes.status).toBe(400);
+
+    const okRes = await app.request("/api/settings", {
+      method: "PATCH",
+      headers: {
+        Cookie: `${SESSION_COOKIE}=session-token`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ subscriptionBaseUrl: "https://sub.example.test/" }),
+    });
+    expect(okRes.status).toBe(200);
+    const saved = (await okRes.json()) as {
+      subscriptionBaseUrl: string;
+      effectiveSubscriptionBaseUrl: string;
+      subscriptionBaseUrlSource: string;
+    };
+    expect(saved.subscriptionBaseUrl).toBe("https://sub.example.test");
+    expect(saved.effectiveSubscriptionBaseUrl).toBe("https://sub.example.test");
+    expect(saved.subscriptionBaseUrlSource).toBe("database");
+
+    const clearRes = await app.request("/api/settings", {
+      method: "PATCH",
+      headers: {
+        Cookie: `${SESSION_COOKIE}=session-token`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ subscriptionBaseUrl: "" }),
+    });
+    expect(clearRes.status).toBe(200);
+    const cleared = (await clearRes.json()) as {
+      subscriptionBaseUrl: string;
+      effectiveSubscriptionBaseUrl: string;
+      subscriptionBaseUrlSource: string;
+    };
+    expect(cleared.subscriptionBaseUrl).toBe("");
+    expect(cleared.effectiveSubscriptionBaseUrl).toBe("");
+    expect(cleared.subscriptionBaseUrlSource).toBe("none");
+  });
 });

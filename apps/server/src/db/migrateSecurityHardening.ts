@@ -43,4 +43,7 @@ CREATE INDEX IF NOT EXISTS idx_login_audit_user_fail ON login_audit_log(username
   if (!cols.has("totp_pending_nonce")) {
     db.run(`ALTER TABLE app_settings ADD COLUMN totp_pending_nonce BLOB`);
   }
+  if (!cols.has("subscription_base_url")) {
+    db.run(`ALTER TABLE app_settings ADD COLUMN subscription_base_url TEXT NOT NULL DEFAULT ''`);
+  }
 }
