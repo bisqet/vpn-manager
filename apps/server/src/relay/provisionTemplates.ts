@@ -211,18 +211,46 @@ ${tls} {
 `,
     "/etc/vpn-relay/ruexit-awg.nft": renderRuexitAwgNft(config),
     "/usr/local/sbin/vpn-ruexit-fw.sh": renderRuexitFwScript(config),
-    [`${SYSTEMD}/test-hy2.service`]: `[Service]
+    [`${SYSTEMD}/test-hy2.service`]: systemdUnitAfterNetwork(
+      "vpn-manager Hysteria2 exit sidecar",
+      `[Service]
 ExecStart=/usr/local/bin/hysteria server -c /opt/vpn-manager/test-hy2/config.yaml
+Restart=on-failure
+RestartSec=3
+[Install]
+WantedBy=multi-user.target
 `,
-    [`${SYSTEMD}/test-hy2-b.service`]: `[Service]
+    ),
+    [`${SYSTEMD}/test-hy2-b.service`]: systemdUnitAfterNetwork(
+      "vpn-manager Hysteria2 backup exit sidecar",
+      `[Service]
 ExecStart=/usr/local/bin/hysteria server -c /opt/vpn-manager/test-hy2-b/config.yaml
+Restart=on-failure
+RestartSec=3
+[Install]
+WantedBy=multi-user.target
 `,
-    [`${SYSTEMD}/test-tuic.service`]: `[Service]
+    ),
+    [`${SYSTEMD}/test-tuic.service`]: systemdUnitAfterNetwork(
+      "vpn-manager TUIC sing-box exit sidecar",
+      `[Service]
 ExecStart=/usr/local/bin/sing-box run -c /opt/vpn-manager/test-tuic/config.json
+Restart=on-failure
+RestartSec=3
+[Install]
+WantedBy=multi-user.target
 `,
-    [`${SYSTEMD}/test-selfsteal-caddy.service`]: `[Service]
-ExecStart=/usr/bin/caddy run --config /opt/vpn-manager/test-selfsteal/Caddyfile
+    ),
+    [`${SYSTEMD}/test-selfsteal-caddy.service`]: systemdUnitAfterNetwork(
+      "vpn-manager selfsteal Caddy sidecar",
+      `[Service]
+ExecStart=/usr/local/bin/caddy run --config /opt/vpn-manager/test-selfsteal/Caddyfile
+Restart=on-failure
+RestartSec=3
+[Install]
+WantedBy=multi-user.target
 `,
+    ),
     [`${SYSTEMD}/vpn-ruexit-fw.service`]:
       config.adoption?.vpnRuexitFwServiceSnapshot?.trim() ??
       systemdUnitAfterNetwork(

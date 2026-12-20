@@ -1044,9 +1044,51 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
         message: "SSH not configured; run /usr/local/sbin/vpn-cdn-probe.sh on the exit host manually.",
       });
     }
+    const exitProfile = db
+      .query<
+        {
+          host: string;
+          ssh_port: number;
+          ssh_user: string;
+          ssh_password_ciphertext: Uint8Array;
+          ssh_password_nonce: Uint8Array;
+        },
+        [number]
+      >(
+        "SELECT host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce FROM vpn_profiles WHERE id = ?",
+      )
+      .get(row.exit_profile_id);
+    if (!exitProfile) return c.json({ error: "exit profile not found" }, 404);
+    const password = await decryptVpnPassword(
+      opts.masterKey,
+      exitProfile.ssh_password_ciphertext,
+      exitProfile.ssh_password_nonce,
+    );
+    const r = await opts.sshExec({
+      host: exitProfile.host,
+      port: exitProfile.ssh_port,
+      user: exitProfile.ssh_user,
+      password,
+      timeoutMs: 45_000,
+      remoteScript: `set -euo pipefail
+if [ ! -x /usr/local/sbin/vpn-cdn-probe.sh ]; then
+  echo "vpn-cdn-probe.sh not deployed yet — click Apply first." >&2
+  exit 127
+fi
+/usr/local/sbin/vpn-cdn-probe.sh
+`,
+    });
     return c.json({
-      ok: true,
-      message: "Re-run apply to deploy vpn-cdn-probe.sh, then execute it on the exit host after CDN rollout.",
+      ok: r.code === 0,
+      exitCode: r.code,
+      stdout: r.stdout,
+      stderr: r.stderr,
+      message:
+        r.code === 0
+          ? "CDN probe succeeded."
+          : r.code === 127
+            ? "vpn-cdn-probe.sh is not deployed yet — click Apply first."
+            : `CDN probe exited with code ${r.code}.`,
     });
   });
 
