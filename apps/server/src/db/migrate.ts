@@ -6,6 +6,7 @@ import { migrateVpnProfileXuiPanelPortIfNeeded } from "./migrateVpnProfileXuiPan
 import { migrateVpnProfilePanelReachabilityIfNeeded } from "./migrateVpnProfilePanelReachability";
 import { migrateVpnProfileOperationalStatusIfNeeded } from "./migrateVpnProfileOperationalStatus";
 import { migrateRelayTopologyIfNeeded } from "./migrateRelayTopology";
+import { migrateVpnUsersIfNeeded } from "./migrateVpnUsers";
 import { migrateSecurityHardeningIfNeeded } from "./migrateSecurityHardening";
 import { migrateDiscordMonitoringIfNeeded } from "./migrateDiscordMonitoring";
 import schema from "./schema.sql" with { type: "text" };
@@ -14,6 +15,7 @@ export function migrate(db: Database): void {
   db.exec(schema);
   migrateDiscordMonitoringIfNeeded(db);
   migrateRelayTopologyIfNeeded(db);
+  migrateVpnUsersIfNeeded(db);
   migratePerHopRoutingIfNeeded(db);
   migrateRoutingDefaultActionsIfNeeded(db);
   migrateVpnProfileOperationalStatusIfNeeded(db);

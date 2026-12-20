@@ -20,6 +20,7 @@ import { settingsRoutes } from "./routes/settings";
 import { monitoringRoutes } from "./routes/monitoring";
 import { startStabilityMonitor } from "./monitoring/stabilityMonitor";
 import { relayRoutes } from "./routes/relay";
+import { publicSubscriptionRoutes, usersRoutes } from "./routes/users";
 import { buildSshExecUsingSpawn } from "./vpn/sshExec";
 import type { SshExecFn } from "./vpn/sshExec";
 import {
@@ -49,6 +50,7 @@ export function createApp(
     profiles?: ProfilesRoutesOptions;
     chains?: { sshExec?: SshExecFn };
     relay?: { sshExec?: SshExecFn };
+    users?: { sshExec?: SshExecFn };
     security?: ResolvedSecurityConfig;
   },
 ) {
@@ -91,9 +93,18 @@ export function createApp(
     "/relay-pairs",
     relayRoutes(db, { masterKey: env.masterKey, sshExec: options?.relay?.sshExec }),
   );
+  authed.route(
+    "/users",
+    usersRoutes(db, {
+      masterKey: env.masterKey,
+      sshExec: options?.users?.sshExec ?? options?.relay?.sshExec,
+      webBasePathSlug: security.webBasePathSlug,
+    }),
+  );
   api.route("/", authed);
 
   site.route("/api", api);
+  site.route("/sub", publicSubscriptionRoutes(db, { masterKey: env.masterKey }));
 
   if (env.staticDir) {
     const staticDir = resolve(env.staticDir);
@@ -180,6 +191,7 @@ function getServerState() {
     {
       relay: { sshExec: relaySshExec },
       chains: { sshExec: relaySshExec },
+      users: { sshExec: relaySshExec },
       security,
     },
   );

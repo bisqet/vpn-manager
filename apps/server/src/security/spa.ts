@@ -11,6 +11,7 @@ const SPA_ROUTE_ROOTS = new Set([
   "vpns",
   "relays",
   "chains",
+  "users",
   "routing",
   "import",
   "export",
