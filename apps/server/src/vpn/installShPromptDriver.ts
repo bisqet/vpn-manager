@@ -33,6 +33,12 @@ export function createInstallShPromptRules(ctx: CreateInstallShPromptRulesCtx): 
   const sslSend = ctx.isPanelIp ? "2" : "1";
   const rules: PromptRule[] = [
     {
+      id: "database-selection",
+      whenIncludes: "Choose [1]:",
+      send: "1",
+      timeoutMs: 120_000,
+    },
+    {
       id: "panel-port-customize",
       whenIncludes: "Would you like to customize the Panel Port settings?",
       send: "n",

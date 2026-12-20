@@ -344,4 +344,79 @@ describe("provisionChainClientAccess", () => {
     expect(out.inboundTag).toMatch(/^inbound-\d+$/);
     expect(out.inboundId).toBeNull();
   });
+  test("retries login and inbound add with CSRF token on 3x-ui 3.12+ HTTP 403", async () => {
+    const inboundBody = buildVlessRealityInboundBody({
+      port: 4433,
+      remark: "chain",
+      clientEmail: "c@example.com",
+      clientUuid: "11111111-1111-4111-8111-111111111111",
+      subId: "a1b2c3d4e5f6789a",
+      shortId: "01234567",
+      realityPrivateKeyB64: Buffer.alloc(32, 3).toString("base64url"),
+      realityPublicKeyB64: Buffer.alloc(32, 5).toString("base64url"),
+    });
+
+    const calls: { url: string; method: string; csrf: string | null; cookie: string | null }[] = [];
+    const fetchMock = async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const method = init?.method ?? "GET";
+      const h = new Headers(init?.headers);
+      const csrf = h.get("x-csrf-token");
+      const cookie = h.get("cookie");
+      calls.push({ url, method, csrf, cookie });
+
+      if (url.endsWith("/login") && !csrf) {
+        return new Response("Forbidden", { status: 403 });
+      }
+      if (url.endsWith("/prefix/") && method === "GET") {
+        return new Response('<meta name="csrf-token" content="pre-csrf-1">', {
+          status: 200,
+          headers: { "set-cookie": "3x-ui=pre-sess; Path=/prefix/" },
+        });
+      }
+      if (url.endsWith("/login") && csrf === "pre-csrf-1") {
+        return new Response(JSON.stringify({ success: true }), {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "set-cookie": "3x-ui=authed-sess; Path=/prefix/",
+          },
+        });
+      }
+      if (url.endsWith("/panel/") && method === "GET") {
+        return new Response('<meta name="csrf-token" content="post-csrf-2">', {
+          status: 200,
+          headers: { "set-cookie": "3x-ui=rotated-sess; Path=/prefix/" },
+        });
+      }
+      if (url.endsWith("/panel/api/inbounds/list")) {
+        return new Response(JSON.stringify({ success: true, obj: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.endsWith("/panel/api/inbounds/add")) {
+        if (csrf !== "post-csrf-2" || cookie !== "3x-ui=rotated-sess") {
+          return new Response("Forbidden", { status: 403 });
+        }
+        return new Response(
+          JSON.stringify({ success: true, obj: { id: 42, port: 30001, tag: "inbound-30001" } }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    };
+
+    const res = await provisionChainClientAccess({
+      panelBaseUrl: "https://panel.example:34963/prefix/",
+      adminUsername: "admin",
+      adminPassword: "secret",
+      inboundBody,
+      fetchFn: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(res.inboundId).toBe(42);
+    expect(res.vlessShareLink).toContain("@panel.example:30001?");
+    expect(calls.some((c) => c.url.endsWith("/panel/api/inbounds/add") && c.csrf === "post-csrf-2")).toBe(true);
+  });
 });
