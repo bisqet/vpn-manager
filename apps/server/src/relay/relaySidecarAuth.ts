@@ -76,6 +76,9 @@ export function renderHy2ServerYaml(input: {
   const lines = Object.entries(userpass).map(([u, p]) => `    ${u}: ${p}`);
   const userpassBody = lines.join("\n");
   return `listen: :${input.listenPort}
+quic:
+  maxIdleTimeout: 60s
+  disablePathMTUDiscovery: true
 obfs:
   type: salamander
   salamander:

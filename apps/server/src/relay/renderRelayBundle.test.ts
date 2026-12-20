@@ -36,6 +36,10 @@ describe("renderRelayBundle idempotency", () => {
         r.ip_cidr?.includes("10.67.67.1/32") && r.outbound === "direct-local",
     );
     expect(wgHostRule).toBeDefined();
+    const localDns = fast.dns.servers.find((s: { tag?: string }) => s.tag === "local");
+    const yandexDns = fast.dns.servers.find((s: { tag?: string }) => s.tag === "yandex");
+    expect(localDns).toEqual({ tag: "local", address: "udp://1.1.1.1", detour: "wg-fra" });
+    expect(yandexDns).toEqual({ tag: "yandex", address: "udp://77.88.8.8" });
   });
 
   test("vpn-fast-nat.sh and vpn-fast-check.sh revert systemd-resolved fast0 DNS hijack", async () => {

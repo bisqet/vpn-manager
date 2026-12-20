@@ -48,5 +48,11 @@ describe("relayExitSubscriptionBuild", () => {
     expect(decodedLinks).toContain("insecure=1");
     expect(decodedLinks).toContain("tuic://");
     expect(decodedLinks).toContain("allow_insecure=1");
+
+    const auto = sb.outbounds.find((o) => o.tag === "auto");
+    expect(auto?.type).toBe("urltest");
+    expect(auto?.interval).toBe("3m");
+    expect(auto?.tolerance).toBe(150);
+    expect(auto?.interrupt_exist_connections).toBe(false);
   });
 });

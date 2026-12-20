@@ -215,12 +215,24 @@ describe("global vpn users and unified multi-chain subscriptions", () => {
     const sbRes = await app.request(`${subPath}?format=singbox`);
     expect(sbRes.status).toBe(200);
     const sbDoc = JSON.parse(await sbRes.text()) as {
-      outbounds: { tag: string; type: string; outbounds?: string[] }[];
+      dns: { servers: Record<string, unknown>[] };
+      outbounds: {
+        tag: string;
+        type: string;
+        outbounds?: string[];
+        interval?: string;
+        tolerance?: number;
+        interrupt_exist_connections?: boolean;
+      }[];
     };
+    expect(sbDoc.dns.servers[0]).toEqual({ tag: "local", address: "1.1.1.1" });
     const sbTags = sbDoc.outbounds.map((o) => o.tag);
     expect(new Set(sbTags).size).toBe(sbTags.length);
     const sbAuto = sbDoc.outbounds.find((o) => o.tag === "auto");
     expect(sbAuto?.outbounds).toHaveLength(6);
+    expect(sbAuto?.interval).toBe("3m");
+    expect(sbAuto?.tolerance).toBe(150);
+    expect(sbAuto?.interrupt_exist_connections).toBe(false);
 
     // 5. Xray JSON format (via Happ UA): 6 unique proxy outbound tags
     const xrayRes = await app.request(subPath, {
