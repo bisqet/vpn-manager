@@ -13,7 +13,6 @@ import VpnsPage from "./pages/VpnsPage";
 
 const navItems = [
   { path: "/vpns", label: "VPNs" },
-  { path: "/relays", label: "Relays" },
   { path: "/chains", label: "Chains" },
   { path: "/routing", label: "Routing" },
   { path: "/import", label: "Import" },

@@ -15,6 +15,7 @@ import {
   type RelayHealthSnapshot,
   type RelayPairConfig,
 } from "../relay/types";
+import { ensureChainForRelayPair } from "../relay/chainLink";
 import { withDefaultRelayConfig } from "../relay/defaults";
 import { redactRelayConfigForApi } from "../relay/relayDto";
 import { cdnFallbackEndpointSchema } from "../relay/cdnFallback/schema";
@@ -226,6 +227,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
         enc.ciphertext,
         enc.nonce,
       ) as { id: number };
+    ensureChainForRelayPair(db, entryProfileId, exitProfileId, name);
     const row = db
       .query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?")
       .get(result.id)!;
