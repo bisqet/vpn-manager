@@ -188,6 +188,8 @@ export function renderExitProvisionExtras(
       obfsPassword: obfsB,
       subscribers,
       ruSocksPort: 10881,
+      tlsCertPath: certPath,
+      tlsKeyPath: keyPath,
       lockSeed: secrets.subscriptionSyncKey,
     }),
     "/opt/vpn-manager/test-tuic/config.json": renderTuicSingboxConfig({

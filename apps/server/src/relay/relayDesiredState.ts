@@ -50,7 +50,7 @@ export async function buildRelayDesiredState(opts: {
   const exitActual = await fetchRemoteFiles(opts.sshExec, opts.exitConn, [
     ...new Set([...pathLists.exit, e2eXrayPath]),
   ]);
-  const backboneActive = readBackboneActive(exitActual);
+  const backboneActive = !opts.config.entryAddresses.ipv6 ? "v4" : readBackboneActive(exitActual);
 
   let e2eXrayJson: string | undefined;
   if (dockerE2e) {

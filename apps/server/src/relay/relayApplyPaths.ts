@@ -233,7 +233,10 @@ export function entryRestartUnitsForChangedPaths(changed: Set<string>): string[]
       add("vpn-subs-sync.timer");
     }
     const um = p.match(/^\/etc\/systemd\/system\/(.+)\.(service|timer)$/);
-    if (um) add(`${um[1]}.${um[2]}`);
+    if (um) {
+      if (um[2] === "service" && changed.has(`/etc/systemd/system/${um[1]}.timer`)) continue;
+      add(`${um[1]}.${um[2]}`);
+    }
   }
   return [...units];
 }
@@ -263,7 +266,10 @@ export function exitRestartUnitsForChangedPaths(
     if (p.startsWith("/opt/vpn-manager/test-tuic")) units.add("test-tuic.service");
     if (p.startsWith("/opt/vpn-manager/test-selfsteal")) units.add("test-selfsteal-caddy.service");
     const um = p.match(/^\/etc\/systemd\/system\/(.+)\.(service|timer)$/);
-    if (um) units.add(`${um[1]}.${um[2]}`);
+    if (um) {
+      if (um[2] === "service" && changed.has(`/etc/systemd/system/${um[1]}.timer`)) continue;
+      units.add(`${um[1]}.${um[2]}`);
+    }
   }
   return [...units];
 }
@@ -276,7 +282,10 @@ export function systemdEnableNowShell(changed: Set<string>): string {
   const units = new Set<string>();
   for (const p of changed) {
     const m = p.match(/^\/etc\/systemd\/system\/(.+)\.(service|timer)$/);
-    if (m) units.add(`${m[1]}.${m[2]}`);
+    if (m) {
+      if (m[2] === "service" && changed.has(`/etc/systemd/system/${m[1]}.timer`)) continue;
+      units.add(`${m[1]}.${m[2]}`);
+    }
   }
   if (units.size === 0) return "";
   return [...units].map((u) => `systemctl enable --now ${u} 2>/dev/null || true`).join("\n");
