@@ -28,6 +28,29 @@ export function shareLinkFragment(name: string): string {
 
 export type RelayClashVisionReality = { publicKeyB64: string; shortId: string; sni: string };
 
+export type ResolvedSidecarTls = {
+  verified: boolean;
+  hy2Sni: string;
+  tuicSni: string;
+  certPath?: string;
+  keyPath?: string;
+};
+
+/** Resolve effective Hysteria2/TUIC TLS mode and SNI from relay pair config. */
+export function resolveSidecarTls(
+  config: Pick<RelayPairConfig, "sidecarTls" | "exitAddresses">,
+): ResolvedSidecarTls {
+  const domain = config.sidecarTls?.domain?.trim() || undefined;
+  const verified = config.sidecarTls?.verified === true && Boolean(domain);
+  return {
+    verified,
+    hy2Sni: domain ?? "relay",
+    tuicSni: domain ?? config.exitAddresses.tlsName ?? "relay.test",
+    certPath: config.sidecarTls?.certPath?.trim() || undefined,
+    keyPath: config.sidecarTls?.keyPath?.trim() || undefined,
+  };
+}
+
 /** Mihomo/Clash Meta proxies for the relay entry (hy2, tuic, vless vision) plus url-test group. */
 export function buildRelayClashConfig(input: {
   config: RelayPairConfig;
@@ -44,6 +67,8 @@ export function buildRelayClashConfig(input: {
   visionReality?: RelayClashVisionReality;
 }): Record<string, unknown> {
   const { config, displayName, token, host } = input;
+  const sidecarTls = resolveSidecarTls(config);
+  const skipCertVerify = !sidecarTls.verified;
   const proxies: Record<string, unknown>[] = [
     {
       name: relayProfileName(config, displayName, "hysteria2"),
@@ -53,8 +78,8 @@ export function buildRelayClashConfig(input: {
       password: `${token}:${token}`,
       obfs: "salamander",
       "obfs-password": input.obfsPassword,
-      sni: "relay",
-      "skip-cert-verify": true,
+      sni: sidecarTls.hy2Sni,
+      "skip-cert-verify": skipCertVerify,
     },
     {
       name: relayProfileName(config, displayName, "tuic"),
@@ -63,9 +88,9 @@ export function buildRelayClashConfig(input: {
       port: input.tuicPort,
       uuid: token,
       password: token,
-      sni: config.exitAddresses.tlsName ?? "relay.test",
+      sni: sidecarTls.tuicSni,
       "congestion-controller": "bbr",
-      "skip-cert-verify": true,
+      "skip-cert-verify": skipCertVerify,
     },
   ];
   if (input.includeVision !== false) {
@@ -114,7 +139,7 @@ export function shareLinksLackNames(links: string): boolean {
 }
 
 /** True when a stored clash doc has the legacy shape (duplicate type+port proxies or group missing proxies). */
-export function clashConfigLooksLegacy(raw: string | null): boolean {
+export function clashConfigLooksLegacy(raw: string | null, expectedSkipCertVerify = true): boolean {
   if (!raw?.trim()) return false;
   try {
     const doc = JSON.parse(raw) as {
@@ -124,7 +149,7 @@ export function clashConfigLooksLegacy(raw: string | null): boolean {
     const proxies = doc.proxies ?? [];
     const keys = new Set(proxies.map((p) => `${p.type}:${p.port}`));
     if (keys.size !== proxies.length) return true;
-    if (proxies.some((p) => (p.type === "hysteria2" || p.type === "tuic") && p["skip-cert-verify"] !== true)) {
+    if (proxies.some((p) => (p.type === "hysteria2" || p.type === "tuic") && p["skip-cert-verify"] !== expectedSkipCertVerify)) {
       return true;
     }
     const group = doc["proxy-groups"]?.[0]?.proxies ?? [];

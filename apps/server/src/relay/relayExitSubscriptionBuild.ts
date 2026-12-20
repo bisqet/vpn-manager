@@ -4,7 +4,7 @@ import { buildUserSubscriptionBundle, encodeSubTxtBody } from "./subscriptionBui
 import { patchSingboxRuDirect, patchXrayRuDirect } from "./routingPatch";
 import { applyCdnFallbackToSubscriberArtifacts } from "./cdnFallback/subscription";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
-import { buildRelayClashConfig, relayProfileName, shareLinkFragment } from "./relayProfileNames";
+import { buildRelayClashConfig, relayProfileName, resolveSidecarTls, shareLinkFragment } from "./relayProfileNames";
 
 export type RelaySubscriberBuildInput = {
   displayName: string;
@@ -46,12 +46,16 @@ export function buildRelaySubscriberArtifacts(
     throw new Error("subscriber build: missing hy2ObfsPassword in pair secrets");
   }
   const vlessId = normalizeVlessUuid(input.token);
-  const tuicSni = config.exitAddresses.tlsName ?? "relay.test";
+  const sidecarTls = resolveSidecarTls(config);
+  const hy2Sni = sidecarTls.hy2Sni;
+  const tuicSni = sidecarTls.tuicSni;
+  const hy2InsecureQuery = sidecarTls.verified ? "" : "&insecure=1";
+  const tuicInsecureQuery = sidecarTls.verified ? "" : "&allow_insecure=1";
   const hy2Pass = `${input.token}:${input.token}`;
   const hy2Auth = `${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}`;
   const shareLines = [
-    `hysteria2://${hy2Auth}@${host}:${hy2Port}/?obfs=salamander&obfs-password=${encodeURIComponent(obfs)}&sni=relay&insecure=1${shareLinkFragment(relayProfileName(config, input.displayName, "hysteria2"))}`,
-    `tuic://${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}@${host}:${tuicPort}/?sni=${tuicSni}&congestion_control=bbr&allow_insecure=1${shareLinkFragment(relayProfileName(config, input.displayName, "tuic"))}`,
+    `hysteria2://${hy2Auth}@${host}:${hy2Port}/?obfs=salamander&obfs-password=${encodeURIComponent(obfs)}&sni=${encodeURIComponent(hy2Sni)}${hy2InsecureQuery}${shareLinkFragment(relayProfileName(config, input.displayName, "hysteria2"))}`,
+    `tuic://${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}@${host}:${tuicPort}/?sni=${encodeURIComponent(tuicSni)}&congestion_control=bbr${tuicInsecureQuery}${shareLinkFragment(relayProfileName(config, input.displayName, "tuic"))}`,
     `vless://${vlessId}@${host}:${visionPort}?encryption=none&security=reality&type=tcp&flow=xtls-rprx-vision${shareLinkFragment(relayProfileName(config, input.displayName, "vision"))}`,
   ];
   const linksB64Lines = encodeSubTxtBody(shareLines.join("\n"));
@@ -99,7 +103,7 @@ export function buildRelaySubscriberArtifacts(
         server_port: hy2Port,
         password: hy2Pass,
         obfs: { type: "salamander", password: obfs },
-        tls: { enabled: true, server_name: "relay", insecure: true },
+        tls: { enabled: true, server_name: hy2Sni, insecure: !sidecarTls.verified },
       },
       {
         type: "tuic",
@@ -109,7 +113,7 @@ export function buildRelaySubscriberArtifacts(
         uuid: vlessId,
         password: input.token,
         congestion_control: "bbr",
-        tls: { enabled: true, server_name: tuicSni, insecure: true },
+        tls: { enabled: true, server_name: tuicSni, insecure: !sidecarTls.verified },
       },
       {
         type: "vless",

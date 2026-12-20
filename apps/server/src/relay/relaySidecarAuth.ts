@@ -237,7 +237,7 @@ export function renderExitSidecarAuthFiles(input: {
 }): Record<string, string> {
   const obfs = requireHy2ObfsSecrets(input.secrets, input.config, "hy2");
   const obfsB = requireHy2ObfsSecrets(input.secrets, input.config, "hy2b");
-  const tlsName = input.config.exitAddresses.tlsName ?? "relay.example";
+  const tlsName = input.config.sidecarTls?.domain?.trim() || input.config.exitAddresses.tlsName || "relay.example";
   const { certPath, keyPath } = requireTuicTlsPaths(input.secrets, input.config);
   const lockSeed = input.secrets.subscriptionSyncKey;
   const hy2 = renderHy2ServerYaml({

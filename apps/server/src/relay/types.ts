@@ -146,6 +146,20 @@ export const relayAdoptionStateSchema = z.object({
 
 export type RelayAdoptionState = z.infer<typeof relayAdoptionStateSchema>;
 
+/** Optional verified CA-signed TLS settings for Hysteria2 and TUIC sidecars. */
+export const relaySidecarTlsSchema = z.object({
+  /** When true (and domain is set), clients strictly verify the server TLS cert. */
+  verified: z.boolean().default(false),
+  /** Public domain matching the CA-signed certificate (used as SNI for hy2 and tuic). */
+  domain: z.string().min(1).optional(),
+  /** Optional certificate path override on the exit host (defaults to secrets.tuicTlsCertPath). */
+  certPath: z.string().min(1).optional(),
+  /** Optional private key path override on the exit host (defaults to secrets.tuicTlsKeyPath). */
+  keyPath: z.string().min(1).optional(),
+});
+
+export type RelaySidecarTls = z.infer<typeof relaySidecarTlsSchema>;
+
 export const relayPairConfigSchema = z.object({
   name: z.string().min(1),
   entryAddresses: relayNodeAddressesSchema,
@@ -162,6 +176,8 @@ export const relayPairConfigSchema = z.object({
   relayE2eDockerMode: z.boolean().optional(),
   /** Optional CDN fallback (off unless enabled — existing pairs stay no-op). */
   cdnFallback: cdnFallbackEndpointSchema.optional(),
+  /** Optional verified TLS configuration for Hysteria2/TUIC (defaults to self-signed / insecure). */
+  sidecarTls: relaySidecarTlsSchema.optional(),
 });
 
 export type RelayPairConfig = z.infer<typeof relayPairConfigSchema>;
