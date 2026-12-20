@@ -152,6 +152,20 @@ export function enrichRelaySubscriberArtifacts(
         },
       };
     }
+    const singOutbounds = singbox.outbounds as Record<string, unknown>[] | undefined;
+    const singVision = singOutbounds?.find((o) => o.tag === "vision");
+    if (singVision) {
+      singVision.tls = {
+        enabled: true,
+        server_name: sni,
+        utls: { enabled: true, fingerprint: "chrome" },
+        reality: {
+          enabled: true,
+          public_key: vision.publicKeyB64,
+          short_id: vision.shortIds[0] ?? "",
+        },
+      };
+    }
   }
   if (xhttp && outbounds && !outbounds.some((o) => o.tag === "xhttp")) {
     outbounds.push({

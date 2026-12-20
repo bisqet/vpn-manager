@@ -55,7 +55,7 @@ command -v curl >/dev/null
 command -v sha256sum >/dev/null
 ${blocks}
 ${dockerPull}
-mkdir -p /opt/vpn-manager/test-hy2 /opt/vpn-manager/test-hy2-b /opt/vpn-manager/test-tuic /opt/vpn-manager/test-selfsteal
+mkdir -p /opt/vpn-manager/test-hy2 /opt/vpn-manager/test-hy2-b /opt/vpn-manager/test-tuic /opt/vpn-manager/test-vless-vision /opt/vpn-manager/test-selfsteal
 if [ ! -f /opt/vpn-manager/test-tuic/tuic.crt ] || [ ! -f /opt/vpn-manager/test-tuic/tuic.key ]; then
   openssl req -x509 -newkey rsa:2048 -nodes \\
     -keyout /opt/vpn-manager/test-tuic/tuic.key \\

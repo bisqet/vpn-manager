@@ -8,6 +8,7 @@ const SIDECAR_SLOT_PORTS: Record<string, number> = {
   hy2: 443,
   hy2b: 16443,
   tuic: 15831,
+  vision: 9443,
   selfsteal: 8443,
   awg: 14723,
 };
@@ -36,11 +37,13 @@ export function sidecarSlotForRenderedPath(path: string): keyof typeof SIDECAR_S
   if (path.startsWith("/opt/vpn-manager/test-hy2/") && !path.includes("hy2-b")) return "hy2";
   if (path.startsWith("/opt/vpn-manager/test-hy2-b/")) return "hy2b";
   if (path.startsWith("/opt/vpn-manager/test-tuic/")) return "tuic";
+  if (path.startsWith("/opt/vpn-manager/test-vless-vision/")) return "vision";
   if (path.startsWith("/opt/vpn-manager/test-selfsteal/")) return "selfsteal";
   if (path === "/etc/vpn-relay/ruexit-awg.nft") return "awg";
   if (path.startsWith("/etc/systemd/system/test-hy2")) return "hy2";
   if (path.startsWith("/etc/systemd/system/test-hy2-b")) return "hy2b";
   if (path.startsWith("/etc/systemd/system/test-tuic")) return "tuic";
+  if (path.startsWith("/etc/systemd/system/test-vless-vision")) return "vision";
   if (path.startsWith("/etc/systemd/system/test-selfsteal")) return "selfsteal";
   return null;
 }

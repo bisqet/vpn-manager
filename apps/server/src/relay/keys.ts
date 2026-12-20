@@ -1,3 +1,4 @@
+import { generateRealityClientMaterial } from "../xui/realityKeyMaterial";
 const X25519_PKCS8_PREFIX_LEN = 16;
 
 function bytesToStandardB64(bytes: Uint8Array): string {
@@ -49,11 +50,34 @@ export function generateSs2022Password(): string {
   return bytesToStandardB64(bytes);
 }
 
+/** Idempotently backfill VLESS Reality Vision X25519 keypair + shortId in pair secrets. */
+export async function ensureVisionRealityMaterial(
+  secrets: import("./types").RelayPairSecrets,
+): Promise<import("./types").RelayPairSecrets> {
+  const cur = secrets.panelRealityByTag?.["relay-vision"];
+  if (cur?.privateKeyB64 && cur.publicKeyB64 && cur.shortIds[0]) {
+    return secrets;
+  }
+  const boot = await generateRealityClientMaterial();
+  return {
+    ...secrets,
+    panelRealityByTag: {
+      ...(secrets.panelRealityByTag ?? {}),
+      "relay-vision": {
+        privateKeyB64: boot.realityPrivateKeyB64,
+        publicKeyB64: boot.realityPublicKeyB64,
+        shortIds: [boot.shortId],
+      },
+    },
+  };
+}
+
 export async function generateRelayPairSecrets(): Promise<import("./types").RelayPairSecrets> {
   const noise = await generateX25519KeyPairB64();
   const wgEntry = await generateX25519KeyPairB64();
   const wgExit = await generateX25519KeyPairB64();
   const psk = await generateX25519KeyPairB64();
+  const visionReality = await generateRealityClientMaterial();
   return {
     ratholeToken: randomToken(24),
     noisePrivateKeyB64: noise.privateKeyB64,
@@ -69,5 +93,12 @@ export async function generateRelayPairSecrets(): Promise<import("./types").Rela
     hy2ObfsPasswordB: randomToken(16),
     tuicTlsCertPath: "/opt/vpn-manager/test-tuic/tuic.crt",
     tuicTlsKeyPath: "/opt/vpn-manager/test-tuic/tuic.key",
+    panelRealityByTag: {
+      "relay-vision": {
+        privateKeyB64: visionReality.realityPrivateKeyB64,
+        publicKeyB64: visionReality.realityPublicKeyB64,
+        shortIds: [visionReality.shortId],
+      },
+    },
   };
 }

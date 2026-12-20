@@ -145,11 +145,83 @@ export function renderTuicSingboxConfig(input: {
   );
 }
 
-export function renderSidecarReloadScript(): string {
+export const DEFAULT_VISION_REALITY_SNI = "yahoo.com";
+
+export function shouldRenderVisionSidecar(
+  config: RelayPairConfig,
+  secrets: RelayPairSecrets,
+  opts?: { skipVisionSidecar?: boolean },
+): boolean {
+  if (opts?.skipVisionSidecar) return false;
+  if (process.env.RELAY_E2E_LOCAL_XRAY === "1" || config.relayE2eDockerMode === true) return false;
+  if (config.adoption) return false;
+  const vision = secrets.panelRealityByTag?.["relay-vision"];
+  return Boolean(vision?.privateKeyB64 && vision.publicKeyB64 && vision.shortIds[0]);
+}
+
+export function renderVlessVisionSingboxConfig(input: {
+  listenPort: number;
+  sni: string;
+  privateKeyB64: string;
+  shortIds: string[];
+  subscribers: SidecarSubscriber[];
+  lockSeed?: string;
+}): string {
+  let users = input.subscribers
+    .filter((s) => !s.disabled)
+    .map((s) => ({
+      name: s.token,
+      uuid: normalizeVlessUuid(s.token),
+      flow: "xtls-rprx-vision",
+    }));
+  if (users.length === 0) {
+    if (!input.lockSeed) {
+      throw new Error("relay render: vision users empty but lockSeed (subscriptionSyncKey) missing");
+    }
+    const lock = sidecarLockCredentials(input.lockSeed);
+    users = [{ name: lock.hy2User, uuid: lock.tuicUuid, flow: "xtls-rprx-vision" }];
+  }
+  return JSON.stringify(
+    {
+      log: { level: "warn" },
+      inbounds: [
+        {
+          type: "vless",
+          tag: "vless-vision-in",
+          listen: "127.0.0.1",
+          listen_port: input.listenPort,
+          users,
+          tls: {
+            enabled: true,
+            server_name: input.sni,
+            reality: {
+              enabled: true,
+              handshake: {
+                server: input.sni,
+                server_port: 443,
+              },
+              private_key: input.privateKeyB64,
+              short_id: input.shortIds,
+            },
+          },
+        },
+      ],
+      outbounds: [{ type: "direct", tag: "direct" }],
+      route: { final: "direct" },
+    },
+    null,
+    2,
+  );
+}
+
+export function renderSidecarReloadScript(opts?: { includeVision?: boolean }): string {
+  const units = opts?.includeVision
+    ? "test-hy2.service test-hy2-b.service test-tuic.service test-vless-vision.service"
+    : "test-hy2.service test-hy2-b.service test-tuic.service";
   return `#!/bin/bash
 set -euo pipefail
-systemctl try-reload-or-restart test-hy2.service test-hy2-b.service test-tuic.service 2>/dev/null || {
-  systemctl restart test-hy2.service test-hy2-b.service test-tuic.service 2>/dev/null || true
+systemctl try-reload-or-restart ${units} 2>/dev/null || {
+  systemctl restart ${units} 2>/dev/null || true
 }
 `;
 }
@@ -158,6 +230,7 @@ export function renderExitSidecarAuthFiles(input: {
   config: RelayPairConfig;
   secrets: RelayPairSecrets;
   subscribers: SidecarSubscriber[];
+  skipVisionSidecar?: boolean;
 }): Record<string, string> {
   const obfs = requireHy2ObfsSecrets(input.secrets, input.config, "hy2");
   const obfsB = requireHy2ObfsSecrets(input.secrets, input.config, "hy2b");
@@ -183,7 +256,10 @@ export function renderExitSidecarAuthFiles(input: {
     lockSeed,
   });
   const dockerHy2 = process.env.RELAY_E2E_LOCAL_XRAY === "1";
-  return {
+  const includeVision = shouldRenderVisionSidecar(input.config, input.secrets, {
+    skipVisionSidecar: input.skipVisionSidecar,
+  });
+  const out: Record<string, string> = {
     "/opt/vpn-manager/test-hy2/config.yaml": dockerHy2 ? hy2YamlForDockerE2e(hy2) : hy2,
     "/opt/vpn-manager/test-hy2-b/config.yaml": dockerHy2 ? hy2YamlForDockerE2e(hy2b) : hy2b,
     "/opt/vpn-manager/test-tuic/config.json": renderTuicSingboxConfig({
@@ -194,6 +270,18 @@ export function renderExitSidecarAuthFiles(input: {
       subscribers: input.subscribers,
       lockSeed,
     }),
-    "/usr/local/sbin/vpn-relay-reload-sidecars.sh": renderSidecarReloadScript(),
+    "/usr/local/sbin/vpn-relay-reload-sidecars.sh": renderSidecarReloadScript({ includeVision }),
   };
+  if (includeVision) {
+    const vision = input.secrets.panelRealityByTag!["relay-vision"]!;
+    out["/opt/vpn-manager/test-vless-vision/config.json"] = renderVlessVisionSingboxConfig({
+      listenPort: 9443,
+      sni: DEFAULT_VISION_REALITY_SNI,
+      privateKeyB64: vision.privateKeyB64,
+      shortIds: vision.shortIds,
+      subscribers: input.subscribers,
+      lockSeed,
+    });
+  }
+  return out;
 }

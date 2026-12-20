@@ -52,7 +52,11 @@ export function renderEntryRelayFiles(
   return { files };
 }
 
-export function renderExitRelayFiles(config: RelayPairConfig, secrets: RelayPairSecrets): RelayRenderedBundle {
+export function renderExitRelayFiles(
+  config: RelayPairConfig,
+  secrets: RelayPairSecrets,
+  opts?: { skipVisionSidecar?: boolean },
+): RelayRenderedBundle {
   const backbone = bb(config);
   const files: Record<string, string> = {};
 
@@ -93,7 +97,7 @@ export function renderExitRelayFiles(config: RelayPairConfig, secrets: RelayPair
   const natSnap = config.adoption?.exitVpnFastNatScriptSnapshot?.trim();
   files["/usr/local/sbin/vpn-fast-nat.sh"] = natSnap ?? renderExitFastNatScript(config);
   files["/root/vpn-subs/synckey"] = `${secrets.subscriptionSyncKey}\n`;
-  Object.assign(files, filterSkippedPaths(config, renderExitProvisionExtras(config, secrets)));
+  Object.assign(files, filterSkippedPaths(config, renderExitProvisionExtras(config, secrets, [], opts)));
   return { files };
 }
 
