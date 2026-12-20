@@ -42,4 +42,17 @@ describe("provisionTemplates", () => {
     expect(files["/opt/vpn-manager/test-hy2/config.yaml"]).toContain("salamander");
     expect(files["/etc/vpn-relay/ruexit-awg.nft"]).toContain("awg0");
   });
+
+  test("exit selfsteal Caddyfile places https_port in top-level global options block", () => {
+    const config = withDefaultRelayConfig({
+      name: "x",
+      entryAddresses: { ipv4: "203.0.113.1" },
+      exitAddresses: { ipv4: "203.0.113.2", tlsName: "test.example" },
+    });
+    const caddyfile = renderExitProvisionExtras(config, secrets)["/opt/vpn-manager/test-selfsteal/Caddyfile"]!;
+    expect(caddyfile).toMatch(/^\{\n\s*auto_https disable_redirects\n\s*https_port 8444\n\}\n/);
+    const siteBlock = caddyfile.slice(caddyfile.indexOf("test.example {"));
+    expect(siteBlock).not.toContain("https_port");
+    expect(siteBlock).toContain("tls internal");
+  });
 });

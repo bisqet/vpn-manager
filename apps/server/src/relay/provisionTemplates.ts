@@ -202,10 +202,10 @@ export function renderExitProvisionExtras(
     }),
     "/opt/vpn-manager/test-selfsteal/Caddyfile": `{
   auto_https disable_redirects
+  https_port 8444
 }
 ${tls} {
   tls internal
-  https_port 8444
   respond "ok" 200
 }
 `,

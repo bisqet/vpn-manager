@@ -37,4 +37,20 @@ describe("renderRelayBundle idempotency", () => {
     );
     expect(wgHostRule).toBeDefined();
   });
+
+  test("vpn-fast-nat.sh and vpn-fast-check.sh revert systemd-resolved fast0 DNS hijack", async () => {
+    const config = withDefaultRelayConfig({
+      name: "lab",
+      entryAddresses: { ipv4: "203.0.113.10" },
+      exitAddresses: { ipv4: "203.0.113.20" },
+    });
+    const secrets = await generateRelayPairSecrets();
+    const exitNat = renderExitRelayFiles(config, secrets).files["/usr/local/sbin/vpn-fast-nat.sh"]!;
+    const entryCheck = renderEntryRelayFiles(config, secrets).files["/usr/local/sbin/vpn-fast-check.sh"]!;
+    for (const script of [exitNat, entryCheck]) {
+      expect(script).toContain("command -v resolvectl");
+      expect(script).toContain("resolvectl status fast0");
+      expect(script).toContain("resolvectl revert fast0");
+    }
+  });
 });

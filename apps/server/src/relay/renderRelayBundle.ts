@@ -120,6 +120,18 @@ export function renderRelayBundle(
   };
 }
 
+const REVERT_FAST0_DNS_SNIPPET = `if command -v resolvectl >/dev/null 2>&1 && ip link show fast0 >/dev/null 2>&1; then
+  for _j in $(seq 1 10); do
+    if resolvectl status fast0 2>/dev/null | grep -Eq 'DNS Servers:|DNS Domain:'; then
+      sleep 0.2
+      resolvectl revert fast0 2>/dev/null || true
+      break
+    fi
+    sleep 0.5
+  done
+  resolvectl revert fast0 2>/dev/null || true
+fi`;
+
 function renderExitFastNatScript(config: RelayPairConfig): string {
   const wan = config.exitAddresses.wanInterface ?? "eth0";
   return `#!/bin/bash
@@ -134,6 +146,7 @@ iptables -t nat -C POSTROUTING -s 10.67.67.0/24 -o ${wan} -j MASQUERADE 2>/dev/n
 iptables -t mangle -C FORWARD -o ${wan} -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null || \\
   iptables -t mangle -A FORWARD -o ${wan} -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
 sysctl -w net.ipv4.ip_forward=1
+${REVERT_FAST0_DNS_SNIPPET}
 `;
 }
 
@@ -141,7 +154,10 @@ function renderEntryFastBindCheck(wireguardPort: number): string {
   return `#!/bin/bash
 set -euo pipefail
 for i in $(seq 1 6); do
-  ss -ulnp | grep -q ":${wireguardPort} " && exit 0
+  if ss -ulnp | grep -q ":${wireguardPort} "; then
+    ${REVERT_FAST0_DNS_SNIPPET.replace(/\n/g, "\n    ")}
+    exit 0
+  fi
   sleep 1
 done
 echo "sing-box did not bind UDP :${wireguardPort}" >&2
