@@ -1,6 +1,12 @@
 import { renderGeoRefreshScript, renderGeoRefreshServiceUnit, renderGeoRefreshTimerUnit } from "./geoListRefresh";
 import { isSidecarPathSkipped, nginxSubsPathsForConfig } from "./liveImportMerge";
-import { renderHy2ServerYaml, renderTuicSingboxConfig } from "./relaySidecarAuth";
+import {
+  DEFAULT_VISION_REALITY_SNI,
+  renderHy2ServerYaml,
+  renderTuicSingboxConfig,
+  renderVlessVisionSingboxConfig,
+  shouldRenderVisionSidecar,
+} from "./relaySidecarAuth";
 import { renderExitSidecarInstallScript } from "./relaySidecarInstall";
 import {
   renderExitSubsBuildScript,
@@ -167,6 +173,7 @@ export function renderExitProvisionExtras(
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
   subscribers: { token: string; disabled: boolean }[] = [],
+  opts?: { skipVisionSidecar?: boolean },
 ): Record<string, string> {
   const tls = config.exitAddresses.tlsName ?? "example.com";
   const obfs = requireHy2ObfsSecrets(secrets, config, "hy2");
@@ -278,6 +285,28 @@ WantedBy=multi-user.target
     files["/usr/local/sbin/vpn-geo-refresh-exit.sh"] = renderGeoRefreshScript("exit");
     files[`${SYSTEMD}/vpn-geo-refresh-exit.timer`] = renderGeoRefreshTimerUnit();
     files[`${SYSTEMD}/vpn-geo-refresh-exit.service`] = renderGeoRefreshServiceUnit("exit");
+  }
+
+  if (shouldRenderVisionSidecar(config, secrets, opts)) {
+    const vision = secrets.panelRealityByTag!["relay-vision"]!;
+    files["/opt/vpn-manager/test-vless-vision/config.json"] = renderVlessVisionSingboxConfig({
+      listenPort: 9443,
+      sni: DEFAULT_VISION_REALITY_SNI,
+      privateKeyB64: vision.privateKeyB64,
+      shortIds: vision.shortIds,
+      subscribers,
+      lockSeed: secrets.subscriptionSyncKey,
+    });
+    files[`${SYSTEMD}/test-vless-vision.service`] = systemdUnitAfterNetwork(
+      "vpn-manager VLESS Reality Vision sing-box exit sidecar",
+      `[Service]
+ExecStart=/usr/local/bin/sing-box run -c /opt/vpn-manager/test-vless-vision/config.json
+Restart=on-failure
+RestartSec=3
+[Install]
+WantedBy=multi-user.target
+`,
+    );
   }
 
   appendCdnFallbackExitFiles(files, config, secrets, subscribers);

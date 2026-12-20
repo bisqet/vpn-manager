@@ -3,7 +3,7 @@ import type { Context } from "hono";
 import { Hono } from "hono";
 import { decryptVpnPassword } from "../crypto/vpnSecret";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "../relay/renderRelayBundle";
-import { generateRelayPairSecrets, randomToken } from "../relay/keys";
+import { ensureVisionRealityMaterial, generateRelayPairSecrets, randomToken } from "../relay/keys";
 import { buildRelaySubscriptionUrl } from "../relay/relaySubscriptionUrl";
 import { buildRelaySubscriberArtifacts } from "../relay/relayExitSubscriptionBuild";
 import { enrichRelaySubscriberArtifacts } from "../relay/relaySubscriberRealityEnrich";
@@ -623,7 +623,14 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       typeof (body as { token?: string }).token === "string"
         ? (body as { token: string }).token
         : crypto.randomUUID();
-    const pairSecrets = await decryptRelaySecrets(opts.masterKey, pairRow.secrets_ciphertext, pairRow.secrets_nonce);
+    let pairSecrets = await decryptRelaySecrets(opts.masterKey, pairRow.secrets_ciphertext, pairRow.secrets_nonce);
+    if (!pairConfig.adoption && !pairSecrets.panelRealityByTag?.["relay-vision"]) {
+      pairSecrets = await ensureVisionRealityMaterial(pairSecrets);
+      const enc = await encryptRelaySecrets(opts.masterKey, pairSecrets);
+      db.query(
+        "UPDATE relay_pairs SET secrets_ciphertext = ?, secrets_nonce = ?, updated_at = datetime('now') WHERE id = ?",
+      ).run(enc.ciphertext, enc.nonce, id);
+    }
     const customXray = (body as { xray?: unknown }).xray;
     const customLinks = (body as { linksB64Lines?: string }).linksB64Lines;
     const built =

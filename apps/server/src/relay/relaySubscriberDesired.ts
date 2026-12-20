@@ -114,6 +114,7 @@ export async function buildProvisionSubscriberExitFiles(input: {
   config: RelayPairConfig;
   secrets: RelayPairSecrets;
   onHostFiles: Record<string, string>;
+  skipVisionSidecar?: boolean;
 }): Promise<{ files: Record<string, string>; secrets: RelayPairSecrets }> {
   return buildExitDeploySftpFiles(input);
 }

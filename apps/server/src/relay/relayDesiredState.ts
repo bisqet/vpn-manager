@@ -3,6 +3,7 @@ import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle
 import { fetchRemoteFiles } from "./relayRemote";
 import type { SshExecFn } from "../vpn/sshExec";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
+import { ensureVisionRealityMaterial } from "./keys";
 import { renderedRelayRemotePaths } from "./relayApplyPaths";
 import { provisionRelayExitLocalPanel } from "./relayE2eLocalPanel";
 import { listRelaySubscribers } from "./relaySubscriberDb";
@@ -43,6 +44,22 @@ export async function buildRelayDesiredState(opts: {
   const dockerE2e = process.env.RELAY_E2E_LOCAL_XRAY === "1";
   const skipExitSubsPipeline = opts.config.adoption?.skipExitSubsPipeline === true;
   let secrets = opts.secrets;
+  if (!skipExitSubsPipeline && !opts.config.adoption && !dockerE2e) {
+    secrets = await ensureVisionRealityMaterial(secrets);
+  }
+  let exitHasWorkingPanel = false;
+  try {
+    const panelRow = opts.db
+      .query<{ has_panel: number }, [number]>(
+        `SELECT CASE WHEN p.operational_status = 'working' AND p.xui_secrets_ciphertext IS NOT NULL AND p.xui_secrets_nonce IS NOT NULL THEN 1 ELSE 0 END AS has_panel
+         FROM relay_pairs rp JOIN vpn_profiles p ON p.id = rp.exit_profile_id
+         WHERE rp.id = ?`,
+      )
+      .get(opts.relayPairId);
+    exitHasWorkingPanel = panelRow?.has_panel === 1;
+  } catch {
+    exitHasWorkingPanel = false;
+  }
   const pathLists = renderedRelayRemotePaths(opts.config, secrets);
 
   const subsRows = listRelaySubscribers(opts.db, opts.relayPairId);
@@ -78,7 +95,9 @@ export async function buildRelayDesiredState(opts: {
   }
 
   let entryDesired = { ...renderEntryRelayFiles(opts.config, secrets).files };
-  let exitDesired = { ...renderExitRelayFiles(opts.config, secrets).files };
+  let exitDesired = {
+    ...renderExitRelayFiles(opts.config, secrets, { skipVisionSidecar: exitHasWorkingPanel }).files,
+  };
   if (e2eXrayJson) exitDesired[e2eXrayPath] = e2eXrayJson;
 
   if (!skipExitSubsPipeline && subsRows.length > 0) {
@@ -109,6 +128,7 @@ export async function buildRelayDesiredState(opts: {
       config: opts.config,
       secrets,
       onHostFiles: exitActual,
+      skipVisionSidecar: exitHasWorkingPanel,
     });
     secrets = exitDeploy.secrets;
     exitDesired = { ...exitDesired, ...exitDeploy.files };

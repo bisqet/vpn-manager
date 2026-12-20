@@ -11,6 +11,7 @@ import { renderExitSidecarAuthFiles } from "./relaySidecarAuth";
 import { listRelaySubscribers } from "./relaySubscriberDb";
 import { renderExitSubsUsersJson } from "./relaySubsExitSync";
 import { relayApplyPreferActualContent } from "./fileDiff";
+import { ensureVisionRealityMaterial } from "./keys";
 import { clashConfigLooksLegacy, shareLinksLackNames } from "./relayProfileNames";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 
@@ -80,8 +81,12 @@ export async function buildExitDeploySftpFiles(input: {
   secrets: RelayPairSecrets;
   /** When DB subscriber artifacts are empty, reuse on-host files for idempotent apply. */
   onHostFiles?: Record<string, string>;
+  skipVisionSidecar?: boolean;
 }): Promise<{ files: Record<string, string>; secrets: RelayPairSecrets }> {
   let secrets = { ...input.secrets };
+  if (!input.config.adoption) {
+    secrets = await ensureVisionRealityMaterial(secrets);
+  }
   const awgKeys = await ensureAwgServerKeys(secrets);
   secrets = {
     ...secrets,
@@ -94,6 +99,7 @@ export async function buildExitDeploySftpFiles(input: {
     config: input.config,
     secrets,
     subscribers: sidecarSubs,
+    skipVisionSidecar: input.skipVisionSidecar,
   });
   Object.assign(files, await buildExitSubsSftpFiles({ ...input, secrets, onHostFiles: input.onHostFiles }));
   const onHost = input.onHostFiles ?? {};
@@ -158,11 +164,44 @@ export async function buildExitSubsSftpFiles(input: {
       }
     }
 
+    const visionMat = input.secrets.panelRealityByTag?.["relay-vision"];
+    const missingLinksReality =
+      Boolean(visionMat?.publicKeyB64) &&
+      (!links || !links.includes(`pbk=${encodeURIComponent(visionMat!.publicKeyB64)}`));
+    let missingSingboxReality = false;
+    if (visionMat?.publicKeyB64 && singText) {
+      try {
+        const sb = JSON.parse(singText) as {
+          outbounds?: { tag?: string; tls?: { reality?: { public_key?: string } } }[];
+        };
+        const sv = sb.outbounds?.find((o) => o.tag === "vision");
+        if (sv?.tls?.reality?.public_key !== visionMat.publicKeyB64) {
+          missingSingboxReality = true;
+        }
+      } catch {
+        missingSingboxReality = true;
+      }
+    }
+    let missingClashReality = false;
+    if (visionMat?.publicKeyB64 && clashText) {
+      try {
+        const cd = JSON.parse(clashText) as {
+          proxies?: { type?: string; "reality-opts"?: { "public-key"?: string } }[];
+        };
+        const cv = cd.proxies?.find((p) => p.type === "vless");
+        if (cv?.["reality-opts"]?.["public-key"] !== visionMat.publicKeyB64) {
+          missingClashReality = true;
+        }
+      } catch {
+        missingClashReality = true;
+      }
+    }
+
     const needsXray = subscriberArtifactNeedsRebuild(xrayText, "xray");
-    const needsSingbox = subscriberArtifactNeedsRebuild(singText, "singbox");
-    // Legacy rows (pre profile naming): unnamed share links / single-protocol clash doc.
-    const legacyLinks = Boolean(links) && shareLinksLackNames(links);
-    const legacyClash = clashConfigLooksLegacy(clashText);
+    const needsSingbox = subscriberArtifactNeedsRebuild(singText, "singbox") || missingSingboxReality;
+    // Legacy rows (pre profile naming or pre Reality key backfill): rebuild and persist.
+    const legacyLinks = (Boolean(links) && shareLinksLackNames(links)) || missingLinksReality;
+    const legacyClash = clashConfigLooksLegacy(clashText) || missingClashReality;
     let rebuiltLinksB64: string | null = null;
     if (!links || needsXray || needsSingbox || legacyLinks || legacyClash) {
       const built = enrichRelaySubscriberArtifacts(
@@ -175,25 +214,35 @@ export async function buildExitSubsSftpFiles(input: {
           amneziawgConfig: awg ?? undefined,
         }),
       );
-      if (!links) links = decodeLinksB64(built.linksB64Lines);
-      if (needsXray) xrayText = JSON.stringify(built.xray, null, 2);
-      if (needsSingbox) singText = JSON.stringify(built.singbox, null, 2);
-      if (legacyLinks) {
+      if (!links || legacyLinks) {
         links = decodeLinksB64(built.linksB64Lines);
         rebuiltLinksB64 = built.linksB64Lines;
       }
+      if (needsXray) xrayText = JSON.stringify(built.xray, null, 2);
+      if (needsSingbox) singText = JSON.stringify(built.singbox, null, 2);
       if ((!clashText || legacyClash) && built.clash) clashText = JSON.stringify(built.clash, null, 2);
-      if (legacyLinks || legacyClash) {
-        input.db
-          .query(
-            "UPDATE relay_subscribers SET links_b64_lines = ?, clash_json = ?, updated_at = datetime('now') WHERE relay_pair_id = ? AND token = ?",
-          )
-          .run(
-            rebuiltLinksB64 ?? row.links_b64_lines ?? built.linksB64Lines,
-            clashText || null,
-            input.relayPairId,
-            row.token,
-          );
+      if (legacyLinks || legacyClash || needsXray || needsSingbox) {
+        const params: [string, string | null, string | null, string | null, number, string] = [
+          rebuiltLinksB64 ?? row.links_b64_lines ?? built.linksB64Lines,
+          xrayText || null,
+          singText || null,
+          clashText || null,
+          input.relayPairId,
+          row.token,
+        ];
+        try {
+          input.db
+            .query(
+              "UPDATE relay_subscribers SET links_b64_lines = ?, xray_json = ?, singbox_json = ?, clash_json = ?, updated_at = datetime('now') WHERE relay_pair_id = ? AND token = ?",
+            )
+            .run(...params);
+        } catch {
+          input.db
+            .query(
+              "UPDATE relay_subscribers SET links_b64_lines = ?, xray_json = ?, singbox_json = ?, clash_json = ? WHERE relay_pair_id = ? AND token = ?",
+            )
+            .run(...params);
+        }
       }
       if (!awg && built.amneziawgConfig) awg = built.amneziawgConfig;
     }
