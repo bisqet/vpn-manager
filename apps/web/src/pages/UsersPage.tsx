@@ -261,7 +261,7 @@ export default function UsersPage() {
       {bannerError ? <div style={errorBoxStyle}>{bannerError}</div> : null}
       {bannerMessage ? <div style={successBoxStyle}>{bannerMessage}</div> : null}
 
-      <section style={cardStyle}>
+      <section className="vm-card" style={cardStyle}>
         <h2 style={sectionTitleStyle}>Add user</h2>
         <form onSubmit={handleCreateSubmit} style={{ display: "grid", gap: "14px", marginTop: "12px" }}>
           <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
@@ -275,6 +275,7 @@ export default function UsersPage() {
             />
             <button
               type="submit"
+              className="vm-full-width-mobile"
               disabled={createMutation.isPending || !newName.trim()}
               style={primaryButtonStyle}
             >
@@ -290,7 +291,7 @@ export default function UsersPage() {
                 and assign chains later.
               </p>
             ) : (
-              <div style={chainCheckboxGridStyle}>
+              <div className="vm-chain-grid" style={chainCheckboxGridStyle}>
                 {chains.map((chain) => {
                   const checked = selectedCreateChainIds.includes(chain.id);
                   const badge = chainStatusBadge(chain);
@@ -335,11 +336,11 @@ export default function UsersPage() {
 
       <section style={{ display: "grid", gap: "14px" }}>
         {usersQuery.isPending ? (
-          <div style={cardStyle}>Loading users...</div>
+          <div className="vm-card" style={cardStyle}>Loading users...</div>
         ) : usersQuery.isError ? (
           <div style={errorBoxStyle}>Failed to load users: {getErrorMessage(usersQuery.error)}</div>
         ) : users.length === 0 ? (
-          <div style={cardStyle}>
+          <div className="vm-card" style={cardStyle}>
             <div style={{ fontWeight: 600, color: "#111827" }}>No users yet</div>
             <p style={helperTextStyle}>
               Create your first user above to get a unified subscription link.
@@ -352,7 +353,7 @@ export default function UsersPage() {
             const showUrl = expandedUrlUserId === user.id;
 
             return (
-              <article key={user.id} style={cardStyle}>
+              <article key={user.id} className="vm-card" style={cardStyle}>
                 <div style={userHeaderStyle}>
                   <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
                     <h2 style={userNameStyle}>{user.name}</h2>
@@ -371,9 +372,10 @@ export default function UsersPage() {
                     </span>
                   </div>
 
-                  <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                  <div className="vm-user-actions" style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                     <button
                       type="button"
+                      className="vm-user-actions-primary"
                       onClick={() => void handleCopySubscriptionUrl(user)}
                       style={primarySmallButtonStyle}
                     >
@@ -450,7 +452,7 @@ export default function UsersPage() {
                   {chains.length === 0 ? (
                     <p style={helperTextStyle}>No chains available.</p>
                   ) : (
-                    <div style={chainCheckboxGridStyle}>
+                    <div className="vm-chain-grid" style={chainCheckboxGridStyle}>
                       {chains.map((chain) => {
                         const checked = user.chainIds.includes(chain.id);
                         const badge = chainStatusBadge(chain);
@@ -594,7 +596,8 @@ const metaTextStyle: CSSProperties = {
 };
 
 const inputStyle: CSSProperties = {
-  flex: "1 1 260px",
+  flex: "1 1 220px",
+  minWidth: 0,
   padding: "9px 12px",
   borderRadius: "8px",
   border: "1px solid #d1d5db",

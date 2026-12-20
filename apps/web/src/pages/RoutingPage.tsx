@@ -373,7 +373,7 @@ export default function RoutingPage() {
   const isSaving = saveMutation.isPending;
 
   return (
-    <section style={cardStyle}>
+    <section className="vm-card" style={cardStyle}>
       <div style={pageHeaderStyle}>
         <div style={eyebrowStyle}>Routing</div>
         <h2 style={pageTitleStyle}>Routing rules editor</h2>
@@ -511,7 +511,7 @@ export default function RoutingPage() {
                   No custom rules yet. Add one to override the default action.
                 </div>
               ) : (
-                <div style={tableWrapperStyle}>
+                <div className="vm-table-scroll" style={tableWrapperStyle}>
                   <table style={tableStyle}>
                     <thead>
                       <tr>

@@ -412,12 +412,12 @@ function SetupOutputSheet({ profile, setup, sheetKind = "setup", onClose }: Setu
   }, [onClose]);
 
   return (
-    <div style={sshBackdropStyle} role="presentation" onClick={onClose}>
+    <div className="vm-modal-backdrop" style={sshBackdropStyle} role="presentation" onClick={onClose}>
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        style={{ ...sshSheetStyle, maxHeight: "min(72vh, 720px)", height: "auto" }}
+        className="vm-modal-dialog" style={{ ...sshSheetStyle, maxHeight: "min(72vh, 720px)", height: "auto" }}
         onClick={(event) => event.stopPropagation()}
       >
         <div style={sshSheetHeaderStyle}>
@@ -620,12 +620,12 @@ function SshTerminalSheet({ profile, onClose }: SshTerminalSheetProps) {
   }, [profile.id, sessionKey]);
 
   return (
-    <div style={sshBackdropStyle} role="presentation" onClick={onClose}>
+    <div className="vm-modal-backdrop" style={sshBackdropStyle} role="presentation" onClick={onClose}>
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        style={sshSheetStyle}
+        className="vm-modal-dialog" style={sshSheetStyle}
         onClick={(event) => event.stopPropagation()}
       >
         <div style={sshSheetHeaderStyle}>
@@ -850,12 +850,12 @@ function SetupTerminalSheet({ profile, onClose, onRunFinished }: SetupTerminalSh
   }
 
   return (
-    <div style={sshBackdropStyle} role="presentation" onClick={handleRequestClose}>
+    <div className="vm-modal-backdrop" style={sshBackdropStyle} role="presentation" onClick={handleRequestClose}>
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        style={sshSheetStyle}
+        className="vm-modal-dialog" style={sshSheetStyle}
         onClick={(event) => event.stopPropagation()}
       >
         <div style={sshSheetHeaderStyle}>
@@ -1250,8 +1250,8 @@ export default function VpnsPage() {
 
   return (
     <>
-      <section style={cardStyle}>
-        <div style={headerRowStyle}>
+      <section className="vm-card" style={cardStyle}>
+        <div className="vm-page-header" style={headerRowStyle}>
           <div>
             <div style={eyebrowStyle}>Servers</div>
             <h2 style={pageTitleStyle}>VPNs</h2>
@@ -1297,7 +1297,8 @@ export default function VpnsPage() {
         ) : profiles.length === 0 ? (
           <div style={emptyStateStyle}>No VPN servers yet. Add one to get started.</div>
         ) : (
-          <div style={tableWrapperStyle}>
+          <>
+          <div className="vm-vpn-table-desktop" style={tableWrapperStyle}>
             <table style={tableStyle}>
               <thead>
                 <tr>
@@ -1463,12 +1464,146 @@ export default function VpnsPage() {
               </tbody>
             </table>
           </div>
+          <div className="vm-vpn-cards-mobile">
+            {profiles.map((profile) => {
+              const deleteDisabled = isDeleting && deleteMutation.variables?.id === profile.id;
+              const editDisabled =
+                isSaving || (isDeleting && deleteMutation.variables?.id === profile.id);
+              const setupBusy =
+                (setupMutation.isPending && setupMutation.variables === profile.id) ||
+                (setupTerminalProfile?.id === profile.id && !setupTerminalRunFinished);
+              const panelLoginBusy = (panelLoginBusyById[profile.id] ?? 0) > 0;
+              const panelRecheckBusy =
+                profile.panelReachability === "checking" ||
+                (panelReachabilityCheckMutation.isPending &&
+                  panelReachabilityCheckMutation.variables === profile.id);
+
+              return (
+                <article key={profile.id} className="vm-vpn-mobile-card">
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px" }}>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 700, fontSize: "1.05rem", color: "#111827", overflowWrap: "anywhere" }}>
+                        {profile.label}
+                      </div>
+                      <div style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: "0.85rem", color: "#4b5563", marginTop: "2px", overflowWrap: "anywhere" }}>
+                        {profile.host}
+                      </div>
+                    </div>
+                    {profile.operationalStatus === "working" ? (
+                      <span style={statusWorkingStyle}>Working</span>
+                    ) : (
+                      <span style={statusPendingStyle}>Pending</span>
+                    )}
+                  </div>
+
+                  <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "8px", padding: "8px 10px", borderRadius: "10px", background: "#f9fafb", border: "1px solid #e5e7eb" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: "6px", minWidth: 0 }}>
+                      <span style={panelReachabilityStyle}>
+                        {profile.panelReachability === "checking"
+                          ? "Panel: checking…"
+                          : profile.panelReachability === "reachable"
+                            ? "Panel: OK"
+                            : profile.panelReachability === "unreachable"
+                              ? "Panel: unreachable"
+                              : "Panel: not checked"}
+                      </span>
+                      <button
+                        className="vm-compact-btn"
+                        aria-busy={panelRecheckBusy}
+                        aria-label={`Recheck panel HTTPS reachability for ${profile.label}`}
+                        disabled={panelRecheckBusy}
+                        onClick={() => {
+                          panelReachabilityCheckMutation.mutate(profile.id);
+                        }}
+                        style={{ ...panelReachabilityRefreshButtonStyle, width: "32px", height: "32px" }}
+                        title="Check panel now"
+                        type="button"
+                      >
+                        <PanelReachabilityRefreshIcon />
+                      </button>
+                    </div>
+                    {profile.panelUrl ? (
+                      <a
+                        href={profile.panelUrl}
+                        rel="noopener noreferrer"
+                        style={{ color: "#1d4ed8", fontWeight: 600, fontSize: "0.9rem", textDecoration: "none" }}
+                        target="_blank"
+                      >
+                        Open panel ↗
+                      </a>
+                    ) : null}
+                  </div>
+
+                  {profile.operationalStatus === "working" ? (
+                    <div className="vm-vpn-mobile-card-actions">
+                      <button
+                        aria-busy={panelLoginBusy}
+                        disabled={panelLoginBusy}
+                        onClick={() => void copyPanelField(profile.id, "adminUsername")}
+                        style={{ ...secondaryButtonStyle, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "6px" }}
+                        type="button"
+                      >
+                        <ClipboardIcon /> Panel user
+                      </button>
+                      <button
+                        aria-busy={panelLoginBusy}
+                        disabled={panelLoginBusy}
+                        onClick={() => void copyPanelField(profile.id, "adminPassword")}
+                        style={{ ...secondaryButtonStyle, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "6px" }}
+                        type="button"
+                      >
+                        <ClipboardIcon /> Panel pass
+                      </button>
+                    </div>
+                  ) : null}
+
+                  <div className="vm-vpn-mobile-card-actions">
+                    {profile.operationalStatus === "pending" ? (
+                      <button
+                        disabled={editDisabled || setupBusy}
+                        onClick={() => void handleSetup(profile)}
+                        style={{ ...primaryButtonStyle, gridColumn: "1 / -1" }}
+                        type="button"
+                      >
+                        {setupBusy ? "Setting up..." : "Setup"}
+                      </button>
+                    ) : null}
+                    <button
+                      disabled={editDisabled}
+                      onClick={() => setSshProfile(profile)}
+                      style={secondaryButtonStyle}
+                      type="button"
+                    >
+                      SSH
+                    </button>
+                    <button
+                      disabled={editDisabled}
+                      onClick={() => setModalState({ mode: "edit", profile })}
+                      style={secondaryButtonStyle}
+                      type="button"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      disabled={deleteDisabled}
+                      onClick={() => void handleDelete(profile)}
+                      style={{ ...dangerButtonStyle, gridColumn: "1 / -1" }}
+                      type="button"
+                    >
+                      {deleteDisabled ? "Deleting..." : "Delete"}
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+          </>
         )}
       </section>
 
       {modalState ? (
-        <div role="dialog" aria-modal="true" style={modalBackdropStyle}>
-          <section style={modalCardStyle}>
+        <div className="vm-modal-backdrop" role="dialog" aria-modal="true" style={modalBackdropStyle}>
+          <section className="vm-modal-dialog" style={modalCardStyle}>
             <div style={modalHeaderStyle}>
               <div>
                 <div style={eyebrowStyle}>{modalState.mode === "edit" ? "Update server" : "New server"}</div>
@@ -1579,7 +1714,7 @@ export default function VpnsPage() {
                 </div>
               </details>
 
-              <div style={formRowStyle}>
+              <div className="vm-grid-2" style={formRowStyle}>
                 <label style={labelStyle}>
                   SSH port
                   <input

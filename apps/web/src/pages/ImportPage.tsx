@@ -278,8 +278,8 @@ export default function ImportPage() {
     textareaRaw.trim() !== "" || clipboardRoot !== null || fileEntries.length > 0;
 
   return (
-    <section style={cardStyle}>
-      <div style={headerRowStyle}>
+    <section className="vm-card" style={cardStyle}>
+      <div className="vm-page-header" style={headerRowStyle}>
         <div>
           <div style={eyebrowStyle}>Import</div>
           <h2 style={pageTitleStyle}>Import configuration</h2>

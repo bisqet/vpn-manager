@@ -123,7 +123,7 @@ export default function DiscordMonitoringPanel() {
         </p>
       </header>
 
-      <form onSubmit={handleSubmit} style={cardStyle}>
+      <form onSubmit={handleSubmit} className="vm-card" style={cardStyle}>
         <label style={checkboxRowStyle}>
           <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
           <span>Enable stability monitoring & Discord notifications</span>
@@ -165,7 +165,7 @@ export default function DiscordMonitoringPanel() {
           />
         </label>
 
-        <div style={grid2Style}>
+        <div className="vm-grid-2" style={grid2Style}>
           <label style={labelStyle}>
             Probe interval (seconds)
             <input
@@ -273,13 +273,13 @@ export default function DiscordMonitoringPanel() {
       </form>
 
       {status ? (
-        <section style={cardStyle}>
+        <section className="vm-card" style={cardStyle}>
           <h3 style={subheadingStyle}>Live status</h3>
           <p style={mutedStyle}>
             Monitoring {status.enabled ? "on" : "off"} · probe every {status.probeIntervalSec}s
             {status.lastTickAt ? ` · last tick ${status.lastTickAt}` : ""}
           </p>
-          <div style={tableWrapStyle}>
+          <div className="vm-table-scroll" style={tableWrapStyle}>
             <table style={tableStyle}>
               <thead>
                 <tr>

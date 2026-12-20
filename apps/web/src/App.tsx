@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import type { CSSProperties } from "react";
-import { Navigate, NavLink, Outlet, Route, Routes } from "react-router-dom";
+import { useEffect, useState, type CSSProperties } from "react";
+import { Navigate, NavLink, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import { authQueryKey, fetchCurrentUser } from "./api/client";
 import ChainsPage from "./pages/ChainsPage";
 import ExportPage from "./pages/ExportPage";
@@ -21,6 +21,76 @@ const navItems = [
   { path: "/export", label: "Export" },
   { path: "/settings", label: "Settings" },
 ] as const;
+
+const mobilePrimaryNav = [
+  { path: "/vpns", label: "VPNs", icon: "server" },
+  { path: "/chains", label: "Chains", icon: "chain" },
+  { path: "/users", label: "Users", icon: "users" },
+  { path: "/settings", label: "Settings", icon: "settings" },
+] as const;
+
+const mobileMoreNav = [
+  { path: "/routing", label: "Routing" },
+  { path: "/import", label: "Import" },
+  { path: "/export", label: "Export" },
+] as const;
+
+function NavIcon({ name }: { name: "server" | "chain" | "users" | "settings" | "more" }) {
+  const common = {
+    width: 20,
+    height: 20,
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 2,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+    "aria-hidden": true,
+  };
+
+  switch (name) {
+    case "server":
+      return (
+        <svg {...common}>
+          <rect x="2" y="3" width="20" height="7" rx="2" />
+          <rect x="2" y="14" width="20" height="7" rx="2" />
+          <line x1="6" y1="6.5" x2="6.01" y2="6.5" />
+          <line x1="6" y1="17.5" x2="6.01" y2="17.5" />
+        </svg>
+      );
+    case "chain":
+      return (
+        <svg {...common}>
+          <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+          <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+        </svg>
+      );
+    case "users":
+      return (
+        <svg {...common}>
+          <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+          <circle cx="9" cy="7" r="4" />
+          <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+          <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+        </svg>
+      );
+    case "settings":
+      return (
+        <svg {...common}>
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </svg>
+      );
+    case "more":
+      return (
+        <svg {...common}>
+          <circle cx="12" cy="12" r="1.5" fill="currentColor" />
+          <circle cx="5" cy="12" r="1.5" fill="currentColor" />
+          <circle cx="19" cy="12" r="1.5" fill="currentColor" />
+        </svg>
+      );
+  }
+}
 
 export default function App() {
   return (
@@ -43,11 +113,18 @@ export default function App() {
 }
 
 function ProtectedLayout() {
+  const location = useLocation();
+  const [moreOpen, setMoreOpen] = useState(false);
+
   const sessionQuery = useQuery({
     queryKey: authQueryKey,
     queryFn: fetchCurrentUser,
     retry: false,
   });
+
+  useEffect(() => {
+    setMoreOpen(false);
+  }, [location.pathname]);
 
   if (sessionQuery.isPending) {
     return <FullScreenMessage title="Checking session..." />;
@@ -66,15 +143,28 @@ function ProtectedLayout() {
     return <Navigate to="/login" replace />;
   }
 
+  const activeNavItem = navItems.find((item) => location.pathname.startsWith(item.path));
+  const isMoreRouteActive = mobileMoreNav.some((item) => location.pathname.startsWith(item.path));
+
   return (
-    <div style={shellStyle}>
-      <aside style={sidebarStyle}>
+    <div className="vm-shell">
+      <header className="vm-mobile-header">
+        <div className="vm-mobile-header-brand">
+          <span className="vm-mobile-header-title">VPN Manager</span>
+          {activeNavItem ? (
+            <span className="vm-mobile-header-pill">{activeNavItem.label}</span>
+          ) : null}
+        </div>
+        <span className="vm-mobile-header-user">{sessionQuery.data.user.username}</span>
+      </header>
+
+      <aside className="vm-sidebar">
         <div>
           <div style={eyebrowStyle}>VPN Manager</div>
           <h1 style={sidebarTitleStyle}>Control panel</h1>
           <p style={sidebarCopyStyle}>Signed in as {sessionQuery.data.user.username}</p>
         </div>
-        <nav style={navStyle}>
+        <nav style={navStyle} aria-label="Primary navigation">
           {navItems.map((item) => (
             <NavLink
               key={item.path}
@@ -90,9 +180,81 @@ function ProtectedLayout() {
           ))}
         </nav>
       </aside>
-      <main style={mainStyle}>
+
+      <main className="vm-main">
         <Outlet />
       </main>
+
+      <nav className="vm-mobile-bottom-nav" aria-label="Mobile navigation">
+        {mobilePrimaryNav.map((item) => (
+          <NavLink
+            key={item.path}
+            to={item.path}
+            className={({ isActive }) =>
+              `vm-bottom-nav-item${isActive ? " active" : ""}`
+            }
+          >
+            <NavIcon name={item.icon} />
+            <span>{item.label}</span>
+          </NavLink>
+        ))}
+        <button
+          type="button"
+          className={`vm-bottom-nav-item${moreOpen || isMoreRouteActive ? " active" : ""}`}
+          onClick={() => setMoreOpen((open) => !open)}
+          aria-expanded={moreOpen}
+          aria-controls="mobile-more-menu"
+        >
+          <NavIcon name="more" />
+          <span>More</span>
+        </button>
+      </nav>
+
+      {moreOpen ? (
+        <div
+          className="vm-mobile-drawer-backdrop"
+          role="presentation"
+          onClick={() => setMoreOpen(false)}
+        >
+          <div
+            id="mobile-more-menu"
+            className="vm-mobile-drawer"
+            role="dialog"
+            aria-modal="true"
+            aria-label="More navigation"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="vm-mobile-drawer-header">
+              <div>
+                <div style={eyebrowStyle}>More tools</div>
+                <div style={{ fontSize: "0.9rem", color: "#4b5563", marginTop: "2px" }}>
+                  Signed in as {sessionQuery.data.user.username}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMoreOpen(false)}
+                style={drawerCloseButtonStyle}
+              >
+                Close
+              </button>
+            </div>
+            {mobileMoreNav.map((item) => (
+              <NavLink
+                key={item.path}
+                to={item.path}
+                className={({ isActive }) =>
+                  `vm-mobile-drawer-link${isActive ? " active" : ""}`
+                }
+                onClick={() => setMoreOpen(false)}
+              >
+                <span>{item.label}</span>
+                <span aria-hidden="true">→</span>
+              </NavLink>
+            ))}
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -106,7 +268,7 @@ function FullScreenMessage({
 }) {
   return (
     <div style={fullScreenStyle}>
-      <section style={messageCardStyle}>
+      <section className="vm-card" style={messageCardStyle}>
         <h1 style={pageTitleStyle}>{title}</h1>
         {message ? <p style={helperTextStyle}>{message}</p> : null}
       </section>
@@ -115,31 +277,11 @@ function FullScreenMessage({
 }
 
 const fullScreenStyle: CSSProperties = {
-  minHeight: "100vh",
+  minHeight: "100dvh",
   display: "flex",
   alignItems: "center",
   justifyContent: "center",
-  padding: "24px",
-};
-
-const shellStyle: CSSProperties = {
-  minHeight: "100vh",
-  display: "grid",
-  gridTemplateColumns: "240px 1fr",
-  background: "#e5e7eb",
-};
-
-const sidebarStyle: CSSProperties = {
-  display: "flex",
-  flexDirection: "column",
-  justifyContent: "space-between",
-  padding: "24px",
-  background: "#f9fafb",
-  borderRight: "1px solid #d1d5db",
-};
-
-const mainStyle: CSSProperties = {
-  padding: "24px",
+  padding: "16px",
 };
 
 const navStyle: CSSProperties = {
@@ -152,6 +294,16 @@ const navLinkStyle: CSSProperties = {
   borderRadius: "10px",
   textDecoration: "none",
   fontWeight: 600,
+};
+
+const drawerCloseButtonStyle: CSSProperties = {
+  padding: "8px 14px",
+  borderRadius: "10px",
+  border: "1px solid #d1d5db",
+  background: "#ffffff",
+  color: "#111827",
+  fontWeight: 600,
+  cursor: "pointer",
 };
 
 const messageCardStyle: CSSProperties = {

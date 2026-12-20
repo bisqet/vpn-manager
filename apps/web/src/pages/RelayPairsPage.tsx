@@ -282,7 +282,7 @@ export default function RelayPairsPage() {
         <p style={{ padding: "8px 12px", background: "#f3f4f6", borderRadius: 8, color: "#111827" }}>{opsMessage}</p>
       ) : null}
 
-      <section style={cardStyle}>
+      <section className="vm-card" style={cardStyle}>
         <h2 style={h2}>New pair</h2>
         <div style={gridStyle}>
           <label>

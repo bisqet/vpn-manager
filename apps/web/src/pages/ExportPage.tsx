@@ -164,8 +164,8 @@ export default function ExportPage() {
   }
 
   return (
-    <section style={cardStyle}>
-      <div style={headerRowStyle}>
+    <section className="vm-card" style={cardStyle}>
+      <div className="vm-page-header" style={headerRowStyle}>
         <div>
           <div style={eyebrowStyle}>Export</div>
           <h2 style={pageTitleStyle}>Chain export</h2>

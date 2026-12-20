@@ -1,0 +1,364 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  max-width: 100%;
+  overflow-x: clip;
+  -webkit-text-size-adjust: 100%;
+}
+
+code,
+pre {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* App Shell — Desktop (>= 900px) */
+.vm-shell {
+  min-height: 100dvh;
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  background: #e5e7eb;
+}
+
+.vm-sidebar {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 24px;
+  background: #f9fafb;
+  border-right: 1px solid #d1d5db;
+  position: sticky;
+  top: 0;
+  height: 100dvh;
+  overflow-y: auto;
+}
+
+.vm-main {
+  padding: 24px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.vm-mobile-header,
+.vm-mobile-bottom-nav,
+.vm-mobile-drawer-backdrop {
+  display: none;
+}
+
+/* VPNs responsive list: table on desktop, cards on mobile */
+.vm-vpn-table-desktop {
+  display: block;
+}
+
+.vm-vpn-cards-mobile {
+  display: none;
+}
+
+.vm-table-scroll {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.vm-card {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Tablet & Mobile (< 900px) */
+@media (max-width: 899px) {
+  .vm-shell {
+    display: flex;
+    flex-direction: column;
+    min-height: 100dvh;
+    background: #e5e7eb;
+  }
+
+  .vm-sidebar {
+    display: none;
+  }
+
+  .vm-mobile-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 14px 10px;
+    background: rgba(249, 250, 251, 0.96);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border-bottom: 1px solid #d1d5db;
+  }
+
+  .vm-mobile-header-brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .vm-mobile-header-title {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 700;
+    color: #111827;
+    white-space: nowrap;
+  }
+
+  .vm-mobile-header-pill {
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: #374151;
+    background: #e5e7eb;
+    padding: 3px 8px;
+    border-radius: 999px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .vm-mobile-header-user {
+    font-size: 0.8rem;
+    font-weight: 500;
+    color: #4b5563;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 110px;
+  }
+
+  .vm-main {
+    flex: 1;
+    padding: 12px 12px calc(76px + env(safe-area-inset-bottom, 0px));
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .vm-mobile-bottom-nav {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 2px;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
+    background: rgba(255, 255, 255, 0.98);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border-top: 1px solid #d1d5db;
+    padding: 4px 6px calc(4px + env(safe-area-inset-bottom, 0px));
+    box-shadow: 0 -4px 16px rgba(15, 23, 42, 0.06);
+  }
+
+  .vm-bottom-nav-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    min-height: 50px;
+    padding: 6px 2px;
+    border-radius: 10px;
+    text-decoration: none;
+    font-size: 11px;
+    font-weight: 600;
+    color: #4b5563;
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    font-family: inherit;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .vm-bottom-nav-item.active {
+    color: #111827;
+    background: #eef2f7;
+  }
+
+  .vm-mobile-drawer-backdrop {
+    display: flex;
+    align-items: flex-end;
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    background: rgba(15, 23, 42, 0.45);
+  }
+
+  .vm-mobile-drawer {
+    width: 100%;
+    background: #ffffff;
+    border-radius: 18px 18px 0 0;
+    padding: 16px 16px calc(20px + env(safe-area-inset-bottom, 0px));
+    box-shadow: 0 -12px 32px rgba(15, 23, 42, 0.18);
+    display: grid;
+    gap: 8px;
+  }
+
+  .vm-mobile-drawer-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 8px;
+    border-bottom: 1px solid #e5e7eb;
+    margin-bottom: 4px;
+  }
+
+  .vm-mobile-drawer-link {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 48px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    text-decoration: none;
+    font-size: 1rem;
+    font-weight: 600;
+    color: #111827;
+    background: #f9fafb;
+    border: 1px solid #e5e7eb;
+  }
+
+  .vm-mobile-drawer-link.active {
+    background: #111827;
+    color: #ffffff;
+    border-color: #111827;
+  }
+
+  /* Switch VPN table to mobile card layout */
+  .vm-vpn-table-desktop {
+    display: none;
+  }
+
+  .vm-vpn-cards-mobile {
+    display: grid;
+    gap: 12px;
+    margin-top: 16px;
+  }
+
+  .vm-vpn-mobile-card {
+    border: 1px solid #e5e7eb;
+    border-radius: 14px;
+    padding: 14px;
+    background: #ffffff;
+    display: grid;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .vm-vpn-mobile-card-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  /* Prevent iOS/Android auto-zoom on form controls */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+  select,
+  textarea {
+    font-size: 16px !important;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  input[type="checkbox"],
+  input[type="radio"] {
+    width: 20px;
+    height: 20px;
+    flex-shrink: 0;
+  }
+
+  /* Touch-friendly tap targets (>= 44px) */
+  button:not(.vm-compact-btn) {
+    min-height: 44px;
+  }
+
+  /* Tighter card padding on phones */
+  .vm-card {
+    padding: 16px !important;
+    border-radius: 14px !important;
+  }
+
+  .vm-main section,
+  .vm-main form,
+  .vm-main div {
+    max-width: 100%;
+  }
+}
+
+/* Narrow phone layout (< 640px) */
+@media (max-width: 639px) {
+  .vm-page-header {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 12px !important;
+  }
+
+  .vm-page-header > button,
+  .vm-full-width-mobile {
+    width: 100% !important;
+  }
+
+  .vm-grid-2,
+  .vm-grid-3,
+  .vm-chain-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  .vm-hop-row {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 8px !important;
+  }
+
+  .vm-user-actions {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    width: 100%;
+    gap: 8px !important;
+  }
+
+  .vm-user-actions-primary {
+    grid-column: 1 / -1;
+    width: 100%;
+  }
+
+  /* Modals become comfortable bottom sheets */
+  .vm-modal-backdrop {
+    padding: 0 !important;
+    align-items: flex-end !important;
+  }
+
+  .vm-modal-dialog {
+    width: 100% !important;
+    max-width: 100% !important;
+    max-height: 92dvh !important;
+    border-radius: 18px 18px 0 0 !important;
+    padding: 16px !important;
+    padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px)) !important;
+    overflow-y: auto !important;
+  }
+}
+
+@media (max-width: 639px) {
+  .vm-chain-rail-card {
+    min-width: min(280px, calc(100vw - 64px)) !important;
+    max-width: calc(100vw - 56px) !important;
+  }
+
+  .vm-chain-rail-card-content {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 10px !important;
+  }
+}
