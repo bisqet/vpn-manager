@@ -50,12 +50,35 @@ function defaultPanelFetchFn(): typeof fetch {
   return baseFetch;
 }
 
+export async function fetchPanelCsrf(
+  url: string,
+  fetchFn: typeof fetch,
+  cookieHeader = "",
+): Promise<{ csrfToken: string; preCookie: string }> {
+  try {
+    const res = await fetchFn(url, {
+      method: "GET",
+      headers: {
+        accept: "text/html",
+        ...(cookieHeader ? { cookie: cookieHeader } : {}),
+      },
+    });
+    if (!res.ok) return { csrfToken: "", preCookie: "" };
+    const preCookie = extractSessionCookieHeader(readSetCookieLines(res.headers));
+    const html = await res.text();
+    const m = /<meta\s+name=["']csrf-token["']\s+content=["']([^"']+)["']/i.exec(html);
+    return { csrfToken: m?.[1] ?? "", preCookie };
+  } catch {
+    return { csrfToken: "", preCookie: "" };
+  }
+}
+
 export async function loginCookie(input: {
   panelBaseUrl: string;
   adminUsername: string;
   adminPassword: string;
   fetchFn?: typeof fetch;
-}): Promise<{ base: string; cookieHeader: string }> {
+}): Promise<{ base: string; cookieHeader: string; csrfToken?: string }> {
   const fetchFn = input.fetchFn ?? defaultPanelFetchFn();
   return withPanelTlsInsecureHttpFallback(input.panelBaseUrl, async (base) => {
     const loginUrl = new URL("login", base).href;
@@ -65,7 +88,7 @@ export async function loginCookie(input: {
       twoFactorCode: "",
     });
 
-    const loginResponse = await fetchFn(loginUrl, {
+    let loginResponse = await fetchFn(loginUrl, {
       method: "POST",
       headers: {
         "content-type": "application/x-www-form-urlencoded;charset=UTF-8",
@@ -74,13 +97,40 @@ export async function loginCookie(input: {
       body: loginBody.toString(),
     });
 
+    let preCookie = "";
+    let csrfToken = "";
+    if (loginResponse.status === 403) {
+      const pre = await fetchPanelCsrf(base, fetchFn);
+      preCookie = pre.preCookie;
+      csrfToken = pre.csrfToken;
+      if (csrfToken || preCookie) {
+        loginResponse = await fetchFn(loginUrl, {
+          method: "POST",
+          headers: {
+            "content-type": "application/x-www-form-urlencoded;charset=UTF-8",
+            accept: "application/json",
+            origin: new URL(base).origin,
+            referer: base,
+            ...(preCookie ? { cookie: preCookie } : {}),
+            ...(csrfToken ? { "x-csrf-token": csrfToken } : {}),
+          },
+          body: loginBody.toString(),
+        });
+      }
+    }
+
     const loginJson = await readPanelJson(loginResponse);
     requireSuccess(loginJson, "login failed");
 
-    const cookieHeader = extractSessionCookieHeader(readSetCookieLines(loginResponse.headers));
+    let cookieHeader = extractSessionCookieHeader(readSetCookieLines(loginResponse.headers)) || preCookie;
     if (!cookieHeader) {
       throw new PanelRequestError("login succeeded but session cookie (3x-ui) was not set");
     }
-    return { base, cookieHeader };
+    if (csrfToken) {
+      const post = await fetchPanelCsrf(new URL("panel/", base).href, fetchFn, cookieHeader);
+      if (post.preCookie) cookieHeader = post.preCookie;
+      if (post.csrfToken) csrfToken = post.csrfToken;
+    }
+    return csrfToken ? { base, cookieHeader, csrfToken } : { base, cookieHeader };
   });
 }

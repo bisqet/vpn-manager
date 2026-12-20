@@ -1,4 +1,5 @@
 import { inboundTagFromAddResponse, parseInboundIdFromAddJson } from "./panelInboundAddUtils";
+import { fetchPanelCsrf } from "./panelLoginCookie";
 import { PanelRequestError } from "./panelRequestError";
 
 export type ChainClientAccessResult = { vlessShareLink: string; subscriptionUrl: string };
@@ -395,7 +396,7 @@ export async function provisionChainClientAccess(
       twoFactorCode: "",
     });
 
-    const loginResponse = await fetchFn(loginUrl, {
+    let loginResponse = await fetchFn(loginUrl, {
       method: "POST",
       headers: {
         "content-type": "application/x-www-form-urlencoded;charset=UTF-8",
@@ -404,14 +405,42 @@ export async function provisionChainClientAccess(
       body: loginBody.toString(),
     });
 
+    let preCookie = "";
+    let csrfToken = "";
+    if (loginResponse.status === 403) {
+      const pre = await fetchPanelCsrf(base, fetchFn);
+      preCookie = pre.preCookie;
+      csrfToken = pre.csrfToken;
+      if (csrfToken || preCookie) {
+        loginResponse = await fetchFn(loginUrl, {
+          method: "POST",
+          headers: {
+            "content-type": "application/x-www-form-urlencoded;charset=UTF-8",
+            accept: "application/json",
+            origin: new URL(base).origin,
+            referer: base,
+            ...(preCookie ? { cookie: preCookie } : {}),
+            ...(csrfToken ? { "x-csrf-token": csrfToken } : {}),
+          },
+          body: loginBody.toString(),
+        });
+      }
+    }
+
     const scLines = readSetCookieLines(loginResponse.headers);
 
     const loginJson = await readPanelJson(loginResponse);
     requireSuccess(loginJson, "login failed");
 
-    const cookieHeader = extractSessionCookieHeader(scLines);
+    let cookieHeader = extractSessionCookieHeader(scLines) || preCookie;
     if (!cookieHeader) {
       throw new PanelRequestError("login succeeded but session cookie (3x-ui) was not set");
+    }
+
+    if (csrfToken) {
+      const post = await fetchPanelCsrf(new URL("panel/", base).href, fetchFn, cookieHeader);
+      if (post.preCookie) cookieHeader = post.preCookie;
+      if (post.csrfToken) csrfToken = post.csrfToken;
     }
 
     const usedPorts = await fetchInboundUsedPorts({ panelApiBase: base, cookieHeader, fetchFn });
@@ -419,13 +448,21 @@ export async function provisionChainClientAccess(
     const inboundBody: Record<string, unknown> = { ...input.inboundBody, port: listenPort };
 
     const addUrl = new URL("panel/api/inbounds/add", base).href;
+    const addHeaders: Record<string, string> = {
+      "content-type": "application/json",
+      accept: "application/json",
+      cookie: cookieHeader,
+      ...(csrfToken
+        ? {
+            origin: new URL(base).origin,
+            referer: new URL("panel/", base).href,
+            "x-csrf-token": csrfToken,
+          }
+        : {}),
+    };
     const addResponse = await fetchFn(addUrl, {
       method: "POST",
-      headers: {
-        "content-type": "application/json",
-        accept: "application/json",
-        cookie: cookieHeader,
-      },
+      headers: addHeaders,
       body: JSON.stringify(inboundBody),
     });
 

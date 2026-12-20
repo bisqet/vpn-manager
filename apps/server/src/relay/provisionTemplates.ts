@@ -198,7 +198,10 @@ export function renderExitProvisionExtras(
       subscribers,
       lockSeed: secrets.subscriptionSyncKey,
     }),
-    "/opt/vpn-manager/test-selfsteal/Caddyfile": `${tls} {
+    "/opt/vpn-manager/test-selfsteal/Caddyfile": `{
+  auto_https disable_redirects
+}
+${tls} {
   tls internal
   https_port 8444
   respond "ok" 200

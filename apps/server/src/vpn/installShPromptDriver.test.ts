@@ -232,4 +232,11 @@ describe("runPromptDriver", () => {
     expect(result.status).toBe("timeout");
     expect(result.lastRuleId).toBe("ssl-menu-ip-vs-domain");
   });
+  test("answers 3x-ui 3.12+ Database Selection prompt with 1", () => {
+    const rules = createInstallShPromptRules({ panelHostname: "panel.example.com", isPanelIp: false });
+    const dbRule = rules.find((r) => r.id === "database-selection");
+    expect(dbRule).toBeDefined();
+    expect(dbRule?.whenIncludes).toBe("Choose [1]:");
+    expect(dbRule?.send).toBe("1");
+  });
 });
