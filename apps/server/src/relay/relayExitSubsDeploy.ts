@@ -35,12 +35,40 @@ function decodeLinksB64(lines: string | null): string {
   return Buffer.from(lines, "base64").toString("utf8");
 }
 
+function singboxOutboundNeedsRebuild(outbounds: unknown): boolean {
+  if (!Array.isArray(outbounds) || outbounds.length === 0) return true;
+  for (const item of outbounds) {
+    if (!item || typeof item !== "object") continue;
+    const o = item as Record<string, unknown>;
+    const tls = o.tls as Record<string, unknown> | undefined;
+    if (o.type === "hysteria2") {
+      const obfs = o.obfs as Record<string, unknown> | undefined;
+      if (tls?.enabled !== true || typeof o.password !== "string" || !o.password || typeof obfs?.password !== "string" || !obfs.password) {
+        return true;
+      }
+    }
+    if (o.type === "tuic") {
+      if (tls?.enabled !== true || typeof o.uuid !== "string" || !o.uuid || typeof o.password !== "string" || !o.password) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function subscriberArtifactNeedsRebuild(raw: string | null, kind: "xray" | "singbox"): boolean {
   if (!raw?.trim() || raw.trim() === "{}") return true;
   try {
     const doc = JSON.parse(raw) as Record<string, unknown>;
     if (kind === "singbox") {
-      return typeof doc.dns !== "object" || doc.dns === null || typeof doc.route !== "object" || doc.route === null;
+      if (typeof doc.dns !== "object" || doc.dns === null || typeof doc.route !== "object" || doc.route === null) {
+        return true;
+      }
+      const dnsServers = (doc.dns as { servers?: unknown[] }).servers;
+      if (Array.isArray(dnsServers) && dnsServers.some((s) => typeof s === "object" && s !== null && "type" in s)) {
+        return true;
+      }
+      return singboxOutboundNeedsRebuild(doc.outbounds);
     }
     const outbounds = doc.outbounds;
     return !Array.isArray(outbounds) || outbounds.length === 0;
@@ -199,8 +227,13 @@ export async function buildExitSubsSftpFiles(input: {
 
     const needsXray = subscriberArtifactNeedsRebuild(xrayText, "xray");
     const needsSingbox = subscriberArtifactNeedsRebuild(singText, "singbox") || missingSingboxReality;
-    // Legacy rows (pre profile naming or pre Reality key backfill): rebuild and persist.
-    const legacyLinks = (Boolean(links) && shareLinksLackNames(links)) || missingLinksReality;
+    const missingSelfSignedInsecure =
+      !input.config.adoption &&
+      Boolean(links) &&
+      ((links.includes("hysteria2://") && !links.includes("insecure=1")) ||
+        (links.includes("tuic://") && !links.includes("allow_insecure=1")));
+    // Legacy rows (pre profile naming, pre Reality key backfill, or missing self-signed TLS flags): rebuild and persist.
+    const legacyLinks = (Boolean(links) && shareLinksLackNames(links)) || missingLinksReality || missingSelfSignedInsecure;
     const legacyClash = clashConfigLooksLegacy(clashText) || missingClashReality;
     let rebuiltLinksB64: string | null = null;
     if (!links || needsXray || needsSingbox || legacyLinks || legacyClash) {

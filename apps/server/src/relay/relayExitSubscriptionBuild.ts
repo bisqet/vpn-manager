@@ -46,10 +46,12 @@ export function buildRelaySubscriberArtifacts(
     throw new Error("subscriber build: missing hy2ObfsPassword in pair secrets");
   }
   const vlessId = normalizeVlessUuid(input.token);
+  const tuicSni = config.exitAddresses.tlsName ?? "relay.test";
+  const hy2Pass = `${input.token}:${input.token}`;
   const hy2Auth = `${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}`;
   const shareLines = [
-    `hysteria2://${hy2Auth}@${host}:${hy2Port}/?obfs=salamander&obfs-password=${encodeURIComponent(obfs)}&sni=relay${shareLinkFragment(relayProfileName(config, input.displayName, "hysteria2"))}`,
-    `tuic://${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}@${host}:${tuicPort}/?sni=${config.exitAddresses.tlsName ?? "relay.test"}&congestion_control=bbr${shareLinkFragment(relayProfileName(config, input.displayName, "tuic"))}`,
+    `hysteria2://${hy2Auth}@${host}:${hy2Port}/?obfs=salamander&obfs-password=${encodeURIComponent(obfs)}&sni=relay&insecure=1${shareLinkFragment(relayProfileName(config, input.displayName, "hysteria2"))}`,
+    `tuic://${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}@${host}:${tuicPort}/?sni=${tuicSni}&congestion_control=bbr&allow_insecure=1${shareLinkFragment(relayProfileName(config, input.displayName, "tuic"))}`,
     `vless://${vlessId}@${host}:${visionPort}?encryption=none&security=reality&type=tcp&flow=xtls-rprx-vision${shareLinkFragment(relayProfileName(config, input.displayName, "vision"))}`,
   ];
   const linksB64Lines = encodeSubTxtBody(shareLines.join("\n"));
@@ -88,10 +90,27 @@ export function buildRelaySubscriberArtifacts(
   };
 
   const singbox = {
-    dns: { servers: [{ type: "udp", tag: "local", server: "1.1.1.1" }], rules: [] },
+    dns: { servers: [{ tag: "local", address: "1.1.1.1" }], rules: [] },
     outbounds: [
-      { type: "hysteria2", tag: "hy2", server: host, server_port: hy2Port },
-      { type: "tuic", tag: "tuic", server: host, server_port: tuicPort },
+      {
+        type: "hysteria2",
+        tag: "hy2",
+        server: host,
+        server_port: hy2Port,
+        password: hy2Pass,
+        obfs: { type: "salamander", password: obfs },
+        tls: { enabled: true, server_name: "relay", insecure: true },
+      },
+      {
+        type: "tuic",
+        tag: "tuic",
+        server: host,
+        server_port: tuicPort,
+        uuid: vlessId,
+        password: input.token,
+        congestion_control: "bbr",
+        tls: { enabled: true, server_name: tuicSni, insecure: true },
+      },
       {
         type: "vless",
         tag: "vision",
