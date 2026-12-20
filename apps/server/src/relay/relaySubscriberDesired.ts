@@ -9,7 +9,7 @@ import { patchSubsUsersForMutation } from "./relaySubsUsersLivePatch";
 import { collectRotateCredentialPairs } from "./relaySubscriberRotateCredentials";
 import { patchTuicConfigUserInPlace, tuicIdentityForSubscriber } from "./relayTuicSidecarPatch";
 import { activeCdnFallback } from "./cdnFallback/schema";
-import { appendCdnFallbackExitFiles, XRAY_CDN_CONFIG_PATH } from "./cdnFallback/render";
+import { appendCdnFallbackExitFiles, xrayCdnConfigPath } from "./cdnFallback/render";
 
 export type RelaySubscriberMutation =
   | { kind: "add"; subId: number }
@@ -318,7 +318,8 @@ export function buildAdoptedSubscriberApplyPatches(input: {
     }
   }
 
-  if (activeCdnFallback(input.config) && input.mutation) {
+  const activeCdn = activeCdnFallback(input.config);
+  if (activeCdn && input.mutation) {
     const rows = loadSubscribers(input.db, input.relayPairId);
     const cdnSubs = rows.map((r) => ({
       token: r.token,
@@ -327,8 +328,9 @@ export function buildAdoptedSubscriberApplyPatches(input: {
     }));
     const cdnFiles: Record<string, string> = {};
     appendCdnFallbackExitFiles(cdnFiles, input.config, secrets, cdnSubs);
-    if (cdnFiles[XRAY_CDN_CONFIG_PATH]) {
-      exit[XRAY_CDN_CONFIG_PATH] = cdnFiles[XRAY_CDN_CONFIG_PATH];
+    const cdnConfigPath = xrayCdnConfigPath(activeCdn.serviceName);
+    if (cdnFiles[cdnConfigPath]) {
+      exit[cdnConfigPath] = cdnFiles[cdnConfigPath];
     }
   }
 

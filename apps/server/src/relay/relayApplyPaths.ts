@@ -249,6 +249,11 @@ export function exitRestartUnitsForChangedPaths(
   const backboneActive = opts?.backboneActive ?? "v6";
   const units = new Set<string>();
   for (const p of changed) {
+    const cdnCfgMatch = p.match(/^\/etc\/vpn-relay\/(xray-cdn[a-zA-Z0-9_-]*)\.json$/);
+    if (cdnCfgMatch) {
+      units.add(`${cdnCfgMatch[1]}.service`);
+      continue;
+    }
     const relayEtc =
       p.startsWith("/etc/vpn-relay/") &&
       (p.endsWith(".toml") || p.endsWith(".json") || p.endsWith(".nft")) &&
