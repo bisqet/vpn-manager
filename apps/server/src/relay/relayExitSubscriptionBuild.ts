@@ -1,9 +1,10 @@
 import { normalizeVlessUuid } from "./relayPanelClientMerge";
 import { pickSubscriptionFormat } from "./subscriptionUa";
 import { buildUserSubscriptionBundle, encodeSubTxtBody } from "./subscriptionBuild";
-import { patchClashRuDirect, patchSingboxRuDirect, patchXrayRuDirect } from "./routingPatch";
+import { patchSingboxRuDirect, patchXrayRuDirect } from "./routingPatch";
 import { applyCdnFallbackToSubscriberArtifacts } from "./cdnFallback/subscription";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
+import { buildRelayClashConfig, relayProfileName, shareLinkFragment } from "./relayProfileNames";
 
 export type RelaySubscriberBuildInput = {
   displayName: string;
@@ -47,9 +48,9 @@ export function buildRelaySubscriberArtifacts(
   const vlessId = normalizeVlessUuid(input.token);
   const hy2Auth = `${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}`;
   const shareLines = [
-    `hysteria2://${hy2Auth}@${host}:${hy2Port}/?obfs=salamander&obfs-password=${encodeURIComponent(obfs)}&sni=relay`,
-    `tuic://${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}@${host}:${tuicPort}/?sni=${config.exitAddresses.tlsName ?? "relay.test"}&congestion_control=bbr`,
-    `vless://${vlessId}@${host}:${visionPort}?encryption=none&security=reality&type=tcp&flow=xtls-rprx-vision#${encodeURIComponent(input.displayName)}`,
+    `hysteria2://${hy2Auth}@${host}:${hy2Port}/?obfs=salamander&obfs-password=${encodeURIComponent(obfs)}&sni=relay${shareLinkFragment(relayProfileName(config, input.displayName, "hysteria2"))}`,
+    `tuic://${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}@${host}:${tuicPort}/?sni=${config.exitAddresses.tlsName ?? "relay.test"}&congestion_control=bbr${shareLinkFragment(relayProfileName(config, input.displayName, "tuic"))}`,
+    `vless://${vlessId}@${host}:${visionPort}?encryption=none&security=reality&type=tcp&flow=xtls-rprx-vision${shareLinkFragment(relayProfileName(config, input.displayName, "vision"))}`,
   ];
   const linksB64Lines = encodeSubTxtBody(shareLines.join("\n"));
 
@@ -111,21 +112,21 @@ export function buildRelaySubscriberArtifacts(
     route: { rules: [], final: "auto" },
   };
 
-  const clash = {
-    dns: { enable: true, nameserver: ["1.1.1.1"] },
-    rules: ["MATCH,auto"],
-    proxies: shareLines.map((line, i) => ({
-      name: `${input.displayName}-${i + 1}`,
-      type: "hysteria2",
-      server: host,
-      port: hy2Port,
-    })),
-    "proxy-groups": [{ name: "auto", type: "url-test", proxies: [`${input.displayName}-1`], url: "http://www.gstatic.com/generate_204" }],
-  };
+  const clash = buildRelayClashConfig({
+    config,
+    displayName: input.displayName,
+    token: input.token,
+    host,
+    hy2Port,
+    tuicPort,
+    visionPort,
+    obfsPassword: obfs,
+    vlessUuid: vlessId,
+  });
 
   const patchedXray = patchXrayRuDirect(xray as Parameters<typeof patchXrayRuDirect>[0]);
   const patchedSing = patchSingboxRuDirect(singbox as Parameters<typeof patchSingboxRuDirect>[0]);
-  const patchedClash = patchClashRuDirect(clash as Parameters<typeof patchClashRuDirect>[0]);
+  const patchedClash = clash;
 
   const baseArtifacts: RelaySubscriberArtifacts = {
     linksB64Lines,

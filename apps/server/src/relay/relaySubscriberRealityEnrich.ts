@@ -3,6 +3,7 @@ import type { RelaySubscriberArtifacts } from "./relayExitSubscriptionBuild";
 import { buildUserSubscriptionBundle, encodeSubTxtBody } from "./subscriptionBuild";
 import { applyCdnFallbackToSubscriberArtifacts } from "./cdnFallback/subscription";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
+import { buildRelayClashConfig, relayProfileName, shareLinkFragment } from "./relayProfileNames";
 
 export const E2E_STUB_RU_DOMAIN = "stub-ru.e2e";
 export const E2E_STUB_FOREIGN_DOMAIN = "stub-foreign.e2e";
@@ -34,7 +35,7 @@ function vlessRealityLink(
   if (input.network === "xhttp") {
     q.set("path", "/");
   }
-  return `vless://${input.uuid}@${input.host}:${input.port}?${q.toString()}#${encodeURIComponent(input.name)}`;
+  return `vless://${input.uuid}@${input.host}:${input.port}?${q.toString()}${shareLinkFragment(input.name)}`;
 }
 
 function appendE2eRuDirectRules(xray: Record<string, unknown>): void {
@@ -85,7 +86,7 @@ export function enrichRelaySubscriberArtifacts(
         shortId: vision.shortIds[0] ?? "",
         sni,
         network: "tcp",
-        name: `${input.displayName}-vision`,
+        name: relayProfileName(config, input.displayName, "vision"),
       }),
     );
   }
@@ -99,7 +100,7 @@ export function enrichRelaySubscriberArtifacts(
         shortId: xhttp.shortIds[0] ?? "",
         sni,
         network: "xhttp",
-        name: `${input.displayName}-xhttp`,
+        name: relayProfileName(config, input.displayName, "xhttp"),
       }),
     );
   }
@@ -112,11 +113,26 @@ export function enrichRelaySubscriberArtifacts(
   }
   const hy2Auth = `${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}`;
   lines.push(
-    `hysteria2://${hy2Auth}@${host}:${hy2Port}/?obfs=salamander&obfs-password=${encodeURIComponent(obfs)}&sni=relay`,
-    `tuic://${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}@${host}:${tuicPort}/?sni=${config.exitAddresses.tlsName ?? "relay.test"}&congestion_control=bbr`,
+    `hysteria2://${hy2Auth}@${host}:${hy2Port}/?obfs=salamander&obfs-password=${encodeURIComponent(obfs)}&sni=relay${shareLinkFragment(relayProfileName(config, input.displayName, "hysteria2"))}`,
+    `tuic://${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}@${host}:${tuicPort}/?sni=${config.exitAddresses.tlsName ?? "relay.test"}&congestion_control=bbr${shareLinkFragment(relayProfileName(config, input.displayName, "tuic"))}`,
   );
 
   const linksB64Lines = encodeSubTxtBody(lines.join("\n"));
+  const clash = buildRelayClashConfig({
+    config,
+    displayName: input.displayName,
+    token: input.token,
+    host,
+    hy2Port,
+    tuicPort,
+    visionPort: 9443,
+    obfsPassword: obfs,
+    vlessUuid: uuid,
+    includeVision: Boolean(vision),
+    visionReality: vision
+      ? { publicKeyB64: vision.publicKeyB64, shortId: vision.shortIds[0] ?? "", sni }
+      : undefined,
+  });
 
   const xray = structuredClone(built.xray) as Record<string, unknown>;
   const singbox = structuredClone(built.singbox) as Record<string, unknown>;
@@ -179,7 +195,7 @@ export function enrichRelaySubscriberArtifacts(
     subTxtBody: linksB64Lines,
     xray,
     singbox,
-    clash: built.clash as Record<string, unknown>,
+    clash,
   });
 
   const enriched = {
@@ -187,6 +203,7 @@ export function enrichRelaySubscriberArtifacts(
     linksB64Lines,
     xray,
     singbox,
+    clash,
     bundle,
   };
   return applyCdnFallbackToSubscriberArtifacts(config, secrets, input, enriched);

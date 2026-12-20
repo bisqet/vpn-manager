@@ -11,6 +11,7 @@ import { renderExitSidecarAuthFiles } from "./relaySidecarAuth";
 import { listRelaySubscribers } from "./relaySubscriberDb";
 import { renderExitSubsUsersJson } from "./relaySubsExitSync";
 import { relayApplyPreferActualContent } from "./fileDiff";
+import { clashConfigLooksLegacy, shareLinksLackNames } from "./relayProfileNames";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 
 type SubRow = {
@@ -159,7 +160,11 @@ export async function buildExitSubsSftpFiles(input: {
 
     const needsXray = subscriberArtifactNeedsRebuild(xrayText, "xray");
     const needsSingbox = subscriberArtifactNeedsRebuild(singText, "singbox");
-    if (!links || needsXray || needsSingbox) {
+    // Legacy rows (pre profile naming): unnamed share links / single-protocol clash doc.
+    const legacyLinks = Boolean(links) && shareLinksLackNames(links);
+    const legacyClash = clashConfigLooksLegacy(clashText);
+    let rebuiltLinksB64: string | null = null;
+    if (!links || needsXray || needsSingbox || legacyLinks || legacyClash) {
       const built = enrichRelaySubscriberArtifacts(
         input.config,
         input.secrets,
@@ -173,7 +178,23 @@ export async function buildExitSubsSftpFiles(input: {
       if (!links) links = decodeLinksB64(built.linksB64Lines);
       if (needsXray) xrayText = JSON.stringify(built.xray, null, 2);
       if (needsSingbox) singText = JSON.stringify(built.singbox, null, 2);
-      if (!clashText && built.clash) clashText = JSON.stringify(built.clash, null, 2);
+      if (legacyLinks) {
+        links = decodeLinksB64(built.linksB64Lines);
+        rebuiltLinksB64 = built.linksB64Lines;
+      }
+      if ((!clashText || legacyClash) && built.clash) clashText = JSON.stringify(built.clash, null, 2);
+      if (legacyLinks || legacyClash) {
+        input.db
+          .query(
+            "UPDATE relay_subscribers SET links_b64_lines = ?, clash_json = ?, updated_at = datetime('now') WHERE relay_pair_id = ? AND token = ?",
+          )
+          .run(
+            rebuiltLinksB64 ?? row.links_b64_lines ?? built.linksB64Lines,
+            clashText || null,
+            input.relayPairId,
+            row.token,
+          );
+      }
       if (!awg && built.amneziawgConfig) awg = built.amneziawgConfig;
     }
     const skipAdoptedSubsTree = input.config.adoption?.skipExitSubsPipeline === true;
@@ -187,7 +208,7 @@ export async function buildExitSubsSftpFiles(input: {
       download: liveMeta?.download ?? row.traffic_download ?? 0,
       total: liveMeta?.total ?? row.traffic_total ?? 0,
       expire: liveMeta?.expire ?? row.traffic_expire ?? 0,
-      subTxtBody: row.links_b64_lines ?? encodeSubTxtBody(links),
+      subTxtBody: rebuiltLinksB64 ?? row.links_b64_lines ?? encodeSubTxtBody(links),
       xray: JSON.parse(xrayText || "{}") as Record<string, unknown>,
       singbox: JSON.parse(singText || "{}") as Record<string, unknown>,
       clash: clashText ? (JSON.parse(clashText) as Record<string, unknown>) : undefined,
