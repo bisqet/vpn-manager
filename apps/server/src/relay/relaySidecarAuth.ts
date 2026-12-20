@@ -167,6 +167,8 @@ export function renderExitSidecarAuthFiles(input: {
     obfsPassword: obfs,
     subscribers: input.subscribers,
     ruSocksPort: 10881,
+    tlsCertPath: certPath,
+    tlsKeyPath: keyPath,
     lockSeed,
   });
   const hy2b = renderHy2ServerYaml({
@@ -174,6 +176,8 @@ export function renderExitSidecarAuthFiles(input: {
     obfsPassword: obfsB,
     subscribers: input.subscribers,
     ruSocksPort: 10881,
+    tlsCertPath: certPath,
+    tlsKeyPath: keyPath,
     lockSeed,
   });
   const dockerHy2 = process.env.RELAY_E2E_LOCAL_XRAY === "1";

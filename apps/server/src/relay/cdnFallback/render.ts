@@ -10,6 +10,7 @@ export const CDN_NGINX_CONF_PATH = "/etc/nginx/conf.d/vpn-manager-cdn-origin.con
 export const XRAY_CDN_CONFIG_PATH = "/etc/vpn-relay/xray-cdn.json";
 export const CDN_HC_DELAY_CONFIG_PATH = "/etc/vpn-relay/cdn-hc-delay.json";
 export const CDN_HC_DELAY_SCRIPT_PATH = "/usr/local/lib/vpn-relay/cdn-hc-delay.py";
+export const CDN_QUOTA_GUARD_SCRIPT_PATH = "/usr/local/lib/cdn-quota-guard/guard.py";
 const SYSTEMD = "/etc/systemd/system";
 
 export type CdnSubscriber = { token: string; disabled: boolean; displayName?: string };
@@ -237,7 +238,7 @@ server {
 `;
 }
 
-function renderXrayCdnService(): string {
+function renderXrayCdnService(configPath = XRAY_CDN_CONFIG_PATH): string {
   return `[Unit]
 Description=xray CDN origin (VLESS XHTTP)
 After=network-online.target
@@ -245,13 +246,159 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/xray run -c ${XRAY_CDN_CONFIG_PATH}
+ExecStart=/usr/local/bin/xray run -c ${configPath}
 Restart=always
 RestartSec=3
 NoNewPrivileges=yes
 
 [Install]
 WantedBy=multi-user.target
+`;
+}
+
+export function renderCdnQuotaGuardScript(opts: {
+  wanInterface: string;
+  serviceName: string;
+  monthlyQuotaGb: number;
+  port: number;
+}): string {
+  const iface = opts.wanInterface.replace(/[^a-zA-Z0-9_.-]/g, "") || "ens3";
+  const svc = `${opts.serviceName}.service`;
+  const limitBytes = Math.round(opts.monthlyQuotaGb * 1_000_000_000);
+  const port = Math.trunc(opts.port);
+  return `#!/usr/bin/env python3
+"""vpn-manager CDN monthly traffic quota guard (nftables counters)."""
+import datetime
+import json
+import os
+import subprocess
+
+STATE = "/var/lib/cdn-quota-guard/state.json"
+IFACE = "${iface}"
+SVC = "${svc}"
+PORT = ${port}
+DEF_LIMIT = ${limitBytes}
+
+def log(m):
+    print(m, flush=True)
+
+def sh(*args, check=False):
+    return subprocess.run(args, capture_output=True, text=True, check=check)
+
+def month():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m")
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+
+def load():
+    try:
+        with open(STATE) as f:
+            return json.load(f)
+    except Exception:
+        return {
+            "month": month(),
+            "rx_bytes": 0,
+            "tx_bytes": 0,
+            "total_bytes": 0,
+            "limit_bytes": DEF_LIMIT,
+            "stopped_by_quota": False,
+            "stopped_at": None,
+            "history": [],
+        }
+
+def save(s):
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    s["updated_at"] = now()
+    tmp = STATE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(s, f, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, STATE)
+
+def ensure_rules():
+    if sh("nft", "list", "table", "inet", "cdnquota").returncode == 0:
+        return
+    rules = f"""table inet cdnquota {{
+  counter cdn_tx {{}}
+  counter cdn_rx {{}}
+  chain acct_out {{ type filter hook output priority -150; policy accept; oifname "{IFACE}" tcp sport {PORT} counter name "cdn_tx"; }}
+  chain acct_in {{ type filter hook input priority -150; policy accept; iifname "{IFACE}" tcp dport {PORT} counter name "cdn_rx"; }}
+}}"""
+    subprocess.run(["nft", "-f", "-"], input=rules, text=True, check=True)
+    log("created nft table inet cdnquota")
+
+def read_reset():
+    out = sh("nft", "-j", "reset", "counters", "table", "inet", "cdnquota", check=True).stdout
+    vals = {}
+    for obj in json.loads(out).get("nftables", []):
+        c = obj.get("counter")
+        if c and "name" in c:
+            vals[c["name"]] = c.get("bytes", 0)
+    return vals.get("cdn_rx", 0), vals.get("cdn_tx", 0)
+
+def roll(s):
+    m = month()
+    if s.get("month") != m:
+        s.setdefault("history", []).append(
+            {k: s.get(k) for k in ("month", "rx_bytes", "tx_bytes", "total_bytes", "stopped_by_quota", "stopped_at")}
+        )
+        s["history"] = s["history"][-12:]
+        s.update(month=m, rx_bytes=0, tx_bytes=0, total_bytes=0)
+        log(f"new month {m}: counters reset")
+        if s.get("stopped_by_quota"):
+            s["stopped_by_quota"] = False
+            s["stopped_at"] = None
+            sh("systemctl", "enable", "--now", SVC)
+            log(f"QUOTA: new month, {SVC} re-enabled and started")
+
+def main():
+    s = load()
+    s["limit_bytes"] = DEF_LIMIT
+    ensure_rules()
+    rx, tx = read_reset()
+    roll(s)
+    s["rx_bytes"] += rx
+    s["tx_bytes"] += tx
+    s["total_bytes"] = s["rx_bytes"] + s["tx_bytes"]
+    if s["total_bytes"] >= s["limit_bytes"]:
+        if not s.get("stopped_by_quota"):
+            s["stopped_by_quota"] = True
+            s["stopped_at"] = now()
+            log(f"QUOTA EXCEEDED: {s['total_bytes']} >= {s['limit_bytes']} bytes, stopping {SVC}")
+        if sh("systemctl", "is-active", SVC).stdout.strip() == "active":
+            sh("systemctl", "stop", SVC)
+    save(s)
+    log(f"month={s['month']} rx={rx} tx={tx} total={s['total_bytes']} stopped={s['stopped_by_quota']}")
+
+if __name__ == "__main__":
+    main()
+`;
+}
+
+export function renderCdnQuotaGuardService(): string {
+  return `[Unit]
+Description=CDN (xray-cdn) monthly traffic quota guard
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 ${CDN_QUOTA_GUARD_SCRIPT_PATH}
+`;
+}
+
+export function renderCdnQuotaGuardTimer(interval = "1h"): string {
+  return `[Unit]
+Description=Run cdn-quota-guard periodically
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=${interval}
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
 `;
 }
 
@@ -321,12 +468,30 @@ export function appendCdnFallbackExitFiles(
   if (!secrets.cdnEdgeTokenHex || !secrets.cdnVlessencServerDecryption || !secrets.cdnVlessencClientEncryption) {
     throw new Error("cdn fallback: missing secrets (enable via API to generate)");
   }
-  files[XRAY_CDN_CONFIG_PATH] = renderXrayCdnJson(cf, secrets, subscribers);
-  files[CDN_HC_DELAY_CONFIG_PATH] = renderCdnHcDelayJson(cf);
-  files[CDN_HC_DELAY_SCRIPT_PATH] = renderCdnHcDelayPython(cf);
-  files[CDN_NGINX_CONF_PATH] = renderCdnNginxOrigin(cf, secrets);
-  files[`${SYSTEMD}/xray-cdn.service`] = renderXrayCdnService();
-  files[`${SYSTEMD}/cdn-hc-delay.service`] = renderCdnHcDelayService();
-  files[`${SYSTEMD}/cdn-hc-delay-xray.service`] = renderCdnHcDelayXrayService();
+  const xrayConfigPath = `/etc/vpn-relay/${cf.serviceName}.json`;
+  const nginxConfPath = `/etc/nginx/conf.d/${cf.nginxConfName}`;
+  if (!cf.skipXrayService) {
+    files[xrayConfigPath] = renderXrayCdnJson(cf, secrets, subscribers);
+    files[`${SYSTEMD}/${cf.serviceName}.service`] = renderXrayCdnService(xrayConfigPath);
+  }
+  if (!cf.skipNginxOrigin) {
+    files[nginxConfPath] = renderCdnNginxOrigin(cf, secrets);
+  }
+  if (cf.hcDelayEnabled) {
+    files[CDN_HC_DELAY_CONFIG_PATH] = renderCdnHcDelayJson(cf);
+    files[CDN_HC_DELAY_SCRIPT_PATH] = renderCdnHcDelayPython(cf);
+    files[`${SYSTEMD}/cdn-hc-delay.service`] = renderCdnHcDelayService();
+    files[`${SYSTEMD}/cdn-hc-delay-xray.service`] = renderCdnHcDelayXrayService();
+  }
+  if (cf.quotaGuardEnabled) {
+    files[CDN_QUOTA_GUARD_SCRIPT_PATH] = renderCdnQuotaGuardScript({
+      wanInterface: config.exitAddresses.wanInterface ?? "ens3",
+      serviceName: cf.serviceName,
+      monthlyQuotaGb: cf.monthlyQuotaGb,
+      port: cf.quotaGuardPort,
+    });
+    files[`${SYSTEMD}/cdn-quota-guard.service`] = renderCdnQuotaGuardService();
+    files[`${SYSTEMD}/cdn-quota-guard.timer`] = renderCdnQuotaGuardTimer(cf.quotaGuardInterval);
+  }
   files["/usr/local/sbin/vpn-cdn-probe.sh"] = renderCdnProbeScript(cf, secrets);
 }

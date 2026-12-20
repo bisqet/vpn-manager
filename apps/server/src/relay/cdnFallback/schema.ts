@@ -15,12 +15,24 @@ export const cdnFallbackEndpointSchema = z.object({
   scMaxEachPostBytes: z.number().int().positive().default(2048),
   scMinPostsIntervalMs: z.number().int().nonnegative().default(30),
   vlessencEnabled: z.boolean().default(true),
+  /** Legacy healthcheck delay sidecar (disabled by default). */
+  hcDelayEnabled: z.boolean().default(false),
   healthcheckDelayMs: z.number().int().positive().default(450),
   originLockdown: z.enum(CDN_ORIGIN_LOCKDOWN).default("prep"),
   xrayCdnListenHost: z.string().default("127.0.0.1"),
   xrayCdnListenPort: z.number().int().positive().default(20443),
   cdnHcDelayListenHost: z.string().default("127.0.0.1"),
   cdnHcDelayListenPort: z.number().int().positive().default(1089),
+  /** Monthly traffic quota guard (nftables counters + systemd timer). */
+  quotaGuardEnabled: z.boolean().default(true),
+  monthlyQuotaGb: z.number().positive().default(1000),
+  quotaGuardInterval: z.string().min(1).default("1h"),
+  quotaGuardPort: z.number().int().min(1).max(65535).default(443),
+  /** Non-colliding / shared-host adoption options. */
+  serviceName: z.string().regex(/^[a-zA-Z0-9_-]+$/).default("xray-cdn"),
+  nginxConfName: z.string().regex(/^[a-zA-Z0-9_.-]+$/).default("vpn-manager-cdn-origin.conf"),
+  skipNginxOrigin: z.boolean().default(false),
+  skipXrayService: z.boolean().default(false),
 });
 
 export type CdnFallbackEndpoint = z.infer<typeof cdnFallbackEndpointSchema>;

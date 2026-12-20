@@ -171,4 +171,43 @@ describe("cdn fallback provision merge", () => {
     expect(files["/etc/systemd/system/xray-cdn.service"]).toContain("xray-cdn.json");
     expect(files["/usr/local/sbin/vpn-cdn-probe.sh"]).toContain("X-Edge-Token");
   });
+  test("hc-delay is disabled by default and quota-guard defaults to 1000 GB", async () => {
+    const config = baseConfig();
+    const secrets = await secretsWithCdn();
+    const files: Record<string, string> = {};
+    appendCdnFallbackExitFiles(files, config, secrets, []);
+    expect(files["/etc/systemd/system/cdn-hc-delay.service"]).toBeUndefined();
+    expect(files["/etc/systemd/system/cdn-hc-delay-xray.service"]).toBeUndefined();
+    expect(files["/usr/local/lib/cdn-quota-guard/guard.py"]).toContain("DEF_LIMIT = 1000000000000");
+    expect(files["/usr/local/lib/cdn-quota-guard/guard.py"]).toContain('SVC = "xray-cdn.service"');
+    expect(files["/etc/systemd/system/cdn-quota-guard.service"]).toContain("guard.py");
+    expect(files["/etc/systemd/system/cdn-quota-guard.timer"]).toContain("OnUnitActiveSec=1h");
+  });
+
+  test("supports non-colliding service/nginx names and shared-host skip flags", async () => {
+    const config = withDefaultRelayConfig({
+      name: "cdn-shared",
+      entryAddresses: { ipv4: "203.0.113.10" },
+      exitAddresses: { ipv4: "198.51.100.20", wanInterface: "eth0", tlsName: "exit.example.com" },
+      cdnFallback: {
+        enabled: true,
+        provider: "yandex-cdn",
+        deliveryDomain: "cdn2.example.com",
+        serviceName: "xray-cdn-alt",
+        nginxConfName: "cdn-alt.conf",
+        monthlyQuotaGb: 500,
+        xrayCdnListenPort: 20444,
+        skipNginxOrigin: true,
+      },
+    });
+    const secrets = await secretsWithCdn();
+    const files: Record<string, string> = {};
+    appendCdnFallbackExitFiles(files, config, secrets, []);
+    expect(files["/etc/vpn-relay/xray-cdn-alt.json"]).toContain('"port": 20444');
+    expect(files["/etc/systemd/system/xray-cdn-alt.service"]).toContain("xray-cdn-alt.json");
+    expect(files["/etc/nginx/conf.d/cdn-alt.conf"]).toBeUndefined();
+    expect(files["/usr/local/lib/cdn-quota-guard/guard.py"]).toContain('IFACE = "eth0"');
+    expect(files["/usr/local/lib/cdn-quota-guard/guard.py"]).toContain('SVC = "xray-cdn-alt.service"');
+    expect(files["/usr/local/lib/cdn-quota-guard/guard.py"]).toContain("DEF_LIMIT = 500000000000");
+  });
 });
