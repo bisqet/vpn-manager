@@ -1,5 +1,6 @@
 import { resolveSidecarTls } from "./relayProfileNames";
 import { sidecarLockCredentials, type SidecarSubscriber } from "./relaySidecarAuth";
+import { deriveRelayStatsSecret, RELAY_STATS_PORTS } from "./relayStatsConfig";
 import type { BackboneStack, RelayBackboneParams, RelayPairConfig, RelayPairSecrets } from "./types";
 
 export const ENTRY_HY2_FAST_PORT = 24443;
@@ -253,12 +254,27 @@ function entryFastJson(
       password: secrets.ssRuexitPassword,
     },
   ];
+  let hasEntryHy2Fast = false;
   if (secrets.entryHy2FastInbound) {
     inbounds.push(secrets.entryHy2FastInbound);
+    hasEntryHy2Fast = true;
   } else {
     const managedFast = buildManagedEntryHy2FastInbound(config, secrets, subscribers);
-    if (managedFast) inbounds.push(managedFast);
+    if (managedFast) {
+      inbounds.push(managedFast);
+      hasEntryHy2Fast = true;
+    }
   }
+  const dockerMode = process.env.RELAY_E2E_LOCAL_XRAY === "1" || config.relayE2eDockerMode === true;
+  const entryClashApi =
+    hasEntryHy2Fast && !dockerMode && secrets.subscriptionSyncKey
+      ? {
+          clash_api: {
+            external_controller: `127.0.0.1:${RELAY_STATS_PORTS.singboxEntryFast}`,
+            secret: deriveRelayStatsSecret(secrets.subscriptionSyncKey),
+          },
+        }
+      : undefined;
   const routeFinal = adopt?.entryRouteFinal ?? (useRatholeFast ? "ss-fast-exit" : userspace ? "wg-fra" : "direct-wan");
   const outbounds: unknown[] = [
     {
@@ -295,6 +311,7 @@ function entryFastJson(
 
   return {
     log: { level: "info", timestamp: true },
+    ...(entryClashApi ? { experimental: entryClashApi } : {}),
     dns,
     endpoints: [
       {

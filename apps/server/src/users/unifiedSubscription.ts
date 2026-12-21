@@ -18,6 +18,10 @@ type UserRow = {
   name: string;
   subscription_token: string;
   enabled: number;
+  upload_bytes: number;
+  download_bytes: number;
+  traffic_limit_bytes: number;
+  expire_at: number;
 };
 
 type AssignedChainSubRow = {
@@ -120,7 +124,7 @@ export async function renderUnifiedUserSubscription(input: {
   const { db, masterKey, token } = input;
   const user = db
     .query<UserRow, [string]>(
-      "SELECT id, name, subscription_token, enabled FROM vpn_users WHERE subscription_token = ?",
+      "SELECT id, name, subscription_token, enabled, upload_bytes, download_bytes, traffic_limit_bytes, expire_at FROM vpn_users WHERE subscription_token = ?",
     )
     .get(token);
 
@@ -278,11 +282,17 @@ export async function renderUnifiedUserSubscription(input: {
     }
   }
 
+  const effectiveUpload = Math.max(user.upload_bytes ?? 0, totalUpload);
+  const effectiveDownload = Math.max(user.download_bytes ?? 0, totalDownload);
+  const effectiveTotal =
+    (user.traffic_limit_bytes ?? 0) > 0 ? user.traffic_limit_bytes : totalTraffic;
+  const effectiveExpire = (user.expire_at ?? 0) > 0 ? user.expire_at : maxExpire;
+
   const format = resolveUnifiedFormat(input.userAgent, input.formatParam);
   const titleB64 = Buffer.from(user.name, "utf8").toString("base64");
   const headers: Record<string, string> = {
     "Profile-Title": `base64:${titleB64}`,
-    "Subscription-Userinfo": `upload=${totalUpload}; download=${totalDownload}; total=${totalTraffic}; expire=${maxExpire}`,
+    "Subscription-Userinfo": `upload=${effectiveUpload}; download=${effectiveDownload}; total=${effectiveTotal}; expire=${effectiveExpire}`,
     "Profile-Update-Interval": "12",
     "Cache-Control": "no-store",
   };

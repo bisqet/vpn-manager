@@ -1,4 +1,5 @@
 import { normalizeVlessUuid } from "../relayPanelClientMerge";
+import { xrayCdnStatsPort } from "../relayStatsConfig";
 import type { RelayPairConfig, RelayPairSecrets } from "../types";
 import {
   activeCdnFallback,
@@ -64,6 +65,21 @@ export function renderXrayCdnJson(
   };
   const doc = {
     log: { loglevel: "warning" },
+    stats: {},
+    api: {
+      tag: "api",
+      listen: `127.0.0.1:${xrayCdnStatsPort(cf.xrayCdnListenPort)}`,
+      services: ["StatsService"],
+    },
+    policy: {
+      levels: {
+        "0": {
+          statsUserUplink: true,
+          statsUserDownlink: true,
+          statsUserOnline: true,
+        },
+      },
+    },
     inbounds: [inbound],
     outbounds: [{ tag: "direct", protocol: "freedom" }],
     routing: {

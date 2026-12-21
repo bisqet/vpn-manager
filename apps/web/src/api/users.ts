@@ -9,10 +9,22 @@ export type VpnUserChainSummary = {
   protocols: string[];
 };
 
+export type VpnUserStatus = "online" | "active" | "disabled" | "over_limit" | "expired";
+
 export type VpnUser = {
   id: string;
   name: string;
   enabled: boolean;
+  status?: VpnUserStatus;
+  uploadBytes?: number;
+  downloadBytes?: number;
+  totalBytes?: number;
+  trafficLimitBytes?: number;
+  trafficLimitGb?: number;
+  expireAt?: number;
+  lastSeenAt?: string | null;
+  onlineConnections?: number;
+  statsUpdatedAt?: string | null;
   subscriptionPath: string;
   subscriptionUrl: string;
   subscriptionBaseConfigured?: boolean;
@@ -39,6 +51,15 @@ export type VpnUserMutationResponse = {
   syncResults: ChainSyncResult[];
 };
 
+export type VpnUserStatsSyncResponse = {
+  ok: true;
+  syncedPairs: number;
+  skipped?: boolean;
+  reason?: string;
+  errors: string[];
+  users: VpnUser[];
+};
+
 export const vpnUsersQueryKey = ["vpn-users"] as const;
 
 export function fetchVpnUsers() {
@@ -49,6 +70,8 @@ export function createVpnUser(body: {
   name: string;
   chainIds?: number[];
   enabled?: boolean;
+  trafficLimitGb?: number;
+  expireAt?: number | string | null;
 }) {
   return apiFetch<VpnUserMutationResponse>("/api/users", {
     method: "POST",
@@ -58,11 +81,30 @@ export function createVpnUser(body: {
 
 export function updateVpnUser(
   userId: string,
-  body: { name?: string; enabled?: boolean; chainIds?: number[] },
+  body: {
+    name?: string;
+    enabled?: boolean;
+    chainIds?: number[];
+    trafficLimitGb?: number | null;
+    expireAt?: number | string | null;
+  },
 ) {
   return apiFetch<VpnUserMutationResponse>(`/api/users/${encodeURIComponent(userId)}`, {
     method: "PATCH",
     body,
+  });
+}
+
+export function resetVpnUserTraffic(userId: string) {
+  return apiFetch<{ ok: true; user: VpnUser }>(
+    `/api/users/${encodeURIComponent(userId)}/reset-traffic`,
+    { method: "POST" },
+  );
+}
+
+export function syncAllVpnUserStats() {
+  return apiFetch<VpnUserStatsSyncResponse>("/api/users/stats/sync", {
+    method: "POST",
   });
 }
 
@@ -85,6 +127,20 @@ export function deleteVpnUser(userId: string) {
     `/api/users/${encodeURIComponent(userId)}`,
     { method: "DELETE" },
   );
+}
+
+export function formatTrafficBytes(bytes: number | undefined | null): string {
+  const n = typeof bytes === "number" && Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+  if (n < 1024) return `${Math.floor(n)} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = n / 1024;
+  let unitIdx = 0;
+  while (value >= 1024 && unitIdx < units.length - 1) {
+    value /= 1024;
+    unitIdx += 1;
+  }
+  const decimals = value >= 100 ? 0 : value >= 10 ? 1 : 2;
+  return `${value.toFixed(decimals)} ${units[unitIdx]}`;
 }
 
 export function resolvePublicSubscriptionUrl(
