@@ -83,6 +83,28 @@ export function statusBadgeInfo(relay?: ChainRelaySummary, isApplying?: boolean)
   return { label: "Error", bg: "#fef2f2", fg: "#b91c1c", border: "#fecaca" };
 }
 
+export type TlsCertPaths = { certPath: string; keyPath: string; entryCertPath: string; entryKeyPath: string };
+
+/** Standard cert/key locations this panel provisions for a verified TLS domain. */
+export function deriveTlsCertPaths(domain: string): TlsCertPaths {
+  const d = domain.trim();
+  if (!d) return { certPath: "", keyPath: "", entryCertPath: "", entryKeyPath: "" };
+  return {
+    certPath: "/etc/vpn-relay/certs/" + d + "/fullchain.pem",
+    keyPath: "/etc/vpn-relay/certs/" + d + "/privkey.pem",
+    entryCertPath: "/etc/letsencrypt/live/" + d + "/fullchain.pem",
+    entryKeyPath: "/etc/letsencrypt/live/" + d + "/privkey.pem",
+  };
+}
+
+/** True when stored paths are custom (non-empty and different from the auto-derived ones). */
+export function hasCustomTlsPaths(domain: string, paths: TlsCertPaths): boolean {
+  const auto = deriveTlsCertPaths(domain);
+  const keys: (keyof TlsCertPaths)[] = ["certPath", "keyPath", "entryCertPath", "entryKeyPath"];
+  if (keys.every((k) => !paths[k].trim())) return false;
+  return keys.some((k) => paths[k].trim() !== auto[k]);
+}
+
 export function ChainRelayPanel({
   chainId,
   chainName,
@@ -118,6 +140,35 @@ export function ChainRelayPanel({
   const [tlsKeyPath, setTlsKeyPath] = useState(relay?.sidecarTls?.keyPath ?? "");
   const [tlsEntryCertPath, setTlsEntryCertPath] = useState(relay?.sidecarTls?.entryCertPath ?? "");
   const [tlsEntryKeyPath, setTlsEntryKeyPath] = useState(relay?.sidecarTls?.entryKeyPath ?? "");
+  const loadedTlsPaths = (): TlsCertPaths => ({
+    certPath: relay?.sidecarTls?.certPath ?? "",
+    keyPath: relay?.sidecarTls?.keyPath ?? "",
+    entryCertPath: relay?.sidecarTls?.entryCertPath ?? "",
+    entryKeyPath: relay?.sidecarTls?.entryKeyPath ?? "",
+  });
+  const [tlsCustomPaths, setTlsCustomPaths] = useState(() =>
+    hasCustomTlsPaths(relay?.sidecarTls?.domain ?? "", loadedTlsPaths()),
+  );
+  const [tlsAdvancedOpen, setTlsAdvancedOpen] = useState(false);
+
+  const applyTlsPaths = (p: TlsCertPaths) => {
+    setTlsCertPath(p.certPath);
+    setTlsKeyPath(p.keyPath);
+    setTlsEntryCertPath(p.entryCertPath);
+    setTlsEntryKeyPath(p.entryKeyPath);
+  };
+  const handleTlsDomainChange = (value: string) => {
+    setTlsDomain(value);
+    if (!tlsCustomPaths) applyTlsPaths(deriveTlsCertPaths(value));
+  };
+  const editTlsPath = (setter: (v: string) => void, value: string) => {
+    setter(value);
+    setTlsCustomPaths(true);
+  };
+  const resetTlsPaths = () => {
+    setTlsCustomPaths(false);
+    applyTlsPaths(deriveTlsCertPaths(tlsDomain));
+  };
 
   useEffect(() => {
     setRevealedUserId(null);
@@ -138,6 +189,8 @@ export function ChainRelayPanel({
     setTlsKeyPath(relay?.sidecarTls?.keyPath ?? "");
     setTlsEntryCertPath(relay?.sidecarTls?.entryCertPath ?? "");
     setTlsEntryKeyPath(relay?.sidecarTls?.entryKeyPath ?? "");
+    setTlsCustomPaths(hasCustomTlsPaths(relay?.sidecarTls?.domain ?? "", loadedTlsPaths()));
+    setTlsAdvancedOpen(false);
   }, [chainId, relayPairId, relay?.cdnFallbackEnabled, relay?.cdnProvider, relay?.cdnDeliveryDomain, relay?.cdnXhttpPath, relay?.profileNamePrefix, relay?.xrealityEntryPort, relay?.sidecarTls?.verified, relay?.sidecarTls?.domain, relay?.sidecarTls?.certPath, relay?.sidecarTls?.keyPath, relay?.sidecarTls?.entryCertPath, relay?.sidecarTls?.entryKeyPath]);
 
   const usersQuery = useQuery({
@@ -272,10 +325,14 @@ export function ChainRelayPanel({
           sidecarTls: {
             verified: tlsVerified,
             domain: tlsDomain.trim(),
-            certPath: tlsCertPath.trim(),
-            keyPath: tlsKeyPath.trim(),
-            entryCertPath: tlsEntryCertPath.trim(),
-            entryKeyPath: tlsEntryKeyPath.trim(),
+            ...(tlsCustomPaths
+              ? {
+                  certPath: tlsCertPath.trim(),
+                  keyPath: tlsKeyPath.trim(),
+                  entryCertPath: tlsEntryCertPath.trim(),
+                  entryKeyPath: tlsEntryKeyPath.trim(),
+                }
+              : deriveTlsCertPaths(tlsDomain)),
           },
         },
       });
@@ -599,64 +656,75 @@ export function ChainRelayPanel({
               Use verified CA-signed TLS (removes Not secure &amp; enables Hysteria2 Fast :24443)
             </label>
 
+            <p style={{ margin: 0, fontSize: "13px", color: "#6b7280" }}>
+              Uses a real Let&apos;s Encrypt certificate for your domain instead of a self-signed one.
+            </p>
+
             {tlsVerified ? (
-              <div style={cdnFieldsGridStyle}>
-                <label style={fieldLabelStyle}>
-                  TLS domain (SNI)
-                  <input
-                    type="text"
-                    placeholder="sub.example.com"
-                    value={tlsDomain}
-                    onChange={(e) => setTlsDomain(e.target.value)}
-                    style={inputStyle}
-                  />
-                </label>
-                <label style={fieldLabelStyle}>
-                  Exit cert path
-                  <input
-                    type="text"
-                    placeholder="/etc/vpn-relay/certs/domain/fullchain.pem"
-                    value={tlsCertPath}
-                    onChange={(e) => setTlsCertPath(e.target.value)}
-                    style={inputStyle}
-                  />
-                </label>
-                <label style={fieldLabelStyle}>
-                  Exit key path
-                  <input
-                    type="text"
-                    placeholder="/etc/vpn-relay/certs/domain/privkey.pem"
-                    value={tlsKeyPath}
-                    onChange={(e) => setTlsKeyPath(e.target.value)}
-                    style={inputStyle}
-                  />
-                </label>
-                <label style={fieldLabelStyle}>
-                  Entry cert path (fast-ru :24443)
-                  <input
-                    type="text"
-                    placeholder="/etc/letsencrypt/live/domain/fullchain.pem"
-                    value={tlsEntryCertPath}
-                    onChange={(e) => setTlsEntryCertPath(e.target.value)}
-                    style={inputStyle}
-                  />
-                </label>
-                <label style={fieldLabelStyle}>
-                  Entry key path (fast-ru :24443)
-                  <input
-                    type="text"
-                    placeholder="/etc/letsencrypt/live/domain/privkey.pem"
-                    value={tlsEntryKeyPath}
-                    onChange={(e) => setTlsEntryKeyPath(e.target.value)}
-                    style={inputStyle}
-                  />
-                </label>
-              </div>
-            ) : (
-              <p style={{ margin: 0, fontSize: "13px", color: "#6b7280" }}>
-                Off. Enable to add a whitelist bypass profile (VLESS XHTTP via CDN) to subscriptions.
-              </p>
-            )}
+              <>
+                <div style={cdnFieldsGridStyle}>
+                  <label style={fieldLabelStyle}>
+                    TLS domain (SNI)
+                    <input
+                      type="text"
+                      placeholder="vpn.example.com"
+                      value={tlsDomain}
+                      onChange={(e) => handleTlsDomainChange(e.target.value)}
+                      style={inputStyle}
+                    />
+                    <span style={{ fontSize: "12px", color: "#6b7280", fontWeight: 400 }}>
+                      {tlsCustomPaths
+                        ? "Using custom certificate paths (see Advanced)."
+                        : "Standard Let's Encrypt / relay certificate paths are auto-filled from this domain."}
+                    </span>
+                  </label>
+                </div>
+                <button
+                  type="button"
+                  data-testid="tls-advanced-toggle"
+                  onClick={() => setTlsAdvancedOpen((v) => !v)}
+                  style={collapseToggleStyle}
+                >
+                  <span>{tlsAdvancedOpen ? "▾" : "▸"} Advanced: custom certificate paths</span>
+                  {tlsCustomPaths ? (
+                    <span style={{ fontSize: "12px", color: "#92400e", fontWeight: 500 }}>Custom paths</span>
+                  ) : null}
+                </button>
+                {tlsAdvancedOpen ? (
+                  <div data-testid="tls-advanced-paths" style={{ display: "grid", gap: "10px" }}>
+                    <div style={cdnFieldsGridStyle}>
+                      {(
+                        [
+                          ["Exit cert path", tlsCertPath, setTlsCertPath, "/etc/vpn-relay/certs/vpn.example.com/fullchain.pem"],
+                          ["Exit key path", tlsKeyPath, setTlsKeyPath, "/etc/vpn-relay/certs/vpn.example.com/privkey.pem"],
+                          ["Entry cert path", tlsEntryCertPath, setTlsEntryCertPath, "/etc/letsencrypt/live/vpn.example.com/fullchain.pem"],
+                          ["Entry key path", tlsEntryKeyPath, setTlsEntryKeyPath, "/etc/letsencrypt/live/vpn.example.com/privkey.pem"],
+                        ] as const
+                      ).map(([label, value, setter, placeholder]) => (
+                        <label key={label} style={fieldLabelStyle}>
+                          {label}
+                          <input
+                            type="text"
+                            aria-label={label}
+                            placeholder={placeholder}
+                            value={value}
+                            onChange={(e) => editTlsPath(setter, e.target.value)}
+                            style={inputStyle}
+                          />
+                        </label>
+                      ))}
+                    </div>
+                    {tlsCustomPaths ? (
+                      <div>
+                        <button type="button" onClick={resetTlsPaths} style={collapseToggleStyle}>
+                          Reset to auto paths
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </>
+            ) : null}
 
             {cdnEnabled ? (
               <details data-testid="cdn-setup-guide" style={{ fontSize: "13px", color: "#374151", background: "#f9fafb", border: "1px solid #e5e7eb", borderRadius: "10px", padding: "10px 12px" }}>

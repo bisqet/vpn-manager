@@ -3,7 +3,7 @@ import { act } from "react";
 import ReactDOM from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
-import { ChainRelayPanel, statusBadgeInfo, type ChainRelaySummary } from "./ChainRelayPanel";
+import { ChainRelayPanel, deriveTlsCertPaths, hasCustomTlsPaths, statusBadgeInfo, type ChainRelaySummary } from "./ChainRelayPanel";
 
 describe("ChainRelayPanel", () => {
   test("statusBadgeInfo maps relay statuses cleanly", () => {
@@ -200,5 +200,99 @@ describe("ChainRelayPanel", () => {
       root.unmount();
       document.body.removeChild(container);
     }
+  });
+
+  async function renderTls(sidecarTls: ChainRelaySummary["sidecarTls"]) {
+    const relay: ChainRelaySummary = {
+      relayPairId: 42, name: "ru-to-eu", applyStatus: "applied", backboneActive: "v4",
+      health: { backboneActive: "v4", backboneV4Healthy: true, backboneV6Healthy: null, lastCheckedAt: null, detail: null },
+      lastApplyError: null, lastApplyAt: null, subscriberCount: 0, cdnFallbackEnabled: false,
+      cdnProvider: null, cdnDeliveryDomain: null, cdnXhttpPath: null, protocols: [], sidecarTls,
+    };
+    const patches: any[] = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/tls-profiles")) patches.push(JSON.parse(String(init?.body)));
+      if (url.endsWith("/api/users")) return new Response(JSON.stringify({ users: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }) as typeof fetch;
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = ReactDOM.createRoot(container);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <ChainRelayPanel chainId={1} chainName="ru-to-eu" entryLabel="ru-node" exitLabel="eu-node" relay={relay} onChainUpdated={() => {}} />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+    const btn = (txt: string) => Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.includes(txt))!;
+    const click = async (el: HTMLElement) => { await act(async () => { el.click(); await new Promise((r) => setTimeout(r, 20)); }); };
+    const type = async (el: HTMLInputElement, value: string) => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")!.set!.call(el, value);
+        const Ev = (el.ownerDocument.defaultView as any).Event; el.dispatchEvent(new Ev("input", { bubbles: true }));
+      });
+    };
+    const byPlaceholder = (p: string) => container.querySelector('input[placeholder="' + p + '"]') as HTMLInputElement;
+    const byLabel = (l: string) => container.querySelector('input[aria-label="' + l + '"]') as HTMLInputElement;
+    await click(btn("Verified TLS"));
+    const cleanup = () => { globalThis.fetch = origFetch; root.unmount(); document.body.removeChild(container); };
+    return { container, patches, btn, click, type, byPlaceholder, byLabel, cleanup };
+  }
+
+  test("deriveTlsCertPaths / hasCustomTlsPaths", () => {
+    expect(deriveTlsCertPaths(" vpn.example.com ")).toEqual({
+      certPath: "/etc/vpn-relay/certs/vpn.example.com/fullchain.pem",
+      keyPath: "/etc/vpn-relay/certs/vpn.example.com/privkey.pem",
+      entryCertPath: "/etc/letsencrypt/live/vpn.example.com/fullchain.pem",
+      entryKeyPath: "/etc/letsencrypt/live/vpn.example.com/privkey.pem",
+    });
+    expect(deriveTlsCertPaths("").certPath).toBe("");
+    expect(hasCustomTlsPaths("vpn.example.com", deriveTlsCertPaths("vpn.example.com"))).toBe(false);
+    expect(hasCustomTlsPaths("vpn.example.com", { ...deriveTlsCertPaths("vpn.example.com"), keyPath: "/x/k.pem" })).toBe(true);
+  });
+
+  test("typing a TLS domain auto-derives paths (hidden in Advanced) and sends them on save; manual edit stops auto-overwrite", async () => {
+    const h = await renderTls({ verified: true, domain: "", certPath: null, keyPath: null, entryCertPath: null, entryKeyPath: null });
+    try {
+      expect(h.container.querySelector('[data-testid="tls-advanced-paths"]')).toBeNull();
+      expect(h.byLabel("Exit cert path")).toBeNull();
+      await h.type(h.byPlaceholder("vpn.example.com"), "vpn.example.com");
+      expect(h.container.textContent).toContain("auto-filled from this domain");
+      await h.click(h.btn("Save TLS & profile settings"));
+      expect(h.patches.at(-1).sidecarTls).toEqual({
+        verified: true, domain: "vpn.example.com",
+        certPath: "/etc/vpn-relay/certs/vpn.example.com/fullchain.pem",
+        keyPath: "/etc/vpn-relay/certs/vpn.example.com/privkey.pem",
+        entryCertPath: "/etc/letsencrypt/live/vpn.example.com/fullchain.pem",
+        entryKeyPath: "/etc/letsencrypt/live/vpn.example.com/privkey.pem",
+      });
+      await h.click(h.btn("Advanced: custom certificate paths"));
+      expect(h.byLabel("Exit cert path").value).toBe("/etc/vpn-relay/certs/vpn.example.com/fullchain.pem");
+      await h.type(h.byLabel("Exit key path"), "/opt/certs/k.pem");
+      expect(h.btn("Advanced: custom certificate paths").textContent).toContain("Custom paths");
+      await h.type(h.byPlaceholder("vpn.example.com"), "relay.example.org");
+      expect(h.byLabel("Exit cert path").value).toBe("/etc/vpn-relay/certs/vpn.example.com/fullchain.pem");
+      await h.click(h.btn("Save TLS & profile settings"));
+      expect(h.patches.at(-1).sidecarTls.keyPath).toBe("/opt/certs/k.pem");
+      expect(h.patches.at(-1).sidecarTls.domain).toBe("relay.example.org");
+      await h.click(h.btn("Reset to auto paths"));
+      expect(h.byLabel("Exit key path").value).toBe("/etc/vpn-relay/certs/relay.example.org/privkey.pem");
+    } finally { h.cleanup(); }
+  });
+
+  test("existing custom paths are preserved on load", async () => {
+    const h = await renderTls({ verified: true, domain: "vpn.example.com", certPath: "/srv/tls/fc.pem", keyPath: "/srv/tls/pk.pem", entryCertPath: "/srv/tls/efc.pem", entryKeyPath: "/srv/tls/epk.pem" });
+    try {
+      expect(h.btn("Advanced: custom certificate paths").textContent).toContain("Custom paths");
+      await h.type(h.byPlaceholder("vpn.example.com"), "vpn2.example.com");
+      await h.click(h.btn("Save TLS & profile settings"));
+      expect(h.patches.at(-1).sidecarTls).toMatchObject({ domain: "vpn2.example.com", certPath: "/srv/tls/fc.pem", keyPath: "/srv/tls/pk.pem", entryCertPath: "/srv/tls/efc.pem", entryKeyPath: "/srv/tls/epk.pem" });
+    } finally { h.cleanup(); }
   });
 });
