@@ -109,8 +109,28 @@ function updateChain(id: number, payload: ChainPayload) {
   });
 }
 
-function deleteChain(id: number) {
-  return apiFetch<{ ok: true }>(`/api/chains/${id}`, {
+type DeleteChainResponse = {
+  ok: true;
+  teardown?: {
+    attempted: boolean;
+    hosts: Array<{
+      profileId: number;
+      label: string;
+      host: string;
+      side?: "entry" | "exit";
+      ok: boolean;
+      stoppedUnits: string[];
+      removedPaths: string[];
+      closedFirewall: string[];
+      warnings: string[];
+      error?: string;
+    }>;
+  };
+};
+
+function deleteChain(id: number, cleanupServers: boolean) {
+  const qs = cleanupServers ? "?cleanupServers=1" : "";
+  return apiFetch<DeleteChainResponse>(`/api/chains/${id}${qs}`, {
     method: "DELETE",
   });
 }
@@ -313,10 +333,28 @@ export default function ChainsPage() {
     },
   });
 
+  const [deleteTarget, setDeleteTarget] = useState<Chain | null>(null);
+  const [cleanupServersOnDelete, setCleanupServersOnDelete] = useState(true);
+  const [deleteTeardownNotice, setDeleteTeardownNotice] = useState<{
+    chainName: string;
+    hosts: NonNullable<DeleteChainResponse["teardown"]>["hosts"];
+  } | null>(null);
+
   const deleteMutation = useMutation({
-    mutationFn: deleteChain,
-    onSuccess: async () => {
+    mutationFn: ({ id, cleanupServers }: { id: number; cleanupServers: boolean }) =>
+      deleteChain(id, cleanupServers),
+    onSuccess: async (data, vars) => {
       await queryClient.invalidateQueries({ queryKey: chainsQueryKey });
+      if (data.teardown?.attempted && deleteTarget) {
+        setDeleteTeardownNotice({
+          chainName: deleteTarget.name,
+          hosts: data.teardown.hosts,
+        });
+      }
+      if (editorState.mode === "edit" && editorState.chainId === vars.id) {
+        setEditorState({ mode: "create" });
+      }
+      setDeleteTarget(null);
     },
   });
 
@@ -603,15 +641,17 @@ export default function ChainsPage() {
     loadChainIntoEditor(updated);
   }
 
-  async function handleDelete(chain: Chain) {
-    if (!window.confirm(`Delete chain "${chain.name}"?`)) {
-      return;
-    }
+  function handleDelete(chain: Chain) {
+    setCleanupServersOnDelete(true);
+    setDeleteTarget(chain);
+  }
 
-    await deleteMutation.mutateAsync(chain.id);
-    if (editorState.mode === "edit" && editorState.chainId === chain.id) {
-      setEditorState({ mode: "create" });
-    }
+  async function confirmDeleteChain() {
+    if (!deleteTarget) return;
+    await deleteMutation.mutateAsync({
+      id: deleteTarget.id,
+      cleanupServers: cleanupServersOnDelete,
+    });
   }
 
   async function copyClientAccessField(label: string, text: string) {
@@ -693,7 +733,7 @@ export default function ChainsPage() {
                 const isSelected =
                   editorState.mode === "edit" && editorState.chainId === chain.id;
                 const isDeletingThisChain =
-                  isDeleting && deleteMutation.variables === chain.id;
+                  isDeleting && deleteMutation.variables?.id === chain.id;
                 const generateDisabledReason = getGenerateProfileDisabledReason(chain);
                 const canGenerateProfile = generateDisabledReason === null;
                 const isGeneratingThisChain =
@@ -794,7 +834,7 @@ export default function ChainsPage() {
                           ) : null}
                           <button
                             disabled={isDeletingThisChain}
-                            onClick={() => void handleDelete(chain)}
+                            onClick={() => handleDelete(chain)}
                             style={dangerButtonStyle}
                             type="button"
                           >
@@ -1290,6 +1330,157 @@ export default function ChainsPage() {
               </label>
             </div>
           </div>
+        </div>
+      ) : null}
+
+      {deleteTarget ? (
+        <div
+          className="vm-modal-backdrop"
+          role="presentation"
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 1000,
+            background: "rgba(15, 23, 42, 0.5)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "16px",
+          }}
+        >
+          <div
+            className="vm-modal-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-chain-dialog-title"
+            style={{
+              width: "min(96vw, 520px)",
+              borderRadius: "16px",
+              background: "#ffffff",
+              boxShadow: "0 24px 64px rgba(15, 23, 42, 0.2)",
+              padding: "20px",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                marginBottom: "12px",
+              }}
+            >
+              <h3 id="delete-chain-dialog-title" style={{ ...sectionTitleStyle, margin: 0 }}>
+                Delete chain “{deleteTarget.name}”?
+              </h3>
+              <button
+                type="button"
+                aria-label="Close delete chain dialog"
+                disabled={isDeleting}
+                onClick={() => setDeleteTarget(null)}
+                style={ghostButtonStyle}
+              >
+                Close
+              </button>
+            </div>
+
+            <p style={{ margin: "0 0 14px", color: "#4b5563", fontSize: "0.9rem", lineHeight: 1.5 }}>
+              This deletes the chain configuration from vpn-manager.
+            </p>
+
+            <label
+              style={{
+                display: "flex",
+                alignItems: "flex-start",
+                gap: "10px",
+                padding: "12px",
+                borderRadius: "10px",
+                border: "1px solid #e5e7eb",
+                background: "#f9fafb",
+                cursor: "pointer",
+                fontSize: "0.875rem",
+                color: "#111827",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={cleanupServersOnDelete}
+                disabled={isDeleting}
+                onChange={(e) => setCleanupServersOnDelete(e.target.checked)}
+                style={{ marginTop: "3px" }}
+              />
+              <span>
+                <strong>Also stop &amp; remove chain services, configs, and firewall rules on Entry/Exit servers</strong>
+                <span style={{ display: "block", marginTop: "4px", color: "#6b7280", fontSize: "0.8rem" }}>
+                  Uncheck to delete only the database record (for example, if a server is offline).
+                </span>
+              </span>
+            </label>
+
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "18px" }}>
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => setDeleteTarget(null)}
+                style={secondaryButtonStyle}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => void confirmDeleteChain()}
+                style={{
+                  ...dangerButtonStyle,
+                  background: "#dc2626",
+                  color: "#ffffff",
+                  borderColor: "#b91c1c",
+                }}
+              >
+                {isDeleting ? "Deleting..." : "Delete chain"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {deleteTeardownNotice ? (
+        <div
+          role="status"
+          style={{
+            position: "fixed",
+            bottom: "20px",
+            right: "20px",
+            zIndex: 900,
+            maxWidth: "460px",
+            padding: "14px 16px",
+            borderRadius: "12px",
+            border: "1px solid #cbd5e1",
+            background: "#ffffff",
+            boxShadow: "0 16px 36px rgba(15, 23, 42, 0.16)",
+            fontSize: "0.85rem",
+            color: "#1e293b",
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", gap: "12px", alignItems: "center" }}>
+            <strong>Deleted “{deleteTeardownNotice.chainName}”</strong>
+            <button
+              type="button"
+              onClick={() => setDeleteTeardownNotice(null)}
+              style={ghostButtonStyle}
+            >
+              Dismiss
+            </button>
+          </div>
+          <ul style={{ margin: "8px 0 0", paddingLeft: "18px", display: "grid", gap: "4px" }}>
+            {deleteTeardownNotice.hosts.map((h) => (
+              <li key={`${h.profileId}-${h.side ?? "host"}`}>
+                <strong>{h.label}</strong> ({h.side ?? h.host}):{" "}
+                {h.ok
+                  ? `stopped ${h.stoppedUnits.length} unit(s), removed ${h.removedPaths.length} path(s), closed ${h.closedFirewall.length} fw rule(s)`
+                  : `cleanup failed (${h.error ?? "unreachable"})`}
+              </li>
+            ))}
+          </ul>
         </div>
       ) : null}
     </div>

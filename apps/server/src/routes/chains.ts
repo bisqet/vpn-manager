@@ -16,6 +16,11 @@ import {
 import { withDefaultRelayConfig } from "../relay/defaults";
 import { ensureVisionRealityMaterial, generateRelayPairSecrets } from "../relay/keys";
 import { relayPairConfigSchema } from "../relay/types";
+import {
+  buildChainTeardownScript,
+  runHostTeardown,
+  type TeardownHostResult,
+} from "../relay/relayTeardown";
 import { getAppSettings } from "../db/appSettings";
 import { buildExportV2, ExportNotFoundError } from "../export/buildExport";
 import { buildPanelHttpsUrl } from "../net/panelAddress";
@@ -812,7 +817,7 @@ export function chainsRoutes(
     return c.json(getChainById(db, id)!);
   });
 
-  app.delete("/:id", (c) => {
+  app.delete("/:id", async (c) => {
     const id = parseId(c.req.param("id"));
     if (id === null) {
       return c.json({ error: "Invalid chain id" }, 400);
@@ -823,8 +828,148 @@ export function chainsRoutes(
       return c.json({ error: "Chain not found" }, 404);
     }
 
-    db.query("DELETE FROM chains WHERE id = ?").run(id);
-    return c.json({ ok: true });
+    const rawQueryCleanup = c.req.query("cleanupServers");
+    const body = await readJson(c);
+    const bodyCleanup =
+      body && typeof body === "object" && "cleanupServers" in body
+        ? Boolean((body as { cleanupServers?: unknown }).cleanupServers)
+        : false;
+    const cleanupServers =
+      rawQueryCleanup === "1" || rawQueryCleanup === "true" || bodyCleanup;
+
+    if (!cleanupServers) {
+      db.query("DELETE FROM chains WHERE id = ?").run(id);
+      return c.json({ ok: true });
+    }
+
+    const hopProfiles = db
+      .query<
+        {
+          position: number;
+          id: number;
+          label: string;
+          host: string;
+          ssh_port: number;
+          ssh_user: string;
+          ssh_password_ciphertext: Uint8Array;
+          ssh_password_nonce: Uint8Array;
+        },
+        [number]
+      >(
+        `SELECT
+          ch.position,
+          vp.id,
+          vp.label,
+          vp.host,
+          vp.ssh_port,
+          vp.ssh_user,
+          vp.ssh_password_ciphertext,
+          vp.ssh_password_nonce
+         FROM chain_hops ch
+         JOIN vpn_profiles vp ON vp.id = ch.vpn_profile_id
+         WHERE ch.chain_id = ?
+         ORDER BY ch.position ASC, ch.id ASC`,
+      )
+      .all(id);
+
+    const entryHop = hopProfiles[0];
+    const exitHop = hopProfiles.length >= 2 ? hopProfiles[hopProfiles.length - 1] : undefined;
+
+    let pairRow: { id: number; config_json: string } | null = null;
+    let parsedConfig: import("../relay/types").RelayPairConfig | null = null;
+    if (entryHop && exitHop) {
+      pairRow =
+        db
+          .query<{ id: number; config_json: string }, [number, number]>(
+            "SELECT id, config_json FROM relay_pairs WHERE entry_profile_id = ? AND exit_profile_id = ?",
+          )
+          .get(entryHop.id, exitHop.id) ?? null;
+      if (pairRow) {
+        try {
+          const parsed = relayPairConfigSchema.safeParse(JSON.parse(pairRow.config_json));
+          if (parsed.success) parsedConfig = parsed.data;
+        } catch {
+          /* ignore malformed config_json; proceed with default side teardown */
+        }
+      }
+    }
+
+    const knownHostsFile = getAppSettings(db).sshKnownHostsFile ?? undefined;
+    const tasks: Array<Promise<TeardownHostResult>> = [];
+
+    if (entryHop) {
+      const entryScript = buildChainTeardownScript(parsedConfig, "entry", entryHop.ssh_port);
+      tasks.push(
+        decryptVpnPassword(
+          env.masterKey,
+          entryHop.ssh_password_ciphertext,
+          entryHop.ssh_password_nonce,
+        ).then((password) =>
+          runHostTeardown({
+            profile: {
+              id: entryHop.id,
+              label: entryHop.label,
+              host: entryHop.host,
+              sshPort: entryHop.ssh_port,
+              sshUser: entryHop.ssh_user,
+            },
+            password,
+            script: entryScript,
+            side: "entry",
+            sshExec,
+            knownHostsFile,
+          }),
+        ),
+      );
+    }
+
+    if (exitHop && exitHop.id !== entryHop?.id) {
+      const exitScript = buildChainTeardownScript(parsedConfig, "exit", exitHop.ssh_port);
+      tasks.push(
+        decryptVpnPassword(
+          env.masterKey,
+          exitHop.ssh_password_ciphertext,
+          exitHop.ssh_password_nonce,
+        ).then((password) =>
+          runHostTeardown({
+            profile: {
+              id: exitHop.id,
+              label: exitHop.label,
+              host: exitHop.host,
+              sshPort: exitHop.ssh_port,
+              sshUser: exitHop.ssh_user,
+            },
+            password,
+            script: exitScript,
+            side: "exit",
+            sshExec,
+            knownHostsFile,
+          }),
+        ),
+      );
+    }
+
+    const hosts = await Promise.all(tasks);
+
+    db.exec("BEGIN");
+    try {
+      if (pairRow) {
+        db.query("DELETE FROM relay_pairs WHERE id = ?").run(pairRow.id);
+      }
+      db.query("DELETE FROM chains WHERE id = ?").run(id);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+
+    return c.json({
+      ok: true,
+      teardown: {
+        attempted: true,
+        hosts,
+      },
+    });
   });
 
   return app;

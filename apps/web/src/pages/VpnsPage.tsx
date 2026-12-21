@@ -109,6 +109,29 @@ function deleteProfile(id: number, options?: { force?: boolean }) {
   });
 }
 
+type ClearServerResult = {
+  ok: boolean;
+  dryRun: boolean;
+  result?: {
+    profileId: number;
+    label: string;
+    host: string;
+    ok: boolean;
+    stoppedUnits: string[];
+    removedPaths: string[];
+    closedFirewall: string[];
+    warnings: string[];
+    error?: string;
+  };
+};
+
+function clearServerProfile(id: number) {
+  return apiFetch<ClearServerResult>(`/api/profiles/${id}/clear`, {
+    method: "POST",
+    body: { dryRun: false },
+  });
+}
+
 function checkProfileStatus(id: number) {
   return apiFetch<CheckProfileResponse>(`/api/profiles/${id}/check`, {
     method: "POST",
@@ -495,6 +518,14 @@ export default function VpnsPage() {
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [checkingIds, setCheckingIds] = useState<Record<number, boolean>>({});
   const [sshProfile, setSshProfile] = useState<VpnProfile | null>(null);
+  const [clearTarget, setClearTarget] = useState<VpnProfile | null>(null);
+  const [clearBanner, setClearBanner] = useState<{
+    label: string;
+    stoppedUnits: string[];
+    removedPaths: string[];
+    closedFirewall: string[];
+    warnings: string[];
+  } | null>(null);
   const autoCheckedRef = useRef(false);
 
   const profilesQuery = useQuery({
@@ -548,7 +579,27 @@ export default function VpnsPage() {
     },
   });
 
-  const checkAllMutation = useMutation({
+  const clearServerMutation = useMutation({
+    mutationFn: (profile: VpnProfile) => clearServerProfile(profile.id),
+    onSuccess: async (data, profile) => {
+      setClearTarget(null);
+      setActionError(null);
+      setClearBanner({
+        label: profile.label,
+        stoppedUnits: data.result?.stoppedUnits ?? [],
+        removedPaths: data.result?.removedPaths ?? [],
+        closedFirewall: data.result?.closedFirewall ?? [],
+        warnings: data.result?.warnings ?? [],
+      });
+      await queryClient.invalidateQueries({ queryKey: ["profiles"] });
+    },
+    onError: (error) => {
+      setClearTarget(null);
+      setActionError(getErrorMessage(error));
+    },
+  });
+
+    const checkAllMutation = useMutation({
     mutationFn: checkAllProfileStatuses,
     onSuccess: (data) => {
       queryClient.setQueryData(["profiles"], data.profiles);
@@ -701,6 +752,30 @@ export default function VpnsPage() {
         </div>
 
         {actionError ? <div style={errorBannerStyle}>{actionError}</div> : null}
+        {clearBanner ? (
+          <div style={clearSuccessBannerStyle} role="status">
+            <div style={{ display: "flex", justifyContent: "space-between", gap: "12px", alignItems: "flex-start" }}>
+              <div>
+                <strong>Cleared server “{clearBanner.label}”</strong>
+                <div style={{ marginTop: "4px", fontSize: "0.875rem" }}>
+                  Stopped {clearBanner.stoppedUnits.length} unit(s), removed {clearBanner.removedPaths.length} path(s), closed {clearBanner.closedFirewall.length} firewall rule(s).
+                </div>
+                {clearBanner.warnings.length > 0 ? (
+                  <div style={{ marginTop: "4px", fontSize: "0.8125rem", color: "#92400e" }}>
+                    Warnings: {clearBanner.warnings.join(" · ")}
+                  </div>
+                ) : null}
+              </div>
+              <button
+                onClick={() => setClearBanner(null)}
+                style={secondaryButtonStyle}
+                type="button"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        ) : null}
 
         {profilesQuery.isPending ? (
           <p style={stateTextStyle}>Loading servers...</p>
@@ -778,6 +853,17 @@ export default function VpnsPage() {
                               Edit
                             </button>
                             <button
+                              disabled={editDisabled || clearServerMutation.isPending}
+                              onClick={() => {
+                                setActionError(null);
+                                setClearTarget(profile);
+                              }}
+                              style={warningButtonStyle}
+                              type="button"
+                            >
+                              Clear server
+                            </button>
+                            <button
                               disabled={deleteDisabled}
                               onClick={() => void handleDelete(profile)}
                               style={dangerButtonStyle}
@@ -844,6 +930,17 @@ export default function VpnsPage() {
                         type="button"
                       >
                         Edit
+                      </button>
+                      <button
+                        disabled={editDisabled || clearServerMutation.isPending}
+                        onClick={() => {
+                          setActionError(null);
+                          setClearTarget(profile);
+                        }}
+                        style={warningButtonStyle}
+                        type="button"
+                      >
+                        Clear server
                       </button>
                       <button
                         disabled={deleteDisabled}
@@ -953,6 +1050,88 @@ export default function VpnsPage() {
                 </button>
               </div>
             </form>
+          </section>
+        </div>
+      ) : null}
+
+      {clearTarget ? (
+        <div className="vm-modal-backdrop" role="presentation" style={modalBackdropStyle}>
+          <section
+            aria-labelledby="clear-server-modal-title"
+            aria-modal="true"
+            className="vm-modal-dialog"
+            role="dialog"
+            style={modalCardStyle}
+          >
+            <div style={modalHeaderStyle}>
+              <div>
+                <div style={{ ...eyebrowStyle, color: "#b91c1c" }}>Destructive server cleanup</div>
+                <h3 id="clear-server-modal-title" style={modalTitleStyle}>
+                  Clear server “{clearTarget.label}”?
+                </h3>
+              </div>
+              <button
+                aria-label="Close clear server warning"
+                disabled={clearServerMutation.isPending}
+                onClick={() => setClearTarget(null)}
+                style={modalCloseButtonStyle}
+                type="button"
+              >
+                ×
+              </button>
+            </div>
+
+            <div style={clearWarningCalloutStyle}>
+              <strong>Warning:</strong> Active VPN connections on{" "}
+              <code style={monoCodeStyle}>{clearTarget.host}</code> will drop immediately.
+            </div>
+
+            <p style={{ margin: "12px 0 8px", fontSize: "0.9rem", color: "#374151" }}>
+              This will stop and remove all <strong>vpn-manager</strong> artifacts installed on this host:
+            </p>
+            <ul style={clearArtifactListStyle}>
+              <li>
+                <strong>Systemd services &amp; timers:</strong> <code>vpn-relay</code>, <code>vpn-fast</code>,{" "}
+                <code>vpn-relay-fw</code>, <code>vpn-ruexit-fw</code>, <code>vpn-backbone-watch</code>,{" "}
+                <code>vpn-subs-*</code>, <code>test-hy2*</code>, <code>test-tuic</code>,{" "}
+                <code>test-vless-vision</code>, <code>test-xray-exit</code>, <code>test-selfsteal</code>, and{" "}
+                <code>vpn-manager</code>-managed <code>xray-cdn-*</code> units
+              </li>
+              <li>
+                <strong>Configs, scripts &amp; subscriptions:</strong> <code>/etc/vpn-relay</code>,{" "}
+                <code>/opt/vpn-manager/test-*</code>, <code>/var/lib/vpn-subs</code>, <code>/etc/vpn-subs</code>,{" "}
+                <code>/usr/local/sbin/vpn-*</code>, and managed nginx snippets (<code>vpn-manager-*.conf</code>)
+              </li>
+              <li>
+                <strong>Firewall rules:</strong> managed <code>nftables</code> tables (<code>ruexit_awg</code> /{" "}
+                <code>vpn_ruexit</code>), relay <code>iptables</code> rules, and <code>vpn-manager</code>-tagged UFW
+                rules (SSH port is never touched)
+              </li>
+            </ul>
+
+            <p style={clearSafeNoteStyle}>
+              Unrelated services — including system <code>nginx</code>, <code>vpn-manager.service</code> itself,
+              manual <code>xray-cdn.service</code>, <code>cdn-quota-guard.timer</code>, and SSH — will NOT be touched.
+            </p>
+
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "20px" }}>
+              <button
+                disabled={clearServerMutation.isPending}
+                onClick={() => setClearTarget(null)}
+                style={secondaryButtonStyle}
+                type="button"
+              >
+                Cancel
+              </button>
+              <button
+                disabled={clearServerMutation.isPending}
+                onClick={() => clearServerMutation.mutate(clearTarget)}
+                style={solidDangerButtonStyle}
+                type="button"
+              >
+                {clearServerMutation.isPending ? "Clearing..." : "Clear server"}
+              </button>
+            </div>
           </section>
         </div>
       ) : null}
@@ -1323,4 +1502,66 @@ const sshDisconnectedOverlayStyle: CSSProperties = {
   color: "#f8fafc",
   textAlign: "center",
   padding: "24px",
+};
+
+const warningButtonStyle: CSSProperties = {
+  padding: "8px 12px",
+  borderRadius: "10px",
+  border: "1px solid #fdba74",
+  background: "#fff7ed",
+  color: "#c2410c",
+  fontSize: "0.875rem",
+  fontWeight: 600,
+  cursor: "pointer",
+};
+
+const solidDangerButtonStyle: CSSProperties = {
+  padding: "10px 16px",
+  borderRadius: "10px",
+  border: "1px solid #b91c1c",
+  background: "#dc2626",
+  color: "#ffffff",
+  fontSize: "0.9rem",
+  fontWeight: 600,
+  cursor: "pointer",
+};
+
+const clearSuccessBannerStyle: CSSProperties = {
+  marginTop: "16px",
+  padding: "12px 14px",
+  borderRadius: "12px",
+  border: "1px solid #bbf7d0",
+  background: "#f0fdf4",
+  color: "#166534",
+};
+
+const clearWarningCalloutStyle: CSSProperties = {
+  marginTop: "12px",
+  padding: "10px 12px",
+  borderRadius: "10px",
+  border: "1px solid #fecaca",
+  background: "#fef2f2",
+  color: "#991b1b",
+  fontSize: "0.875rem",
+};
+
+const clearArtifactListStyle: CSSProperties = {
+  margin: "0 0 12px",
+  paddingLeft: "20px",
+  color: "#374151",
+  fontSize: "0.85rem",
+  lineHeight: 1.55,
+  display: "grid",
+  gap: "6px",
+};
+
+const clearSafeNoteStyle: CSSProperties = {
+  margin: 0,
+  padding: "10px 12px",
+  borderRadius: "10px",
+  background: "#f8fafc",
+  border: "1px solid #e2e8f0",
+  color: "#475569",
+  fontSize: "0.825rem",
+  lineHeight: 1.45,
 };
