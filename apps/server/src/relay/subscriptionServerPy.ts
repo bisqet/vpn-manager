@@ -7,9 +7,9 @@ ROOT="/var/lib/vpn-subs/current"
 RELEASES="/var/lib/vpn-subs/releases"
 TOK=re.compile(r"^/sub/([A-Za-z0-9_-]{16,64})(?:/(json|singbox|clash|raw|b64|links))?/?$")
 UA_RULES=[
+  ("b64", re.compile(r"hiddify|throne|nekoray|nekobox|karing|husi|exclave", re.I)),
   ("singbox", re.compile(r"^(SFA|SFI|SFM|SFT)/|sing-box|singbox", re.I)),
   ("clash", re.compile(r"clash|mihomo|stash|flclash|meta/|koala", re.I)),
-  ("b64", re.compile(r"hiddify|throne|nekoray|nekobox|karing|husi|exclave", re.I)),
   ("json", re.compile(r"happ|v2rayng|v2rayn|v2raytun|incy", re.I)),
 ]
 FILES={"b64":("sub.txt","text/plain; charset=utf-8"),"links":("sub.txt","text/plain; charset=utf-8"),"raw":("sub.txt","text/plain; charset=utf-8"),

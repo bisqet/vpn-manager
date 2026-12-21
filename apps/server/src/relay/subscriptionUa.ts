@@ -8,9 +8,11 @@ export type SubscriptionFormat = "b64" | "json" | "singbox" | "clash";
 type UaRule = { format: SubscriptionFormat; pattern: RegExp };
 
 const UA_RULES: UaRule[] = [
+  // Multi-protocol clients whose UA contains "like ClashMeta v2ray sing-box" must match b64 first
+  // so they receive all profiles including XHTTP and CDN (which singbox.json omits).
+  { format: "b64", pattern: /hiddify|throne|nekoray|nekobox|karing|husi|exclave/i },
   { format: "singbox", pattern: /^(SFA|SFI|SFM|SFT)\/|sing-box|singbox/i },
   { format: "clash", pattern: /clash|mihomo|stash|flclash|meta\/|koala/i },
-  { format: "b64", pattern: /hiddify|throne|nekoray|nekobox|karing|husi|exclave/i },
   { format: "json", pattern: /happ|v2rayng|v2rayn|v2raytun|incy/i },
 ];
 
