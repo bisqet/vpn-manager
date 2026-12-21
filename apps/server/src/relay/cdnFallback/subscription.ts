@@ -16,7 +16,7 @@ export function buildCdnVlessShareLink(input: {
   scMaxEachPostBytes: number;
   scMinPostsIntervalMs: number;
   displayName: string;
-  /** Readable profile name for the #fragment (defaults to "<displayName>-cdn"). */
+  /** Readable profile name for the #fragment (defaults to "<displayName> whitelist bypass"). */
   profileName?: string;
 }): string {
   const q = new URLSearchParams({
@@ -41,8 +41,11 @@ export function buildCdnVlessShareLink(input: {
     scMinPostsIntervalMs: input.scMinPostsIntervalMs,
   };
   q.set("extra", JSON.stringify(extra));
-  return `vless://${input.uuid}@${input.cdnDomain}:443?${q.toString()}${shareLinkFragment(input.profileName ?? `${input.displayName}-cdn`)}`;
+  return `vless://${input.uuid}@${input.cdnDomain}:443?${q.toString()}${shareLinkFragment(input.profileName ?? `${input.displayName} whitelist bypass`)}`;
 }
+
+/** Visible outbound tag for the whitelist-bypass profile in Hiddify configs. */
+export const CDN_CLIENT_TAG = "whitelist bypass";
 
 /** Augment subscriber artifacts with CDN fallback profile when enabled. */
 export function applyCdnFallbackToSubscriberArtifacts(
@@ -55,6 +58,7 @@ export function applyCdnFallbackToSubscriberArtifacts(
   if (!cf || (cf.vlessencEnabled && !secrets.cdnVlessencClientEncryption)) return built;
 
   const uuid = normalizeVlessUuid(input.token);
+  const cdnProfileName = relayProfileName(config, input.displayName, "cdn");
   const link = buildCdnVlessShareLink({
     uuid,
     cdnDomain: cf.deliveryDomain!,
@@ -66,7 +70,7 @@ export function applyCdnFallbackToSubscriberArtifacts(
     scMaxEachPostBytes: cf.scMaxEachPostBytes,
     scMinPostsIntervalMs: cf.scMinPostsIntervalMs,
     displayName: input.displayName,
-    profileName: relayProfileName(config, input.displayName, "cdn"),
+    profileName: cdnProfileName,
   });
 
   const plain = Buffer.from(built.linksB64Lines, "base64").toString("utf8").trim();
@@ -172,10 +176,10 @@ export function applyCdnFallbackToSubscriberArtifacts(
   // HiddifyNext's sing-box fork supports XHTTP + vlessenc; build hiddify.json with the CDN outbound included.
   const hiddify = structuredClone(singbox) as Record<string, unknown>;
   const hOutbounds = hiddify.outbounds as Record<string, unknown>[] | undefined;
-  if (hOutbounds && !hOutbounds.some((o) => o.tag === "cdn")) {
+  if (hOutbounds && !hOutbounds.some((o) => o.tag === CDN_CLIENT_TAG)) {
     const hiddifyCdn: Record<string, unknown> = {
       type: "vless",
-      tag: "cdn",
+      tag: CDN_CLIENT_TAG,
       server: cf.deliveryDomain,
       server_port: 443,
       uuid,
@@ -205,8 +209,8 @@ export function applyCdnFallbackToSubscriberArtifacts(
     else hOutbounds.push(hiddifyCdn);
     for (const grp of hOutbounds) {
       if ((grp.type === "selector" || grp.type === "urltest") && Array.isArray(grp.outbounds)) {
-        if (!grp.outbounds.includes("cdn")) {
-          grp.outbounds.push("cdn");
+        if (!grp.outbounds.includes(CDN_CLIENT_TAG)) {
+          grp.outbounds.push(CDN_CLIENT_TAG);
         }
       }
     }
