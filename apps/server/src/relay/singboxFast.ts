@@ -3,6 +3,20 @@ import { sidecarLockCredentials, type SidecarSubscriber } from "./relaySidecarAu
 import type { BackboneStack, RelayBackboneParams, RelayPairConfig, RelayPairSecrets } from "./types";
 
 export const ENTRY_HY2_FAST_PORT = 24443;
+export const FAST_EXIT_SS_PORT = 10881;
+
+/**
+ * On IPv4-only RU entry servers with managed hy2-fast-in, raw WireGuard UDP
+ * handshake responses (92 bytes) are frequently dropped by Russian TSPU DPI.
+ * Tunnel hy2-fast-in traffic through Shadowsocks-2022 over rathole's Noise-TCP
+ * backbone (127.0.0.1:10881 -> exit ss-fast-exit -> direct) instead.
+ */
+export function usesRatholeFastExit(config: RelayPairConfig): boolean {
+  if (config.adoption || process.env.RELAY_E2E_LOCAL_XRAY === "1" || config.relayE2eDockerMode === true) {
+    return false;
+  }
+  return !config.entryAddresses.ipv6?.trim() && resolveSidecarTls(config).fastRuEnabled;
+}
 
 /** Build managed sing-box Hysteria2 fast-ru inbound on RU entry (:24443) when verified TLS is configured. */
 export function buildManagedEntryHy2FastInbound(
@@ -77,6 +91,20 @@ function exitFastJson(
         ],
       },
     ],
+    ...(usesRatholeFastExit(config)
+      ? {
+          inbounds: [
+            {
+              type: "shadowsocks",
+              tag: "ss-fast-exit",
+              listen: "127.0.0.1",
+              listen_port: FAST_EXIT_SS_PORT,
+              method: "2022-blake3-aes-128-gcm",
+              password: secrets.ssRuexitPassword,
+            },
+          ],
+        }
+      : {}),
     outbounds: [{ type: "direct", tag: "direct" }],
     route: { final: "direct" },
   };
@@ -202,9 +230,11 @@ function entryFastJson(
     };
   }
 
+  const useRatholeFast = usesRatholeFastExit(config);
+  const fastDetour = useRatholeFast ? "ss-fast-exit" : "wg-fra";
   const dns: Json = {
     servers: [
-      { tag: "local", address: "udp://1.1.1.1", detour: "wg-fra" },
+      { tag: "local", address: "udp://1.1.1.1", detour: fastDetour },
       { tag: "yandex", address: "udp://77.88.8.8" },
     ],
     strategy: "ipv4_only",
@@ -229,7 +259,7 @@ function entryFastJson(
     const managedFast = buildManagedEntryHy2FastInbound(config, secrets, subscribers);
     if (managedFast) inbounds.push(managedFast);
   }
-  const routeFinal = adopt?.entryRouteFinal ?? (userspace ? "wg-fra" : "direct-wan");
+  const routeFinal = adopt?.entryRouteFinal ?? (useRatholeFast ? "ss-fast-exit" : userspace ? "wg-fra" : "direct-wan");
   const outbounds: unknown[] = [
     {
       type: "direct",
@@ -248,6 +278,19 @@ function entryFastJson(
       tag: "ru-exit-direct",
       domain_resolver: adopt?.defaultDomainResolver === "yandex" ? "yandex" : undefined,
     },
+    ...(useRatholeFast
+      ? [
+          {
+            type: "shadowsocks",
+            tag: "ss-fast-exit",
+            server: "127.0.0.1",
+            server_port: FAST_EXIT_SS_PORT,
+            method: "2022-blake3-aes-128-gcm",
+            password: secrets.ssRuexitPassword,
+            udp_over_tcp: true,
+          },
+        ]
+      : []),
   ];
 
   return {
