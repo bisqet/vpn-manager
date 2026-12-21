@@ -21,6 +21,21 @@ export type ChainRelayHealth = {
   detail: string | null;
 };
 
+export type BackboneChainStatus = {
+  active_tier: string | null;
+  status: "healthy" | "degraded" | "cdn_fallback" | "outage" | "unknown";
+  ongoing_outage: boolean;
+  last_probe_at: string | null;
+  last_latency_ms: number | null;
+  uptime_24h_pct: number | null;
+  uptime_7d_pct: number | null;
+  outage_count_24h: number;
+  downtime_seconds_24h: number;
+  outage_count_7d: number;
+  downtime_seconds_7d: number;
+  recent_events: { ts: string; type: string; tier?: string; duration_s?: number }[];
+};
+
 export type ChainRelaySummary = {
   relayPairId: number;
   name: string;
@@ -238,6 +253,29 @@ export function ChainRelayPanel({
     },
   });
 
+  const backboneStatusQuery = useQuery({
+    queryKey: ["relay-backbone-status", relayPairId],
+    enabled: relayPairId !== null && relay?.applyStatus === "applied",
+    staleTime: 60_000,
+    queryFn: async () => {
+      if (relayPairId === null) throw new Error("missing relay pair");
+      return apiFetch<{ status: BackboneChainStatus }>(`/api/relay-pairs/${relayPairId}/backbone-status`);
+    },
+  });
+
+  const backboneRefreshMutation = useMutation({
+    mutationFn: async () => {
+      if (relayPairId === null) throw new Error("missing relay pair");
+      return apiFetch<{ status: BackboneChainStatus }>(
+        `/api/relay-pairs/${relayPairId}/backbone-status?refresh=1`,
+      );
+    },
+    onSuccess: (res) => {
+      queryClient.setQueryData(["relay-backbone-status", relayPairId], res);
+    },
+    onError: (err) => setActionError(getErrorMessage(err)),
+  });
+
   const healthMutation = useMutation({
     mutationFn: async () => {
       setActionError(null);
@@ -451,6 +489,36 @@ export function ChainRelayPanel({
               </span>
             ))}
           </div>
+          {backboneStatusQuery.data?.status ? (
+            <div style={{ marginTop: "10px", fontSize: "13px", color: "#374151", lineHeight: 1.5 }}>
+              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+                <strong>Backbone tier:</strong>
+                <code>{backboneStatusQuery.data.status.active_tier ?? "—"}</code>
+                <span style={pillStyle}>
+                  {backboneStatusQuery.data.status.status.replaceAll("_", " ")}
+                  {backboneStatusQuery.data.status.ongoing_outage ? " (outage ongoing)" : ""}
+                </span>
+                {relayPairId !== null ? (
+                  <button
+                    type="button"
+                    disabled={backboneRefreshMutation.isPending}
+                    onClick={() => backboneRefreshMutation.mutate()}
+                    style={{ ...secondaryButtonStyle, padding: "4px 10px", fontSize: "12px" }}
+                  >
+                    {backboneRefreshMutation.isPending ? "Refreshing…" : "Refresh backbone status"}
+                  </button>
+                ) : null}
+              </div>
+              <div>
+                24h uptime:{" "}
+                {backboneStatusQuery.data.status.uptime_24h_pct != null
+                  ? `${backboneStatusQuery.data.status.uptime_24h_pct.toFixed(1)}%`
+                  : "—"}{" "}
+                · downtime {Math.round(backboneStatusQuery.data.status.downtime_seconds_24h)}s (
+                {backboneStatusQuery.data.status.outage_count_24h} outages)
+              </div>
+            </div>
+          ) : null}
         </div>
 
         <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>

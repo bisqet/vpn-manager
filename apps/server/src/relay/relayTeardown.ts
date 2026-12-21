@@ -18,6 +18,9 @@ const PROTECTED_UNIT_SET = new Set<string>(PROTECTED_UNITS);
 
 export const ENTRY_MANAGED_UNITS = [
   "vpn-relay.service",
+  "vpn-backbone.service",
+  "vpn-backbone-udp-bridge.service",
+  "vpn-backbone-watchdog.service",
   "vpn-fast.service",
   "vpn-relay-fw.service",
   "vpn-backbone-watch.service",
@@ -31,6 +34,7 @@ export const ENTRY_MANAGED_UNITS = [
 
 export const EXIT_MANAGED_UNITS = [
   "vpn-relay.service",
+  "vpn-backbone.service",
   "vpn-fast.service",
   "vpn-ruexit-fw.service",
   "vpn-backbone-watch.service",
@@ -57,6 +61,9 @@ export const ENTRY_MANAGED_PATHS = [
   "/usr/local/sbin/vpn-relay-fw.sh",
   "/usr/local/sbin/vpn-fast-check.sh",
   "/usr/local/sbin/vpn-backbone-watch.sh",
+  "/usr/local/sbin/vpn-backbone-watchdog.sh",
+  "/usr/local/lib/vpn-backbone/watchdog.py",
+  "/var/lib/vpn-backbone",
   "/usr/local/sbin/vpn-sub-sync.sh",
 ] as const;
 
@@ -68,6 +75,7 @@ export const EXIT_MANAGED_PATHS = [
   "/usr/local/sbin/vpn-ruexit-fw.sh",
   "/usr/local/sbin/vpn-fast-nat.sh",
   "/usr/local/sbin/vpn-backbone-watch.sh",
+  "/usr/local/sbin/vpn-backbone-tier2-cert.sh",
   "/usr/local/sbin/vpn-sub-sync.sh",
 ] as const;
 

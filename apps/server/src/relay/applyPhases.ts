@@ -32,11 +32,13 @@ export type RelayApplyPhaseOpts = {
   backboneActive?: "v4" | "v6";
   healthProbe?: { entryIpv4: string; entryIpv6?: string; controlPort: number };
   cdnPrereqs?: CdnApplyPrereqs;
+  xrayTieredBackbone?: boolean;
 };
 
 export function renderCoreBinsInstallScript(opts: {
   dockerE2e?: boolean;
   cdnPrereqs?: CdnApplyPrereqs;
+  skipRathole?: boolean;
 }): string {
   if (opts.dockerE2e) {
     return `set -euo pipefail
@@ -46,6 +48,7 @@ mkdir -p ${RELAY_ETC_DIR}
 `;
   }
   const wantXray = opts.cdnPrereqs?.installXray === true;
+  const skipRathole = opts.skipRathole === true;
   const wantNginx = opts.cdnPrereqs?.installNginx === true;
   const wantNft = opts.cdnPrereqs?.installNftables === true;
   return `set -euo pipefail
@@ -70,7 +73,7 @@ if [ -n "$missing_apt" ] && command -v apt-get >/dev/null 2>&1; then
 fi
 
 arch=$(uname -m)
-if ! command -v rathole >/dev/null 2>&1; then
+${skipRathole ? "" : `if ! command -v rathole >/dev/null 2>&1; then
   case "$arch" in
     x86_64|amd64) rh_arch="x86_64-unknown-linux-gnu" ;;
     aarch64|arm64) rh_arch="aarch64-unknown-linux-gnu" ;;
@@ -81,7 +84,7 @@ if ! command -v rathole >/dev/null 2>&1; then
   unzip -oj "$tmp" rathole -d /usr/local/bin
   chmod +x /usr/local/bin/rathole
   rm -f "$tmp"
-fi
+fi`}
 
 need_sb=0
 if ! command -v sing-box >/dev/null 2>&1; then
@@ -161,15 +164,24 @@ export function buildEntryRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayAppl
     },
     {
       id: "install_bins",
-      title: "Ensure rathole and sing-box are installed",
-      script: renderCoreBinsInstallScript({ dockerE2e: opts.dockerE2e }),
+      title: "Ensure relay binaries are installed",
+      script: renderCoreBinsInstallScript({
+        dockerE2e: opts.dockerE2e,
+        cdnPrereqs: opts.xrayTieredBackbone ? { installXray: true } : undefined,
+        skipRathole: opts.xrayTieredBackbone,
+      }),
     },
   ];
   if (hasChanged(opts, (p) => p.startsWith("/etc/vpn-relay/"))) {
     phases.push({
       id: "deploy_configs",
       title: "Deploy rendered configs (injected by vpn-manager)",
-      script: `set -euo pipefail
+      script: opts.xrayTieredBackbone
+        ? `set -euo pipefail
+test -f ${RELAY_ETC_DIR}/backbone.json
+test -f ${RELAY_ETC_DIR}/fast.json
+`
+        : `set -euo pipefail
 test -f ${RELAY_ETC_DIR}/rathole-server.toml
 test -f ${RELAY_ETC_DIR}/fast.json
 `,
@@ -190,6 +202,9 @@ chmod +x /usr/local/sbin/vpn-relay-fw.sh
   const entryEnable = systemdEnableNowShell(entryChanged);
   const entryChmodLines = [
     entryChanged.has("/usr/local/sbin/vpn-fast-check.sh") ? "chmod +x /usr/local/sbin/vpn-fast-check.sh" : "",
+    entryChanged.has("/usr/local/lib/vpn-backbone/watchdog.py")
+      ? "chmod +x /usr/local/lib/vpn-backbone/watchdog.py"
+      : "",
   ]
     .filter(Boolean)
     .join("\n");
@@ -249,9 +264,26 @@ export function buildExitRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayApply
     {
       id: "install_bins",
       title: "Ensure rathole, sing-box, and optional CDN prerequisites are installed",
-      script: renderCoreBinsInstallScript({ dockerE2e: opts.dockerE2e, cdnPrereqs: opts.cdnPrereqs }),
+      script: renderCoreBinsInstallScript({
+        dockerE2e: opts.dockerE2e,
+        cdnPrereqs: {
+          ...(opts.cdnPrereqs ?? {}),
+          ...(opts.xrayTieredBackbone ? { installXray: true } : {}),
+        },
+        skipRathole: opts.xrayTieredBackbone,
+      }),
     },
   ];
+  if (opts.xrayTieredBackbone && hasChanged(opts, (p) => p.includes("tier2"))) {
+    phases.push({
+      id: "tier2_cert",
+      title: "Provision tier2 TLS (sslip.io or custom domain)",
+      script: `set -euo pipefail
+chmod +x /usr/local/sbin/vpn-backbone-tier2-cert.sh
+/usr/local/sbin/vpn-backbone-tier2-cert.sh
+`,
+    });
+  }
   if (!opts.skipSidecarInstall) {
     phases.push({
       id: "install_sidecars",
@@ -276,7 +308,11 @@ chmod +x /usr/local/bin/vpn-subs-build-exit 2>/dev/null || true
     phases.push({
       id: "deploy_configs",
       title: "Deploy exit configs + activate v6 or v4",
-      script: `set -euo pipefail
+      script: opts.xrayTieredBackbone
+        ? `set -euo pipefail
+test -f ${RELAY_ETC_DIR}/backbone.json
+`
+        : `set -euo pipefail
 cur=${opts.backboneActive ?? "v6"}
 if [ -f /docker/e2e-mode ]; then cur=v4; fi
 if [ -f ${RELAY_ETC_DIR}/backbone.active ]; then cur=$(cat ${RELAY_ETC_DIR}/backbone.active); fi
@@ -404,8 +440,12 @@ export function buildExitPreflightPhases(
 export function buildRelayTeardownScript(side: "entry" | "exit"): string {
   const units =
     side === "entry"
-      ? "vpn-relay.service vpn-fast.service vpn-relay-fw.service vpn-subs-http.service"
-      : "vpn-relay.service vpn-fast.service vpn-backbone-watch.service vpn-ruexit-fw.service";
+      ? opts.xrayTieredBackbone
+        ? "vpn-backbone.service vpn-backbone-udp-bridge.service vpn-backbone-watchdog.service vpn-fast.service vpn-relay-fw.service vpn-subs-http.service"
+        : "vpn-relay.service vpn-fast.service vpn-relay-fw.service vpn-subs-http.service"
+      : opts.xrayTieredBackbone
+        ? "vpn-backbone.service vpn-fast.service vpn-ruexit-fw.service"
+        : "vpn-relay.service vpn-fast.service vpn-backbone-watch.service vpn-ruexit-fw.service";
   return `set -euo pipefail
 systemctl stop ${units} 2>/dev/null || true
 systemctl disable ${units} 2>/dev/null || true

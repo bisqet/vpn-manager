@@ -3,7 +3,8 @@ import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle
 import { fetchRemoteFiles } from "./relayRemote";
 import type { SshExecFn } from "../vpn/sshExec";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
-import { ensureExitXrayMaterials, ensureVisionRealityMaterial } from "./keys";
+import { ensureBackboneRealityMaterial, ensureExitXrayMaterials, ensureVisionRealityMaterial } from "./keys";
+import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import { EXIT_DEPLOY_ACTIVE_PATHS, renderedRelayRemotePaths } from "./relayApplyPaths";
 import { provisionRelayExitLocalPanel } from "./relayE2eLocalPanel";
 import { listRelaySubscribers } from "./relaySubscriberDb";
@@ -47,6 +48,9 @@ export async function buildRelayDesiredState(opts: {
   if (!skipExitSubsPipeline && !opts.config.adoption && !dockerE2e) {
     secrets = await ensureVisionRealityMaterial(secrets);
     secrets = await ensureExitXrayMaterials(secrets);
+    if (usesXrayTieredBackbone(opts.config)) {
+      secrets = await ensureBackboneRealityMaterial(secrets);
+    }
   }
   let exitHasWorkingPanel = false;
   try {

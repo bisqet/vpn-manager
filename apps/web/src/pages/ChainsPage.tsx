@@ -897,7 +897,6 @@ export default function ChainsPage() {
           <label style={labelStyle}>
             Chain name
             <input
-              autoFocus
               onChange={(event) => {
                 setChainName(event.target.value);
                 setFormError(null);

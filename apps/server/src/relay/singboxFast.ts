@@ -2,6 +2,7 @@ import { resolveSidecarTls } from "./relayProfileNames";
 import { sidecarLockCredentials, type SidecarSubscriber } from "./relaySidecarAuth";
 import { deriveRelayStatsSecret, RELAY_STATS_PORTS } from "./relayStatsConfig";
 import type { BackboneStack, RelayBackboneParams, RelayPairConfig, RelayPairSecrets } from "./types";
+import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 
 export const ENTRY_HY2_FAST_PORT = 24443;
 export const FAST_EXIT_SS_PORT = 10881;
@@ -13,6 +14,7 @@ export const FAST_EXIT_SS_PORT = 10881;
  * backbone (127.0.0.1:10881 -> exit ss-fast-exit -> direct) instead.
  */
 export function usesRatholeFastExit(config: RelayPairConfig): boolean {
+  if (usesXrayTieredBackbone(config)) return false;
   if (config.adoption || process.env.RELAY_E2E_LOCAL_XRAY === "1" || config.relayE2eDockerMode === true) {
     return false;
   }

@@ -1,0 +1,109 @@
+import type { Database } from "bun:sqlite";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { decryptVpnPassword } from "../crypto/vpnSecret";
+import { resolveProfileSshEndpoint } from "../vpn/mgmtTunnelTransport";
+import type { SshExecFn } from "../vpn/sshExec";
+import {
+  BACKBONE_EVENTS_PATH,
+  BACKBONE_STATE_PATH,
+} from "./xrayTieredBackbone/constants";
+import {
+  computeBackboneChainStatus,
+  parseBackboneEventsJsonl,
+  type BackboneChainStatus,
+  type BackboneWatchdogStateFile,
+} from "./xrayTieredBackbone/backboneAvailability";
+import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
+import type { RelayPairConfig } from "./types";
+
+const statusCache = new Map<number, { at: number; status: BackboneChainStatus }>();
+const CACHE_MS = 45_000;
+
+export async function fetchRelayBackboneChainStatus(opts: {
+  db: Database;
+  masterKey: Uint8Array;
+  relayPairId: number;
+  sshExec: SshExecFn;
+  force?: boolean;
+}): Promise<BackboneChainStatus | null> {
+  const row = opts.db
+    .query<{ entry_profile_id: number; config_json: string }, [number]>(
+      "SELECT entry_profile_id, config_json FROM relay_pairs WHERE id = ?",
+    )
+    .get(opts.relayPairId);
+  if (!row) return null;
+  const config = JSON.parse(row.config_json) as RelayPairConfig;
+  if (!usesXrayTieredBackbone(config)) return null;
+
+  if (!opts.force) {
+    const hit = statusCache.get(opts.relayPairId);
+    if (hit && Date.now() - hit.at < CACHE_MS) return hit.status;
+  }
+
+  const p = opts.db
+    .query<
+      {
+        host: string;
+        ssh_port: number;
+        ssh_user: string;
+        ssh_password_ciphertext: Uint8Array;
+        ssh_password_nonce: Uint8Array;
+      },
+      [number]
+    >("SELECT host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce FROM vpn_profiles WHERE id = ?")
+    .get(row.entry_profile_id)!;
+  const password = await decryptVpnPassword(opts.masterKey, p.ssh_password_ciphertext, p.ssh_password_nonce);
+  const endpoint = await resolveProfileSshEndpoint(opts.db, row.entry_profile_id, {
+    host: p.host,
+    port: p.ssh_port,
+  });
+
+  const script = `set -euo pipefail
+state=''
+events=''
+if [ -f '${BACKBONE_STATE_PATH}' ]; then state=$(cat '${BACKBONE_STATE_PATH}'); fi
+if [ -f '${BACKBONE_EVENTS_PATH}' ]; then events=$(tail -n 5000 '${BACKBONE_EVENTS_PATH}'); fi
+printf 'STATE_JSON_BEGIN\\n%s\\nSTATE_JSON_END\\n' "$state"
+printf 'EVENTS_TEXT_BEGIN\\n%s\\nEVENTS_TEXT_END\\n' "$events"
+`;
+
+  const res = await opts.sshExec({
+    host: endpoint.host,
+    port: endpoint.port,
+    user: p.ssh_user,
+    password,
+    remoteScript: script,
+    timeoutMs: 45_000,
+  });
+
+  const stateBlock = res.stdout.split("STATE_JSON_BEGIN\n")[1]?.split("\nSTATE_JSON_END")[0]?.trim() ?? "";
+  const eventsBlock = res.stdout.split("EVENTS_TEXT_BEGIN\n")[1]?.split("\nEVENTS_TEXT_END")[0] ?? "";
+
+  let state: BackboneWatchdogStateFile | null = null;
+  if (stateBlock) {
+    try {
+      state = JSON.parse(stateBlock) as BackboneWatchdogStateFile;
+    } catch {
+      state = null;
+    }
+  }
+
+  const status = computeBackboneChainStatus({
+    events: parseBackboneEventsJsonl(eventsBlock),
+    state,
+  });
+  statusCache.set(opts.relayPairId, { at: Date.now(), status });
+  return status;
+}
+
+/** Test helper: load fixtures from disk without SSH. */
+export async function computeBackboneStatusFromFixtureDir(dir: string): Promise<BackboneChainStatus> {
+  const stateRaw = await readFile(join(dir, "state.json"), "utf8").catch(() => "{}");
+  const eventsRaw = await readFile(join(dir, "events.jsonl"), "utf8").catch(() => "");
+  const state = JSON.parse(stateRaw) as BackboneWatchdogStateFile;
+  return computeBackboneChainStatus({
+    events: parseBackboneEventsJsonl(eventsRaw),
+    state,
+  });
+}

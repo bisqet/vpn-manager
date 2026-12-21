@@ -28,6 +28,7 @@ import { effectiveRelaySftpFileMode, fetchRemoteFileMeta } from "./relayRemoteFi
 import { RELAY_ETC_DIR } from "./defaults";
 import { exitActiveStackDriftPaths, filterChangedFiles, relayBackupPathsForSide } from "./relayApplyPaths";
 import { activeCdnFallback } from "./cdnFallback/schema";
+import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import type { RelayHealthSnapshot, RelayPairConfig } from "./types";
 import { compensatePanelMutations, type PanelMutationLedgerEntry } from "../xui/panelClientCompensate";
 
@@ -217,12 +218,19 @@ export async function applyRelayPair(opts: {
         installNftables: activeCdn.quotaGuardEnabled,
       }
     : undefined;
+  const xrayTieredBackbone = usesXrayTieredBackbone(config);
   const phaseOpts = {
     skipSidecarInstall: config.adoption?.skipSidecarInstallScript === true,
     skipExitSubsPipeline,
     dockerE2e,
     backboneActive,
-    cdnPrereqs,
+    xrayTieredBackbone,
+    cdnPrereqs:
+      xrayTieredBackbone && !cdnPrereqs
+        ? { installXray: true }
+        : cdnPrereqs
+          ? { ...cdnPrereqs, installXray: cdnPrereqs.installXray ?? xrayTieredBackbone }
+          : undefined,
     healthProbe: {
       entryIpv4: config.entryAddresses.ipv4,
       entryIpv6: config.entryAddresses.ipv6,

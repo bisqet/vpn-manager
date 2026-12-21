@@ -13,6 +13,7 @@ describe("simulated entry/exit provision", () => {
   test("end-to-end artifacts for lab addresses", async () => {
     const config = withDefaultRelayConfig({
       name: "sim",
+      backboneTransport: "rathole",
       entryAddresses: { ipv4: "172.30.0.10", ipv6: "fd90::10", wanInterface: "eth0" },
       exitAddresses: { ipv4: "172.30.0.20", ipv6: "fd90::20", wanInterface: "eth0" },
     });
