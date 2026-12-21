@@ -58,7 +58,8 @@ describe("apply phase targeted restarts", () => {
   test("renderCoreBinsInstallScript auto-installs rathole, sing-box, and optional CDN prereqs on real hosts", () => {
     const baseScript = renderCoreBinsInstallScript({ dockerE2e: false });
     expect(baseScript).toContain("rathole-org/rathole");
-    expect(baseScript).toContain("SagerNet/sing-box");
+    expect(baseScript).toContain("bisqet/vpn-manager/releases/download/sing-box-v1.11.5-v2ray-api");
+    expect(baseScript).toContain("with_v2ray_api");
     expect(baseScript).not.toContain("XTLS/Xray-core");
 
     const cdnScript = renderCoreBinsInstallScript({

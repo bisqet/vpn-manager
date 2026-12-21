@@ -6,11 +6,13 @@ import { encryptRelaySecrets } from "./relaySecretsCrypto";
 import {
   applyRelayPairTrafficDeltas,
   buildEntryMetaJsonUpdateScript,
+  buildEntryStatsProbeScript,
   buildExitStatsProbeScript,
   parseDelimitedProbeOutput,
   parseHy2OnlineJson,
   parseHy2TrafficJson,
   parseSingboxClashConnections,
+  parseV2rayStatsGrpcBase64,
   parseXrayStatsQueryOutput,
   resolveSubscriberToken,
   syncRelayPairTrafficStats,
@@ -32,6 +34,8 @@ import { cdnFallbackEndpointSchema } from "./cdnFallback/schema";
 import { renderUnifiedUserSubscription } from "../users/unifiedSubscription";
 import { usersRoutes } from "../routes/users";
 import { generateRelayPairSecrets } from "./keys";
+import { buildEntryRelayApplyPhases } from "./applyPhases";
+import { renderEntryFastJson } from "./singboxFast";
 import { relayPairConfigSchema } from "./types";
 
 const TEST_RELAY_PAIR_CONFIG_MINIMAL = relayPairConfigSchema.parse({
@@ -211,6 +215,40 @@ describe("managed relay engine stats config rendering", () => {
   });
 });
 
+function encodeProtoVarint(value: number | bigint): number[] {
+  let v = typeof value === "bigint" ? value : BigInt(value);
+  const out: number[] = [];
+  while (v >= 0x80n) {
+    out.push(Number((v & 0x7fn) | 0x80n));
+    v >>= 7n;
+  }
+  out.push(Number(v));
+  return out;
+}
+
+function encodeV2rayQueryStatsGrpcBase64(stats: Array<{ name: string; value: number }>): string {
+  const te = new TextEncoder();
+  const msgBytes: number[] = [];
+  for (const s of stats) {
+    const nameBytes = Array.from(te.encode(s.name));
+    const sub: number[] = [
+      0x0a, ...encodeProtoVarint(nameBytes.length), ...nameBytes,
+      ...(s.value > 0 ? [0x10, ...encodeProtoVarint(s.value)] : []),
+    ];
+    msgBytes.push(0x0a, ...encodeProtoVarint(sub.length), ...sub);
+  }
+  const len = msgBytes.length;
+  const frame = new Uint8Array(5 + len);
+  frame[0] = 0;
+  frame[1] = (len >>> 24) & 0xff;
+  frame[2] = (len >>> 16) & 0xff;
+  frame[3] = (len >>> 8) & 0xff;
+  frame[4] = len & 0xff;
+  frame.set(msgBytes, 5);
+  return Buffer.from(frame).toString("base64");
+}
+
+
 describe("SQLite accumulation, live sync, and users traffic API", () => {
   async function seedDbWithPair() {
     const db = new Database(":memory:");
@@ -388,4 +426,194 @@ describe("SQLite accumulation, live sync, and users traffic API", () => {
     const expJson = (await expRes.json()) as { user: { status: string } };
     expect(expJson.user.status).toBe("expired");
   });
+
+  test("syncRelayPairTrafficStats uses v2ray_api deltas without double-counting Clash API, preserving online", async () => {
+    const { db, masterKey, token } = await seedDbWithPair();
+    const tuicV2rayB64 = encodeV2rayQueryStatsGrpcBase64([
+      { name: `user>>>${token}>>>traffic>>>uplink`, value: 2000 },
+      { name: `user>>>${token}>>>traffic>>>downlink`, value: 8000 },
+    ]);
+    const visionV2rayB64 = encodeV2rayQueryStatsGrpcBase64([
+      { name: `user>>>${token}>>>traffic>>>uplink`, value: 500 },
+      { name: `user>>>${token}>>>traffic>>>downlink`, value: 1500 },
+    ]);
+    const mockSsh = async (opts: { remoteScript: string }) => {
+      if (opts.remoteScript.includes("sb_tuic_v2ray")) {
+        return {
+          stdout: [
+            "===SECTION:hy2_traffic===",
+            "{}",
+            "===SECTION:hy2_online===",
+            "{}",
+            "===SECTION:hy2b_traffic===",
+            "{}",
+            "===SECTION:hy2b_online===",
+            "{}",
+            "===SECTION:xray_exit===",
+            "{}",
+            "===SECTION:sb_tuic_v2ray===",
+            tuicV2rayB64,
+            "===SECTION:sb_tuic===",
+            // Clash API also reports an active connection with 9999 bytes — must NOT be double-counted!
+            JSON.stringify({
+              connections: [{ id: "c-tuic", metadata: { user: token }, upload: 9999, download: 9999 }],
+            }),
+            "===SECTION:sb_vision_v2ray===",
+            visionV2rayB64,
+            "===SECTION:sb_vision===",
+            JSON.stringify({ connections: [] }),
+          ].join("\n"),
+          stderr: "",
+          code: 0,
+        };
+      }
+      return { stdout: "", stderr: "", code: 0 };
+    };
+
+    const res = await syncRelayPairTrafficStats({
+      db,
+      masterKey,
+      relayPairId: 1,
+      sshExec: mockSsh,
+      singboxCache: new Map<string, SingboxConnSnapshot>(),
+    });
+    expect(res.ok).toBe(true);
+    const app = usersRoutes(db, { masterKey });
+    const listRes = await app.request("/");
+    expect(listRes.status).toBe(200);
+    const listJson = (await listRes.json()) as {
+      users: Array<{ id: string; uploadBytes: number; downloadBytes: number; onlineConnections: number }>;
+    };
+    const alice = listJson.users.find((u) => u.id === "u-alice");
+    expect(alice?.uploadBytes).toBe(2500);
+    expect(alice?.downloadBytes).toBe(9500);
+    expect(alice?.onlineConnections).toBe(1);
+  });
+
+});
+
+
+describe("sing-box v2ray_api cumulative stats", () => {
+  test("parseV2rayStatsGrpcBase64 decodes multi-user stats, empty valid frame, and rejects invalid frames", () => {
+    const b64 = encodeV2rayQueryStatsGrpcBase64([
+      { name: "user>>>tok-1>>>traffic>>>uplink", value: 12345 },
+      { name: "user>>>tok-1>>>traffic>>>downlink", value: 65651 },
+      { name: "user>>>tok-2>>>traffic>>>downlink", value: 999999 },
+      { name: "inbound>>>tuic-in>>>traffic>>>downlink", value: 777 },
+      { name: "user>>>tok-zero>>>traffic>>>uplink", value: 0 },
+    ]);
+    const parsed = parseV2rayStatsGrpcBase64(b64);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.get("tok-1")).toEqual({ upload: 12345, download: 65651 });
+    expect(parsed!.get("tok-2")).toEqual({ upload: 0, download: 999999 });
+    expect(parsed!.has("tok-zero")).toBe(false);
+    expect(parsed!.size).toBe(2);
+
+    // Valid empty gRPC response (5 zero bytes -> "AAAAAAA=") must return empty Map, not null
+    const emptyValid = parseV2rayStatsGrpcBase64(encodeV2rayQueryStatsGrpcBase64([]));
+    expect(emptyValid).not.toBeNull();
+    expect(emptyValid!.size).toBe(0);
+
+    // Invalid / empty / truncated outputs return null to trigger Clash API fallback
+    expect(parseV2rayStatsGrpcBase64("")).toBeNull();
+    expect(parseV2rayStatsGrpcBase64("not-a-grpc-frame")).toBeNull();
+    expect(parseV2rayStatsGrpcBase64(Buffer.from([1, 0, 0, 0, 0]).toString("base64"))).toBeNull();
+    expect(parseV2rayStatsGrpcBase64(Buffer.from([0, 0, 0, 0, 10, 1, 2]).toString("base64"))).toBeNull();
+  });
+
+  test("probe scripts include sing-box v2ray_api gRPC sections and ports", () => {
+    const exitScript = buildExitStatsProbeScript({ statsSecret: "sec" });
+    expect(exitScript).toContain("===SECTION:sb_tuic_v2ray===");
+    expect(exitScript).toContain("===SECTION:sb_vision_v2ray===");
+    expect(exitScript).toContain(`127.0.0.1:${RELAY_STATS_PORTS.singboxTuicV2ray}/v2ray.core.app.stats.command.StatsService/QueryStats`);
+    expect(exitScript).toContain(`127.0.0.1:${RELAY_STATS_PORTS.singboxVisionV2ray}/v2ray.core.app.stats.command.StatsService/QueryStats`);
+
+    const entryScript = buildEntryStatsProbeScript({ statsSecret: "sec" });
+    expect(entryScript).toContain("===SECTION:sb_entry_fast_v2ray===");
+    expect(entryScript).toContain(`127.0.0.1:${RELAY_STATS_PORTS.singboxEntryFastV2ray}/v2ray.core.app.stats.command.StatsService/QueryStats`);
+  });
+
+  test("sing-box configs emit experimental.v2ray_api with matching user names", () => {
+    const subs = [
+      { token: "11111111-2222-4333-8444-555555555555", disabled: false },
+      { token: "22222222-2222-4333-8444-555555555555", disabled: true },
+    ];
+    const tuicCfg = JSON.parse(
+      renderTuicSingboxConfig({
+        listenPort: 15831,
+        tlsName: "sub.example.test",
+        certPath: "/etc/cert.pem",
+        keyPath: "/etc/key.pem",
+        subscribers: subs,
+        lockSeed: "seed",
+        clashApi: { listen: "127.0.0.1:19921", secret: "sec" },
+        v2rayApi: { listen: "127.0.0.1:19931" },
+      }),
+    ) as { experimental?: { clash_api?: unknown; v2ray_api?: { listen: string; stats: { enabled: boolean; users: string[] } } } };
+    expect(tuicCfg.experimental?.clash_api).toBeDefined();
+    expect(tuicCfg.experimental?.v2ray_api).toEqual({
+      listen: "127.0.0.1:19931",
+      stats: { enabled: true, users: ["11111111-2222-4333-8444-555555555555"] },
+    });
+
+    const visionCfg = JSON.parse(
+      renderVlessVisionSingboxConfig({
+        listenPort: 9443,
+        sni: "yahoo.com",
+        privateKeyB64: "priv",
+        shortIds: ["abcd"],
+        subscribers: subs,
+        lockSeed: "seed",
+        clashApi: { listen: "127.0.0.1:19922", secret: "sec" },
+        v2rayApi: { listen: "127.0.0.1:19932" },
+      }),
+    ) as { experimental?: { v2ray_api?: { listen: string; stats: { enabled: boolean; users: string[] } } } };
+    expect(visionCfg.experimental?.v2ray_api).toEqual({
+      listen: "127.0.0.1:19932",
+      stats: { enabled: true, users: ["11111111-2222-4333-8444-555555555555"] },
+    });
+
+    const fastConfig = relayPairConfigSchema.parse({
+      name: "pair-fast",
+      entryAddresses: { ipv4: "192.0.2.10" },
+      exitAddresses: { ipv4: "192.0.2.20", tlsName: "sub.example.test" },
+      sidecarTls: {
+        domain: "sub.example.test",
+        verified: true,
+        entryCertPath: "/etc/letsencrypt/live/sub.example.test/fullchain.pem",
+        entryKeyPath: "/etc/letsencrypt/live/sub.example.test/privkey.pem",
+      },
+    });
+    const backbone = {
+      ratholePort: 2333,
+      wireguardPort: 51820,
+      entryWgAddress: "10.200.1.1/24",
+      exitWgAddress: "10.200.1.2/24",
+      ssRuexitPort: 10880,
+      ruExitListen: "10.200.1.1",
+      mtu: 1380,
+    };
+    const fastJson = JSON.parse(
+      renderEntryFastJson(fastConfig, { ...TEST_RELAY_PAIR_SECRETS_MINIMAL, hy2ObfsPassword: "test-obfs-password" }, backbone, undefined, subs),
+    ) as { experimental?: { v2ray_api?: { listen: string; stats: { enabled: boolean; users: string[] } } } };
+    expect(fastJson.experimental?.v2ray_api).toEqual({
+      listen: `127.0.0.1:${RELAY_STATS_PORTS.singboxEntryFastV2ray}`,
+      stats: { enabled: true, users: ["11111111-2222-4333-8444-555555555555"] },
+    });
+  });
+
+  test("install_bins checks with_v2ray_api tag and atomically upgrades sing-box", () => {
+    const phases = buildEntryRelayApplyPhases({
+      backupStamp: "20261221",
+      backupPaths: [],
+      dockerE2e: false,
+    });
+    const installPhase = phases.find((p) => p.id === "install_bins");
+    expect(installPhase).toBeDefined();
+    expect(installPhase!.script).toContain("with_v2ray_api");
+    expect(installPhase!.script).toContain("bisqet/vpn-manager/releases/download/sing-box-v1.11.5-v2ray-api");
+    expect(installPhase!.script).toContain("/usr/local/bin/sing-box.new");
+    expect(installPhase!.script).toContain("mv -f /usr/local/bin/sing-box.new /usr/local/bin/sing-box");
+  });
+
 });

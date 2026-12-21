@@ -254,24 +254,40 @@ function entryFastJson(
       password: secrets.ssRuexitPassword,
     },
   ];
-  let hasEntryHy2Fast = false;
+  let entryHy2FastInbound: Record<string, unknown> | null = null;
   if (secrets.entryHy2FastInbound) {
     inbounds.push(secrets.entryHy2FastInbound);
-    hasEntryHy2Fast = true;
+    entryHy2FastInbound = secrets.entryHy2FastInbound as Record<string, unknown>;
   } else {
     const managedFast = buildManagedEntryHy2FastInbound(config, secrets, subscribers);
     if (managedFast) {
       inbounds.push(managedFast);
-      hasEntryHy2Fast = true;
+      entryHy2FastInbound = managedFast;
+    }
+  }
+  const entryHy2FastUsers: string[] = [];
+  if (entryHy2FastInbound && Array.isArray(entryHy2FastInbound.users)) {
+    for (const u of entryHy2FastInbound.users) {
+      if (u && typeof u === "object" && typeof (u as { name?: unknown }).name === "string") {
+        const name = (u as { name: string }).name.trim();
+        if (name) entryHy2FastUsers.push(name);
+      }
     }
   }
   const dockerMode = process.env.RELAY_E2E_LOCAL_XRAY === "1" || config.relayE2eDockerMode === true;
-  const entryClashApi =
-    hasEntryHy2Fast && !dockerMode && secrets.subscriptionSyncKey
+  const entryExperimental =
+    entryHy2FastInbound && !dockerMode && secrets.subscriptionSyncKey
       ? {
           clash_api: {
             external_controller: `127.0.0.1:${RELAY_STATS_PORTS.singboxEntryFast}`,
             secret: deriveRelayStatsSecret(secrets.subscriptionSyncKey),
+          },
+          v2ray_api: {
+            listen: `127.0.0.1:${RELAY_STATS_PORTS.singboxEntryFastV2ray}`,
+            stats: {
+              enabled: true,
+              users: entryHy2FastUsers,
+            },
           },
         }
       : undefined;
@@ -311,7 +327,7 @@ function entryFastJson(
 
   return {
     log: { level: "info", timestamp: true },
-    ...(entryClashApi ? { experimental: entryClashApi } : {}),
+    ...(entryExperimental ? { experimental: entryExperimental } : {}),
     dns,
     endpoints: [
       {

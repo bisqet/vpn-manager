@@ -83,18 +83,31 @@ if ! command -v rathole >/dev/null 2>&1; then
   rm -f "$tmp"
 fi
 
+need_sb=0
 if ! command -v sing-box >/dev/null 2>&1; then
+  need_sb=1
+elif ! sing-box version 2>/dev/null | grep -q 'with_v2ray_api'; then
+  need_sb=1
+fi
+if [ "$need_sb" = "1" ]; then
   case "$arch" in
     x86_64|amd64) sb_arch="amd64" ;;
     aarch64|arm64) sb_arch="arm64" ;;
     *) echo "Unsupported arch for sing-box: $arch" >&2; exit 1 ;;
   esac
   tmp="/tmp/vpnmgr-sing-box.tar.gz"
-  curl -fsSL --max-time 180 -o "$tmp" "https://github.com/SagerNet/sing-box/releases/download/v1.11.5/sing-box-1.11.5-linux-\${sb_arch}.tar.gz"
+  curl -fsSL --max-time 180 -o "$tmp" "https://github.com/bisqet/vpn-manager/releases/download/sing-box-v1.11.5-v2ray-api/sing-box-1.11.5-linux-\${sb_arch}.tar.gz"
   tar -xzf "$tmp" -C /tmp "sing-box-1.11.5-linux-\${sb_arch}/sing-box"
-  mv "/tmp/sing-box-1.11.5-linux-\${sb_arch}/sing-box" /usr/local/bin/sing-box
-  chmod +x /usr/local/bin/sing-box
+  install -m 0755 "/tmp/sing-box-1.11.5-linux-\${sb_arch}/sing-box" /usr/local/bin/sing-box.new
+  mv -f /usr/local/bin/sing-box.new /usr/local/bin/sing-box
   rm -rf "$tmp" "/tmp/sing-box-1.11.5-linux-\${sb_arch}"
+  if command -v systemctl >/dev/null 2>&1; then
+    for u in vpn-fast.service test-tuic.service test-vless-vision.service; do
+      if systemctl is-active --quiet "$u" 2>/dev/null; then
+        systemctl restart "$u" || true
+      fi
+    done
+  fi
 fi
 ${wantXray ? `
 if ! command -v xray >/dev/null 2>&1; then

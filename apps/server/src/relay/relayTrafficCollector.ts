@@ -61,6 +61,128 @@ export function parseXrayStatsQueryOutput(stdout: string): Map<string, TrafficDe
   return result;
 }
 
+
+function readProtoVarint(buf: Uint8Array, pos: number): [bigint, number] | null {
+  let val = 0n;
+  let shift = 0n;
+  let i = pos;
+  while (i < buf.length && shift < 70n) {
+    const b = buf[i++]!;
+    val |= BigInt(b & 0x7f) << shift;
+    if ((b & 0x80) === 0) return [val, i];
+    shift += 7n;
+  }
+  return null;
+}
+
+/**
+ * Parse base64-encoded raw gRPC response frame from sing-box v2ray_api
+ * `/v2ray.core.app.stats.command.StatsService/QueryStats` (with `reset: true`).
+ *
+ * Returns `null` when the output is empty or not a valid uncompressed gRPC frame,
+ * signaling callers to fall back to Clash API connection polling.
+ */
+export function parseV2rayStatsGrpcBase64(b64: string): Map<string, TrafficDelta> | null {
+  const trimmed = b64.replace(/\s+/g, "");
+  if (!trimmed) return null;
+
+  let raw: Uint8Array;
+  try {
+    raw = new Uint8Array(Buffer.from(trimmed, "base64"));
+  } catch {
+    return null;
+  }
+  // Uncompressed gRPC frame: 1-byte compressed flag (0x00) + 4-byte big-endian message length
+  if (raw.length < 5 || raw[0] !== 0) return null;
+  const msgLen = ((raw[1]! << 24) | (raw[2]! << 16) | (raw[3]! << 8) | raw[4]!) >>> 0;
+  if (raw.length < 5 + msgLen) return null;
+
+  const msg = raw.subarray(5, 5 + msgLen);
+  const result = new Map<string, TrafficDelta>();
+  const td = new TextDecoder();
+
+  let i = 0;
+  while (i < msg.length) {
+    const tagRes = readProtoVarint(msg, i);
+    if (!tagRes) return null;
+    const [tag, p1] = tagRes;
+    i = p1;
+    const field = Number(tag >> 3n);
+    const wire = Number(tag & 7n);
+
+    if (field === 1 && wire === 2) {
+      const lenRes = readProtoVarint(msg, i);
+      if (!lenRes) return null;
+      const [subLenBig, p2] = lenRes;
+      const subLen = Number(subLenBig);
+      if (subLen < 0 || p2 + subLen > msg.length) return null;
+      const sub = msg.subarray(p2, p2 + subLen);
+      i = p2 + subLen;
+
+      let j = 0;
+      let statName = "";
+      let statValue = 0;
+      while (j < sub.length) {
+        const sTagRes = readProtoVarint(sub, j);
+        if (!sTagRes) break;
+        const [sTag, sp1] = sTagRes;
+        j = sp1;
+        const sf = Number(sTag >> 3n);
+        const sw = Number(sTag & 7n);
+        if (sf === 1 && sw === 2) {
+          const nLenRes = readProtoVarint(sub, j);
+          if (!nLenRes) break;
+          const [nLenBig, sp2] = nLenRes;
+          const nLen = Number(nLenBig);
+          if (nLen < 0 || sp2 + nLen > sub.length) break;
+          statName = td.decode(sub.subarray(sp2, sp2 + nLen));
+          j = sp2 + nLen;
+        } else if (sf === 2 && sw === 0) {
+          const vRes = readProtoVarint(sub, j);
+          if (!vRes) break;
+          const [vBig, sp2] = vRes;
+          statValue = safeNonNegativeInt(Number(vBig));
+          j = sp2;
+        } else if (sw === 0) {
+          const skipRes = readProtoVarint(sub, j);
+          if (!skipRes) break;
+          j = skipRes[1];
+        } else if (sw === 2) {
+          const skipRes = readProtoVarint(sub, j);
+          if (!skipRes) break;
+          j = skipRes[1] + Number(skipRes[0]);
+        } else {
+          break;
+        }
+      }
+
+      if (statName && statValue > 0) {
+        const m = statName.match(USER_TRAFFIC_STAT_RE);
+        if (m) {
+          const userId = m[1]!;
+          const dir = m[2]!;
+          const cur = result.get(userId) ?? { upload: 0, download: 0 };
+          if (dir === "uplink") cur.upload += statValue;
+          else cur.download += statValue;
+          result.set(userId, cur);
+        }
+      }
+    } else if (wire === 0) {
+      const skipRes = readProtoVarint(msg, i);
+      if (!skipRes) return null;
+      i = skipRes[1];
+    } else if (wire === 2) {
+      const skipRes = readProtoVarint(msg, i);
+      if (!skipRes) return null;
+      i = skipRes[1] + Number(skipRes[0]);
+    } else {
+      return null;
+    }
+  }
+
+  return result;
+}
+
 /**
  * Parse JSON output from Hysteria2 `GET /traffic?clear=1`.
  * In Hysteria2 server TrafficStats: tx = client -> server (upload), rx = server -> client (download).
@@ -201,6 +323,14 @@ function shSingleQuote(s: string): string {
   return `'${s.replace(/'/g, "'\\''")}'`;
 }
 
+/**
+ * Build a curl HTTP/2 cleartext (h2c) gRPC unary call to sing-box v2ray_api
+ * `StatsService.QueryStats({ pattern: "user>>>", reset: true })`, emitting base64.
+ */
+function buildSingboxV2rayStatsQueryCmd(port: number): string {
+  return `printf '\\x00\\x00\\x00\\x00\\x0b\\x0a\\x07user>>>\\x10\\x01' | curl -sS -m 3 --http2-prior-knowledge -X POST -H "Content-Type: application/grpc" -H "TE: trailers" --data-binary @- "http://127.0.0.1:${port}/v2ray.core.app.stats.command.StatsService/QueryStats" 2>/dev/null | base64 -w0 || true`;
+}
+
 export function buildExitStatsProbeScript(opts: {
   statsSecret: string;
   xrayCdnPort?: number | null;
@@ -224,8 +354,14 @@ export function buildExitStatsProbeScript(opts: {
     `echo "===SECTION:xray_exit==="`,
     `/usr/local/bin/xray api statsquery --server=127.0.0.1:${RELAY_STATS_PORTS.xrayExit} -pattern "user>>>" -reset=true 2>/dev/null || true`,
     "echo",
+    `echo "===SECTION:sb_tuic_v2ray==="`,
+    buildSingboxV2rayStatsQueryCmd(RELAY_STATS_PORTS.singboxTuicV2ray),
+    "echo",
     `echo "===SECTION:sb_tuic==="`,
     `curl -sS -m 3 -H "Authorization: Bearer "${sec} "http://127.0.0.1:${RELAY_STATS_PORTS.singboxTuic}/connections" 2>/dev/null || true`,
+    "echo",
+    `echo "===SECTION:sb_vision_v2ray==="`,
+    buildSingboxV2rayStatsQueryCmd(RELAY_STATS_PORTS.singboxVisionV2ray),
     "echo",
     `echo "===SECTION:sb_vision==="`,
     `curl -sS -m 3 -H "Authorization: Bearer "${sec} "http://127.0.0.1:${RELAY_STATS_PORTS.singboxVision}/connections" 2>/dev/null || true`,
@@ -246,6 +382,9 @@ export function buildEntryStatsProbeScript(opts: { statsSecret: string }): strin
   return [
     "#!/bin/bash",
     "set +e",
+    `echo "===SECTION:sb_entry_fast_v2ray==="`,
+    buildSingboxV2rayStatsQueryCmd(RELAY_STATS_PORTS.singboxEntryFastV2ray),
+    "echo",
     `echo "===SECTION:sb_entry_fast==="`,
     `curl -sS -m 3 -H "Authorization: Bearer "${sec} "http://127.0.0.1:${RELAY_STATS_PORTS.singboxEntryFast}/connections" 2>/dev/null || true`,
     "echo",
@@ -531,21 +670,23 @@ export async function syncRelayPairTrafficStats(opts: {
     }
 
     const tuicKey = `${relayPairId}:tuic`;
+    const tuicV2ray = parseV2rayStatsGrpcBase64(sections.sb_tuic_v2ray ?? "");
     const tuicParsed = parseSingboxClashConnections(
       sections.sb_tuic ?? "",
       cache.get(tuicKey) ?? new Map(),
     );
     cache.set(tuicKey, tuicParsed.nextByConnId);
-    mergeTrafficMaps(deltasByToken, tuicParsed.deltas, knownTokens);
+    mergeTrafficMaps(deltasByToken, tuicV2ray ?? tuicParsed.deltas, knownTokens);
     mergeOnlineMaps(onlineByToken, tuicParsed.online, knownTokens);
 
     const visionKey = `${relayPairId}:vision`;
+    const visionV2ray = parseV2rayStatsGrpcBase64(sections.sb_vision_v2ray ?? "");
     const visionParsed = parseSingboxClashConnections(
       sections.sb_vision ?? "",
       cache.get(visionKey) ?? new Map(),
     );
     cache.set(visionKey, visionParsed.nextByConnId);
-    mergeTrafficMaps(deltasByToken, visionParsed.deltas, knownTokens);
+    mergeTrafficMaps(deltasByToken, visionV2ray ?? visionParsed.deltas, knownTokens);
     mergeOnlineMaps(onlineByToken, visionParsed.online, knownTokens);
   } catch (err) {
     return {
@@ -569,12 +710,13 @@ export async function syncRelayPairTrafficStats(opts: {
       });
       const sections = parseDelimitedProbeOutput(entryRes.stdout);
       const fastKey = `${relayPairId}:entry_fast`;
+      const fastV2ray = parseV2rayStatsGrpcBase64(sections.sb_entry_fast_v2ray ?? "");
       const fastParsed = parseSingboxClashConnections(
         sections.sb_entry_fast ?? "",
         cache.get(fastKey) ?? new Map(),
       );
       cache.set(fastKey, fastParsed.nextByConnId);
-      mergeTrafficMaps(deltasByToken, fastParsed.deltas, knownTokens);
+      mergeTrafficMaps(deltasByToken, fastV2ray ?? fastParsed.deltas, knownTokens);
       mergeOnlineMaps(onlineByToken, fastParsed.online, knownTokens);
     } catch {
       // Non-fatal: exit stats are still valid
