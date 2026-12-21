@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { Hono } from "hono";
 import { decryptVpnPassword } from "../crypto/vpnSecret";
+import { resolveProfileSshEndpoint } from "../vpn/mgmtTunnelTransport";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "../relay/renderRelayBundle";
 import { ensureVisionRealityMaterial, generateRelayPairSecrets, randomToken } from "../relay/keys";
 import { buildRelaySubscriptionUrl } from "../relay/relaySubscriptionUrl";
@@ -429,17 +430,27 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
           exitProfile.ssh_password_ciphertext,
           exitProfile.ssh_password_nonce,
         );
+        const [entryEp, exitEp] = await Promise.all([
+          resolveProfileSshEndpoint(db, row.entry_profile_id, {
+            host: entryProfile.host,
+            port: entryProfile.ssh_port,
+          }),
+          resolveProfileSshEndpoint(db, row.exit_profile_id, {
+            host: exitProfile.host,
+            port: exitProfile.ssh_port,
+          }),
+        ]);
         await opts.sshExec({
-          host: entryProfile.host,
-          port: entryProfile.ssh_port,
+          host: entryEp.host,
+          port: entryEp.port,
           user: entryProfile.ssh_user,
           password: entryPass,
           remoteScript: buildRelayTeardownScript("entry"),
           timeoutMs: 120_000,
         });
         await opts.sshExec({
-          host: exitProfile.host,
-          port: exitProfile.ssh_port,
+          host: exitEp.host,
+          port: exitEp.port,
           user: exitProfile.ssh_user,
           password: exitPass,
           remoteScript: buildRelayTeardownScript("exit"),
@@ -1153,9 +1164,13 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       exitProfile.ssh_password_ciphertext,
       exitProfile.ssh_password_nonce,
     );
-    const r = await opts.sshExec({
+    const exitEp = await resolveProfileSshEndpoint(db, row.exit_profile_id, {
       host: exitProfile.host,
       port: exitProfile.ssh_port,
+    });
+    const r = await opts.sshExec({
+      host: exitEp.host,
+      port: exitEp.port,
       user: exitProfile.ssh_user,
       password,
       timeoutMs: 45_000,

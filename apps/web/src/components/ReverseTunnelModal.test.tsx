@@ -1,0 +1,154 @@
+import { afterEach, describe, expect, it } from "bun:test";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { ReverseTunnelModal } from "./ReverseTunnelModal";
+
+describe("ReverseTunnelModal", () => {
+  let root: Root | null = null;
+  let container: HTMLDivElement | null = null;
+  const origFetch = globalThis.fetch;
+
+  afterEach(() => {
+    if (root) {
+      act(() => root?.unmount());
+      root = null;
+    }
+    if (container) {
+      container.remove();
+      container = null;
+    }
+    globalThis.fetch = origFetch;
+  });
+
+  it("renders both VLESS-Reality and CDN modes with step-by-step instructions and generates command", async () => {
+    const calls: Array<{ method: string; url: string; body?: unknown }> = [];
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      calls.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+
+      if (method === "GET" && url.endsWith("/api/profiles/2/mgmt-tunnel")) {
+        return new Response(
+          JSON.stringify({
+            profile: { id: 2, label: "DE Exit", host: "198.51.100.20", sshPort: 22 },
+            tunnel: null,
+            panelDefaults: {
+              panelHost: "panel.example.test",
+              realityPort: 24443,
+              realitySni: "www.microsoft.com",
+              realityPublicKey: "pubkey123",
+              realityShortId: "a1b2c3d4",
+              cdnOriginPort: 24444,
+            },
+            nginxSnippet: "location /mgmt-tunnel { proxy_pass http://127.0.0.1:24444; }",
+            uninstallCommand: "sudo systemctl disable --now vpn-manager-mgmt-bridge.service",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (method === "POST" && url.endsWith("/api/profiles/2/mgmt-tunnel")) {
+        return new Response(
+          JSON.stringify({
+            tunnel: {
+              profileId: 2,
+              mode: "vless-reality",
+              enabled: true,
+              localPort: 22100,
+              reverseDomain: "srv-2.mgmt.internal",
+              panelHost: "panel.example.test",
+              realityPort: 24443,
+              realitySni: "www.microsoft.com",
+              cdnDomain: null,
+              cdnPath: null,
+              cdnOriginPort: null,
+            },
+            bootstrapToken: "tok_test_123",
+            bootstrapUrl: "https://panel.example.test/api/mgmt-tunnel/bootstrap/tok_test_123",
+            bootstrapCommand:
+              'curl -fsSL "https://panel.example.test/api/mgmt-tunnel/bootstrap/tok_test_123" | sudo bash',
+            bootstrapExpiresAt: "2026-12-21T16:15:00.000Z",
+            nginxSnippet: null,
+            uninstallCommand: "sudo systemctl disable --now vpn-manager-mgmt-bridge.service",
+            portalApply: { applied: true, activeTunnels: 1 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      return new Response("{}", { status: 404 });
+    }) as typeof fetch;
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(
+        <ReverseTunnelModal
+          profile={{
+            id: 2,
+            label: "DE Exit",
+            host: "198.51.100.20",
+            sshPort: 22,
+            serverStatusError: "SSH connection timed out after 6000ms",
+          }}
+          triggeredByFailure
+          onClose={() => {}}
+          onTunnelChanged={() => {}}
+          onTestConnection={async () => ({
+            reachable: true,
+            latencyMs: 145,
+            transport: "vless-reality",
+          })}
+        />,
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    const text = container.textContent ?? "";
+    expect(text).toContain("Direct SSH to DE Exit failed");
+    expect(text).toContain("1. VLESS-Reality");
+    expect(text).toContain("2. Reverse tunnel through CDN");
+    expect(text).toContain("Step-by-step instructions (VLESS-Reality)");
+
+    // Click Enable & generate command
+    const enableBtn = [...container.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Enable & generate command"),
+    );
+    expect(enableBtn).toBeTruthy();
+
+    await act(async () => {
+      enableBtn!.click();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    expect(container.textContent).toContain(
+      'curl -fsSL "https://panel.example.test/api/mgmt-tunnel/bootstrap/tok_test_123" | sudo bash',
+    );
+
+    // Click Test connection
+    const testBtn = [...container.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Test connection"),
+    );
+    await act(async () => {
+      testBtn!.click();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(container.textContent).toContain("Connected!");
+    expect(container.textContent).toContain("via VLESS-Reality");
+
+    // Switch to CDN tab and verify CDN instructions & nginx snippet
+    const cdnTab = [...container.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("2. Reverse tunnel through CDN"),
+    );
+    await act(async () => {
+      cdnTab!.click();
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(container.textContent).toContain("Step-by-step instructions (Reverse tunnel through CDN)");
+    expect(container.textContent).toContain("Nginx location block");
+    expect(container.textContent).toContain("Yandex Cloud CDN or Cloudflare");
+  });
+});

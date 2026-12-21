@@ -1,0 +1,350 @@
+import { describe, expect, it } from "bun:test";
+import { createApp } from "../index";
+import { openDatabase } from "../db/client";
+import { createSession } from "../auth/session";
+import { SESSION_COOKIE } from "../auth/cookie";
+import { encryptVpnPassword } from "../crypto/vpnSecret";
+import {
+  renderCdnNginxLocationSnippet,
+  renderMgmtBridgeBootstrapScript,
+  renderMgmtBridgeXrayConfig,
+  renderMgmtPortalXrayConfig,
+} from "./mgmtTunnelConfig";
+import {
+  consumeMgmtTunnelBootstrapToken,
+  createMgmtTunnelBootstrapToken,
+  ensureMgmtTunnelPanelSettings,
+  listEnabledMgmtTunnelsWithSshPort,
+  upsertProfileMgmtTunnel,
+} from "./mgmtTunnelDb";
+import {
+  isNetworkUnreachableSshError,
+  resolveProfileSshEndpoint,
+} from "./mgmtTunnelTransport";
+import { checkProfileServerStatus } from "./serverReachabilityProbe";
+
+const TEST_MASTER_KEY = new Uint8Array(32).fill(7);
+
+async function seedProfile(
+  db: ReturnType<typeof openDatabase>,
+  opts: { label: string; host: string; sshPort?: number; password?: string },
+): Promise<number> {
+  const enc = await encryptVpnPassword(TEST_MASTER_KEY, opts.password ?? "test-secret-pw");
+  const res = db
+    .query(
+      `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce, panel_hostname)
+       VALUES (?, ?, ?, 'root', ?, ?, ?)`,
+    )
+    .run(opts.label, opts.host, opts.sshPort ?? 22, enc.ciphertext, enc.nonce, opts.host);
+  return Number(res.lastInsertRowid);
+}
+
+function seedAuthedCookie(db: ReturnType<typeof openDatabase>): string {
+  const u = db
+    .query("INSERT INTO users (username, password_hash) VALUES ('admin', 'hash')")
+    .run();
+  const { token } = createSession(db, Number(u.lastInsertRowid));
+  return `${SESSION_COOKIE}=${token}`;
+}
+
+describe("mgmtTunnelConfig & DB", () => {
+  it("renders valid Xray reverse portal and bridge configs for VLESS-Reality and CDN-WS", async () => {
+    const db = openDatabase(":memory:");
+    const p1 = await seedProfile(db, { label: "DE Exit", host: "198.51.100.10", sshPort: 22 });
+    const p2 = await seedProfile(db, { label: "NL Exit", host: "198.51.100.20", sshPort: 2222 });
+
+    const panel = await ensureMgmtTunnelPanelSettings(db, TEST_MASTER_KEY);
+    const t1 = upsertProfileMgmtTunnel(db, {
+      profileId: p1,
+      mode: "vless-reality",
+      panelHost: "203.0.113.10",
+      realityPort: 24443,
+      realitySni: "www.microsoft.com",
+    });
+    const t2 = upsertProfileMgmtTunnel(db, {
+      profileId: p2,
+      mode: "cdn-ws",
+      cdnDomain: "cdn.example.test",
+      cdnPath: "/mgmt-tunnel",
+      cdnOriginPort: 24444,
+    });
+
+    const enabled = listEnabledMgmtTunnelsWithSshPort(db);
+    expect(enabled).toHaveLength(2);
+    expect(t1.local_port).not.toBe(t2.local_port);
+
+    const portal = renderMgmtPortalXrayConfig(enabled, panel);
+    expect(portal.reverse.portals).toEqual([
+      { tag: `portal-${p1}`, domain: `srv-${p1}.mgmt.internal` },
+      { tag: `portal-${p2}`, domain: `srv-${p2}.mgmt.internal` },
+    ]);
+
+    const sshIn1 = portal.inbounds.find((i) => i.tag === `ssh-in-${p1}`);
+    expect(sshIn1?.listen).toBe("127.0.0.1");
+    expect(sshIn1?.port).toBe(t1.local_port);
+    expect(sshIn1?.protocol).toBe("dokodemo-door");
+
+    const realityIn = portal.inbounds.find((i) => i.tag === "mgmt-reality-in");
+    expect(realityIn?.listen).toBe("0.0.0.0");
+    expect(realityIn?.port).toBe(24443);
+    expect((realityIn?.settings as { clients: Array<{ id: string; flow?: string }> }).clients).toEqual([
+      { id: t1.client_uuid },
+    ]);
+
+    const cdnIn = portal.inbounds.find((i) => i.tag === "mgmt-cdn-in-24444");
+    expect(cdnIn?.listen).toBe("127.0.0.1");
+    expect(cdnIn?.port).toBe(24444);
+    expect((cdnIn?.streamSettings as { network: string; wsSettings: { path: string } }).network).toBe("ws");
+    expect((cdnIn?.streamSettings as { wsSettings: { path: string } }).wsSettings.path).toBe("/mgmt-tunnel");
+
+    // Bridge configs
+    const b1 = renderMgmtBridgeXrayConfig({ tunnel: t1, sshPort: 22, panel });
+    expect(b1.reverse.bridges).toEqual([{ tag: `bridge-${p1}`, domain: `srv-${p1}.mgmt.internal` }]);
+    expect((b1.outbounds[0]?.streamSettings as { security: string }).security).toBe("reality");
+    expect((b1.outbounds[1]?.settings as { redirect: string }).redirect).toBe("127.0.0.1:22");
+
+    const b2 = renderMgmtBridgeXrayConfig({ tunnel: t2, sshPort: 2222, panel });
+    expect((b2.outbounds[0]?.streamSettings as { network: string; security: string }).network).toBe("ws");
+    expect((b2.outbounds[0]?.streamSettings as { security: string }).security).toBe("tls");
+    expect((b2.outbounds[1]?.settings as { redirect: string }).redirect).toBe("127.0.0.1:2222");
+
+    // Bootstrap script never contains SSH password
+    const script = renderMgmtBridgeBootstrapScript({ tunnel: t1, sshPort: 22, panel });
+    expect(script).toContain("vpn-manager-mgmt-bridge.service");
+    expect(script).toContain(t1.client_uuid);
+    expect(script).not.toContain("test-secret-pw");
+
+    // Nginx snippet
+    const nginx = renderCdnNginxLocationSnippet({ cdnPath: "/mgmt-tunnel", originPort: 24444 });
+    expect(nginx).toContain("location /mgmt-tunnel");
+    expect(nginx).toContain("proxy_pass http://127.0.0.1:24444;");
+    expect(nginx).toContain("proxy_set_header Upgrade $http_upgrade;");
+  });
+
+  it("enforces single-use and TTL on bootstrap tokens", async () => {
+    const db = openDatabase(":memory:");
+    const p1 = await seedProfile(db, { label: "S1", host: "198.51.100.10" });
+
+    const now = 1_700_000_000_000;
+    const tok = createMgmtTunnelBootstrapToken(db, p1, { nowMs: now, ttlMs: 60_000 });
+
+    // Raw token is not stored in DB
+    const stored = db
+      .query<{ token_hash: string }, []>("SELECT token_hash FROM mgmt_tunnel_bootstrap_tokens")
+      .get();
+    expect(stored?.token_hash).not.toBe(tok.rawToken);
+    expect(stored?.token_hash.length).toBe(64);
+
+    // Expired token rejected
+    expect(consumeMgmtTunnelBootstrapToken(db, tok.rawToken, { nowMs: now + 60_001 })).toBeNull();
+
+    // Valid token consumed once
+    expect(consumeMgmtTunnelBootstrapToken(db, tok.rawToken, { nowMs: now + 1000 })).toEqual({
+      profileId: p1,
+    });
+
+    // Replay rejected
+    expect(consumeMgmtTunnelBootstrapToken(db, tok.rawToken, { nowMs: now + 2000 })).toBeNull();
+  });
+});
+
+describe("mgmtTunnelTransport & serverReachabilityProbe", () => {
+  it("resolves to localhost tunnel when enabled and listening, otherwise direct", async () => {
+    const db = openDatabase(":memory:");
+    const p1 = await seedProfile(db, { label: "DE", host: "198.51.100.10", sshPort: 22 });
+
+    const directRes = await resolveProfileSshEndpoint(db, p1, { host: "198.51.100.10", port: 22 });
+    expect(directRes).toEqual({
+      host: "198.51.100.10",
+      port: 22,
+      transport: "direct",
+      viaTunnel: false,
+    });
+
+    const t = upsertProfileMgmtTunnel(db, {
+      profileId: p1,
+      mode: "vless-reality",
+      panelHost: "203.0.113.10",
+    });
+
+    const tunRes = await resolveProfileSshEndpoint(
+      db,
+      p1,
+      { host: "198.51.100.10", port: 22 },
+      { probeLocalPort: async () => true },
+    );
+    expect(tunRes).toEqual({
+      host: "127.0.0.1",
+      port: t.local_port,
+      transport: "vless-reality",
+      viaTunnel: true,
+    });
+
+    const fallbackRes = await resolveProfileSshEndpoint(
+      db,
+      p1,
+      { host: "198.51.100.10", port: 22 },
+      { probeLocalPort: async () => false },
+    );
+    expect(fallbackRes.viaTunnel).toBe(false);
+    expect(fallbackRes.host).toBe("198.51.100.10");
+  });
+
+  it("classifies network errors vs auth errors and sets suggestReverseTunnel", async () => {
+    expect(isNetworkUnreachableSshError("SSH connection timed out after 6000ms")).toBe(true);
+    expect(isNetworkUnreachableSshError("ECONNREFUSED")).toBe(true);
+    expect(isNetworkUnreachableSshError("All configured authentication methods failed")).toBe(false);
+    expect(isNetworkUnreachableSshError("Permission denied")).toBe(false);
+
+    const db = openDatabase(":memory:");
+    const p1 = await seedProfile(db, { label: "DE", host: "198.51.100.10" });
+
+    // Network timeout -> suggestReverseTunnel: true
+    const netFail = await checkProfileServerStatus({
+      db,
+      masterKey: TEST_MASTER_KEY,
+      profileId: p1,
+      checker: async () => ({ reachable: false, error: "SSH connection timed out after 6000ms" }),
+    });
+    expect(netFail?.reachable).toBe(false);
+    expect(netFail?.suggestReverseTunnel).toBe(true);
+
+    // Auth failure -> suggestReverseTunnel not set
+    const authFail = await checkProfileServerStatus({
+      db,
+      masterKey: TEST_MASTER_KEY,
+      profileId: p1,
+      checker: async () => ({
+        reachable: false,
+        error: "All configured authentication methods failed",
+      }),
+    });
+    expect(authFail?.reachable).toBe(false);
+    expect(authFail?.suggestReverseTunnel).toBeUndefined();
+
+    // Tunnel active -> connects via 127.0.0.1:<localPort> and reports transport
+    const t = upsertProfileMgmtTunnel(db, {
+      profileId: p1,
+      mode: "cdn-ws",
+      cdnDomain: "cdn.example.test",
+    });
+    const seenHosts: string[] = [];
+    const tunOk = await checkProfileServerStatus({
+      db,
+      masterKey: TEST_MASTER_KEY,
+      profileId: p1,
+      probeLocalPort: async () => true,
+      checker: async (args) => {
+        seenHosts.push(`${args.host}:${args.port}`);
+        return { reachable: true, latencyMs: 120 };
+      },
+    });
+    expect(seenHosts).toEqual([`127.0.0.1:${t.local_port}`]);
+    expect(tunOk?.reachable).toBe(true);
+    expect(tunOk?.transport).toBe("cdn");
+  });
+});
+
+describe("mgmtTunnel HTTP routes", () => {
+  it("supports configure, token regen, single-use bootstrap fetch, and disable", async () => {
+    const db = openDatabase(":memory:");
+    const cookie = seedAuthedCookie(db);
+    const p1 = await seedProfile(db, { label: "DE Exit", host: "198.51.100.10", sshPort: 22 });
+
+    const execCalls: string[] = [];
+    const app = createApp(
+      db,
+      { masterKey: TEST_MASTER_KEY, staticDir: "" },
+      {
+        profiles: {
+          mgmtTunnelLocalExec: async (script) => {
+            execCalls.push(script);
+            return { code: 0, stdout: "ok", stderr: "" };
+          },
+        },
+      },
+    );
+
+    // 1. GET initial
+    const getRes = await app.request(`/api/profiles/${p1}/mgmt-tunnel`, {
+      headers: { Cookie: cookie },
+    });
+    expect(getRes.status).toBe(200);
+    const getBody = (await getRes.json()) as { tunnel: unknown; panelDefaults: { realityPublicKey: string } };
+    expect(getBody.tunnel).toBeNull();
+    expect(getBody.panelDefaults.realityPublicKey.length).toBeGreaterThan(20);
+
+    // 2. POST enable VLESS-Reality
+    const postRes = await app.request(`/api/profiles/${p1}/mgmt-tunnel`, {
+      method: "POST",
+      headers: { Cookie: cookie, "Content-Type": "application/json", Host: "panel.example.test" },
+      body: JSON.stringify({
+        mode: "vless-reality",
+        panelHost: "panel.example.test",
+        realityPort: 24443,
+        realitySni: "www.microsoft.com",
+      }),
+    });
+    expect(postRes.status).toBe(200);
+    const postBody = (await postRes.json()) as {
+      tunnel: { enabled: boolean; mode: string; localPort: number };
+      bootstrapToken: string;
+      bootstrapUrl: string;
+      bootstrapCommand: string;
+      portalApply: { applied: boolean };
+    };
+    expect(postBody.tunnel.enabled).toBe(true);
+    expect(postBody.tunnel.mode).toBe("vless-reality");
+    expect(postBody.portalApply.applied).toBe(true);
+    expect(postBody.bootstrapCommand).toContain("curl -fsSL");
+    expect(execCalls.length).toBe(1);
+
+    // 3. Public bootstrap endpoint (no cookie needed) works once, then 404
+    const boot1 = await app.request(`/api/mgmt-tunnel/bootstrap/${postBody.bootstrapToken}`);
+    expect(boot1.status).toBe(200);
+    expect(boot1.headers.get("content-type")).toContain("text/x-shellscript");
+    const scriptText = await boot1.text();
+    expect(scriptText).toContain("vpn-manager-mgmt-bridge.service");
+    expect(scriptText).toContain("panel.example.test");
+
+    const boot2 = await app.request(`/api/mgmt-tunnel/bootstrap/${postBody.bootstrapToken}`);
+    expect(boot2.status).toBe(404);
+
+    // 4. Regenerate token
+    const regenRes = await app.request(`/api/profiles/${p1}/mgmt-tunnel/token`, {
+      method: "POST",
+      headers: { Cookie: cookie, Host: "panel.example.test" },
+    });
+    expect(regenRes.status).toBe(200);
+    const regenBody = (await regenRes.json()) as { bootstrapToken: string };
+    expect(regenBody.bootstrapToken).not.toBe(postBody.bootstrapToken);
+
+    // 5. Switch to CDN mode
+    const cdnRes = await app.request(`/api/profiles/${p1}/mgmt-tunnel`, {
+      method: "POST",
+      headers: { Cookie: cookie, "Content-Type": "application/json", Host: "panel.example.test" },
+      body: JSON.stringify({
+        mode: "cdn-ws",
+        cdnDomain: "cdn.example.test",
+        cdnPath: "/mgmt-tunnel",
+        cdnOriginPort: 24444,
+      }),
+    });
+    expect(cdnRes.status).toBe(200);
+    const cdnBody = (await cdnRes.json()) as {
+      tunnel: { mode: string; cdnDomain: string };
+      nginxSnippet: string;
+    };
+    expect(cdnBody.tunnel.mode).toBe("cdn-ws");
+    expect(cdnBody.tunnel.cdnDomain).toBe("cdn.example.test");
+    expect(cdnBody.nginxSnippet).toContain("location /mgmt-tunnel");
+
+    // 6. DELETE disables tunnel
+    const delRes = await app.request(`/api/profiles/${p1}/mgmt-tunnel`, {
+      method: "DELETE",
+      headers: { Cookie: cookie },
+    });
+    expect(delRes.status).toBe(200);
+    expect(execCalls.length).toBe(3);
+  });
+});

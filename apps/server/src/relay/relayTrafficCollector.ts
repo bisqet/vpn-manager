@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { decryptVpnPassword } from "../crypto/vpnSecret";
+import { resolveProfileSshEndpoint } from "../vpn/mgmtTunnelTransport";
 import type { SshExecFn } from "../vpn/sshExec";
 import { activeCdnFallback } from "./cdnFallback/schema";
 import { decryptRelaySecrets } from "./relaySecretsCrypto";
@@ -464,9 +465,10 @@ async function loadProfileSshConn(
     row.ssh_password_ciphertext,
     row.ssh_password_nonce,
   );
+  const endpoint = await resolveProfileSshEndpoint(db, profileId, { host: row.host, port: row.ssh_port });
   return {
-    host: row.host,
-    port: row.ssh_port,
+    host: endpoint.host,
+    port: endpoint.port,
     user: row.ssh_user,
     password,
   };

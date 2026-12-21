@@ -1,0 +1,440 @@
+import {
+  DEFAULT_MGMT_CDN_ORIGIN_PORT,
+  DEFAULT_MGMT_CDN_PATH,
+  DEFAULT_MGMT_REALITY_PORT,
+  DEFAULT_MGMT_REALITY_SNI,
+  type EnabledTunnelWithSshPort,
+  type MgmtTunnelPanelSettings,
+  type ProfileMgmtTunnelRow,
+} from "./mgmtTunnelDb";
+
+export const MGMT_PORTAL_CONFIG_PATH = "/etc/vpn-manager-mgmt/portal.json";
+export const MGMT_PORTAL_SERVICE_NAME = "vpn-manager-mgmt-portal.service";
+export const MGMT_BRIDGE_CONFIG_PATH = "/etc/vpn-manager-mgmt/bridge.json";
+export const MGMT_BRIDGE_SERVICE_NAME = "vpn-manager-mgmt-bridge.service";
+
+export const MGMT_BRIDGE_UNINSTALL_COMMAND =
+  "sudo systemctl disable --now vpn-manager-mgmt-bridge.service 2>/dev/null || true; sudo rm -rf /etc/systemd/system/vpn-manager-mgmt-bridge.service /etc/vpn-manager-mgmt && sudo systemctl daemon-reload";
+
+export type XrayConfigObject = {
+  log: { loglevel: string };
+  reverse: {
+    portals?: Array<{ tag: string; domain: string }>;
+    bridges?: Array<{ tag: string; domain: string }>;
+  };
+  inbounds: Array<Record<string, unknown>>;
+  outbounds: Array<Record<string, unknown>>;
+  routing: {
+    domainStrategy: string;
+    rules: Array<Record<string, unknown>>;
+  };
+};
+
+export function normalizeCdnPath(raw: string | null | undefined): string {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return DEFAULT_MGMT_CDN_PATH;
+  return trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+}
+
+export function renderMgmtPortalXrayConfig(
+  tunnels: readonly EnabledTunnelWithSshPort[],
+  panel: MgmtTunnelPanelSettings,
+): XrayConfigObject {
+  const portals: Array<{ tag: string; domain: string }> = [];
+  const inbounds: Array<Record<string, unknown>> = [];
+  const rules: Array<Record<string, unknown>> = [];
+
+  const realityClients: Array<{ id: string }> = [];
+  const realityTunnels: EnabledTunnelWithSshPort[] = [];
+
+  const cdnGroups = new Map<
+    string,
+    { port: number; path: string; tag: string; clients: Array<{ id: string }>; tunnels: EnabledTunnelWithSshPort[] }
+  >();
+
+  for (const t of tunnels) {
+    if (t.enabled !== 1 || t.mode === "none") continue;
+    const portalTag = `portal-${t.profile_id}`;
+    const sshInTag = `ssh-in-${t.profile_id}`;
+
+    portals.push({ tag: portalTag, domain: t.reverse_domain });
+
+    inbounds.push({
+      tag: sshInTag,
+      listen: "127.0.0.1",
+      port: t.local_port,
+      protocol: "dokodemo-door",
+      settings: {
+        address: "127.0.0.1",
+        port: t.ssh_port || 22,
+        network: "tcp",
+      },
+    });
+
+    rules.push({
+      type: "field",
+      inboundTag: [sshInTag],
+      outboundTag: portalTag,
+    });
+
+    if (t.mode === "vless-reality") {
+      realityClients.push({ id: t.client_uuid });
+      realityTunnels.push(t);
+    } else if (t.mode === "cdn-ws") {
+      const originPort = t.cdn_origin_port ?? panel.cdnOriginPort ?? DEFAULT_MGMT_CDN_ORIGIN_PORT;
+      const cdnPath = normalizeCdnPath(t.cdn_path);
+      const key = `${originPort}|${cdnPath}`;
+      let group = cdnGroups.get(key);
+      if (!group) {
+        group = {
+          port: originPort,
+          path: cdnPath,
+          tag: `mgmt-cdn-in-${originPort}`,
+          clients: [],
+          tunnels: [],
+        };
+        cdnGroups.set(key, group);
+      }
+      group.clients.push({ id: t.client_uuid });
+      group.tunnels.push(t);
+    }
+  }
+
+  if (realityClients.length > 0) {
+    const realityPort =
+      realityTunnels.find((t) => t.reality_port != null)?.reality_port ??
+      panel.realityPort ??
+      DEFAULT_MGMT_REALITY_PORT;
+    const realitySni =
+      realityTunnels.find((t) => t.reality_sni)?.reality_sni ??
+      panel.realitySni ??
+      DEFAULT_MGMT_REALITY_SNI;
+
+    inbounds.push({
+      tag: "mgmt-reality-in",
+      listen: "0.0.0.0",
+      port: realityPort,
+      protocol: "vless",
+      settings: {
+        clients: realityClients,
+        decryption: "none",
+      },
+      streamSettings: {
+        network: "tcp",
+        security: "reality",
+        realitySettings: {
+          show: false,
+          dest: `${realitySni}:443`,
+          xver: 0,
+          serverNames: [realitySni],
+          privateKey: panel.realityPrivateKey,
+          shortIds: [panel.realityShortId],
+        },
+      },
+    });
+
+    for (const t of realityTunnels) {
+      rules.push({
+        type: "field",
+        inboundTag: ["mgmt-reality-in"],
+        domain: [`full:${t.reverse_domain}`],
+        outboundTag: `portal-${t.profile_id}`,
+      });
+    }
+  }
+
+  for (const group of cdnGroups.values()) {
+    inbounds.push({
+      tag: group.tag,
+      listen: "127.0.0.1",
+      port: group.port,
+      protocol: "vless",
+      settings: {
+        clients: group.clients,
+        decryption: "none",
+      },
+      streamSettings: {
+        network: "ws",
+        security: "none",
+        wsSettings: {
+          path: group.path,
+        },
+      },
+    });
+
+    for (const t of group.tunnels) {
+      rules.push({
+        type: "field",
+        inboundTag: [group.tag],
+        domain: [`full:${t.reverse_domain}`],
+        outboundTag: `portal-${t.profile_id}`,
+      });
+    }
+  }
+
+  return {
+    log: { loglevel: "warning" },
+    reverse: { portals },
+    inbounds,
+    outbounds: [{ tag: "blackhole", protocol: "blackhole" }],
+    routing: {
+      domainStrategy: "AsIs",
+      rules,
+    },
+  };
+}
+
+export function renderMgmtBridgeXrayConfig(args: {
+  tunnel: ProfileMgmtTunnelRow;
+  sshPort: number;
+  panel: MgmtTunnelPanelSettings;
+}): XrayConfigObject {
+  const { tunnel, panel } = args;
+  const sshPort = args.sshPort || 22;
+  const bridgeTag = `bridge-${tunnel.profile_id}`;
+
+  let tunnelOutbound: Record<string, unknown>;
+
+  if (tunnel.mode === "vless-reality") {
+    const panelHost = (tunnel.panel_host || panel.panelHost || "").trim();
+    if (!panelHost) {
+      throw new Error("Panel host is required for VLESS-Reality reverse tunnel");
+    }
+    const realityPort = tunnel.reality_port ?? panel.realityPort ?? DEFAULT_MGMT_REALITY_PORT;
+    const realitySni = (tunnel.reality_sni || panel.realitySni || DEFAULT_MGMT_REALITY_SNI).trim();
+
+    tunnelOutbound = {
+      tag: "tunnel",
+      protocol: "vless",
+      settings: {
+        vnext: [
+          {
+            address: panelHost,
+            port: realityPort,
+            users: [{ id: tunnel.client_uuid, encryption: "none" }],
+          },
+        ],
+      },
+      streamSettings: {
+        network: "tcp",
+        security: "reality",
+        realitySettings: {
+          serverName: realitySni,
+          fingerprint: "chrome",
+          publicKey: panel.realityPublicKey,
+          shortId: panel.realityShortId,
+          spiderX: "/",
+        },
+      },
+    };
+  } else if (tunnel.mode === "cdn-ws") {
+    const cdnDomain = (tunnel.cdn_domain || "").trim();
+    if (!cdnDomain) {
+      throw new Error("CDN domain is required for CDN reverse tunnel");
+    }
+    const cdnPath = normalizeCdnPath(tunnel.cdn_path);
+
+    tunnelOutbound = {
+      tag: "tunnel",
+      protocol: "vless",
+      settings: {
+        vnext: [
+          {
+            address: cdnDomain,
+            port: 443,
+            users: [{ id: tunnel.client_uuid, encryption: "none" }],
+          },
+        ],
+      },
+      streamSettings: {
+        network: "ws",
+        security: "tls",
+        tlsSettings: {
+          serverName: cdnDomain,
+          allowInsecure: false,
+          fingerprint: "chrome",
+        },
+        wsSettings: {
+          path: cdnPath,
+          headers: {
+            Host: cdnDomain,
+          },
+        },
+      },
+    };
+  } else {
+    throw new Error(`Unsupported management tunnel mode: ${tunnel.mode}`);
+  }
+
+  return {
+    log: { loglevel: "warning" },
+    reverse: {
+      bridges: [{ tag: bridgeTag, domain: tunnel.reverse_domain }],
+    },
+    inbounds: [],
+    outbounds: [
+      tunnelOutbound,
+      {
+        tag: "local-ssh",
+        protocol: "freedom",
+        settings: {
+          redirect: `127.0.0.1:${sshPort}`,
+        },
+      },
+    ],
+    routing: {
+      domainStrategy: "AsIs",
+      rules: [
+        {
+          type: "field",
+          inboundTag: [bridgeTag],
+          domain: [`full:${tunnel.reverse_domain}`],
+          outboundTag: "tunnel",
+        },
+        {
+          type: "field",
+          inboundTag: [bridgeTag],
+          outboundTag: "local-ssh",
+        },
+      ],
+    },
+  };
+}
+
+export function renderMgmtPortalSystemdUnit(xrayBin = "/usr/local/bin/xray"): string {
+  return `[Unit]
+Description=vpn-manager Reverse SSH Management Portal (Xray)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=${xrayBin} run -c ${MGMT_PORTAL_CONFIG_PATH}
+Restart=always
+RestartSec=5
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
+`;
+}
+
+export function renderMgmtBridgeSystemdUnit(xrayBin = "/usr/local/bin/xray"): string {
+  return `[Unit]
+Description=vpn-manager Reverse SSH Management Bridge (Xray)
+After=network-online.target ssh.service sshd.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=${xrayBin} run -c ${MGMT_BRIDGE_CONFIG_PATH}
+Restart=always
+RestartSec=5
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
+`;
+}
+
+export function renderCdnNginxLocationSnippet(args: {
+  cdnPath?: string | null;
+  originPort?: number | null;
+}): string {
+  const path = normalizeCdnPath(args.cdnPath);
+  const port = args.originPort ?? DEFAULT_MGMT_CDN_ORIGIN_PORT;
+  return `location ${path} {
+    proxy_pass http://127.0.0.1:${port};
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade \$http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host \$host;
+    proxy_set_header X-Real-IP \$remote_addr;
+    proxy_read_timeout 86400s;
+    proxy_send_timeout 86400s;
+}`;
+}
+
+export function renderMgmtBridgeBootstrapScript(args: {
+  tunnel: ProfileMgmtTunnelRow;
+  sshPort: number;
+  panel: MgmtTunnelPanelSettings;
+}): string {
+  const bridgeConfig = renderMgmtBridgeXrayConfig(args);
+  const bridgeJson = JSON.stringify(bridgeConfig, null, 2);
+  const modeLabel = args.tunnel.mode === "vless-reality" ? "VLESS-Reality" : "CDN WebSocket";
+
+  return `#!/usr/bin/env bash
+set -euo pipefail
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "[vpn-manager] Please run as root (e.g. curl ... | sudo bash)." >&2
+  exit 1
+fi
+
+echo "[vpn-manager] Setting up reverse SSH management tunnel (${modeLabel})..."
+
+XRAY_BIN=""
+for candidate in /usr/local/bin/xray /usr/bin/xray; do
+  if [ -x "$candidate" ]; then
+    XRAY_BIN="$candidate"
+    break
+  fi
+done
+
+if [ -z "$XRAY_BIN" ]; then
+  echo "[vpn-manager] Installing xray-core..."
+  if command -v curl >/dev/null 2>&1; then
+    bash -c "$(curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install --without-geodata
+  elif command -v wget >/dev/null 2>&1; then
+    bash -c "$(wget -qO- https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install --without-geodata
+  else
+    echo "[vpn-manager] Neither curl nor wget is available." >&2
+    exit 1
+  fi
+  for candidate in /usr/local/bin/xray /usr/bin/xray; do
+    if [ -x "$candidate" ]; then
+      XRAY_BIN="$candidate"
+      break
+    fi
+  done
+fi
+
+if [ -z "$XRAY_BIN" ]; then
+  echo "[vpn-manager] Failed to locate xray binary after installation." >&2
+  exit 1
+fi
+
+install -d -m 700 /etc/vpn-manager-mgmt
+cat > ${MGMT_BRIDGE_CONFIG_PATH} <<'VPN_MANAGER_BRIDGE_EOF'
+${bridgeJson}
+VPN_MANAGER_BRIDGE_EOF
+chmod 600 ${MGMT_BRIDGE_CONFIG_PATH}
+
+"$XRAY_BIN" run -test -c ${MGMT_BRIDGE_CONFIG_PATH}
+
+cat > /etc/systemd/system/${MGMT_BRIDGE_SERVICE_NAME} <<VPN_MANAGER_UNIT_EOF
+[Unit]
+Description=vpn-manager Reverse SSH Management Bridge (Xray)
+After=network-online.target ssh.service sshd.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=\${XRAY_BIN} run -c ${MGMT_BRIDGE_CONFIG_PATH}
+Restart=always
+RestartSec=5
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
+VPN_MANAGER_UNIT_EOF
+
+systemctl daemon-reload
+systemctl enable --now ${MGMT_BRIDGE_SERVICE_NAME}
+systemctl restart ${MGMT_BRIDGE_SERVICE_NAME}
+
+echo "[vpn-manager] Reverse SSH tunnel bridge (${modeLabel}) is active!"
+echo "[vpn-manager] Return to vpn-manager and click 'Test connection'."
+`;
+}

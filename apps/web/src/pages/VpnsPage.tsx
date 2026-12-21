@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from 
 import { ApiError, apiFetch } from "../api/client";
 import { withAppBase } from "../basePath";
 import { attachTerminalRightClickCopyPaste } from "../lib/attachTerminalRightClickCopyPaste";
+import { ReverseTunnelModal, type MgmtTunnelSummary } from "../components/ReverseTunnelModal";
 
 export type ServerReachabilityStatus = "unknown" | "checking" | "online" | "unreachable";
 
@@ -19,6 +20,7 @@ export type VpnProfile = {
   serverLatencyMs: number | null;
   serverStatusError: string | null;
   serverStatusCheckedAt: string | null;
+  mgmtTunnel?: MgmtTunnelSummary | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -28,6 +30,8 @@ type CheckProfileResponse = {
   latencyMs?: number;
   checkedAt: string;
   error?: string;
+  transport?: "direct" | "vless-reality" | "cdn";
+  suggestReverseTunnel?: boolean;
   profile: VpnProfile;
 };
 
@@ -256,8 +260,16 @@ function ServerStatusBadge({
   }
 
   if (effectiveStatus === "online") {
+    const tunnelTag =
+      profile.mgmtTunnel?.enabled && profile.mgmtTunnel.mode === "vless-reality"
+        ? " (Reality)"
+        : profile.mgmtTunnel?.enabled && profile.mgmtTunnel.mode === "cdn-ws"
+          ? " (CDN)"
+          : "";
     const label =
-      profile.serverLatencyMs != null ? `Online · ${profile.serverLatencyMs} ms` : "Online";
+      profile.serverLatencyMs != null
+        ? `Online · ${profile.serverLatencyMs} ms${tunnelTag}`
+        : `Online${tunnelTag}`;
     return (
       <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "3px" }}>
         <span
@@ -526,6 +538,10 @@ export default function VpnsPage() {
     closedFirewall: string[];
     warnings: string[];
   } | null>(null);
+  const [tunnelModal, setTunnelModal] = useState<{
+    profile: VpnProfile;
+    triggeredByFailure: boolean;
+  } | null>(null);
   const autoCheckedRef = useRef(false);
 
   const profilesQuery = useQuery({
@@ -643,6 +659,9 @@ export default function VpnsPage() {
       queryClient.setQueryData<VpnProfile[]>(["profiles"], (prev) =>
         prev ? prev.map((item) => (item.id === res.profile.id ? res.profile : item)) : [res.profile],
       );
+      if (!res.reachable && res.suggestReverseTunnel) {
+        setTunnelModal({ profile: res.profile, triggeredByFailure: true });
+      }
     } catch (error) {
       setActionError(getErrorMessage(error));
     } finally {
@@ -835,6 +854,16 @@ export default function VpnsPage() {
                             </button>
                             <button
                               disabled={editDisabled}
+                              onClick={() =>
+                                setTunnelModal({ profile, triggeredByFailure: false })
+                              }
+                              style={secondaryButtonStyle}
+                              type="button"
+                            >
+                              {profile.mgmtTunnel?.enabled ? "Tunnel ✓" : "Reverse tunnel"}
+                            </button>
+                            <button
+                              disabled={editDisabled}
                               onClick={() => setSshProfile(profile)}
                               style={secondaryButtonStyle}
                               type="button"
@@ -911,6 +940,14 @@ export default function VpnsPage() {
                         type="button"
                       >
                         {isChecking ? "Checking…" : "Check"}
+                      </button>
+                      <button
+                        disabled={editDisabled}
+                        onClick={() => setTunnelModal({ profile, triggeredByFailure: false })}
+                        style={secondaryButtonStyle}
+                        type="button"
+                      >
+                        {profile.mgmtTunnel?.enabled ? "Tunnel ✓" : "Reverse tunnel"}
                       </button>
                       <button
                         disabled={editDisabled}
@@ -1134,6 +1171,32 @@ export default function VpnsPage() {
             </div>
           </section>
         </div>
+      ) : null}
+
+      {tunnelModal ? (
+        <ReverseTunnelModal
+          profile={tunnelModal.profile}
+          triggeredByFailure={tunnelModal.triggeredByFailure}
+          onClose={() => setTunnelModal(null)}
+          onTunnelChanged={async () => {
+            await queryClient.invalidateQueries({ queryKey: ["profiles"] });
+          }}
+          onTestConnection={async () => {
+            const res = await checkProfileStatus(tunnelModal.profile.id);
+            queryClient.setQueryData<VpnProfile[]>(["profiles"], (prev) =>
+              prev
+                ? prev.map((item) => (item.id === res.profile.id ? res.profile : item))
+                : [res.profile],
+            );
+            setTunnelModal((cur) => (cur ? { ...cur, profile: res.profile } : null));
+            return {
+              reachable: res.reachable,
+              latencyMs: res.latencyMs,
+              error: res.error,
+              transport: res.transport,
+            };
+          }}
+        />
       ) : null}
 
       {sshProfile ? <SshTerminalSheet profile={sshProfile} onClose={() => setSshProfile(null)} /> : null}

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { Context } from "hono";
 import { Hono } from "hono";
 import { decryptVpnPassword } from "../crypto/vpnSecret";
+import { resolveProfileSshEndpoint } from "../vpn/mgmtTunnelTransport";
 import { decryptXuiSecretsJson } from "../crypto/xuiSecrets";
 import { encryptRelaySecrets } from "../relay/relaySecretsCrypto";
 import { cdnFallbackEndpointSchema } from "../relay/cdnFallback/schema";
@@ -580,9 +581,13 @@ export function chainsRoutes(
             sshRow.ssh_password_ciphertext,
             sshRow.ssh_password_nonce,
           );
-          await runXuiUfwSyncWithRetries({
+          const ep = await resolveProfileSshEndpoint(db, profileId, {
             host: sshRow.host,
             port: sshRow.ssh_port,
+          });
+          await runXuiUfwSyncWithRetries({
+            host: ep.host,
+            port: ep.port,
             user: sshRow.ssh_user,
             password,
             knownHostsFile: appSettings.sshKnownHostsFile,

@@ -23,6 +23,15 @@ import {
   type SshReachabilityCheckFn,
 } from "../vpn/serverReachabilityProbe";
 import { buildSshExecUsingSpawn, type SshExecFn } from "../vpn/sshExec";
+import {
+  getProfileMgmtTunnel,
+  listAllProfileMgmtTunnels,
+  toProfileMgmtTunnelSummary,
+  type ProfileMgmtTunnelSummary,
+} from "../vpn/mgmtTunnelDb";
+import type { LocalExecFn } from "../vpn/mgmtTunnelPortalApply";
+import { resolveProfileSshEndpoint } from "../vpn/mgmtTunnelTransport";
+import { profileMgmtTunnelRoutes } from "./mgmtTunnel";
 
 type VpnProfileRow = {
   id: number;
@@ -50,9 +59,10 @@ export type ProfilesRoutesOptions = {
   upgradeWebSocket?: UpgradeWebSocket;
   serverStatusChecker?: SshReachabilityCheckFn;
   serverStatusCheckTimeoutMs?: number;
+  mgmtTunnelLocalExec?: LocalExecFn;
 };
 
-function toProfileDto(row: VpnProfileRow) {
+function toProfileDto(row: VpnProfileRow, mgmtTunnel: ProfileMgmtTunnelSummary | null = null) {
   return {
     id: row.id,
     label: row.label,
@@ -63,9 +73,21 @@ function toProfileDto(row: VpnProfileRow) {
     serverLatencyMs: row.server_latency_ms == null ? null : Number(row.server_latency_ms),
     serverStatusError: row.server_status_error ?? null,
     serverStatusCheckedAt: row.server_status_checked_at ?? null,
+    mgmtTunnel,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+function listAllProfileDtos(db: Database) {
+  const rows = listAllProfiles(db);
+  const tunnels = listAllProfileMgmtTunnels(db);
+  const byProfile = new Map(tunnels.map((t) => [t.profile_id, toProfileMgmtTunnelSummary(t)]));
+  return rows.map((row) => toProfileDto(row, byProfile.get(row.id) ?? null));
+}
+
+function toProfileDtoWithTunnel(db: Database, row: VpnProfileRow) {
+  return toProfileDto(row, toProfileMgmtTunnelSummary(getProfileMgmtTunnel(db, row.id)));
 }
 
 async function readJson(c: Context) {
@@ -136,8 +158,7 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
   const uw = options.upgradeWebSocket ?? upgradeWebSocket;
 
   app.get("/", (c) => {
-    const rows = listAllProfiles(db);
-    return c.json(rows.map(toProfileDto));
+    return c.json(listAllProfileDtos(db));
   });
 
   /** Browser SSH cannot read JSON from failed WS upgrades; check this before opening the socket. */
@@ -218,10 +239,9 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
       results.push(...batchResults);
     }
 
-    const updatedRows = listAllProfiles(db);
     return c.json({
       results,
-      profiles: updatedRows.map(toProfileDto),
+      profiles: listAllProfileDtos(db),
     });
   });
 
@@ -251,7 +271,7 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
     const updated = getProfileById(db, id);
     return c.json({
       ...result,
-      profile: toProfileDto(updated!),
+      profile: toProfileDtoWithTunnel(db, updated!),
     });
   });
 
@@ -314,12 +334,16 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
     const knownHostsFile = getAppSettings(db).sshKnownHostsFile ?? undefined;
     const sshExec = options.sshExec ?? buildSshExecUsingSpawn();
 
+    const clearEndpoint = await resolveProfileSshEndpoint(db, existing.id, {
+      host: existing.host,
+      port: existing.ssh_port,
+    });
     const result = await runHostTeardown({
       profile: {
         id: existing.id,
         label: existing.label,
-        host: existing.host,
-        sshPort: existing.ssh_port,
+        host: clearEndpoint.host,
+        sshPort: clearEndpoint.port,
         sshUser: existing.ssh_user,
       },
       password,
@@ -405,7 +429,7 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
     ).run(mergedLabel, mergedHost, mergedPort, mergedUser, ciphertext, nonce, id);
 
     const updated = getProfileById(db, id);
-    return c.json(toProfileDto(updated!));
+    return c.json(toProfileDtoWithTunnel(db, updated!));
   });
 
   function deleteVpnProfileWithHopCleanup(db: Database, id: number) {
@@ -528,6 +552,8 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
       });
     }),
   );
+
+  app.route("/", profileMgmtTunnelRoutes(db, { masterKey: env.masterKey, localExec: options.mgmtTunnelLocalExec }));
 
   return app;
 }

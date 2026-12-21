@@ -3,6 +3,13 @@ import type { Database } from "bun:sqlite";
 import { Client } from "ssh2";
 import { decryptVpnPassword } from "../crypto/vpnSecret";
 import { getAppSettings } from "../db/appSettings";
+import { getProfileMgmtTunnel } from "./mgmtTunnelDb";
+import {
+  isNetworkUnreachableSshError,
+  resolveProfileSshEndpoint,
+  type LocalPortProbeFn,
+  type SshTransportKind,
+} from "./mgmtTunnelTransport";
 import { buildSsh2ConnectOptions } from "./ssh2ConnectOptions";
 
 export type ServerReachabilityStatus = "unknown" | "checking" | "online" | "unreachable";
@@ -31,6 +38,8 @@ export type ServerReachabilityCheckResult = {
   latencyMs?: number;
   checkedAt: string;
   error?: string;
+  transport?: SshTransportKind;
+  suggestReverseTunnel?: boolean;
 };
 
 const DEFAULT_CHECK_TIMEOUT_MS = 9_000;
@@ -135,6 +144,7 @@ export async function checkProfileServerStatus(opts: {
   /** Backoff between attempts in ms (default 450). */
   retryDelayMs?: number;
   sleep?: (ms: number) => Promise<void>;
+  probeLocalPort?: LocalPortProbeFn;
 }): Promise<ServerReachabilityCheckResult | null> {
   const row = opts.db
     .query<ProfileSshRow, [number]>(
@@ -175,7 +185,7 @@ export async function checkProfileServerStatus(opts: {
          WHERE id = ?`,
       )
       .run(error, checkedAt, opts.profileId);
-    return { reachable: false, checkedAt, error };
+    return { reachable: false, checkedAt, error, suggestReverseTunnel: false };
   }
 
   const checker = opts.checker ?? defaultSshReachabilityCheck;
@@ -186,12 +196,20 @@ export async function checkProfileServerStatus(opts: {
   const retryDelayMs = Math.max(0, opts.retryDelayMs ?? DEFAULT_CHECK_RETRY_DELAY_MS);
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
 
+  const endpoint = await resolveProfileSshEndpoint(
+    opts.db,
+    opts.profileId,
+    { host: row.host, port: row.ssh_port },
+    { probeLocalPort: opts.probeLocalPort },
+  );
+
+  let usedTransport: SshTransportKind = endpoint.transport;
   let outcome: SshReachabilityCheckOutcome = { reachable: false, error: "SSH unreachable" };
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       outcome = await checker({
-        host: row.host,
-        port: row.ssh_port,
+        host: endpoint.host,
+        port: endpoint.port,
         user: row.ssh_user,
         password,
         knownHostsFile,
@@ -206,9 +224,32 @@ export async function checkProfileServerStatus(opts: {
     await sleep(retryDelayMs);
   }
 
+  // If reverse tunnel attempt failed, fall back to direct SSH before marking unreachable
+  if (!outcome.reachable && endpoint.viaTunnel) {
+    try {
+      const directOutcome = await checker({
+        host: row.host,
+        port: row.ssh_port,
+        user: row.ssh_user,
+        password,
+        knownHostsFile,
+        timeoutMs,
+      });
+      if (directOutcome.reachable) {
+        outcome = directOutcome;
+        usedTransport = "direct";
+      }
+    } catch {
+      // Keep the tunnel failure error
+    }
+  }
+
   const checkedAt = new Date().toISOString();
   const status: ServerReachabilityStatus = outcome.reachable ? "online" : "unreachable";
-  const latencyMs = outcome.reachable && outcome.latencyMs != null ? Math.max(0, Math.round(outcome.latencyMs)) : null;
+  const latencyMs =
+    outcome.reachable && outcome.latencyMs != null
+      ? Math.max(0, Math.round(outcome.latencyMs))
+      : null;
   const error = outcome.reachable ? null : formatError(outcome.error ?? "SSH unreachable");
 
   opts.db
@@ -222,10 +263,17 @@ export async function checkProfileServerStatus(opts: {
     )
     .run(status, latencyMs, error, checkedAt, opts.profileId);
 
+  const tunnelRow = getProfileMgmtTunnel(opts.db, opts.profileId);
+  const hasActiveTunnel = Boolean(tunnelRow && tunnelRow.enabled === 1 && tunnelRow.mode !== "none");
+  const suggestReverseTunnel =
+    !outcome.reachable && !hasActiveTunnel && isNetworkUnreachableSshError(error);
+
   return {
     reachable: outcome.reachable,
     ...(latencyMs !== null ? { latencyMs } : {}),
     checkedAt,
     ...(error !== null ? { error } : {}),
+    ...(outcome.reachable ? { transport: usedTransport } : {}),
+    ...(suggestReverseTunnel ? { suggestReverseTunnel: true } : {}),
   };
 }
