@@ -44,7 +44,7 @@ export const EXIT_MANAGED_UNITS = [
 ] as const;
 
 export const ALL_MANAGED_STATIC_UNITS = Array.from(
-  new Set<string>([...ENTRY_MANAGED_UNITS, ...EXIT_MANAGED_UNITS]),
+  new Set<string>([...ENTRY_MANAGED_UNITS, ...EXIT_MANAGED_UNITS, "vpn-manager-mgmt-bridge.service"]),
 );
 
 export const ENTRY_MANAGED_PATHS = [
@@ -72,7 +72,7 @@ export const EXIT_MANAGED_PATHS = [
 ] as const;
 
 export const ALL_MANAGED_PATHS = Array.from(
-  new Set<string>([...ENTRY_MANAGED_PATHS, ...EXIT_MANAGED_PATHS]),
+  new Set<string>([...ENTRY_MANAGED_PATHS, ...EXIT_MANAGED_PATHS, "/etc/vpn-manager-mgmt"]),
 );
 
 export const MANAGED_NGINX_GLOBS = [

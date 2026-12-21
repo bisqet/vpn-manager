@@ -15,6 +15,7 @@ import { authRoutes } from "./routes/auth";
 import { chainsRoutes } from "./routes/chains";
 import { importRoutes } from "./routes/import";
 import { profilesRoutes, type ProfilesRoutesOptions } from "./routes/profiles";
+import { publicMgmtTunnelBootstrapRoutes } from "./routes/mgmtTunnel";
 import { routingRoutes } from "./routes/routing";
 import { settingsRoutes } from "./routes/settings";
 import { monitoringRoutes } from "./routes/monitoring";
@@ -69,6 +70,7 @@ export function createApp(
 
   const api = new Hono();
   api.route("/auth", authRoutes(db, { masterKey: env.masterKey, security }));
+  api.route("/mgmt-tunnel", publicMgmtTunnelBootstrapRoutes(db, { masterKey: env.masterKey }));
 
   const authed = new Hono();
   authed.use("*", requireAuth(db));
@@ -166,6 +168,7 @@ export function createApp(
     app.get(`/${slug}`, (c) => c.redirect(`/${slug}/`, 308));
     app.route(`/${slug}`, site);
     app.route("/sub", publicSubscriptionRoutes(db, { masterKey: env.masterKey }));
+    app.route("/api/mgmt-tunnel", publicMgmtTunnelBootstrapRoutes(db, { masterKey: env.masterKey }));
     app.all("*", () => silentNotFound());
   }
 

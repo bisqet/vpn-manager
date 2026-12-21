@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { decryptVpnPassword } from "../crypto/vpnSecret";
+import { resolveProfileSshEndpoint } from "./mgmtTunnelTransport";
 
 export type ProfileSshRow = {
   id: number;
@@ -53,5 +54,14 @@ export async function resolveProfileSshTerminal(
     row.ssh_password_nonce,
   );
 
-  return { ok: true, row, sshPassword };
+  const endpoint = await resolveProfileSshEndpoint(args.db, args.profileId, {
+    host: row.host,
+    port: row.ssh_port,
+  });
+
+  return {
+    ok: true,
+    row: { ...row, host: endpoint.host, ssh_port: endpoint.port },
+    sshPassword,
+  };
 }

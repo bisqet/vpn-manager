@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { decryptVpnPassword } from "../crypto/vpnSecret";
+import { resolveProfileSshEndpoint } from "../vpn/mgmtTunnelTransport";
 import type { SshExecFn } from "../vpn/sshExec";
 import { buildSftpUploadFn, type SftpUploadFile } from "../vpn/sshSftp";
 import {
@@ -137,16 +138,26 @@ export async function applyRelayPair(opts: {
 
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const sshTimeoutMs = 300_000;
+  const [entryEndpoint, exitEndpoint] = await Promise.all([
+    resolveProfileSshEndpoint(opts.db, row.entry_profile_id, {
+      host: entryProfile.host,
+      port: entryProfile.ssh_port,
+    }),
+    resolveProfileSshEndpoint(opts.db, row.exit_profile_id, {
+      host: exitProfile.host,
+      port: exitProfile.ssh_port,
+    }),
+  ]);
   const entryConn = {
-    host: entryProfile.host,
-    port: entryProfile.ssh_port,
+    host: entryEndpoint.host,
+    port: entryEndpoint.port,
     user: entryProfile.ssh_user,
     password: entryPass,
     timeoutMs: sshTimeoutMs,
   };
   const exitConn = {
-    host: exitProfile.host,
-    port: exitProfile.ssh_port,
+    host: exitEndpoint.host,
+    port: exitEndpoint.port,
     user: exitProfile.ssh_user,
     password: exitPass,
     timeoutMs: sshTimeoutMs,
