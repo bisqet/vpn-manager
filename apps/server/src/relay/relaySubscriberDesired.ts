@@ -116,7 +116,23 @@ export async function buildProvisionSubscriberExitFiles(input: {
   onHostFiles: Record<string, string>;
   skipVisionSidecar?: boolean;
 }): Promise<{ files: Record<string, string>; secrets: RelayPairSecrets }> {
-  return buildExitDeploySftpFiles(input);
+  const result = await buildExitDeploySftpFiles(input);
+  const activeCdn = activeCdnFallback(input.config);
+  if (activeCdn) {
+    const rows = loadSubscribers(input.db, input.relayPairId);
+    const cdnSubs = rows.map((r) => ({
+      token: r.token,
+      disabled: r.disabled === 1,
+      displayName: r.display_name,
+    }));
+    const cdnFiles: Record<string, string> = {};
+    appendCdnFallbackExitFiles(cdnFiles, input.config, result.secrets, cdnSubs);
+    const cdnConfigPath = xrayCdnConfigPath(activeCdn.serviceName);
+    if (cdnFiles[cdnConfigPath]) {
+      result.files[cdnConfigPath] = cdnFiles[cdnConfigPath];
+    }
+  }
+  return result;
 }
 
 /** Adopted pair: only touch snapshots and live sidecar paths; never emit /root/vpn-subs/users/. */
