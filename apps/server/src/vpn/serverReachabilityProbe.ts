@@ -33,7 +33,20 @@ export type ServerReachabilityCheckResult = {
   error?: string;
 };
 
-const DEFAULT_CHECK_TIMEOUT_MS = 6_000;
+const DEFAULT_CHECK_TIMEOUT_MS = 9_000;
+const DEFAULT_CHECK_MAX_ATTEMPTS = 3;
+const DEFAULT_CHECK_RETRY_DELAY_MS = 450;
+
+const AUTH_FAILURE_PATTERN = /authentication|auth fail|permission denied|password|publickey|host key|hostkey/i;
+const TRANSIENT_FAILURE_PATTERN =
+  /timed out|timeout|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|EPIPE|banner|handshake|socket hang up|connection lost|closed/i;
+
+/** True for network/handshake hiccups worth retrying; never for auth or host-key failures. */
+export function isTransientSshCheckError(error: string | undefined): boolean {
+  if (!error) return false;
+  if (AUTH_FAILURE_PATTERN.test(error)) return false;
+  return TRANSIENT_FAILURE_PATTERN.test(error);
+}
 const MAX_ERROR_LENGTH = 240;
 
 function formatError(err: unknown): string {
@@ -117,6 +130,11 @@ export async function checkProfileServerStatus(opts: {
   profileId: number;
   checker?: SshReachabilityCheckFn;
   timeoutMs?: number;
+  /** Total attempts on transient network/handshake failures (default 3). */
+  maxAttempts?: number;
+  /** Backoff between attempts in ms (default 450). */
+  retryDelayMs?: number;
+  sleep?: (ms: number) => Promise<void>;
 }): Promise<ServerReachabilityCheckResult | null> {
   const row = opts.db
     .query<ProfileSshRow, [number]>(
@@ -164,18 +182,28 @@ export async function checkProfileServerStatus(opts: {
   const timeoutMs = opts.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS;
   const knownHostsFile = getAppSettings(opts.db).sshKnownHostsFile ?? undefined;
 
-  let outcome: SshReachabilityCheckOutcome;
-  try {
-    outcome = await checker({
-      host: row.host,
-      port: row.ssh_port,
-      user: row.ssh_user,
-      password,
-      knownHostsFile,
-      timeoutMs,
-    });
-  } catch (err) {
-    outcome = { reachable: false, error: formatError(err) };
+  const maxAttempts = Math.max(1, opts.maxAttempts ?? DEFAULT_CHECK_MAX_ATTEMPTS);
+  const retryDelayMs = Math.max(0, opts.retryDelayMs ?? DEFAULT_CHECK_RETRY_DELAY_MS);
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+
+  let outcome: SshReachabilityCheckOutcome = { reachable: false, error: "SSH unreachable" };
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      outcome = await checker({
+        host: row.host,
+        port: row.ssh_port,
+        user: row.ssh_user,
+        password,
+        knownHostsFile,
+        timeoutMs,
+      });
+    } catch (err) {
+      outcome = { reachable: false, error: formatError(err) };
+    }
+    if (outcome.reachable || attempt === maxAttempts || !isTransientSshCheckError(outcome.error)) {
+      break;
+    }
+    await sleep(retryDelayMs);
   }
 
   const checkedAt = new Date().toISOString();

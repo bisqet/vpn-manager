@@ -817,7 +817,7 @@ export default function VpnsPage() {
                         </td>
                         <td style={tableBodyCellStyle}>
                           <span style={sshInfoStyle}>
-                            {profile.sshUser}@:{profile.sshPort}
+                            {profile.sshUser} · port {profile.sshPort}
                           </span>
                         </td>
                         <td style={tableBodyCellStyle}>
