@@ -118,4 +118,98 @@ describe("VpnsPage", () => {
     expect(calls).toContain("POST /api/profiles/2/check");
     expect(container.textContent).toContain("Online · 55 ms");
   });
+
+  it("opens Clear server warning modal, lists artifacts, and calls POST /api/profiles/:id/clear on confirm", async () => {
+    const profiles: VpnProfile[] = [
+      {
+        id: 1,
+        label: "DE Exit",
+        host: "198.51.100.20",
+        sshPort: 22,
+        sshUser: "root",
+        serverStatus: "online",
+        serverLatencyMs: 31,
+        serverStatusError: null,
+        serverStatusCheckedAt: "2026-12-21T10:00:00.000Z",
+        createdAt: "2026-12-21T09:00:00.000Z",
+        updatedAt: "2026-12-21T09:00:00.000Z",
+      },
+    ];
+
+    const calls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      calls.push(`${init?.method ?? "GET"} ${url}`);
+      if (url.endsWith("/api/profiles/1/clear") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            dryRun: false,
+            result: {
+              profileId: 1,
+              label: "DE Exit",
+              host: "198.51.100.20",
+              ok: true,
+              stoppedUnits: ["vpn-relay.service", "vpn-fast.service"],
+              removedPaths: ["/etc/vpn-relay"],
+              closedFirewall: ["nft delete table ip ruexit_awg"],
+              warnings: [],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify(profiles), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    queryClient.setQueryData(["profiles"], profiles);
+
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={queryClient}>
+          <VpnsPage />
+        </QueryClientProvider>,
+      );
+    });
+
+    const clearBtn = Array.from(container.querySelectorAll("table button")).find(
+      (btn) => btn.textContent?.trim() === "Clear server",
+    );
+    expect(clearBtn).toBeDefined();
+
+    await act(async () => {
+      clearBtn!.click();
+    });
+
+    const dialog = container.querySelector('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    const dialogText = dialog!.textContent ?? "";
+    expect(dialogText).toContain("Clear server “DE Exit”?");
+    expect(dialogText).toContain("Active VPN connections");
+    expect(dialogText).toContain("/etc/vpn-relay");
+    expect(dialogText).toContain("will NOT be touched");
+
+    const confirmBtn = Array.from(dialog!.querySelectorAll("button")).find(
+      (btn) => btn.textContent?.trim() === "Clear server",
+    );
+    expect(confirmBtn).toBeDefined();
+
+    await act(async () => {
+      confirmBtn!.click();
+    });
+
+    expect(calls).toContain("POST /api/profiles/1/clear");
+    expect(container.textContent).toContain("Cleared server “DE Exit”");
+    expect(container.textContent).toContain("Stopped 2 unit(s), removed 1 path(s), closed 1 firewall rule(s).");
+  });
 });

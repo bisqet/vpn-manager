@@ -6,7 +6,12 @@ import { getCookie } from "hono/cookie";
 import type { UpgradeWebSocket } from "hono/ws";
 import { SESSION_COOKIE } from "../auth/cookie";
 import { getSessionUserId } from "../auth/session";
-import { encryptVpnPassword } from "../crypto/vpnSecret";
+import { decryptVpnPassword, encryptVpnPassword } from "../crypto/vpnSecret";
+import {
+  buildClearServerPlan,
+  buildClearServerScript,
+  runHostTeardown,
+} from "../relay/relayTeardown";
 import { getAppSettings } from "../db/appSettings";
 import type { Env } from "../env";
 import { vpnProfileCreate, vpnProfileUpdate } from "../types";
@@ -17,7 +22,7 @@ import {
   type ServerReachabilityStatus,
   type SshReachabilityCheckFn,
 } from "../vpn/serverReachabilityProbe";
-import type { SshExecFn } from "../vpn/sshExec";
+import { buildSshExecUsingSpawn, type SshExecFn } from "../vpn/sshExec";
 
 type VpnProfileRow = {
   id: number;
@@ -248,6 +253,90 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
       ...result,
       profile: toProfileDto(updated!),
     });
+  });
+
+  app.get("/:id/clear-plan", (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) {
+      return c.json({ error: "Invalid profile id" }, 400);
+    }
+
+    const existing = getProfileById(db, id);
+    if (!existing) {
+      return c.json({ error: "Profile not found" }, 404);
+    }
+
+    const plan = buildClearServerPlan({
+      id: existing.id,
+      label: existing.label,
+      host: existing.host,
+      sshPort: existing.ssh_port,
+    });
+    return c.json({ ok: true, dryRun: true, plan });
+  });
+
+  app.post("/:id/clear", async (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) {
+      return c.json({ error: "Invalid profile id" }, 400);
+    }
+
+    const existing = getProfileById(db, id);
+    if (!existing) {
+      return c.json({ error: "Profile not found" }, 404);
+    }
+
+    const rawQueryDryRun = c.req.query("dryRun");
+    const body = await readJson(c);
+    const bodyDryRun =
+      body && typeof body === "object" && "dryRun" in body
+        ? Boolean((body as { dryRun?: unknown }).dryRun)
+        : false;
+    const dryRun = rawQueryDryRun === "1" || rawQueryDryRun === "true" || bodyDryRun;
+
+    const plan = buildClearServerPlan({
+      id: existing.id,
+      label: existing.label,
+      host: existing.host,
+      sshPort: existing.ssh_port,
+    });
+
+    if (dryRun) {
+      return c.json({ ok: true, dryRun: true, plan });
+    }
+
+    const password = await decryptVpnPassword(
+      env.masterKey,
+      existing.ssh_password_ciphertext,
+      existing.ssh_password_nonce,
+    );
+    const script = buildClearServerScript({ sshPort: existing.ssh_port });
+    const knownHostsFile = getAppSettings(db).sshKnownHostsFile ?? undefined;
+    const sshExec = options.sshExec ?? buildSshExecUsingSpawn();
+
+    const result = await runHostTeardown({
+      profile: {
+        id: existing.id,
+        label: existing.label,
+        host: existing.host,
+        sshPort: existing.ssh_port,
+        sshUser: existing.ssh_user,
+      },
+      password,
+      script,
+      sshExec,
+      knownHostsFile,
+    });
+
+    return c.json(
+      {
+        ok: result.ok,
+        dryRun: false,
+        plan,
+        result,
+      },
+      result.ok ? 200 : 502,
+    );
   });
 
   app.patch("/:id", async (c) => {
