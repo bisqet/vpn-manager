@@ -1,11 +1,21 @@
 import type { BackboneTierId } from "./tiers";
 import { isCdnBackboneTier, probeableBackboneTiers } from "./tiers";
-import { WATCHDOG_ACTIVE_INTERVAL_SEC, WATCHDOG_FAIL_LIMIT, WATCHDOG_RECOVERY_INTERVAL_SEC } from "./constants";
+import {
+  WATCHDOG_ACTIVE_INTERVAL_SEC,
+  WATCHDOG_CDN_RECOVERY_INTERVAL_SEC,
+  WATCHDOG_FAIL_LIMIT,
+  WATCHDOG_PROBE_TIMEOUT_SEC,
+  WATCHDOG_RECOVERY_INTERVAL_SEC,
+  WATCHDOG_RETRY_DELAY_SEC,
+} from "./constants";
 
 export const BACKBONE_WATCHDOG_DEFAULTS = {
   activeIntervalSec: WATCHDOG_ACTIVE_INTERVAL_SEC,
   failLimit: WATCHDOG_FAIL_LIMIT,
   recoveryIntervalSec: WATCHDOG_RECOVERY_INTERVAL_SEC,
+  cdnRecoveryIntervalSec: WATCHDOG_CDN_RECOVERY_INTERVAL_SEC,
+  probeTimeoutSec: WATCHDOG_PROBE_TIMEOUT_SEC,
+  retryDelaySec: WATCHDOG_RETRY_DELAY_SEC,
 } as const;
 
 export type BackboneWatchdogState = {

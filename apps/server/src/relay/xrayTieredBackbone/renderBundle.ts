@@ -13,8 +13,9 @@ import {
   renderExitTier2NginxVhost,
 } from "./renderBackboneXray";
 import { renderBackboneUdpBridgeJson } from "./renderUdpBridge";
-import { renderBackboneWatchdogShell } from "./backboneWatchdog";
+import { WATCHDOG_DEPLOY_PATH, renderBackboneWatchdogPy } from "./renderWatchdog";
 import { renderXrayTieredSystemdUnits } from "./renderSystemd";
+import { BACKBONE_STATE_DIR } from "./constants";
 import { resolveTier2TlsPlan, userSuppliedCustomTier2Domain } from "./tier2Domain";
 import { renderTier2CertProvisionScript, TIER2_NGINX_CONF } from "./tier2CertApply";
 
@@ -31,9 +32,10 @@ export function renderXrayTieredEntryFiles(
       tier2: tier2Included ? tier2Plan : null,
     }),
     [XRAY_BACKBONE_UDP_BRIDGE_PATH]: renderBackboneUdpBridgeJson(config, secrets),
-    [BACKBONE_LADDER_PATH]: renderBackboneLadderFile(config, tier2Included),
+    [BACKBONE_LADDER_PATH]: renderBackboneLadderFile(config, tier2Included, services),
     [BACKBONE_ACTIVE_TIER_PATH]: "tier1-reality\n",
-    "/usr/local/sbin/vpn-backbone-watchdog.sh": renderBackboneWatchdogShell({}),
+    [WATCHDOG_DEPLOY_PATH]: renderBackboneWatchdogPy(),
+    [`${BACKBONE_STATE_DIR}/.keep`]: "",
     ...renderXrayTieredSystemdUnits(),
   };
   return files;
@@ -51,7 +53,7 @@ export function renderXrayTieredExitFiles(
     [XRAY_BACKBONE_CONFIG_PATH]: renderExitBackboneXray(config, secrets, services, {
       tier2: tier2Included ? tier2Plan : null,
     }),
-    [BACKBONE_LADDER_PATH]: renderBackboneLadderFile(config, tier2Included),
+    [BACKBONE_LADDER_PATH]: renderBackboneLadderFile(config, tier2Included, services),
   };
 
   if (tier2Plan) {

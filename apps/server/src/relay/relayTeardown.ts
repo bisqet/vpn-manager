@@ -62,6 +62,8 @@ export const ENTRY_MANAGED_PATHS = [
   "/usr/local/sbin/vpn-fast-check.sh",
   "/usr/local/sbin/vpn-backbone-watch.sh",
   "/usr/local/sbin/vpn-backbone-watchdog.sh",
+  "/usr/local/lib/vpn-backbone/watchdog.py",
+  "/var/lib/vpn-backbone",
   "/usr/local/sbin/vpn-sub-sync.sh",
 ] as const;
 

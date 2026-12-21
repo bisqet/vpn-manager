@@ -1,5 +1,6 @@
 import { RELAY_ETC_DIR } from "../defaults";
 import {
+  WATCHDOG_SCRIPT_PATH,
   XRAY_BACKBONE_CONFIG_PATH,
   XRAY_BACKBONE_UDP_BRIDGE_PATH,
 } from "./constants";
@@ -45,7 +46,7 @@ WantedBy=multi-user.target
       "vpn-manager passive backbone tier watchdog",
       `[Service]
 Type=simple
-ExecStart=/usr/local/sbin/vpn-backbone-watchdog.sh
+ExecStart=/usr/bin/python3 ${WATCHDOG_SCRIPT_PATH}
 Restart=always
 RestartSec=5
 [Install]

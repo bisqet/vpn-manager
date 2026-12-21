@@ -202,8 +202,8 @@ chmod +x /usr/local/sbin/vpn-relay-fw.sh
   const entryEnable = systemdEnableNowShell(entryChanged);
   const entryChmodLines = [
     entryChanged.has("/usr/local/sbin/vpn-fast-check.sh") ? "chmod +x /usr/local/sbin/vpn-fast-check.sh" : "",
-    entryChanged.has("/usr/local/sbin/vpn-backbone-watchdog.sh")
-      ? "chmod +x /usr/local/sbin/vpn-backbone-watchdog.sh"
+    entryChanged.has("/usr/local/lib/vpn-backbone/watchdog.py")
+      ? "chmod +x /usr/local/lib/vpn-backbone/watchdog.py"
       : "",
   ]
     .filter(Boolean)

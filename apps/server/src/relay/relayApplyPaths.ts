@@ -268,7 +268,9 @@ export function entryRestartUnitsForChangedPaths(changed: Set<string>): string[]
         add("vpn-fast.service");
       }
     }
-    if (p === "/usr/local/sbin/vpn-backbone-watchdog.sh") add("vpn-backbone-watchdog.service");
+    if (p === "/usr/local/sbin/vpn-backbone-watchdog.sh" || p === "/usr/local/lib/vpn-backbone/watchdog.py") {
+      add("vpn-backbone-watchdog.service");
+    }
     if (p === "/usr/local/sbin/vpn-relay-fw.sh") add("vpn-relay-fw.service");
     if (p === "/usr/local/sbin/vpn-fast-check.sh") add("vpn-fast.service");
     if (p.includes("vpn-subs") && !(p.includes("nginx") && p.endsWith(".conf"))) {

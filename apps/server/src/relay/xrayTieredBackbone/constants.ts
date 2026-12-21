@@ -14,8 +14,19 @@ export const TIER2_XHTTP_TLS_PORT = 2083;
 export const TIER2_XHTTP_INTERNAL_PORT = 12083;
 export const BACKBONE_API_PORT = 10085;
 export const BACKBONE_ACTIVE_PROBE_PORT = 18081;
+export const BACKBONE_TIER_PROBE_BASE_PORT = 18082;
 export const UDP_BRIDGE_SOCKS_PORT = 10885;
+
+export const BACKBONE_STATE_DIR = "/var/lib/vpn-backbone";
+export const BACKBONE_STATE_PATH = `${BACKBONE_STATE_DIR}/state.json`;
+export const BACKBONE_EVENTS_PATH = `${BACKBONE_STATE_DIR}/events.jsonl`;
 
 export const WATCHDOG_ACTIVE_INTERVAL_SEC = 150;
 export const WATCHDOG_FAIL_LIMIT = 2;
 export const WATCHDOG_RECOVERY_INTERVAL_SEC = 20 * 60;
+export const WATCHDOG_CDN_RECOVERY_INTERVAL_SEC = 180;
+export const WATCHDOG_PROBE_TIMEOUT_SEC = 6;
+export const WATCHDOG_RETRY_DELAY_SEC = 4;
+
+export const XRAY_API_SERVER = `127.0.0.1:${BACKBONE_API_PORT}`;
+export const WATCHDOG_SCRIPT_PATH = "/usr/local/lib/vpn-backbone/watchdog.py";

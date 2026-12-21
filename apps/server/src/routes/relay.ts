@@ -33,6 +33,7 @@ import {
 import { relayDryRunDiff, relayImportLive } from "./relayImport";
 import { rollbackRelayPair } from "./relayOps";
 import { probeRelayPairHealth } from "../relay/relayHealth";
+import { fetchRelayBackboneChainStatus } from "../relay/relayBackboneStatus";
 import type { RelaySubscriberMutation } from "../relay/relaySubscriberDesired";
 import { loginCookie } from "../xui/panelLoginCookie";
 import { buildPanelHttpsUrl, resolvePanelHostname } from "../net/panelAddress";
@@ -474,6 +475,27 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
         sshExec: opts.sshExec,
       });
       return c.json({ health });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      return c.json({ error: msg }, 500);
+    }
+  });
+
+  app.get("/:id/backbone-status", async (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) return c.json({ error: "invalid id" }, 400);
+    if (!opts.sshExec) return c.json({ error: "ssh not configured" }, 503);
+    const refresh = c.req.query("refresh") === "1" || c.req.query("refresh") === "true";
+    try {
+      const status = await fetchRelayBackboneChainStatus({
+        db,
+        masterKey: opts.masterKey,
+        relayPairId: id,
+        sshExec: opts.sshExec,
+        force: refresh,
+      });
+      if (!status) return c.json({ error: "backbone status not available for this pair" }, 404);
+      return c.json({ status });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       return c.json({ error: msg }, 500);

@@ -4,11 +4,7 @@ import { generateRelayPairSecrets } from "./keys";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
 import { renderRelayBundle } from "./renderRelayBundle";
 import { withDefaultRelayConfig as def } from "./defaults";
-import {
-  backboneWatchdogStep,
-  initBackboneWatchdogState,
-  renderBackboneWatchdogShell,
-} from "./xrayTieredBackbone/backboneWatchdog";
+import { backboneWatchdogStep, initBackboneWatchdogState } from "./xrayTieredBackbone/backboneWatchdog";
 import {
   buildDefaultBackboneLadder,
   ladderAfterTier2Provision,
@@ -130,13 +126,38 @@ describe("xray tiered backbone", () => {
     expect(step.probedTiers).not.toContain("tier6-cdn");
   });
 
-  test("watchdog shell skips CDN active checks and uses RoutingService API", () => {
-    const sh = renderBackboneWatchdogShell({});
-    expect(sh).toContain("tier6-cdn");
-    expect(sh).toContain("is_cdn_tier");
-    expect(sh).toContain("RoutingService/RemoveRuleByTag");
-    expect(sh).toContain("INTERVAL=150");
-    expect(sh).not.toContain("probe_tier \"$CDN_TIER\"");
+  test("watchdog.py uses full adrules table and event logging paths", async () => {
+    const config = withDefaultRelayConfig({
+      name: "lab",
+      entryAddresses: { ipv4: ENTRY_IP },
+      exitAddresses: { ipv4: EXIT_IP },
+    });
+    const secrets = await generateRelayPairSecrets();
+    const py = renderEntryRelayFiles(config, secrets).files["/usr/local/lib/vpn-backbone/watchdog.py"]!;
+    expect(py).toContain("def hot_swap_tier");
+    expect(py).toContain('"adrules"');
+    expect(py).toContain('"lsrules"');
+    expect(py).toContain("events.jsonl");
+    expect(py).toContain("CDN_RECOVERY_S");
+    expect(py).toContain("PROBE_TIMEOUT_S");
+  });
+
+  test("tier1-reality outbound has no mux and TCP outbounds have sockopt", async () => {
+    const config = withDefaultRelayConfig({
+      name: "lab",
+      entryAddresses: { ipv4: ENTRY_IP },
+      exitAddresses: { ipv4: EXIT_IP },
+    });
+    const secrets = await generateRelayPairSecrets();
+    const entry = JSON.parse(
+      renderEntryRelayFiles(config, secrets).files["/etc/vpn-relay/backbone.json"]!,
+    );
+    const t1 = entry.outbounds.find((o: { tag: string }) => o.tag === "tier1-reality");
+    expect(t1.mux).toBeUndefined();
+    expect(t1.streamSettings.sockopt.tcpKeepAliveIdle).toBe(25);
+    const rules = entry.routing.rules.map((r: { ruleTag?: string }) => r.ruleTag).filter(Boolean);
+    expect(rules).toContain("probe-tier1");
+    expect(rules).toContain("active-backbone");
   });
 
   test("backward compatibility: adopted pairs keep rathole bundle", async () => {

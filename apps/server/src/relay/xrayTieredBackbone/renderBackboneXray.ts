@@ -3,6 +3,7 @@ import type { RatholeServiceDef, RelayPairConfig, RelayPairSecrets } from "../ty
 import {
   BACKBONE_ACTIVE_PROBE_PORT,
   BACKBONE_API_PORT,
+  BACKBONE_TIER_PROBE_BASE_PORT,
   TIER1_REALITY_PORT,
   TIER2_XHTTP_INTERNAL_PORT,
   TIER2_XHTTP_TLS_PORT,
@@ -12,6 +13,8 @@ import { buildDefaultBackboneLadder, serializeBackboneLadder } from "./ladder";
 import { entryForwardInboundTags, entryForwardInbounds, exitForwardDispatcherInbound } from "./renderForwards";
 import type { Tier2TlsPlan } from "./tier2Domain";
 import type { BackboneTierId } from "./tiers";
+import { probeInboundTag, probeRuleTag, probeableBackboneTiers, tierProbeNumber } from "./tiers";
+import { withTcpSockopt } from "./tcpSockopt";
 import { backboneVlessUuidFromSyncKey } from "./vlessUuid";
 
 type Json = Record<string, unknown>;
@@ -34,7 +37,7 @@ function tier1Outbound(
     settings: {
       vnext: [{ address: exitIp, port, users: [{ id: uuid, encryption: "none", flow: "xtls-rprx-vision" }] }],
     },
-    streamSettings: {
+    streamSettings: withTcpSockopt({
       network: "tcp",
       security: "reality",
       realitySettings: {
@@ -43,8 +46,7 @@ function tier1Outbound(
         shortId: reality.shortId,
         fingerprint: "chrome",
       },
-    },
-    mux: muxSettings(),
+    }),
   };
 }
 
@@ -55,12 +57,12 @@ function tier2Outbound(exitIp: string, domain: string, port: number, uuid: strin
     settings: {
       vnext: [{ address: exitIp, port, users: [{ id: uuid, encryption: "none" }] }],
     },
-    streamSettings: {
+    streamSettings: withTcpSockopt({
       network: "xhttp",
       security: "tls",
       tlsSettings: { serverName: domain, alpn: ["h2"], allowInsecure: false },
       xhttpSettings: { path: "/cdn-cgi/trace", mode: "auto" },
-    },
+    }),
     mux: muxSettings(),
   };
 }
@@ -154,14 +156,55 @@ export function renderEntryBackboneXray(
           },
         ],
       },
-      streamSettings: {
+      streamSettings: withTcpSockopt({
         network: "xhttp",
         security: "tls",
         tlsSettings: { serverName: cf.cdnDeliveryDomain, allowInsecure: false },
         xhttpSettings: { path: cf.xhttpPath, mode: "packet-up" },
-      },
+      }),
     });
   }
+
+  const probeTiers = probeableBackboneTiers(ladder);
+  const probeInbounds = probeTiers.flatMap((tier) => {
+    const num = tierProbeNumber(tier);
+    const inbound = probeInboundTag(tier);
+    if (num == null || !inbound) return [];
+    return [
+      {
+        tag: inbound,
+        listen: "127.0.0.1",
+        port: BACKBONE_TIER_PROBE_BASE_PORT + num - 1,
+        protocol: "http",
+        settings: {},
+      },
+    ];
+  });
+
+  const routingRules: Json[] = [{ type: "field", inboundTag: ["api-in"], outboundTag: "api" }];
+  for (const tier of probeTiers) {
+    const ruleTag = probeRuleTag(tier);
+    const inbound = probeInboundTag(tier);
+    if (!ruleTag || !inbound) continue;
+    routingRules.push({
+      type: "field",
+      inboundTag: [inbound],
+      outboundTag: tier,
+      ruleTag,
+    });
+  }
+  routingRules.push({
+    type: "field",
+    inboundTag: ["active-probe-in"],
+    outboundTag: active,
+    ruleTag: "active-probe-route",
+  });
+  routingRules.push({
+    type: "field",
+    inboundTag: forwardTags.length > 0 ? forwardTags : ["fwd-subs"],
+    outboundTag: active,
+    ruleTag: "active-backbone",
+  });
 
   const doc = {
     log: { loglevel: "warning" },
@@ -185,25 +228,13 @@ export function renderEntryBackboneXray(
         protocol: "http",
         settings: {},
       },
+      ...probeInbounds,
       ...entryForwardInbounds(services),
     ],
     outbounds,
     routing: {
       domainStrategy: "AsIs",
-      rules: [
-        { type: "field", inboundTag: ["api-in"], outboundTag: "api" },
-        {
-          type: "field",
-          inboundTag: ["active-probe-in"],
-          outboundTag: active,
-        },
-        {
-          type: "field",
-          inboundTag: forwardTags.length > 0 ? forwardTags : ["fwd-subs"],
-          outboundTag: active,
-          ruleTag: "active-backbone",
-        },
-      ],
+      rules: routingRules,
     },
   };
   return `${JSON.stringify(doc, null, 2)}\n`;
@@ -310,8 +341,16 @@ export function renderExitBackboneXray(
   return `${JSON.stringify(doc, null, 2)}\n`;
 }
 
-export function renderBackboneLadderFile(config: RelayPairConfig, tier2Enabled: boolean): string {
-  return serializeBackboneLadder(buildDefaultBackboneLadder(config, { tier2Enabled }));
+export function renderBackboneLadderFile(
+  config: RelayPairConfig,
+  tier2Enabled: boolean,
+  services?: RatholeServiceDef[],
+): string {
+  const servicesList = services ?? config.ratholeServices ?? [];
+  return serializeBackboneLadder(
+    buildDefaultBackboneLadder(config, { tier2Enabled }),
+    entryForwardInboundTags(servicesList),
+  );
 }
 
 export function renderExitTier2NginxVhost(plan: Tier2TlsPlan): string {

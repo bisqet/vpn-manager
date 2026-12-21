@@ -36,20 +36,28 @@ export function buildDefaultBackboneLadder(
   return ladder;
 }
 
-export function parseBackboneLadderJson(raw: string): BackboneTierId[] {
-  const doc = JSON.parse(raw) as { tiers?: string[] };
-  const tiers = doc.tiers ?? [];
-  const out: BackboneTierId[] = [];
-  for (const t of tiers) {
+export type BackboneLadderDoc = {
+  tiers: BackboneTierId[];
+  forwardInboundTags?: string[];
+};
+
+export function parseBackboneLadderDoc(raw: string): BackboneLadderDoc {
+  const doc = JSON.parse(raw) as { tiers?: string[]; forwardInboundTags?: string[] };
+  const tiers: BackboneTierId[] = [];
+  for (const t of doc.tiers ?? []) {
     if ((BACKBONE_TIER_IDS as readonly string[]).includes(t)) {
-      out.push(t as BackboneTierId);
+      tiers.push(t as BackboneTierId);
     }
   }
-  return out;
+  return { tiers, forwardInboundTags: doc.forwardInboundTags ?? [] };
 }
 
-export function serializeBackboneLadder(ladder: BackboneTierId[]): string {
-  return `${JSON.stringify({ tiers: ladder }, null, 2)}\n`;
+export function parseBackboneLadderJson(raw: string): BackboneTierId[] {
+  return parseBackboneLadderDoc(raw).tiers;
+}
+
+export function serializeBackboneLadder(ladder: BackboneTierId[], forwardInboundTags?: string[]): string {
+  return `${JSON.stringify({ tiers: ladder, forwardInboundTags: forwardInboundTags ?? [] }, null, 2)}\n`;
 }
 
 /** Ladder after tier2 provisioning: omit tier2 when sslip failed and user did not supply a domain. */
