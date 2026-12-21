@@ -1023,7 +1023,7 @@ export default function ChainsPage() {
                   checked={createCdnEnabled}
                   onChange={(e) => setCreateCdnEnabled(e.target.checked)}
                 />
-                Whitelist / CDN bypass (Обход БС) — optional
+                Whitelist / CDN bypass — optional
               </label>
               {createCdnEnabled ? (
                 <div

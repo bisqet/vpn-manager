@@ -398,7 +398,7 @@ export function ReverseTunnelModal({
               Active mode:{" "}
               {currentTunnel.mode === "vless-reality"
                 ? "VLESS-Reality"
-                : "Reverse tunnel through CDN"}{" "}
+                : "Reverse tunnel SSH through CDN"}{" "}
               · 127.0.0.1:{currentTunnel.localPort}
             </span>
           </div>
@@ -440,7 +440,7 @@ export function ReverseTunnelModal({
                 }}
                 style={selectedMode === "cdn-ws" ? modeCardSelectedStyle : modeCardStyle}
               >
-                <div style={modeCardTitleStyle}>2. Reverse tunnel through CDN</div>
+                <div style={modeCardTitleStyle}>2. Reverse tunnel SSH through CDN</div>
                 <div style={modeCardDescStyle}>
                   Routes through Yandex Cloud CDN or Cloudflare over HTTPS WebSocket — survives
                   panel IP blocks and strict whitelists.
@@ -578,7 +578,7 @@ export function ReverseTunnelModal({
             <div style={instructionsBoxStyle}>
               <div style={instructionsTitleStyle}>
                 Step-by-step instructions (
-                {selectedMode === "vless-reality" ? "VLESS-Reality" : "Reverse tunnel through CDN"})
+                {selectedMode === "vless-reality" ? "VLESS-Reality" : "Reverse tunnel SSH through CDN"})
               </div>
               {selectedMode === "vless-reality" ? (
                 <ol style={instructionsListStyle}>
