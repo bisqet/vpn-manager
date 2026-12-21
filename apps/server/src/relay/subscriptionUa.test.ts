@@ -14,8 +14,8 @@ describe("subscriptionUa", () => {
     expect(pickSubscriptionFormat("SFA/1.8")).toBe("singbox");
   });
 
-  test("HiddifyNext UA containing 'like ClashMeta v2ray sing-box' uses b64", () => {
-    expect(pickSubscriptionFormat("HiddifyNext/5.9.15 (android) like ClashMeta v2ray sing-box")).toBe("b64");
+  test("HiddifyNext UA containing 'like ClashMeta v2ray sing-box' uses hiddify", () => {
+    expect(pickSubscriptionFormat("HiddifyNext/5.9.15 (android) like ClashMeta v2ray sing-box")).toBe("hiddify");
   });
 
   test("explicit suffix overrides UA", () => {

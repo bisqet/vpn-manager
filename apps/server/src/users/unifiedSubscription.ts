@@ -58,6 +58,7 @@ export function resolveUnifiedFormat(
   }
   if (normalized === "clash" || normalized === "yaml") return "clash";
   if (normalized === "singbox" || normalized === "sing-box") return "singbox";
+  if (normalized === "hiddify") return "hiddify";
   if (normalized === "xray" || normalized === "json") return "json";
   return pickSubscriptionFormat(userAgent);
 }
@@ -161,6 +162,8 @@ export async function renderUnifiedUserSubscription(input: {
   const allClashProxies: Record<string, unknown>[] = [];
   const allSingboxOutbounds: Record<string, unknown>[] = [];
   const allSingboxProxyTags: string[] = [];
+  const allHiddifyOutbounds: Record<string, unknown>[] = [];
+  const allHiddifyProxyTags: string[] = [];
   const allXrayOutbounds: Record<string, unknown>[] = [];
   const allXrayProxyTags: string[] = [];
 
@@ -237,6 +240,20 @@ export async function renderUnifiedUserSubscription(input: {
         cloned.tag = newTag;
         allSingboxOutbounds.push(cloned);
         allSingboxProxyTags.push(newTag);
+      }
+
+      const hdOutbounds = ((built.hiddify ?? built.singbox).outbounds as Record<string, unknown>[] | undefined) ?? [];
+      for (const ob of hdOutbounds) {
+        const type = String(ob.type ?? "");
+        const tag = String(ob.tag ?? "");
+        if (type === "direct" || type === "urltest" || type === "selector" || type === "block" || tag === "direct" || tag === "auto" || tag === "select") {
+          continue;
+        }
+        const cloned = structuredClone(ob);
+        const newTag = `${tagPrefix}-${tag || type}`;
+        cloned.tag = newTag;
+        allHiddifyOutbounds.push(cloned);
+        allHiddifyProxyTags.push(newTag);
       }
 
       const xrOutbounds = (built.xray.outbounds as Record<string, unknown>[] | undefined) ?? [];
@@ -328,20 +345,23 @@ export async function renderUnifiedUserSubscription(input: {
     };
   }
 
-  if (format === "singbox") {
+  if (format === "singbox" || format === "hiddify") {
+    const useHiddify = format === "hiddify";
+    const srcOutbounds = useHiddify ? allHiddifyOutbounds : allSingboxOutbounds;
+    const srcProxyTags = useHiddify ? allHiddifyProxyTags : allSingboxProxyTags;
     const outbounds: Record<string, unknown>[] = [];
-    if (allSingboxProxyTags.length > 0) {
+    if (srcProxyTags.length > 0) {
       outbounds.push(
         {
           type: "selector",
           tag: "select",
-          outbounds: ["auto", ...allSingboxProxyTags],
+          outbounds: ["auto", ...srcProxyTags],
           default: "auto",
         },
         {
           type: "urltest",
           tag: "auto",
-          outbounds: allSingboxProxyTags,
+          outbounds: srcProxyTags,
           url: "https://www.google.com/generate_204",
           interval: "3m",
           tolerance: 150,
@@ -349,21 +369,22 @@ export async function renderUnifiedUserSubscription(input: {
         },
       );
     }
-    outbounds.push(...allSingboxOutbounds, { type: "direct", tag: "direct" });
+    outbounds.push(...srcOutbounds, { type: "direct", tag: "direct" });
     const singboxDoc = patchSingboxRuDirect({
       dns: { servers: [{ tag: "local", address: "1.1.1.1" }], rules: [] },
       outbounds,
-      route: { rules: [], final: allSingboxProxyTags.length > 0 ? "select" : "direct" },
+      route: { rules: [], final: srcProxyTags.length > 0 ? "select" : "direct" },
     });
     return {
       format,
-      contentType: SUBSCRIPTION_FORMAT_FILES.singbox.contentType,
+      contentType: SUBSCRIPTION_FORMAT_FILES[format].contentType,
       body: JSON.stringify(singboxDoc, null, 2),
       headers,
-      profileCount: allSingboxProxyTags.length,
+      profileCount: srcProxyTags.length,
       chainCount: includedChains,
     };
   }
+
 
   // format === "json" (Xray)
   const xrayOutbounds: Record<string, unknown>[] = [

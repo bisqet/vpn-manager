@@ -5,15 +5,16 @@ import json,os,re,base64
 from http.server import ThreadingHTTPServer,BaseHTTPRequestHandler
 ROOT="/var/lib/vpn-subs/current"
 RELEASES="/var/lib/vpn-subs/releases"
-TOK=re.compile(r"^/sub/([A-Za-z0-9_-]{16,64})(?:/(json|singbox|clash|raw|b64|links))?/?$")
+TOK=re.compile(r"^/sub/([A-Za-z0-9_-]{16,64})(?:/(json|singbox|hiddify|clash|raw|b64|links))?/?$")
 UA_RULES=[
-  ("b64", re.compile(r"hiddify|throne|nekoray|nekobox|karing|husi|exclave", re.I)),
+  ("hiddify", re.compile(r"hiddify", re.I)),
+  ("b64", re.compile(r"throne|nekoray|nekobox|karing|husi|exclave", re.I)),
   ("singbox", re.compile(r"^(SFA|SFI|SFM|SFT)/|sing-box|singbox", re.I)),
   ("clash", re.compile(r"clash|mihomo|stash|flclash|meta/|koala", re.I)),
   ("json", re.compile(r"happ|v2rayng|v2rayn|v2raytun|incy", re.I)),
 ]
 FILES={"b64":("sub.txt","text/plain; charset=utf-8"),"links":("sub.txt","text/plain; charset=utf-8"),"raw":("sub.txt","text/plain; charset=utf-8"),
-       "json":("xray.json","application/json"),"singbox":("singbox.json","application/json"),"clash":("clash.yaml","text/yaml; charset=utf-8")}
+       "json":("xray.json","application/json"),"singbox":("singbox.json","application/json"),"hiddify":("hiddify.json","application/json"),"clash":("clash.yaml","text/yaml; charset=utf-8")}
 def pick(ua):
     for k,r in UA_RULES:
         if r.search(ua or ""): return k

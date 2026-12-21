@@ -240,4 +240,54 @@ describe("relayExitSubscriptionBuild", () => {
       ["tcp-reality-in", 51468],
     ]);
   });
+
+  test("hiddify.json includes cdnFallback XHTTP outbound while singbox.json omits it", async () => {
+    const config = withDefaultRelayConfig({
+      name: "t",
+      entryAddresses: { ipv4: "203.0.113.1" },
+      exitAddresses: { ipv4: "203.0.113.2", tlsName: "exit.test" },
+      cdnFallback: {
+        enabled: true,
+        deliveryDomain: "cdn.example.test",
+        xhttpPath: "/assets/v2/feed",
+        vlessencEnabled: true,
+        uplinkHTTPMethod: "GET",
+        uplinkDataPlacement: "header",
+        scMaxEachPostBytes: 2048,
+        scMinPostsIntervalMs: 30,
+        originLocalPort: 20444,
+        serviceName: "xray-cdn-test",
+        quotaGuardEnabled: false,
+        quotaLimitGb: 1000,
+        hcDelayEnabled: false,
+        healthcheckDelayMs: 500,
+        skipXrayService: false,
+        skipNginxOrigin: true,
+      },
+    });
+    const secrets = {
+      ...(await generateRelayPairSecrets()),
+      cdnEdgeTokenHex: "0123456789abcdef0123456789abcdef",
+      cdnVlessencServerDecryption: "mlkem768x25519plus.native.600s.TESTDEC",
+      cdnVlessencClientEncryption: "mlkem768x25519plus.native.0rtt.TESTENC",
+    };
+    const input = { displayName: "alice", token: "e".repeat(32) };
+    const enriched = enrichRelaySubscriberArtifacts(
+      config,
+      secrets,
+      input,
+      buildRelaySubscriberArtifacts(config, secrets, input),
+    );
+    const sb = JSON.parse(enriched.bundle["singbox.json"]) as { outbounds: { tag: string; transport?: { type?: string } }[] };
+    const hd = JSON.parse(enriched.bundle["hiddify.json"]!) as { outbounds: { tag: string; encryption?: string; transport?: { type?: string; mode?: string; path?: string }; outbounds?: string[] }[] };
+    expect(sb.outbounds.some((o) => o.tag === "cdn")).toBe(false);
+    const cdnOb = hd.outbounds.find((o) => o.tag === "cdn");
+    expect(cdnOb).toBeDefined();
+    expect(cdnOb?.encryption).toBe("mlkem768x25519plus.native.0rtt.TESTENC");
+    expect(cdnOb?.transport?.type).toBe("xhttp");
+    expect(cdnOb?.transport?.mode).toBe("packet-up");
+    expect(cdnOb?.transport?.path).toBe("/assets/v2/feed");
+    expect(hd.outbounds.find((o) => o.tag === "select")?.outbounds).toContain("cdn");
+    expect(hd.outbounds.find((o) => o.tag === "auto")?.outbounds).toContain("cdn");
+  });
 });

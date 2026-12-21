@@ -22,6 +22,7 @@ export type RelaySubscriberArtifacts = {
   linksB64Lines: string;
   xray: Record<string, unknown>;
   singbox: Record<string, unknown>;
+  hiddify?: Record<string, unknown>;
   clash: Record<string, unknown>;
   amneziawgConfig: string | null;
   bundle: ReturnType<typeof buildUserSubscriptionBundle>;
@@ -437,7 +438,9 @@ export function subscriptionFormatBody(
       ? "xray.json"
       : format === "singbox"
         ? "singbox.json"
-        : format === "clash"
+        : format === "hiddify"
+          ? "hiddify.json"
+          : format === "clash"
           ? "clash.yaml"
           : "sub.txt";
   return { body: bundle[key as keyof typeof bundle] ?? bundle["sub.txt"], format };
