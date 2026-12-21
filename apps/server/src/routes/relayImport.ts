@@ -3,7 +3,7 @@ import { decryptVpnPassword } from "../crypto/vpnSecret";
 import { diffFileMaps } from "../relay/fileDiff";
 import { redactRelayDiffPath } from "../relay/relayDiffRedact";
 import { buildRelayDesiredState } from "../relay/relayDesiredState";
-import { filterChangedFiles } from "../relay/relayApplyPaths";
+import { exitActiveStackDriftPaths, filterChangedFiles } from "../relay/relayApplyPaths";
 import {
   LIVE_IMPORT_DOCKER_PROBE_SCRIPT,
   parseDockerProbeJson,
@@ -108,7 +108,11 @@ export async function relayDryRunDiff(opts: {
     ...e,
     path: redactRelayDiffPath(e.path),
   }));
-  const wouldChange = Object.keys(entryChanged).length > 0 || Object.keys(exitChanged).length > 0;
+  const exitActiveDrift = exitActiveStackDriftPaths(desired.exitDesired, desired.exitActual, desired.backboneActive);
+  const wouldChange =
+    Object.keys(entryChanged).length > 0 ||
+    Object.keys(exitChanged).length > 0 ||
+    exitActiveDrift.length > 0;
   return {
     entry: entryDiff,
     exit: exitDiff,

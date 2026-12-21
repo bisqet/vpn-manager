@@ -4,7 +4,7 @@ import { fetchRemoteFiles } from "./relayRemote";
 import type { SshExecFn } from "../vpn/sshExec";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { ensureExitXrayMaterials, ensureVisionRealityMaterial } from "./keys";
-import { renderedRelayRemotePaths } from "./relayApplyPaths";
+import { EXIT_DEPLOY_ACTIVE_PATHS, renderedRelayRemotePaths } from "./relayApplyPaths";
 import { provisionRelayExitLocalPanel } from "./relayE2eLocalPanel";
 import { listRelaySubscribers } from "./relaySubscriberDb";
 import {
@@ -66,7 +66,7 @@ export async function buildRelayDesiredState(opts: {
   const subsRows = listRelaySubscribers(opts.db, opts.relayPairId);
   const entryActual = await fetchRemoteFiles(opts.sshExec, opts.entryConn, pathLists.entry);
   const exitActual = await fetchRemoteFiles(opts.sshExec, opts.exitConn, [
-    ...new Set([...pathLists.exit, e2eXrayPath]),
+    ...new Set([...pathLists.exit, ...EXIT_DEPLOY_ACTIVE_PATHS, e2eXrayPath]),
   ]);
   const backboneActive = !opts.config.entryAddresses.ipv6 ? "v4" : readBackboneActive(exitActual);
 

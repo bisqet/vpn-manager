@@ -175,6 +175,30 @@ function isInactiveStackRelayPath(path: string, backboneActive: "v4" | "v6"): bo
   return path.endsWith("fast.v6.json") || path.endsWith("rathole-client.v6.toml");
 }
 
+/**
+ * Returns active-stack paths on exit (`/etc/vpn-relay/fast.json`, `/etc/vpn-relay/rathole-client.toml`)
+ * whose on-host content differs from the desired variant for `backboneActive`.
+ */
+export function exitActiveStackDriftPaths(
+  exitDesired: Record<string, string>,
+  exitActual: Record<string, string>,
+  backboneActive: "v4" | "v6",
+): string[] {
+  const drifted: string[] = [];
+  const pairs: [string, string][] = [
+    [`${RELAY_ETC_DIR}/fast.${backboneActive}.json`, `${RELAY_ETC_DIR}/fast.json`],
+    [`${RELAY_ETC_DIR}/rathole-client.${backboneActive}.toml`, `${RELAY_ETC_DIR}/rathole-client.toml`],
+  ];
+  for (const [variantPath, activePath] of pairs) {
+    const desiredVariant = exitDesired[variantPath];
+    if (desiredVariant === undefined) continue;
+    if (!relayApplyContentEqual(activePath, desiredVariant, exitActual[activePath])) {
+      drifted.push(activePath);
+    }
+  }
+  return drifted;
+}
+
 export function filterChangedFiles(
   desired: Record<string, string>,
   actual: Record<string, string>,

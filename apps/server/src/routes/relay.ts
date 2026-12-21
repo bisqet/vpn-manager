@@ -309,6 +309,13 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
         note: "sshExec not configured; marked applied for dry-run only",
       });
     }
+    let force = false;
+    try {
+      const body = (await c.req.json()) as { force?: unknown };
+      force = body?.force === true;
+    } catch {
+      // empty or non-JSON body is allowed
+    }
     const prevStatus = row.apply_status;
     db.query("UPDATE relay_pairs SET apply_status = ? WHERE id = ?").run("applying", id);
     try {
@@ -317,6 +324,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
         masterKey: opts.masterKey,
         relayPairId: id,
         sshExec: opts.sshExec,
+        force,
       });
       if (noop) {
         const cfg = JSON.parse(row.config_json) as RelayPairConfig;
