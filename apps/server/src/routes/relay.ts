@@ -1023,9 +1023,25 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     }
     config = { ...config, cdnFallback: cdnFallbackEndpointSchema.parse(merged) };
     relayPairConfigSchema.parse(config);
+    const rawSecrets = (body as { secrets?: Record<string, unknown> }).secrets;
+    let secretsModified = false;
+    if (rawSecrets && typeof rawSecrets === "object") {
+      if (typeof rawSecrets.cdnEdgeTokenHex === "string" && rawSecrets.cdnEdgeTokenHex.trim()) {
+        secrets = { ...secrets, cdnEdgeTokenHex: rawSecrets.cdnEdgeTokenHex.trim() };
+        secretsModified = true;
+      }
+      if (typeof rawSecrets.cdnVlessencServerDecryption === "string" && rawSecrets.cdnVlessencServerDecryption.trim()) {
+        secrets = { ...secrets, cdnVlessencServerDecryption: rawSecrets.cdnVlessencServerDecryption.trim() };
+        secretsModified = true;
+      }
+      if (typeof rawSecrets.cdnVlessencClientEncryption === "string" && rawSecrets.cdnVlessencClientEncryption.trim()) {
+        secrets = { ...secrets, cdnVlessencClientEncryption: rawSecrets.cdnVlessencClientEncryption.trim() };
+        secretsModified = true;
+      }
+    }
     const ensured = merged.enabled ? ensureCdnFallbackSecrets(secrets) : { secrets, generated: false };
     secrets = ensured.secrets;
-    if (ensured.generated) {
+    if (ensured.generated || secretsModified) {
       const enc = await encryptRelaySecrets(opts.masterKey, secrets);
       db.query(
         `UPDATE relay_pairs SET config_json = ?, secrets_ciphertext = ?, secrets_nonce = ?, updated_at = datetime('now') WHERE id = ?`,

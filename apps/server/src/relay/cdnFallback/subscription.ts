@@ -5,10 +5,6 @@ import { buildUserSubscriptionBundle, encodeSubTxtBody } from "../subscriptionBu
 import type { RelayPairConfig, RelayPairSecrets } from "../types";
 import { activeCdnFallback, CDN_HEALTHCHECK_PROBE_DOMAINS } from "./schema";
 
-function encodePath(path: string): string {
-  return encodeURIComponent(path);
-}
-
 export function buildCdnVlessShareLink(input: {
   uuid: string;
   cdnDomain: string;
@@ -30,7 +26,7 @@ export function buildCdnVlessShareLink(input: {
     alpn: "h2",
     type: "xhttp",
     host: input.cdnDomain,
-    path: encodePath(input.path),
+    path: input.path,
     mode: "packet-up",
   });
   if (input.vlessencEnabled && input.clientEncryption) {
@@ -56,7 +52,7 @@ export function applyCdnFallbackToSubscriberArtifacts(
   built: RelaySubscriberArtifacts,
 ): RelaySubscriberArtifacts {
   const cf = activeCdnFallback(config);
-  if (!cf || !secrets.cdnVlessencClientEncryption) return built;
+  if (!cf || (cf.vlessencEnabled && !secrets.cdnVlessencClientEncryption)) return built;
 
   const uuid = normalizeVlessUuid(input.token);
   const link = buildCdnVlessShareLink({
@@ -172,32 +168,7 @@ export function applyCdnFallbackToSubscriberArtifacts(
     });
   }
 
-  const sbOut = singbox.outbounds as Record<string, unknown>[] | undefined;
-  if (sbOut && !sbOut.some((o) => o.tag === "cdn")) {
-    sbOut.push({
-      type: "vless",
-      tag: "cdn",
-      server: cf.deliveryDomain,
-      server_port: 443,
-      uuid,
-      flow: "",
-      tls: {
-        enabled: true,
-        server_name: cf.deliveryDomain,
-        alpn: ["h2"],
-        utls: { enabled: true, fingerprint: "chrome" },
-      },
-      transport: {
-        type: "xhttp",
-        path: cf.xhttpPath,
-        mode: "packet-up",
-      },
-    });
-    const urltest = sbOut.find((o) => o.tag === "auto");
-    if (urltest && Array.isArray((urltest as { outbounds?: string[] }).outbounds)) {
-      (urltest as { outbounds: string[] }).outbounds.push("cdn");
-    }
-  }
+  // sing-box does not support XHTTP transport; omit CDN outbound from singbox.json so sing-box check stays valid.
 
   const bundle = buildUserSubscriptionBundle({
     name: input.displayName,

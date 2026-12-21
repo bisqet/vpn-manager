@@ -8,6 +8,9 @@ import {
 
 export const CDN_NGINX_CONF_PATH = "/etc/nginx/conf.d/vpn-manager-cdn-origin.conf";
 export const XRAY_CDN_CONFIG_PATH = "/etc/vpn-relay/xray-cdn.json";
+export function xrayCdnConfigPath(serviceName = "xray-cdn"): string {
+  return `/etc/vpn-relay/${serviceName}.json`;
+}
 export const CDN_HC_DELAY_CONFIG_PATH = "/etc/vpn-relay/cdn-hc-delay.json";
 export const CDN_HC_DELAY_SCRIPT_PATH = "/usr/local/lib/vpn-relay/cdn-hc-delay.py";
 export const CDN_QUOTA_GUARD_SCRIPT_PATH = "/usr/local/lib/cdn-quota-guard/guard.py";
@@ -43,9 +46,10 @@ export function renderXrayCdnJson(
     protocol: "vless",
     settings: {
       clients,
-      ...(cf.vlessencEnabled && secrets.cdnVlessencServerDecryption
-        ? { decryption: secrets.cdnVlessencServerDecryption }
-        : {}),
+      decryption:
+        cf.vlessencEnabled && secrets.cdnVlessencServerDecryption
+          ? secrets.cdnVlessencServerDecryption
+          : "none",
     },
     sniffing: { enabled: false },
     streamSettings: {
@@ -468,7 +472,7 @@ export function appendCdnFallbackExitFiles(
   if (!secrets.cdnEdgeTokenHex || !secrets.cdnVlessencServerDecryption || !secrets.cdnVlessencClientEncryption) {
     throw new Error("cdn fallback: missing secrets (enable via API to generate)");
   }
-  const xrayConfigPath = `/etc/vpn-relay/${cf.serviceName}.json`;
+  const xrayConfigPath = xrayCdnConfigPath(cf.serviceName);
   const nginxConfPath = `/etc/nginx/conf.d/${cf.nginxConfName}`;
   if (!cf.skipXrayService) {
     files[xrayConfigPath] = renderXrayCdnJson(cf, secrets, subscribers);

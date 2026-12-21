@@ -4,6 +4,7 @@ import { generateRelayPairSecrets } from "./keys";
 import { redactForDiff } from "./fileDiff";
 import { renderExitRelayFiles } from "./renderRelayBundle";
 import { buildRelaySubscriberArtifacts } from "./relayExitSubscriptionBuild";
+import { exitRestartUnitsForChangedPaths } from "./relayApplyPaths";
 import { ensureCdnFallbackSecrets } from "./cdnFallback/secrets";
 import {
   appendCdnFallbackExitFiles,
@@ -109,6 +110,8 @@ describe("cdn fallback subscription", () => {
     expect(link).toContain("type=xhttp");
     expect(link).toContain("mode=packet-up");
     expect(link).toContain("encryption=mlkem768x25519plus.native");
+    expect(link).toContain("path=%2Fassets%2Fv2%2Ffeed");
+    expect(link).not.toContain("%252F");
     expect(link).toContain("extra=");
   });
 
@@ -124,6 +127,22 @@ describe("cdn fallback subscription", () => {
     const outbounds = art.xray.outbounds as { tag: string }[];
     expect(outbounds.some((o) => o.tag === "cdn")).toBe(true);
     expect(outbounds.some((o) => o.tag === "cdn-hc-delay")).toBe(true);
+    const sbOutbounds = art.singbox.outbounds as { tag: string; transport?: { type?: string } }[];
+    expect(sbOutbounds.some((o) => o.tag === "cdn" || o.transport?.type === "xhttp")).toBe(false);
+  });
+
+  test("renderXrayCdnJson emits decryption none when vlessenc is disabled", async () => {
+    const cf = parsedCdn({ ...baseConfig().cdnFallback, vlessencEnabled: false });
+    const secrets = await secretsWithCdn();
+    const parsed = JSON.parse(renderXrayCdnJson(cf, secrets, [])) as {
+      inbounds: { settings: { decryption?: string } }[];
+    };
+    expect(parsed.inbounds[0]?.settings.decryption).toBe("none");
+  });
+
+  test("exitRestartUnitsForChangedPaths restarts custom xray-cdn service only", () => {
+    const units = exitRestartUnitsForChangedPaths(new Set(["/etc/vpn-relay/xray-cdn-retzor.json"]));
+    expect(units).toEqual(["xray-cdn-retzor.service"]);
   });
 
   test("applyCdnFallback no-op when disabled", async () => {
