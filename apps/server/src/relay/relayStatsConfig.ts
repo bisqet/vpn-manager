@@ -8,6 +8,9 @@ export const RELAY_STATS_PORTS = {
   singboxTuic: 19921,
   singboxVision: 19922,
   singboxEntryFast: 19923,
+  singboxTuicV2ray: 19931,
+  singboxVisionV2ray: 19932,
+  singboxEntryFastV2ray: 19933,
 } as const;
 
 /** Derive a deterministic localhost stats API port for an xray-cdn instance from its listen port. */

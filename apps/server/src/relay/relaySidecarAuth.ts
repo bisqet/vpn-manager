@@ -113,6 +113,7 @@ export function renderTuicSingboxConfig(input: {
   subscribers: SidecarSubscriber[];
   lockSeed?: string;
   clashApi?: { listen: string; secret: string };
+  v2rayApi?: { listen: string };
 }): string {
   let users = input.subscribers
     .filter((s) => !s.disabled)
@@ -127,18 +128,25 @@ export function renderTuicSingboxConfig(input: {
     const lock = sidecarLockCredentials(input.lockSeed);
     users = [{ name: lock.hy2User, uuid: lock.tuicUuid, password: lock.tuicPass }];
   }
+  const experimental: Record<string, unknown> = {};
+  if (input.clashApi) {
+    experimental.clash_api = {
+      external_controller: input.clashApi.listen,
+      secret: input.clashApi.secret,
+    };
+  }
+  if (input.v2rayApi) {
+    experimental.v2ray_api = {
+      listen: input.v2rayApi.listen,
+      stats: {
+        enabled: true,
+        users: users.map((u) => u.name),
+      },
+    };
+  }
   return JSON.stringify(
     {
-      ...(input.clashApi
-        ? {
-            experimental: {
-              clash_api: {
-                external_controller: input.clashApi.listen,
-                secret: input.clashApi.secret,
-              },
-            },
-          }
-        : {}),
+      ...(Object.keys(experimental).length > 0 ? { experimental } : {}),
       inbounds: [
         {
           type: "tuic",
@@ -191,6 +199,7 @@ export function renderVlessVisionSingboxConfig(input: {
     shortIds: string[];
   };
   clashApi?: { listen: string; secret: string };
+  v2rayApi?: { listen: string };
 }): string {
   let users = input.subscribers
     .filter((s) => !s.disabled)
@@ -251,19 +260,26 @@ export function renderVlessVisionSingboxConfig(input: {
       },
     });
   }
+  const experimental: Record<string, unknown> = {};
+  if (input.clashApi) {
+    experimental.clash_api = {
+      external_controller: input.clashApi.listen,
+      secret: input.clashApi.secret,
+    };
+  }
+  if (input.v2rayApi) {
+    experimental.v2ray_api = {
+      listen: input.v2rayApi.listen,
+      stats: {
+        enabled: true,
+        users: users.map((u) => u.name),
+      },
+    };
+  }
   return JSON.stringify(
     {
       log: { level: "warn" },
-      ...(input.clashApi
-        ? {
-            experimental: {
-              clash_api: {
-                external_controller: input.clashApi.listen,
-                secret: input.clashApi.secret,
-              },
-            },
-          }
-        : {}),
+      ...(Object.keys(experimental).length > 0 ? { experimental } : {}),
       inbounds,
       outbounds: [{ type: "direct", tag: "direct" }],
       route: { final: "direct" },
@@ -488,7 +504,10 @@ export function renderExitSidecarAuthFiles(input: {
       subscribers: input.subscribers,
       lockSeed,
       ...(statsSecret
-        ? { clashApi: { listen: `127.0.0.1:${RELAY_STATS_PORTS.singboxTuic}`, secret: statsSecret } }
+        ? {
+            clashApi: { listen: `127.0.0.1:${RELAY_STATS_PORTS.singboxTuic}`, secret: statsSecret },
+            v2rayApi: { listen: `127.0.0.1:${RELAY_STATS_PORTS.singboxTuicV2ray}` },
+          }
         : {}),
     }),
     "/usr/local/sbin/vpn-relay-reload-sidecars.sh": renderSidecarReloadScript({ includeVision, includeExitXray }),
@@ -513,7 +532,10 @@ export function renderExitSidecarAuthFiles(input: {
             }
           : undefined,
       ...(statsSecret
-        ? { clashApi: { listen: `127.0.0.1:${RELAY_STATS_PORTS.singboxVision}`, secret: statsSecret } }
+        ? {
+            clashApi: { listen: `127.0.0.1:${RELAY_STATS_PORTS.singboxVision}`, secret: statsSecret },
+            v2rayApi: { listen: `127.0.0.1:${RELAY_STATS_PORTS.singboxVisionV2ray}` },
+          }
         : {}),
     });
   }

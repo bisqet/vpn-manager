@@ -223,7 +223,10 @@ export function renderExitProvisionExtras(
       subscribers,
       lockSeed: secrets.subscriptionSyncKey,
       ...(statsSecret
-        ? { clashApi: { listen: `127.0.0.1:${RELAY_STATS_PORTS.singboxTuic}`, secret: statsSecret } }
+        ? {
+            clashApi: { listen: `127.0.0.1:${RELAY_STATS_PORTS.singboxTuic}`, secret: statsSecret },
+            v2rayApi: { listen: `127.0.0.1:${RELAY_STATS_PORTS.singboxTuicV2ray}` },
+          }
         : {}),
     }),
     "/opt/vpn-manager/test-selfsteal/Caddyfile": `{
@@ -326,7 +329,10 @@ WantedBy=multi-user.target
             }
           : undefined,
       ...(statsSecret
-        ? { clashApi: { listen: `127.0.0.1:${RELAY_STATS_PORTS.singboxVision}`, secret: statsSecret } }
+        ? {
+            clashApi: { listen: `127.0.0.1:${RELAY_STATS_PORTS.singboxVision}`, secret: statsSecret },
+            v2rayApi: { listen: `127.0.0.1:${RELAY_STATS_PORTS.singboxVisionV2ray}` },
+          }
         : {}),
     });
     files[`${SYSTEMD}/test-vless-vision.service`] = systemdUnitAfterNetwork(
