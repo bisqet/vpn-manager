@@ -34,6 +34,16 @@ export type ChainRelaySummary = {
   cdnProvider: string | null;
   cdnDeliveryDomain: string | null;
   cdnXhttpPath: string | null;
+  profileNamePrefix?: string;
+  xrealityEntryPort?: number;
+  sidecarTls?: {
+    verified: boolean;
+    domain: string | null;
+    certPath: string | null;
+    keyPath: string | null;
+    entryCertPath: string | null;
+    entryKeyPath: string | null;
+  };
   protocols: string[];
 };
 
@@ -99,6 +109,16 @@ export function ChainRelayPanel({
   const [cdnDomain, setCdnDomain] = useState(relay?.cdnDeliveryDomain ?? "");
   const [cdnPath, setCdnPath] = useState(relay?.cdnXhttpPath || "/assets/v2/feed");
 
+  const [tlsExpanded, setTlsExpanded] = useState(false);
+  const [profilePrefix, setProfilePrefix] = useState(relay?.profileNamePrefix || "De-frankfurt");
+  const [xrealityPort, setXrealityPort] = useState(String(relay?.xrealityEntryPort ?? 2083));
+  const [tlsVerified, setTlsVerified] = useState(Boolean(relay?.sidecarTls?.verified));
+  const [tlsDomain, setTlsDomain] = useState(relay?.sidecarTls?.domain ?? "");
+  const [tlsCertPath, setTlsCertPath] = useState(relay?.sidecarTls?.certPath ?? "");
+  const [tlsKeyPath, setTlsKeyPath] = useState(relay?.sidecarTls?.keyPath ?? "");
+  const [tlsEntryCertPath, setTlsEntryCertPath] = useState(relay?.sidecarTls?.entryCertPath ?? "");
+  const [tlsEntryKeyPath, setTlsEntryKeyPath] = useState(relay?.sidecarTls?.entryKeyPath ?? "");
+
   useEffect(() => {
     setRevealedUserId(null);
     setCopiedUserId(null);
@@ -110,7 +130,15 @@ export function ChainRelayPanel({
     setCdnProvider((relay?.cdnProvider as "yandex-cdn" | "vk-cdn" | "custom") || "vk-cdn");
     setCdnDomain(relay?.cdnDeliveryDomain ?? "");
     setCdnPath(relay?.cdnXhttpPath || "/assets/v2/feed");
-  }, [chainId, relayPairId, relay?.cdnFallbackEnabled, relay?.cdnProvider, relay?.cdnDeliveryDomain, relay?.cdnXhttpPath]);
+    setProfilePrefix(relay?.profileNamePrefix || "De-frankfurt");
+    setXrealityPort(String(relay?.xrealityEntryPort ?? 2083));
+    setTlsVerified(Boolean(relay?.sidecarTls?.verified));
+    setTlsDomain(relay?.sidecarTls?.domain ?? "");
+    setTlsCertPath(relay?.sidecarTls?.certPath ?? "");
+    setTlsKeyPath(relay?.sidecarTls?.keyPath ?? "");
+    setTlsEntryCertPath(relay?.sidecarTls?.entryCertPath ?? "");
+    setTlsEntryKeyPath(relay?.sidecarTls?.entryKeyPath ?? "");
+  }, [chainId, relayPairId, relay?.cdnFallbackEnabled, relay?.cdnProvider, relay?.cdnDeliveryDomain, relay?.cdnXhttpPath, relay?.profileNamePrefix, relay?.xrealityEntryPort, relay?.sidecarTls?.verified, relay?.sidecarTls?.domain, relay?.sidecarTls?.certPath, relay?.sidecarTls?.keyPath, relay?.sidecarTls?.entryCertPath, relay?.sidecarTls?.entryKeyPath]);
 
   const usersQuery = useQuery({
     queryKey: vpnUsersQueryKey,
@@ -218,6 +246,43 @@ export function ChainRelayPanel({
           ? `${verb} "${res.user.name}" (${syncNote}).`
           : `${verb} "${res.user.name}".`,
       );
+    },
+    onError: (err) => {
+      setActionError(getErrorMessage(err));
+    },
+  });
+
+  const saveTlsProfilesMutation = useMutation({
+    mutationFn: async () => {
+      setActionError(null);
+      setActionMessage(null);
+      const pairId = await ensureRelayPairId();
+      const parsedPort = Number.parseInt(xrealityPort.trim(), 10);
+      if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+        throw new Error("XHTTP REALITY entry port must be a valid port (1-65535).");
+      }
+      if (tlsVerified && !tlsDomain.trim()) {
+        throw new Error("Enter a TLS domain when Verified TLS is enabled.");
+      }
+      return apiFetch(`/api/relay-pairs/${pairId}/tls-profiles`, {
+        method: "PATCH",
+        body: {
+          profileNamePrefix: profilePrefix.trim() || "De-frankfurt",
+          xrealityEntryPort: parsedPort,
+          sidecarTls: {
+            verified: tlsVerified,
+            domain: tlsDomain.trim(),
+            certPath: tlsCertPath.trim(),
+            keyPath: tlsKeyPath.trim(),
+            entryCertPath: tlsEntryCertPath.trim(),
+            entryKeyPath: tlsEntryKeyPath.trim(),
+          },
+        },
+      });
+    },
+    onSuccess: async () => {
+      await onChainUpdated();
+      setActionMessage("TLS & profile settings saved. Click Apply to update entry/exit configs and subscriptions.");
     },
     onError: (err) => {
       setActionError(getErrorMessage(err));
@@ -486,6 +551,122 @@ export function ChainRelayPanel({
       </div>
 
       <div style={dividerStyle} />
+
+      <div>
+        <button
+          type="button"
+          onClick={() => setTlsExpanded((v) => !v)}
+          style={collapseToggleStyle}
+        >
+          <span>{tlsExpanded ? "▾" : "▸"} Verified TLS &amp; Relay Profiles (fast-ru / ports)</span>
+          <span style={{ fontSize: "12px", color: tlsVerified ? "#065f46" : "#6b7280", fontWeight: 500 }}>
+            {relay?.sidecarTls?.verified ? `Verified (${relay.sidecarTls.domain})` : "Self-signed · Default ports"}
+          </span>
+        </button>
+
+        {tlsExpanded ? (
+          <div style={cdnBodyStyle}>
+            <div style={cdnFieldsGridStyle}>
+              <label style={fieldLabelStyle}>
+                Profile name prefix
+                <input
+                  type="text"
+                  placeholder="De-frankfurt"
+                  value={profilePrefix}
+                  onChange={(e) => setProfilePrefix(e.target.value)}
+                  style={inputStyle}
+                />
+              </label>
+              <label style={fieldLabelStyle}>
+                XHTTP REALITY entry port
+                <input
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={xrealityPort}
+                  onChange={(e) => setXrealityPort(e.target.value)}
+                  style={inputStyle}
+                />
+              </label>
+            </div>
+
+            <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "14px", fontWeight: 500 }}>
+              <input
+                type="checkbox"
+                checked={tlsVerified}
+                onChange={(e) => setTlsVerified(e.target.checked)}
+              />
+              Use verified CA-signed TLS (removes Not secure &amp; enables Hysteria2 Fast :24443)
+            </label>
+
+            {tlsVerified ? (
+              <div style={cdnFieldsGridStyle}>
+                <label style={fieldLabelStyle}>
+                  TLS domain (SNI)
+                  <input
+                    type="text"
+                    placeholder="sub.example.com"
+                    value={tlsDomain}
+                    onChange={(e) => setTlsDomain(e.target.value)}
+                    style={inputStyle}
+                  />
+                </label>
+                <label style={fieldLabelStyle}>
+                  Exit cert path
+                  <input
+                    type="text"
+                    placeholder="/etc/vpn-relay/certs/domain/fullchain.pem"
+                    value={tlsCertPath}
+                    onChange={(e) => setTlsCertPath(e.target.value)}
+                    style={inputStyle}
+                  />
+                </label>
+                <label style={fieldLabelStyle}>
+                  Exit key path
+                  <input
+                    type="text"
+                    placeholder="/etc/vpn-relay/certs/domain/privkey.pem"
+                    value={tlsKeyPath}
+                    onChange={(e) => setTlsKeyPath(e.target.value)}
+                    style={inputStyle}
+                  />
+                </label>
+                <label style={fieldLabelStyle}>
+                  Entry cert path (fast-ru :24443)
+                  <input
+                    type="text"
+                    placeholder="/etc/letsencrypt/live/domain/fullchain.pem"
+                    value={tlsEntryCertPath}
+                    onChange={(e) => setTlsEntryCertPath(e.target.value)}
+                    style={inputStyle}
+                  />
+                </label>
+                <label style={fieldLabelStyle}>
+                  Entry key path (fast-ru :24443)
+                  <input
+                    type="text"
+                    placeholder="/etc/letsencrypt/live/domain/privkey.pem"
+                    value={tlsEntryKeyPath}
+                    onChange={(e) => setTlsEntryKeyPath(e.target.value)}
+                    style={inputStyle}
+                  />
+                </label>
+              </div>
+            ) : null}
+
+            <div style={{ display: "flex", justifyContent: "flex-end" }}>
+              <button
+                type="button"
+                disabled={saveTlsProfilesMutation.isPending}
+                onClick={() => saveTlsProfilesMutation.mutate()}
+                style={secondaryButtonStyle}
+              >
+                {saveTlsProfilesMutation.isPending ? "Saving..." : "Save TLS & profile settings"}
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </div>
 
       <div>
         <button
