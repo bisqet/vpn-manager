@@ -168,7 +168,49 @@ export function applyCdnFallbackToSubscriberArtifacts(
     });
   }
 
-  // sing-box does not support XHTTP transport; omit CDN outbound from singbox.json so sing-box check stays valid.
+  // Upstream sing-box does not support XHTTP transport; omit CDN outbound from singbox.json so sing-box check stays valid.
+  // HiddifyNext's sing-box fork supports XHTTP + vlessenc; build hiddify.json with the CDN outbound included.
+  const hiddify = structuredClone(singbox) as Record<string, unknown>;
+  const hOutbounds = hiddify.outbounds as Record<string, unknown>[] | undefined;
+  if (hOutbounds && !hOutbounds.some((o) => o.tag === "cdn")) {
+    const hiddifyCdn: Record<string, unknown> = {
+      type: "vless",
+      tag: "cdn",
+      server: cf.deliveryDomain,
+      server_port: 443,
+      uuid,
+      ...(cf.vlessencEnabled && secrets.cdnVlessencClientEncryption
+        ? { encryption: secrets.cdnVlessencClientEncryption }
+        : {}),
+      tls: {
+        enabled: true,
+        server_name: cf.deliveryDomain,
+        alpn: ["h2"],
+        utls: { enabled: true, fingerprint: "chrome" },
+      },
+      transport: {
+        type: "xhttp",
+        mode: "packet-up",
+        host: cf.deliveryDomain,
+        path: cf.xhttpPath,
+        sc_max_each_post_bytes: `${cf.scMaxEachPostBytes}-${cf.scMaxEachPostBytes}`,
+        sc_min_posts_interval_ms: `${cf.scMinPostsIntervalMs}-${cf.scMinPostsIntervalMs}`,
+        uplink_http_method: cf.uplinkHTTPMethod,
+        uplink_data_placement: cf.uplinkDataPlacement,
+      },
+      packet_encoding: "xudp",
+    };
+    const di = hOutbounds.findIndex((o) => o.tag === "direct");
+    if (di >= 0) hOutbounds.splice(di, 0, hiddifyCdn);
+    else hOutbounds.push(hiddifyCdn);
+    for (const grp of hOutbounds) {
+      if ((grp.type === "selector" || grp.type === "urltest") && Array.isArray(grp.outbounds)) {
+        if (!grp.outbounds.includes("cdn")) {
+          grp.outbounds.push("cdn");
+        }
+      }
+    }
+  }
 
   const bundle = buildUserSubscriptionBundle({
     name: input.displayName,
@@ -180,6 +222,7 @@ export function applyCdnFallbackToSubscriberArtifacts(
     subTxtBody: linksB64Lines,
     xray,
     singbox,
+    hiddify,
     clash: built.clash,
   });
 
@@ -188,6 +231,7 @@ export function applyCdnFallbackToSubscriberArtifacts(
     linksB64Lines,
     xray: xray as Record<string, unknown>,
     singbox: singbox as Record<string, unknown>,
+    hiddify,
     bundle,
   };
 }

@@ -271,6 +271,7 @@ export function exitRestartUnitsForChangedPaths(
     else if (p.startsWith("/opt/vpn-manager/test-hy2")) units.add("test-hy2.service");
     if (p.startsWith("/opt/vpn-manager/test-tuic")) units.add("test-tuic.service");
     if (p.startsWith("/opt/vpn-manager/test-vless-vision")) units.add("test-vless-vision.service");
+    if (p.startsWith("/opt/vpn-manager/test-xray-exit")) units.add("test-xray-exit.service");
     if (p.startsWith("/opt/vpn-manager/test-selfsteal")) units.add("test-selfsteal-caddy.service");
     const um = p.match(/^\/etc\/systemd\/system\/(.+)\.(service|timer)$/);
     if (um) {

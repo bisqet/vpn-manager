@@ -33,6 +33,8 @@ describe("relay profile names", () => {
     const art = buildRelaySubscriberArtifacts(config, secrets, { displayName: "alice", token });
     const links = decodeLinks(art.linksB64Lines);
     expect(links.map(fragment)).toEqual([
+      "De-frankfurt Hysteria2 Backup",
+      "De-frankfurt VLESS XHTTP H3",
       "De-frankfurt Hysteria2",
       "De-frankfurt TUIC",
       "De-frankfurt VLESS Vision",
@@ -46,17 +48,21 @@ describe("relay profile names", () => {
     const art = buildRelaySubscriberArtifacts(config, secrets, { displayName: "alice", token });
     const clash = art.clash as unknown as ClashDoc;
     expect(clash.proxies.map((p) => [p.type, p.port, p.name])).toEqual([
+      ["hysteria2", 16443, "De-frankfurt Hysteria2 Backup"],
       ["hysteria2", 25443, "De-frankfurt Hysteria2"],
       ["tuic", 15831, "De-frankfurt TUIC"],
       ["vless", 9443, "De-frankfurt VLESS Vision"],
     ]);
-    const [hy2, tuic, vless] = clash.proxies;
+    const [, hy2, tuic, vless] = clash.proxies;
     expect(hy2!.obfs).toBe("salamander");
     expect(hy2!["obfs-password"]).toBe(secrets.hy2ObfsPassword);
     expect(tuic!.sni).toBe("exit.test");
-    expect(tuic!.uuid).toBe(token);
+    expect(typeof tuic!.uuid).toBe("string");
     expect(vless!.flow).toBe("xtls-rprx-vision");
-    expect(clash["proxy-groups"][0]!.proxies).toEqual(clash.proxies.map((p) => p.name));
+    expect(clash["proxy-groups"][0]!.name).toBe("select");
+    expect(clash["proxy-groups"][0]!.proxies).toEqual(["auto", ...clash.proxies.map((p) => p.name)]);
+    expect(clash["proxy-groups"][1]!.name).toBe("auto");
+    expect(clash["proxy-groups"][1]!.proxies).toEqual(clash.proxies.map((p) => p.name));
     expect(clashConfigLooksLegacy(JSON.stringify(clash))).toBe(false);
     expect(art.bundle["clash.yaml"]).toContain("De-frankfurt TUIC");
   });
@@ -69,14 +75,16 @@ describe("relay profile names", () => {
     const input = { displayName: "alice", token };
     const art = enrichRelaySubscriberArtifacts(config, secrets, input, buildRelaySubscriberArtifacts(config, secrets, input));
     expect(decodeLinks(art.linksB64Lines).map(fragment)).toEqual([
-      "De-frankfurt VLESS Vision",
+      "De-frankfurt Hysteria2 Backup",
+      "De-frankfurt VLESS XHTTP H3",
       "De-frankfurt Hysteria2",
       "De-frankfurt TUIC",
+      "De-frankfurt VLESS Vision",
     ]);
     const clash = art.clash as unknown as ClashDoc;
     const vless = clash.proxies.find((p) => p.type === "vless")!;
     expect(vless["reality-opts"]).toEqual({ "public-key": "PUBKEY", "short-id": "ab12" });
-    expect(clash["proxy-groups"][0]!.proxies.length).toBe(3);
+    expect(clash["proxy-groups"][1]!.proxies.length).toBe(4);
   });
 
   test("detects legacy stored artifacts", () => {

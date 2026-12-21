@@ -3,14 +3,17 @@
  * First match wins; default b64 (Throne/Hiddify/NekoBox family).
  */
 
-export type SubscriptionFormat = "b64" | "json" | "singbox" | "clash";
+export type SubscriptionFormat = "b64" | "json" | "singbox" | "hiddify" | "clash";
 
 type UaRule = { format: SubscriptionFormat; pattern: RegExp };
 
 const UA_RULES: UaRule[] = [
+  // HiddifyNext UA contains "like ClashMeta v2ray sing-box"; match hiddify first so it receives
+  // hiddify.json (sing-box + Hiddify XHTTP CDN outbound) before singbox/clash.
+  { format: "hiddify", pattern: /hiddify/i },
+  { format: "b64", pattern: /throne|nekoray|nekobox|karing|husi|exclave/i },
   { format: "singbox", pattern: /^(SFA|SFI|SFM|SFT)\/|sing-box|singbox/i },
   { format: "clash", pattern: /clash|mihomo|stash|flclash|meta\/|koala/i },
-  { format: "b64", pattern: /hiddify|throne|nekoray|nekobox|karing|husi|exclave/i },
   { format: "json", pattern: /happ|v2rayng|v2rayn|v2raytun|incy/i },
 ];
 
@@ -22,11 +25,12 @@ export function pickSubscriptionFormat(
     switch (explicitSuffix) {
       case "json":
       case "singbox":
+      case "hiddify":
       case "clash":
       case "b64":
       case "links":
       case "raw":
-        return explicitSuffix === "json" || explicitSuffix === "singbox" || explicitSuffix === "clash"
+        return explicitSuffix === "json" || explicitSuffix === "singbox" || explicitSuffix === "hiddify" || explicitSuffix === "clash"
           ? explicitSuffix
           : "b64";
       default:
@@ -49,5 +53,6 @@ export const SUBSCRIPTION_FORMAT_FILES: Record<
   b64: { filename: "sub.txt", contentType: "text/plain; charset=utf-8" },
   json: { filename: "xray.json", contentType: "application/json" },
   singbox: { filename: "singbox.json", contentType: "application/json" },
+  hiddify: { filename: "hiddify.json", contentType: "application/json" },
   clash: { filename: "clash.yaml", contentType: "text/yaml; charset=utf-8" },
 };

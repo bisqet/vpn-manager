@@ -1,39 +1,71 @@
 import { normalizeVlessUuid } from "./relayPanelClientMerge";
-import type { RelaySubscriberArtifacts } from "./relayExitSubscriptionBuild";
+import {
+  buildXhttpH3ShareLink,
+  buildXrayLeastLoadBalancer,
+  HY2_PORT,
+  HY2B_PORT,
+  isFastRuProfileActive,
+  TCP_REALITY_PORT,
+  TUIC_PORT,
+  VISION_PORT,
+  XHTTP_REALITY_PORT,
+  XHTTP_SELFSTEAL_PORT,
+  type RelaySubscriberArtifacts,
+} from "./relayExitSubscriptionBuild";
 import { buildUserSubscriptionBundle, encodeSubTxtBody } from "./subscriptionBuild";
 import { applyCdnFallbackToSubscriberArtifacts } from "./cdnFallback/subscription";
+import { DEFAULT_TCP_REALITY_SNI, DEFAULT_XHTTP_REALITY_SNI } from "./relaySidecarAuth";
+import { ENTRY_HY2_FAST_PORT } from "./singboxFast";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { buildRelayClashConfig, relayProfileName, resolveSidecarTls, shareLinkFragment } from "./relayProfileNames";
 
 export const E2E_STUB_RU_DOMAIN = "stub-ru.e2e";
 export const E2E_STUB_FOREIGN_DOMAIN = "stub-foreign.e2e";
 
-function vlessRealityLink(
-  input: {
-    uuid: string;
-    host: string;
-    port: number;
-    publicKeyB64: string;
-    shortId: string;
-    sni: string;
-    network: "tcp" | "xhttp";
-    name: string;
+const SELFSTEAL_XMUX_EXTRA = {
+  xmux: {
+    maxConcurrency: "",
+    maxConnections: 2,
+    cMaxReuseTimes: 0,
+    hMaxRequestTimes: "600-900",
+    hMaxReusableSecs: "1800-3000",
+    hKeepAlivePeriod: 0,
   },
-): string {
+};
+
+function vlessRealityLink(input: {
+  uuid: string;
+  host: string;
+  port: number;
+  publicKeyB64: string;
+  shortId: string;
+  sni: string;
+  network: "tcp" | "xhttp";
+  name: string;
+  flow?: string;
+  encryption?: string;
+  fingerprint?: string;
+  path?: string;
+  mode?: string;
+  extra?: Record<string, unknown>;
+}): string {
   const q = new URLSearchParams({
-    encryption: "none",
+    encryption: input.encryption ?? "none",
     security: "reality",
     type: input.network,
     pbk: input.publicKeyB64,
     sid: input.shortId,
     sni: input.sni,
-    fp: "chrome",
+    fp: input.fingerprint ?? "chrome",
+    spx: "/",
   });
-  if (input.network === "tcp") {
-    q.set("flow", "xtls-rprx-vision");
+  if (input.flow) {
+    q.set("flow", input.flow);
   }
   if (input.network === "xhttp") {
-    q.set("path", "/");
+    q.set("path", input.path ?? "/");
+    if (input.mode) q.set("mode", input.mode);
+    if (input.extra) q.set("extra", JSON.stringify(input.extra));
   }
   return `vless://${input.uuid}@${input.host}:${input.port}?${q.toString()}${shareLinkFragment(input.name)}`;
 }
@@ -59,7 +91,7 @@ function appendE2eRuSingboxRule(singbox: Record<string, unknown>): void {
   });
 }
 
-/** Fill reality client params on share links + outbounds when panel materials exist. */
+/** Fill reality client params and managed exit Xray profiles on share links + outbounds. */
 export function enrichRelaySubscriberArtifacts(
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
@@ -71,54 +103,135 @@ export function enrichRelaySubscriberArtifacts(
   if (!materials) return built;
 
   const vision = materials["relay-vision"];
-  const xhttp = materials["relay-xhttp"] ?? materials["relay-yahoo_slitok"];
+  const selfsteal = materials["relay-selfsteal"];
+  const xhttpRel = materials["relay-xhttp-reality"];
+  const tcpRel = materials["relay-tcp-reality"];
+  const panelXhttp = materials["relay-xhttp"] ?? materials["relay-yahoo_slitok"];
   const uuid = normalizeVlessUuid(input.token);
-  const lines: string[] = [];
-  const sni = "yahoo.com";
+  const visionSni = "yahoo.com";
 
+  const obfs = secrets.hy2ObfsPassword?.trim();
+  if (!obfs) {
+    throw new Error("subscriber enrich: missing hy2ObfsPassword in pair secrets");
+  }
+  const obfsB = secrets.hy2ObfsPasswordB?.trim() || undefined;
+  const sidecarTls = resolveSidecarTls(config);
+  const hy2InsecureQuery = sidecarTls.verified ? "" : "&insecure=1";
+  const tuicInsecureQuery = sidecarTls.verified ? "" : "&allow_insecure=1";
+  const hy2Auth = `${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}`;
+  const fastActive = isFastRuProfileActive(config, secrets);
+  const vlessenc = secrets.exitXrayVlessencEncryption?.trim() || undefined;
+  const exitXrayEnabled = !config.adoption && process.env.RELAY_E2E_LOCAL_XRAY !== "1" && config.relayE2eDockerMode !== true;
+  const selfstealSni = sidecarTls.verified ? sidecarTls.hy2Sni : (config.exitAddresses.tlsName ?? "relay.example");
+
+  const lines: string[] = [];
+  if (fastActive) {
+    lines.push(
+      `hysteria2://${hy2Auth}@${host}:${ENTRY_HY2_FAST_PORT}/?obfs=salamander&obfs-password=${encodeURIComponent(obfs)}&sni=${encodeURIComponent(sidecarTls.hy2Sni)}${hy2InsecureQuery}${shareLinkFragment(relayProfileName(config, input.displayName, "fast"))}`,
+    );
+  }
+  if (obfsB) {
+    lines.push(
+      `hysteria2://${hy2Auth}@${host}:${HY2B_PORT}/?obfs=salamander&obfs-password=${encodeURIComponent(obfsB)}&sni=${encodeURIComponent(sidecarTls.hy2Sni)}${hy2InsecureQuery}${shareLinkFragment(relayProfileName(config, input.displayName, "hysteria2b"))}`,
+    );
+  }
+  if (exitXrayEnabled && vlessenc) {
+    lines.push(
+      buildXhttpH3ShareLink({
+        uuid,
+        host,
+        encryption: vlessenc,
+        sni: sidecarTls.hy2Sni,
+        verified: sidecarTls.verified,
+        name: relayProfileName(config, input.displayName, "xhttpH3"),
+      }),
+    );
+  }
+  lines.push(
+    `hysteria2://${hy2Auth}@${host}:${HY2_PORT}/?obfs=salamander&obfs-password=${encodeURIComponent(obfs)}&sni=${encodeURIComponent(sidecarTls.hy2Sni)}${hy2InsecureQuery}${shareLinkFragment(relayProfileName(config, input.displayName, "hysteria2"))}`,
+    `tuic://${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}@${host}:${TUIC_PORT}/?sni=${encodeURIComponent(sidecarTls.tuicSni)}&alpn=h3&congestion_control=bbr&udp_relay_mode=native${tuicInsecureQuery}${shareLinkFragment(relayProfileName(config, input.displayName, "tuic"))}`,
+  );
+  if (exitXrayEnabled && selfsteal && vlessenc) {
+    lines.push(
+      vlessRealityLink({
+        uuid,
+        host,
+        port: XHTTP_SELFSTEAL_PORT,
+        publicKeyB64: selfsteal.publicKeyB64,
+        shortId: selfsteal.shortIds[0] ?? "",
+        sni: selfstealSni,
+        network: "xhttp",
+        flow: "xtls-rprx-vision",
+        encryption: vlessenc,
+        fingerprint: "firefox",
+        path: "/api/v2/sync",
+        mode: "stream-one",
+        extra: SELFSTEAL_XMUX_EXTRA,
+        name: relayProfileName(config, input.displayName, "xhttpSelfsteal"),
+      }),
+    );
+  }
+  if (exitXrayEnabled && xhttpRel) {
+    lines.push(
+      vlessRealityLink({
+        uuid,
+        host,
+        port: XHTTP_REALITY_PORT,
+        publicKeyB64: xhttpRel.publicKeyB64,
+        shortId: xhttpRel.shortIds[0] ?? "",
+        sni: DEFAULT_XHTTP_REALITY_SNI,
+        network: "xhttp",
+        fingerprint: "firefox",
+        path: "/assets/chunk",
+        mode: "auto",
+        name: relayProfileName(config, input.displayName, "xhttpReality"),
+      }),
+    );
+  }
   if (vision) {
     lines.push(
       vlessRealityLink({
         uuid,
         host,
-        port: 9443,
+        port: VISION_PORT,
         publicKeyB64: vision.publicKeyB64,
         shortId: vision.shortIds[0] ?? "",
-        sni,
+        sni: visionSni,
         network: "tcp",
+        flow: "xtls-rprx-vision",
         name: relayProfileName(config, input.displayName, "vision"),
       }),
     );
   }
-  if (xhttp) {
+  if (exitXrayEnabled && tcpRel) {
+    lines.push(
+      vlessRealityLink({
+        uuid,
+        host,
+        port: TCP_REALITY_PORT,
+        publicKeyB64: tcpRel.publicKeyB64,
+        shortId: tcpRel.shortIds[0] ?? "",
+        sni: DEFAULT_TCP_REALITY_SNI,
+        network: "tcp",
+        fingerprint: "chrome",
+        name: relayProfileName(config, input.displayName, "tcpReality"),
+      }),
+    );
+  }
+  if (panelXhttp) {
     lines.push(
       vlessRealityLink({
         uuid,
         host,
         port: 42801,
-        publicKeyB64: xhttp.publicKeyB64,
-        shortId: xhttp.shortIds[0] ?? "",
-        sni,
+        publicKeyB64: panelXhttp.publicKeyB64,
+        shortId: panelXhttp.shortIds[0] ?? "",
+        sni: visionSni,
         network: "xhttp",
         name: relayProfileName(config, input.displayName, "xhttp"),
       }),
     );
   }
-
-  const hy2Port = 25443;
-  const tuicPort = 15831;
-  const obfs = secrets.hy2ObfsPassword?.trim();
-  if (!obfs) {
-    throw new Error("subscriber enrich: missing hy2ObfsPassword in pair secrets");
-  }
-  const sidecarTls = resolveSidecarTls(config);
-  const hy2InsecureQuery = sidecarTls.verified ? "" : "&insecure=1";
-  const tuicInsecureQuery = sidecarTls.verified ? "" : "&allow_insecure=1";
-  const hy2Auth = `${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}`;
-  lines.push(
-    `hysteria2://${hy2Auth}@${host}:${hy2Port}/?obfs=salamander&obfs-password=${encodeURIComponent(obfs)}&sni=${encodeURIComponent(sidecarTls.hy2Sni)}${hy2InsecureQuery}${shareLinkFragment(relayProfileName(config, input.displayName, "hysteria2"))}`,
-    `tuic://${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}@${host}:${tuicPort}/?sni=${encodeURIComponent(sidecarTls.tuicSni)}&congestion_control=bbr${tuicInsecureQuery}${shareLinkFragment(relayProfileName(config, input.displayName, "tuic"))}`,
-  );
 
   const linksB64Lines = encodeSubTxtBody(lines.join("\n"));
   const clash = buildRelayClashConfig({
@@ -126,21 +239,42 @@ export function enrichRelaySubscriberArtifacts(
     displayName: input.displayName,
     token: input.token,
     host,
-    hy2Port,
-    tuicPort,
-    visionPort: 9443,
+    hy2FastPort: fastActive ? ENTRY_HY2_FAST_PORT : undefined,
+    hy2bPort: obfsB ? HY2B_PORT : undefined,
+    hy2bObfsPassword: obfsB,
+    hy2Port: HY2_PORT,
+    tuicPort: TUIC_PORT,
+    visionPort: VISION_PORT,
+    tcpRealityPort: exitXrayEnabled && tcpRel ? TCP_REALITY_PORT : undefined,
     obfsPassword: obfs,
     vlessUuid: uuid,
     includeVision: Boolean(vision),
     visionReality: vision
-      ? { publicKeyB64: vision.publicKeyB64, shortId: vision.shortIds[0] ?? "", sni }
+      ? { publicKeyB64: vision.publicKeyB64, shortId: vision.shortIds[0] ?? "", sni: visionSni }
       : undefined,
+    tcpReality:
+      exitXrayEnabled && tcpRel
+        ? {
+            publicKeyB64: tcpRel.publicKeyB64,
+            shortId: tcpRel.shortIds[0] ?? "",
+            sni: DEFAULT_TCP_REALITY_SNI,
+            fingerprint: "chrome",
+          }
+        : undefined,
   });
 
   const xray = structuredClone(built.xray) as Record<string, unknown>;
   const singbox = structuredClone(built.singbox) as Record<string, unknown>;
 
   const outbounds = xray.outbounds as Record<string, unknown>[] | undefined;
+  const insertXrayBeforeDirect = (ob: Record<string, unknown>) => {
+    if (!outbounds) return;
+    if (outbounds.some((o) => o.tag === ob.tag)) return;
+    const di = outbounds.findIndex((o) => o.tag === "direct" || o.protocol === "freedom");
+    if (di >= 0) outbounds.splice(di, 0, ob);
+    else outbounds.push(ob);
+  };
+
   if (vision) {
     const visionOb = outbounds?.find((o) => o.tag === "vision");
     if (visionOb) {
@@ -148,7 +282,7 @@ export function enrichRelaySubscriberArtifacts(
         network: "tcp",
         security: "reality",
         realitySettings: {
-          serverName: sni,
+          serverName: visionSni,
           fingerprint: "chrome",
           publicKey: vision.publicKeyB64,
           shortId: vision.shortIds[0] ?? "",
@@ -160,7 +294,7 @@ export function enrichRelaySubscriberArtifacts(
     if (singVision) {
       singVision.tls = {
         enabled: true,
-        server_name: sni,
+        server_name: visionSni,
         utls: { enabled: true, fingerprint: "chrome" },
         reality: {
           enabled: true,
@@ -170,8 +304,127 @@ export function enrichRelaySubscriberArtifacts(
       };
     }
   }
-  if (xhttp && outbounds && !outbounds.some((o) => o.tag === "xhttp")) {
-    outbounds.push({
+
+  if (exitXrayEnabled && selfsteal && vlessenc) {
+    insertXrayBeforeDirect({
+      tag: "xhttp-selfsteal",
+      protocol: "vless",
+      settings: {
+        vnext: [
+          {
+            address: host,
+            port: XHTTP_SELFSTEAL_PORT,
+            users: [{ id: uuid, encryption: vlessenc, flow: "xtls-rprx-vision" }],
+          },
+        ],
+      },
+      streamSettings: {
+        network: "xhttp",
+        security: "reality",
+        realitySettings: {
+          serverName: selfstealSni,
+          fingerprint: "firefox",
+          publicKey: selfsteal.publicKeyB64,
+          shortId: selfsteal.shortIds[0] ?? "",
+          spiderX: "/",
+        },
+        xhttpSettings: {
+          path: "/api/v2/sync",
+          mode: "stream-one",
+          extra: SELFSTEAL_XMUX_EXTRA,
+        },
+      },
+    });
+  }
+  if (exitXrayEnabled && xhttpRel) {
+    insertXrayBeforeDirect({
+      tag: "xhttp-reality",
+      protocol: "vless",
+      settings: {
+        vnext: [
+          {
+            address: host,
+            port: XHTTP_REALITY_PORT,
+            users: [{ id: uuid, encryption: "none" }],
+          },
+        ],
+      },
+      streamSettings: {
+        network: "xhttp",
+        security: "reality",
+        realitySettings: {
+          serverName: DEFAULT_XHTTP_REALITY_SNI,
+          fingerprint: "firefox",
+          publicKey: xhttpRel.publicKeyB64,
+          shortId: xhttpRel.shortIds[0] ?? "",
+          spiderX: "/",
+        },
+        xhttpSettings: {
+          path: "/assets/chunk",
+          mode: "auto",
+        },
+      },
+    });
+  }
+  if (exitXrayEnabled && tcpRel) {
+    insertXrayBeforeDirect({
+      tag: "tcp-reality",
+      protocol: "vless",
+      settings: {
+        vnext: [
+          {
+            address: host,
+            port: TCP_REALITY_PORT,
+            users: [{ id: uuid, encryption: "none" }],
+          },
+        ],
+      },
+      streamSettings: {
+        network: "tcp",
+        security: "reality",
+        realitySettings: {
+          serverName: DEFAULT_TCP_REALITY_SNI,
+          fingerprint: "chrome",
+          publicKey: tcpRel.publicKeyB64,
+          shortId: tcpRel.shortIds[0] ?? "",
+          spiderX: "/",
+        },
+      },
+    });
+
+    const singOutbounds = singbox.outbounds as Record<string, unknown>[] | undefined;
+    if (singOutbounds && !singOutbounds.some((o) => o.tag === "tcp-reality")) {
+      const di = singOutbounds.findIndex((o) => o.tag === "direct");
+      const tcpOb = {
+        type: "vless",
+        tag: "tcp-reality",
+        server: host,
+        server_port: TCP_REALITY_PORT,
+        uuid,
+        tls: {
+          enabled: true,
+          server_name: DEFAULT_TCP_REALITY_SNI,
+          utls: { enabled: true, fingerprint: "chrome" },
+          reality: {
+            enabled: true,
+            public_key: tcpRel.publicKeyB64,
+            short_id: tcpRel.shortIds[0] ?? "",
+          },
+        },
+      };
+      if (di >= 0) singOutbounds.splice(di, 0, tcpOb);
+      else singOutbounds.push(tcpOb);
+      for (const grp of singOutbounds) {
+        if ((grp.type === "selector" || grp.type === "urltest") && Array.isArray(grp.outbounds)) {
+          if (!grp.outbounds.includes("tcp-reality")) {
+            grp.outbounds.push("tcp-reality");
+          }
+        }
+      }
+    }
+  }
+  if (panelXhttp) {
+    insertXrayBeforeDirect({
       tag: "xhttp",
       protocol: "vless",
       settings: {
@@ -187,14 +440,29 @@ export function enrichRelaySubscriberArtifacts(
         network: "xhttp",
         security: "reality",
         realitySettings: {
-          serverName: sni,
+          serverName: visionSni,
           fingerprint: "chrome",
-          publicKey: xhttp.publicKeyB64,
-          shortId: xhttp.shortIds[0] ?? "",
+          publicKey: panelXhttp.publicKeyB64,
+          shortId: panelXhttp.shortIds[0] ?? "",
         },
-        xhttpSettings: { path: "/", host: sni, mode: "auto" },
+        xhttpSettings: { path: "/", host: visionSni, mode: "auto" },
       },
     });
+  }
+
+  // Keep Xray balancer & observatory in sync with all proxy tags
+  if (outbounds) {
+    const proxyTags = outbounds
+      .filter((o) => o.protocol !== "freedom" && o.protocol !== "blackhole" && o.tag !== "direct")
+      .map((o) => String(o.tag));
+    const routing = xray.routing as { balancers?: Record<string, unknown>[] } | undefined;
+    if (routing && proxyTags.length > 0) {
+      routing.balancers = [buildXrayLeastLoadBalancer(proxyTags)];
+    }
+    const obs = xray.observatory as { subjectSelector?: string[] } | undefined;
+    if (obs && proxyTags.length > 0) {
+      obs.subjectSelector = proxyTags;
+    }
   }
 
   if (process.env.RELAY_E2E_LOCAL_XRAY === "1") {

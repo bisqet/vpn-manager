@@ -5,6 +5,7 @@ import { renderEntryRelayFirewallScript } from "./entryRelayFirewall";
 import { renderRatholeClientToml, renderRatholeServerToml, validateRatholeServicePorts } from "./ratholeToml";
 import { entryRoutingListsFromConfig, isSidecarPathSkipped } from "./liveImportMerge";
 import { entryFastJsonFromSnapshot } from "./entryFastJsonSnapshot";
+import type { SidecarSubscriber } from "./relaySidecarAuth";
 import { renderEntryFastJson, renderExitFastJson, type EntryRoutingLists } from "./singboxFast";
 import type { RelayBackboneParams, RelayPairConfig, RelayPairSecrets } from "./types";
 
@@ -21,6 +22,7 @@ export function renderEntryRelayFiles(
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
   entryLists?: EntryRoutingLists,
+  subscribers?: SidecarSubscriber[],
 ): RelayRenderedBundle {
   const lists = entryLists ?? entryRoutingListsFromConfig(config);
   const backbone = bb(config);
@@ -34,7 +36,7 @@ export function renderEntryRelayFiles(
   files[`${RELAY_ETC_DIR}/fast.json`] =
     config.adoption && secrets.entryFastJsonSnapshot
       ? entryFastJsonFromSnapshot(secrets.entryFastJsonSnapshot)
-      : renderEntryFastJson(config, secrets, backbone, lists);
+      : renderEntryFastJson(config, secrets, backbone, lists, subscribers ?? []);
   const fastCheckSnap = config.adoption?.entryVpnFastCheckScriptSnapshot?.trim();
   files["/usr/local/sbin/vpn-fast-check.sh"] = fastCheckSnap ?? renderEntryFastBindCheck(backbone.wireguardPort);
   files["/etc/vpn-subs/synckey"] = `${secrets.subscriptionSyncKey}\n`;

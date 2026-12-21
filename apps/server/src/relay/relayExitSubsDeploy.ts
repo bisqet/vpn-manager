@@ -11,7 +11,7 @@ import { renderExitSidecarAuthFiles } from "./relaySidecarAuth";
 import { listRelaySubscribers } from "./relaySubscriberDb";
 import { renderExitSubsUsersJson } from "./relaySubsExitSync";
 import { relayApplyPreferActualContent } from "./fileDiff";
-import { ensureVisionRealityMaterial } from "./keys";
+import { ensureExitXrayMaterials, ensureVisionRealityMaterial } from "./keys";
 import { clashConfigLooksLegacy, resolveSidecarTls, shareLinksLackNames, type ResolvedSidecarTls } from "./relayProfileNames";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 
@@ -63,6 +63,9 @@ function singboxOutboundNeedsRebuild(outbounds: unknown, expectedTls?: ResolvedS
         return true;
       }
     }
+  }
+  if (!outbounds.some((item) => item && typeof item === "object" && (item as Record<string, unknown>).type === "selector")) {
+    return true;
   }
   return false;
 }
@@ -125,6 +128,9 @@ export async function buildExitDeploySftpFiles(input: {
   let secrets = { ...input.secrets };
   if (!input.config.adoption) {
     secrets = await ensureVisionRealityMaterial(secrets);
+    if (process.env.RELAY_E2E_LOCAL_XRAY !== "1" && input.config.relayE2eDockerMode !== true) {
+      secrets = await ensureExitXrayMaterials(secrets);
+    }
   }
   const awgKeys = await ensureAwgServerKeys(secrets);
   secrets = {
@@ -204,9 +210,15 @@ export async function buildExitSubsSftpFiles(input: {
     }
 
     const visionMat = input.secrets.panelRealityByTag?.["relay-vision"];
+    const tcpRelMat = input.secrets.panelRealityByTag?.["relay-tcp-reality"];
     const missingLinksReality =
-      Boolean(visionMat?.publicKeyB64) &&
-      (!links || !links.includes(`pbk=${encodeURIComponent(visionMat!.publicKeyB64)}`));
+      (Boolean(visionMat?.publicKeyB64) &&
+        (!links || !links.includes(`pbk=${encodeURIComponent(visionMat!.publicKeyB64)}`))) ||
+      (!input.config.adoption &&
+        process.env.RELAY_E2E_LOCAL_XRAY !== "1" &&
+        input.config.relayE2eDockerMode !== true &&
+        Boolean(tcpRelMat?.publicKeyB64) &&
+        (!links || !links.includes(`pbk=${encodeURIComponent(tcpRelMat!.publicKeyB64)}`)));
     let missingSingboxReality = false;
     if (visionMat?.publicKeyB64 && singText) {
       try {

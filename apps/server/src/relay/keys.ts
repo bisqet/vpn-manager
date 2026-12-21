@@ -72,12 +72,61 @@ export async function ensureVisionRealityMaterial(
   };
 }
 
+/** Generate Xray 25.8+/26.x VLESS X25519 encryption keypair (decryption/encryption pair). */
+export async function generateVlessencKeyPair(): Promise<{ decryption: string; encryption: string }> {
+  const mat = await generateRealityClientMaterial();
+  return {
+    decryption: `mlkem768x25519plus.native.600s.${mat.realityPrivateKeyB64}`,
+    encryption: `mlkem768x25519plus.native.0rtt.${mat.realityPublicKeyB64}`,
+  };
+}
+
+/** Idempotently backfill Reality + vlessenc materials for the managed exit Xray sidecar. */
+export async function ensureExitXrayMaterials(
+  secrets: import("./types").RelayPairSecrets,
+): Promise<import("./types").RelayPairSecrets> {
+  const cur = secrets.panelRealityByTag ?? {};
+  const nextReality: NonNullable<import("./types").RelayPairSecrets["panelRealityByTag"]> = { ...cur };
+  let changed = false;
+  for (const tag of ["relay-selfsteal", "relay-xhttp-reality", "relay-tcp-reality"] as const) {
+    const existing = nextReality[tag];
+    if (!existing?.privateKeyB64 || !existing.publicKeyB64 || !existing.shortIds[0]) {
+      const boot = await generateRealityClientMaterial();
+      nextReality[tag] = {
+        privateKeyB64: boot.realityPrivateKeyB64,
+        publicKeyB64: boot.realityPublicKeyB64,
+        shortIds: [boot.shortId],
+      };
+      changed = true;
+    }
+  }
+  let dec = secrets.exitXrayVlessencDecryption?.trim();
+  let enc = secrets.exitXrayVlessencEncryption?.trim();
+  if (!dec || !enc) {
+    const pair = await generateVlessencKeyPair();
+    dec = pair.decryption;
+    enc = pair.encryption;
+    changed = true;
+  }
+  if (!changed) return secrets;
+  return {
+    ...secrets,
+    panelRealityByTag: nextReality,
+    exitXrayVlessencDecryption: dec,
+    exitXrayVlessencEncryption: enc,
+  };
+}
+
 export async function generateRelayPairSecrets(): Promise<import("./types").RelayPairSecrets> {
   const noise = await generateX25519KeyPairB64();
   const wgEntry = await generateX25519KeyPairB64();
   const wgExit = await generateX25519KeyPairB64();
   const psk = await generateX25519KeyPairB64();
   const visionReality = await generateRealityClientMaterial();
+  const selfstealReality = await generateRealityClientMaterial();
+  const xhttpReality = await generateRealityClientMaterial();
+  const tcpReality = await generateRealityClientMaterial();
+  const vlessenc = await generateVlessencKeyPair();
   return {
     ratholeToken: randomToken(24),
     noisePrivateKeyB64: noise.privateKeyB64,
@@ -93,11 +142,28 @@ export async function generateRelayPairSecrets(): Promise<import("./types").Rela
     hy2ObfsPasswordB: randomToken(16),
     tuicTlsCertPath: "/opt/vpn-manager/test-tuic/tuic.crt",
     tuicTlsKeyPath: "/opt/vpn-manager/test-tuic/tuic.key",
+    exitXrayVlessencDecryption: vlessenc.decryption,
+    exitXrayVlessencEncryption: vlessenc.encryption,
     panelRealityByTag: {
       "relay-vision": {
         privateKeyB64: visionReality.realityPrivateKeyB64,
         publicKeyB64: visionReality.realityPublicKeyB64,
         shortIds: [visionReality.shortId],
+      },
+      "relay-selfsteal": {
+        privateKeyB64: selfstealReality.realityPrivateKeyB64,
+        publicKeyB64: selfstealReality.realityPublicKeyB64,
+        shortIds: [selfstealReality.shortId],
+      },
+      "relay-xhttp-reality": {
+        privateKeyB64: xhttpReality.realityPrivateKeyB64,
+        publicKeyB64: xhttpReality.realityPublicKeyB64,
+        shortIds: [xhttpReality.shortId],
+      },
+      "relay-tcp-reality": {
+        privateKeyB64: tcpReality.realityPrivateKeyB64,
+        publicKeyB64: tcpReality.realityPublicKeyB64,
+        shortIds: [tcpReality.shortId],
       },
     },
   };

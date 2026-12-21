@@ -17,6 +17,7 @@ export type SubscriptionUserRecord = {
   subTxtBody: string;
   xray: Record<string, unknown>;
   singbox: Record<string, unknown>;
+  hiddify?: Record<string, unknown>;
   clash?: Record<string, unknown>;
 };
 
@@ -24,6 +25,7 @@ export type SubscriptionBundleFiles = {
   "sub.txt": string;
   "xray.json": string;
   "singbox.json": string;
+  "hiddify.json"?: string;
   "clash.yaml"?: string;
   "meta.json": string;
 };
@@ -31,6 +33,9 @@ export type SubscriptionBundleFiles = {
 export function buildUserSubscriptionBundle(user: SubscriptionUserRecord): SubscriptionBundleFiles {
   const xray = patchXrayRuDirect(user.xray as Parameters<typeof patchXrayRuDirect>[0]);
   const singbox = patchSingboxRuDirect(user.singbox as Parameters<typeof patchSingboxRuDirect>[0]);
+  const hiddify = user.hiddify
+    ? patchSingboxRuDirect(user.hiddify as Parameters<typeof patchSingboxRuDirect>[0])
+    : singbox;
   const clash = user.clash
     ? patchClashRuDirect(user.clash as Parameters<typeof patchClashRuDirect>[0])
     : undefined;
@@ -47,6 +52,7 @@ export function buildUserSubscriptionBundle(user: SubscriptionUserRecord): Subsc
     "sub.txt": user.subTxtBody,
     "xray.json": JSON.stringify([xray], null, 2),
     "singbox.json": JSON.stringify(singbox, null, 2),
+    "hiddify.json": JSON.stringify(hiddify, null, 2),
     "meta.json": JSON.stringify(meta),
   };
   if (clash) {

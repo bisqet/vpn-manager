@@ -3,6 +3,7 @@ import { pickSubscriptionFormat } from "./subscriptionUa";
 import { buildUserSubscriptionBundle, encodeSubTxtBody } from "./subscriptionBuild";
 import { patchSingboxRuDirect, patchXrayRuDirect } from "./routingPatch";
 import { applyCdnFallbackToSubscriberArtifacts } from "./cdnFallback/subscription";
+import { ENTRY_HY2_FAST_PORT } from "./singboxFast";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { buildRelayClashConfig, relayProfileName, resolveSidecarTls, shareLinkFragment } from "./relayProfileNames";
 
@@ -21,30 +22,169 @@ export type RelaySubscriberArtifacts = {
   linksB64Lines: string;
   xray: Record<string, unknown>;
   singbox: Record<string, unknown>;
+  hiddify?: Record<string, unknown>;
   clash: Record<string, unknown>;
   amneziawgConfig: string | null;
   bundle: ReturnType<typeof buildUserSubscriptionBundle>;
 };
 
+export const HY2_PORT = 25443;
+export const HY2B_PORT = 16443;
+export const TUIC_PORT = 15831;
+export const VISION_PORT = 9443;
+export const XHTTP_H3_PORT = 17443;
+export const XHTTP_SELFSTEAL_PORT = 12043;
+export const XHTTP_REALITY_PORT = 2053;
+export const TCP_REALITY_PORT = 51468;
+
 function entryHost(config: RelayPairConfig): string {
   return config.entryAddresses.ipv4;
 }
 
-/** Single-profile auto-failover client templates (sing-box urltest + xray balancer). */
+export function buildXrayHy2Outbound(input: {
+  tag: string;
+  host: string;
+  port: number;
+  auth: string;
+  obfsPassword: string;
+  sni: string;
+  allowInsecure: boolean;
+}): Record<string, unknown> {
+  return {
+    tag: input.tag,
+    protocol: "hysteria",
+    settings: {
+      version: 2,
+      address: input.host,
+      port: input.port,
+    },
+    streamSettings: {
+      network: "hysteria",
+      security: "tls",
+      tlsSettings: {
+        serverName: input.sni,
+        alpn: ["h3"],
+        allowInsecure: input.allowInsecure,
+      },
+      hysteriaSettings: {
+        version: 2,
+        auth: input.auth,
+      },
+      udpmask: [
+        {
+          type: "salamander",
+          settings: {
+            password: input.obfsPassword,
+          },
+        },
+      ],
+    },
+  };
+}
+
+export function buildXrayLeastLoadBalancer(proxyTags: string[]): Record<string, unknown> {
+  const fallbackTag = proxyTags.find((t) => t.endsWith("hy2-fast")) ?? proxyTags[0] ?? "hy2";
+  return {
+    tag: "auto",
+    selector: proxyTags,
+    strategy: {
+      type: "leastLoad",
+      settings: {
+        expected: 1,
+        maxRTT: "6s",
+        tolerance: 0.3,
+        baselines: ["2s"],
+        costs: [
+          { regexp: true, match: "hy2-fast$", value: 0 },
+          { regexp: true, match: ".*", value: 5 },
+        ],
+      },
+    },
+    fallbackTag,
+  };
+}
+
+export function isFastRuProfileActive(config: RelayPairConfig, secrets: RelayPairSecrets): boolean {
+  if (secrets.entryHy2FastInbound) return true;
+  if (config.adoption || process.env.RELAY_E2E_LOCAL_XRAY === "1" || config.relayE2eDockerMode === true) {
+    return false;
+  }
+  return resolveSidecarTls(config).fastRuEnabled;
+}
+
+export function buildXhttpH3ShareLink(input: {
+  uuid: string;
+  host: string;
+  encryption: string;
+  sni: string;
+  verified: boolean;
+  name: string;
+}): string {
+  const q = new URLSearchParams({
+    type: "xhttp",
+    security: "tls",
+    encryption: input.encryption,
+    sni: input.sni,
+    alpn: "h3",
+    fp: "firefox",
+    path: "/live/segments",
+    mode: "auto",
+  });
+  if (!input.verified) {
+    q.set("allowInsecure", "1");
+  }
+  return `vless://${input.uuid}@${input.host}:${XHTTP_H3_PORT}?${q.toString()}${shareLinkFragment(input.name)}`;
+}
+
+export function buildXrayXhttpH3Outbound(input: {
+  tag: string;
+  host: string;
+  uuid: string;
+  encryption: string;
+  sni: string;
+  allowInsecure: boolean;
+}): Record<string, unknown> {
+  return {
+    tag: input.tag,
+    protocol: "vless",
+    settings: {
+      vnext: [
+        {
+          address: input.host,
+          port: XHTTP_H3_PORT,
+          users: [{ id: input.uuid, encryption: input.encryption }],
+        },
+      ],
+    },
+    streamSettings: {
+      network: "xhttp",
+      security: "tls",
+      tlsSettings: {
+        serverName: input.sni,
+        alpn: ["h3"],
+        fingerprint: "firefox",
+        allowInsecure: input.allowInsecure,
+      },
+      xhttpSettings: {
+        path: "/live/segments",
+        mode: "auto",
+      },
+    },
+  };
+}
+
+/** Single-profile auto-failover client templates (sing-box select+urltest + xray weighted leastLoad). */
 export function buildRelaySubscriberArtifacts(
   config: RelayPairConfig,
   _secrets: RelayPairSecrets,
   input: RelaySubscriberBuildInput,
 ): RelaySubscriberArtifacts {
   const host = entryHost(config);
-  const hy2Port = 25443;
-  const tuicPort = 15831;
-  const visionPort = 9443;
-
   const obfs = _secrets.hy2ObfsPassword?.trim();
   if (!obfs) {
     throw new Error("subscriber build: missing hy2ObfsPassword in pair secrets");
   }
+  const obfsB = _secrets.hy2ObfsPasswordB?.trim() || undefined;
   const vlessId = normalizeVlessUuid(input.token);
   const sidecarTls = resolveSidecarTls(config);
   const hy2Sni = sidecarTls.hy2Sni;
@@ -53,88 +193,197 @@ export function buildRelaySubscriberArtifacts(
   const tuicInsecureQuery = sidecarTls.verified ? "" : "&allow_insecure=1";
   const hy2Pass = `${input.token}:${input.token}`;
   const hy2Auth = `${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}`;
-  const shareLines = [
-    `hysteria2://${hy2Auth}@${host}:${hy2Port}/?obfs=salamander&obfs-password=${encodeURIComponent(obfs)}&sni=${encodeURIComponent(hy2Sni)}${hy2InsecureQuery}${shareLinkFragment(relayProfileName(config, input.displayName, "hysteria2"))}`,
-    `tuic://${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}@${host}:${tuicPort}/?sni=${encodeURIComponent(tuicSni)}&congestion_control=bbr${tuicInsecureQuery}${shareLinkFragment(relayProfileName(config, input.displayName, "tuic"))}`,
-    `vless://${vlessId}@${host}:${visionPort}?encryption=none&security=reality&type=tcp&flow=xtls-rprx-vision${shareLinkFragment(relayProfileName(config, input.displayName, "vision"))}`,
-  ];
+  const fastActive = isFastRuProfileActive(config, _secrets);
+  const vlessenc = _secrets.exitXrayVlessencEncryption?.trim() || undefined;
+  const includeXhttpH3 = Boolean(vlessenc && !config.adoption && process.env.RELAY_E2E_LOCAL_XRAY !== "1" && config.relayE2eDockerMode !== true);
+
+  const shareLines: string[] = [];
+  if (fastActive) {
+    shareLines.push(
+      `hysteria2://${hy2Auth}@${host}:${ENTRY_HY2_FAST_PORT}/?obfs=salamander&obfs-password=${encodeURIComponent(obfs)}&sni=${encodeURIComponent(hy2Sni)}${hy2InsecureQuery}${shareLinkFragment(relayProfileName(config, input.displayName, "fast"))}`,
+    );
+  }
+  if (obfsB) {
+    shareLines.push(
+      `hysteria2://${hy2Auth}@${host}:${HY2B_PORT}/?obfs=salamander&obfs-password=${encodeURIComponent(obfsB)}&sni=${encodeURIComponent(hy2Sni)}${hy2InsecureQuery}${shareLinkFragment(relayProfileName(config, input.displayName, "hysteria2b"))}`,
+    );
+  }
+  if (includeXhttpH3 && vlessenc) {
+    shareLines.push(
+      buildXhttpH3ShareLink({
+        uuid: vlessId,
+        host,
+        encryption: vlessenc,
+        sni: hy2Sni,
+        verified: sidecarTls.verified,
+        name: relayProfileName(config, input.displayName, "xhttpH3"),
+      }),
+    );
+  }
+  shareLines.push(
+    `hysteria2://${hy2Auth}@${host}:${HY2_PORT}/?obfs=salamander&obfs-password=${encodeURIComponent(obfs)}&sni=${encodeURIComponent(hy2Sni)}${hy2InsecureQuery}${shareLinkFragment(relayProfileName(config, input.displayName, "hysteria2"))}`,
+    `tuic://${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}@${host}:${TUIC_PORT}/?sni=${encodeURIComponent(tuicSni)}&alpn=h3&congestion_control=bbr&udp_relay_mode=native${tuicInsecureQuery}${shareLinkFragment(relayProfileName(config, input.displayName, "tuic"))}`,
+    `vless://${vlessId}@${host}:${VISION_PORT}?encryption=none&security=reality&type=tcp&flow=xtls-rprx-vision${shareLinkFragment(relayProfileName(config, input.displayName, "vision"))}`,
+  );
   const linksB64Lines = encodeSubTxtBody(shareLines.join("\n"));
+
+  const xrayProxyOutbounds: Record<string, unknown>[] = [];
+  if (fastActive) {
+    xrayProxyOutbounds.push(
+      buildXrayHy2Outbound({
+        tag: "hy2-fast",
+        host,
+        port: ENTRY_HY2_FAST_PORT,
+        auth: hy2Pass,
+        obfsPassword: obfs,
+        sni: hy2Sni,
+        allowInsecure: !sidecarTls.verified,
+      }),
+    );
+  }
+  if (obfsB) {
+    xrayProxyOutbounds.push(
+      buildXrayHy2Outbound({
+        tag: "hy2-b",
+        host,
+        port: HY2B_PORT,
+        auth: hy2Pass,
+        obfsPassword: obfsB,
+        sni: hy2Sni,
+        allowInsecure: !sidecarTls.verified,
+      }),
+    );
+  }
+  if (includeXhttpH3 && vlessenc) {
+    xrayProxyOutbounds.push(
+      buildXrayXhttpH3Outbound({
+        tag: "xhttp-h3",
+        host,
+        uuid: vlessId,
+        encryption: vlessenc,
+        sni: hy2Sni,
+        allowInsecure: !sidecarTls.verified,
+      }),
+    );
+  }
+  xrayProxyOutbounds.push(
+    buildXrayHy2Outbound({
+      tag: "hy2",
+      host,
+      port: HY2_PORT,
+      auth: hy2Pass,
+      obfsPassword: obfs,
+      sni: hy2Sni,
+      allowInsecure: !sidecarTls.verified,
+    }),
+    {
+      tag: "vision",
+      protocol: "vless",
+      settings: {
+        vnext: [
+          {
+            address: host,
+            port: VISION_PORT,
+            users: [{ id: vlessId, encryption: "none", flow: "xtls-rprx-vision" }],
+          },
+        ],
+      },
+    },
+  );
+  const xrayProxyTags = xrayProxyOutbounds.map((o) => String(o.tag));
 
   const xray = {
     log: {},
     dns: { servers: [{ address: "1.1.1.1" }] },
     inbounds: [{ tag: "socks-in", port: 10808, listen: "127.0.0.1", protocol: "socks" }],
-    outbounds: [
-      { tag: "hy2", protocol: "hysteria2", settings: { servers: [{ address: host, port: hy2Port }] } },
-      { tag: "tuic", protocol: "tuic", settings: { servers: [{ address: host, port: tuicPort }] } },
-      {
-        tag: "vision",
-        protocol: "vless",
-        settings: {
-          vnext: [
-            {
-              address: host,
-              port: visionPort,
-              users: [{ id: vlessId, encryption: "none", flow: "xtls-rprx-vision" }],
-            },
-          ],
-        },
-      },
-      { tag: "direct", protocol: "freedom" },
-    ],
+    outbounds: [...xrayProxyOutbounds, { tag: "direct", protocol: "freedom" }],
     routing: {
-      balancers: [{ tag: "auto", selector: ["hy2", "tuic", "vision"], strategy: { type: "leastPing" } }],
+      balancers: [buildXrayLeastLoadBalancer(xrayProxyTags)],
       rules: [{ type: "field", network: "tcp,udp", balancerTag: "auto" }],
     },
     observatory: {
-      subjectSelector: ["hy2", "tuic", "vision"],
+      subjectSelector: xrayProxyTags,
       probeUrl: "https://www.google.com/generate_204",
       probeInterval: "30s",
     },
   };
 
+  const singboxProxyOutbounds: Record<string, unknown>[] = [];
+  if (fastActive) {
+    singboxProxyOutbounds.push({
+      type: "hysteria2",
+      tag: "hy2-fast",
+      server: host,
+      server_port: ENTRY_HY2_FAST_PORT,
+      password: hy2Pass,
+      obfs: { type: "salamander", password: obfs },
+      tls: { enabled: true, server_name: hy2Sni, insecure: !sidecarTls.verified },
+    });
+  }
+  if (obfsB) {
+    singboxProxyOutbounds.push({
+      type: "hysteria2",
+      tag: "hy2-b",
+      server: host,
+      server_port: HY2B_PORT,
+      password: hy2Pass,
+      obfs: { type: "salamander", password: obfsB },
+      tls: { enabled: true, server_name: hy2Sni, insecure: !sidecarTls.verified },
+    });
+  }
+  singboxProxyOutbounds.push(
+    {
+      type: "hysteria2",
+      tag: "hy2",
+      server: host,
+      server_port: HY2_PORT,
+      password: hy2Pass,
+      obfs: { type: "salamander", password: obfs },
+      tls: { enabled: true, server_name: hy2Sni, insecure: !sidecarTls.verified },
+    },
+    {
+      type: "tuic",
+      tag: "tuic",
+      server: host,
+      server_port: TUIC_PORT,
+      uuid: vlessId,
+      password: input.token,
+      congestion_control: "bbr",
+      tls: { enabled: true, server_name: tuicSni, insecure: !sidecarTls.verified },
+    },
+    {
+      type: "vless",
+      tag: "vision",
+      server: host,
+      server_port: VISION_PORT,
+      uuid: vlessId,
+      flow: "xtls-rprx-vision",
+    },
+  );
+  const singboxProxyTags = singboxProxyOutbounds.map((o) => String(o.tag));
+
   const singbox = {
     dns: { servers: [{ tag: "local", address: "1.1.1.1" }], rules: [] },
     outbounds: [
       {
-        type: "hysteria2",
-        tag: "hy2",
-        server: host,
-        server_port: hy2Port,
-        password: hy2Pass,
-        obfs: { type: "salamander", password: obfs },
-        tls: { enabled: true, server_name: hy2Sni, insecure: !sidecarTls.verified },
+        type: "selector",
+        tag: "select",
+        outbounds: ["auto", ...singboxProxyTags],
+        default: "auto",
       },
-      {
-        type: "tuic",
-        tag: "tuic",
-        server: host,
-        server_port: tuicPort,
-        uuid: vlessId,
-        password: input.token,
-        congestion_control: "bbr",
-        tls: { enabled: true, server_name: tuicSni, insecure: !sidecarTls.verified },
-      },
-      {
-        type: "vless",
-        tag: "vision",
-        server: host,
-        server_port: visionPort,
-        uuid: vlessId,
-        flow: "xtls-rprx-vision",
-      },
-      { type: "direct", tag: "direct" },
       {
         type: "urltest",
         tag: "auto",
-        outbounds: ["hy2", "tuic", "vision"],
+        outbounds: singboxProxyTags,
         url: "https://www.google.com/generate_204",
         interval: "3m",
         tolerance: 150,
         interrupt_exist_connections: false,
       },
+      ...singboxProxyOutbounds,
+      { type: "direct", tag: "direct" },
     ],
-    route: { rules: [], final: "auto" },
+    route: { rules: [], final: "select" },
   };
 
   const clash = buildRelayClashConfig({
@@ -142,9 +391,12 @@ export function buildRelaySubscriberArtifacts(
     displayName: input.displayName,
     token: input.token,
     host,
-    hy2Port,
-    tuicPort,
-    visionPort,
+    hy2FastPort: fastActive ? ENTRY_HY2_FAST_PORT : undefined,
+    hy2bPort: obfsB ? HY2B_PORT : undefined,
+    hy2bObfsPassword: obfsB,
+    hy2Port: HY2_PORT,
+    tuicPort: TUIC_PORT,
+    visionPort: VISION_PORT,
     obfsPassword: obfs,
     vlessUuid: vlessId,
   });
@@ -186,7 +438,9 @@ export function subscriptionFormatBody(
       ? "xray.json"
       : format === "singbox"
         ? "singbox.json"
-        : format === "clash"
+        : format === "hiddify"
+          ? "hiddify.json"
+          : format === "clash"
           ? "clash.yaml"
           : "sub.txt";
   return { body: bundle[key as keyof typeof bundle] ?? bundle["sub.txt"], format };

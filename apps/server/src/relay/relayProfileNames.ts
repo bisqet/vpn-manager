@@ -1,12 +1,29 @@
 import { patchClashRuDirect } from "./routingPatch";
 import type { RelayPairConfig } from "./types";
 
-export type RelayProfileKind = "hysteria2" | "tuic" | "vision" | "xhttp" | "cdn";
+export type RelayProfileKind =
+  | "fast"
+  | "hysteria2"
+  | "hysteria2b"
+  | "tuic"
+  | "vision"
+  | "xhttpH3"
+  | "xhttpSelfsteal"
+  | "xhttpReality"
+  | "tcpReality"
+  | "xhttp"
+  | "cdn";
 
 const PROFILE_LABELS: Record<RelayProfileKind, string> = {
+  fast: "Hysteria2 Fast",
   hysteria2: "Hysteria2",
+  hysteria2b: "Hysteria2 Backup",
   tuic: "TUIC",
   vision: "VLESS Vision",
+  xhttpH3: "VLESS XHTTP H3",
+  xhttpSelfsteal: "VLESS XHTTP Selfsteal",
+  xhttpReality: "VLESS XHTTP REALITY",
+  tcpReality: "VLESS TCP REALITY",
   xhttp: "VLESS XHTTP",
   cdn: "CDN",
 };
@@ -26,7 +43,7 @@ export function shareLinkFragment(name: string): string {
   return `#${encodeURIComponent(name)}`;
 }
 
-export type RelayClashVisionReality = { publicKeyB64: string; shortId: string; sni: string };
+export type RelayClashVisionReality = { publicKeyB64: string; shortId: string; sni: string; fingerprint?: string };
 
 export type ResolvedSidecarTls = {
   verified: boolean;
@@ -34,42 +51,88 @@ export type ResolvedSidecarTls = {
   tuicSni: string;
   certPath?: string;
   keyPath?: string;
+  entryCertPath?: string;
+  entryKeyPath?: string;
+  /** True when entry sing-box fast-ru Hysteria2 (:24443) has valid verified TLS paths. */
+  fastRuEnabled: boolean;
 };
 
-/** Resolve effective Hysteria2/TUIC TLS mode and SNI from relay pair config. */
+/** Resolve effective Hysteria2/TUIC/XHTTP-H3 TLS mode and SNI from relay pair config. */
 export function resolveSidecarTls(
   config: Pick<RelayPairConfig, "sidecarTls" | "exitAddresses">,
 ): ResolvedSidecarTls {
   const domain = config.sidecarTls?.domain?.trim() || undefined;
   const verified = config.sidecarTls?.verified === true && Boolean(domain);
+  const certPath = config.sidecarTls?.certPath?.trim() || undefined;
+  const keyPath = config.sidecarTls?.keyPath?.trim() || undefined;
+  const entryCertPath = config.sidecarTls?.entryCertPath?.trim() || certPath;
+  const entryKeyPath = config.sidecarTls?.entryKeyPath?.trim() || keyPath;
   return {
     verified,
     hy2Sni: domain ?? "relay",
     tuicSni: domain ?? config.exitAddresses.tlsName ?? "relay.test",
-    certPath: config.sidecarTls?.certPath?.trim() || undefined,
-    keyPath: config.sidecarTls?.keyPath?.trim() || undefined,
+    certPath,
+    keyPath,
+    entryCertPath,
+    entryKeyPath,
+    fastRuEnabled: verified && Boolean(entryCertPath && entryKeyPath),
   };
 }
 
-/** Mihomo/Clash Meta proxies for the relay entry (hy2, tuic, vless vision) plus url-test group. */
+/** Mihomo/Clash Meta proxies for the relay entry plus select + url-test auto groups. */
 export function buildRelayClashConfig(input: {
   config: RelayPairConfig;
   displayName: string;
   token: string;
   host: string;
+  hy2FastPort?: number;
+  hy2bPort?: number;
+  hy2bObfsPassword?: string;
   hy2Port: number;
   tuicPort: number;
   visionPort: number;
+  tcpRealityPort?: number;
   obfsPassword: string;
   vlessUuid: string;
   /** Include the VLESS Vision proxy (default true). */
   includeVision?: boolean;
   visionReality?: RelayClashVisionReality;
+  tcpReality?: RelayClashVisionReality;
 }): Record<string, unknown> {
   const { config, displayName, token, host } = input;
   const sidecarTls = resolveSidecarTls(config);
   const skipCertVerify = !sidecarTls.verified;
-  const proxies: Record<string, unknown>[] = [
+  const proxies: Record<string, unknown>[] = [];
+
+  if (input.hy2FastPort) {
+    proxies.push({
+      name: relayProfileName(config, displayName, "fast"),
+      type: "hysteria2",
+      server: host,
+      port: input.hy2FastPort,
+      password: `${token}:${token}`,
+      obfs: "salamander",
+      "obfs-password": input.obfsPassword,
+      sni: sidecarTls.hy2Sni,
+      alpn: ["h3"],
+      "skip-cert-verify": skipCertVerify,
+    });
+  }
+  if (input.hy2bPort && input.hy2bObfsPassword) {
+    proxies.push({
+      name: relayProfileName(config, displayName, "hysteria2b"),
+      type: "hysteria2",
+      server: host,
+      port: input.hy2bPort,
+      password: `${token}:${token}`,
+      obfs: "salamander",
+      "obfs-password": input.hy2bObfsPassword,
+      sni: sidecarTls.hy2Sni,
+      alpn: ["h3"],
+      "skip-cert-verify": skipCertVerify,
+    });
+  }
+  proxies.push(
     {
       name: relayProfileName(config, displayName, "hysteria2"),
       type: "hysteria2",
@@ -79,6 +142,7 @@ export function buildRelayClashConfig(input: {
       obfs: "salamander",
       "obfs-password": input.obfsPassword,
       sni: sidecarTls.hy2Sni,
+      alpn: ["h3"],
       "skip-cert-verify": skipCertVerify,
     },
     {
@@ -86,13 +150,15 @@ export function buildRelayClashConfig(input: {
       type: "tuic",
       server: host,
       port: input.tuicPort,
-      uuid: token,
+      uuid: input.vlessUuid,
       password: token,
       sni: sidecarTls.tuicSni,
+      alpn: ["h3"],
       "congestion-controller": "bbr",
+      "udp-relay-mode": "native",
       "skip-cert-verify": skipCertVerify,
     },
-  ];
+  );
   if (input.includeVision !== false) {
     const vision: Record<string, unknown> = {
       name: relayProfileName(config, displayName, "vision"),
@@ -104,7 +170,7 @@ export function buildRelayClashConfig(input: {
       udp: true,
       tls: true,
       flow: "xtls-rprx-vision",
-      "client-fingerprint": "chrome",
+      "client-fingerprint": input.visionReality?.fingerprint ?? "chrome",
     };
     if (input.visionReality) {
       vision.servername = input.visionReality.sni;
@@ -115,17 +181,42 @@ export function buildRelayClashConfig(input: {
     }
     proxies.push(vision);
   }
+  if (input.tcpRealityPort && input.tcpReality) {
+    proxies.push({
+      name: relayProfileName(config, displayName, "tcpReality"),
+      type: "vless",
+      server: host,
+      port: input.tcpRealityPort,
+      uuid: input.vlessUuid,
+      network: "tcp",
+      udp: true,
+      tls: true,
+      servername: input.tcpReality.sni,
+      "client-fingerprint": input.tcpReality.fingerprint ?? "chrome",
+      "reality-opts": {
+        "public-key": input.tcpReality.publicKeyB64,
+        "short-id": input.tcpReality.shortId,
+      },
+    });
+  }
+  const proxyNames = proxies.map((p) => p.name as string);
   const clash = {
     dns: { enable: true, nameserver: ["1.1.1.1"] },
-    rules: ["MATCH,auto"],
+    rules: ["MATCH,select"],
     proxies,
     "proxy-groups": [
       {
+        name: "select",
+        type: "select",
+        proxies: ["auto", ...proxyNames],
+      },
+      {
         name: "auto",
         type: "url-test",
-        proxies: proxies.map((p) => p.name as string),
+        proxies: proxyNames,
         url: "http://www.gstatic.com/generate_204",
         interval: 300,
+        tolerance: 150,
       },
     ],
   };
@@ -138,22 +229,31 @@ export function shareLinksLackNames(links: string): boolean {
   return lines.some((l) => !l.includes("#") || l.endsWith("#"));
 }
 
-/** True when a stored clash doc has the legacy shape (duplicate type+port proxies or group missing proxies). */
-export function clashConfigLooksLegacy(raw: string | null, expectedSkipCertVerify = true): boolean {
+/** True when a stored clash doc has the legacy shape (duplicate type+port proxies, missing select group, or mismatched TLS). */
+export function clashConfigLooksLegacy(
+  raw: string | null,
+  expectedSkipCertVerify = true,
+  expectedMinProxies?: number,
+): boolean {
   if (!raw?.trim()) return false;
   try {
     const doc = JSON.parse(raw) as {
       proxies?: { name?: string; type?: string; port?: number; "skip-cert-verify"?: boolean }[];
-      "proxy-groups"?: { proxies?: string[] }[];
+      "proxy-groups"?: { name?: string; type?: string; proxies?: string[] }[];
     };
     const proxies = doc.proxies ?? [];
+    if (expectedMinProxies && proxies.length < expectedMinProxies) return true;
     const keys = new Set(proxies.map((p) => `${p.type}:${p.port}`));
     if (keys.size !== proxies.length) return true;
     if (proxies.some((p) => (p.type === "hysteria2" || p.type === "tuic") && p["skip-cert-verify"] !== expectedSkipCertVerify)) {
       return true;
     }
-    const group = doc["proxy-groups"]?.[0]?.proxies ?? [];
-    return proxies.some((p) => !group.includes(p.name ?? ""));
+    const groups = doc["proxy-groups"] ?? [];
+    const selectGroup = groups.find((g) => g.type === "select");
+    const autoGroup = groups.find((g) => g.type === "url-test");
+    if (!selectGroup || !autoGroup) return true;
+    const autoProxies = autoGroup.proxies ?? [];
+    return proxies.some((p) => !autoProxies.includes(p.name ?? ""));
   } catch {
     return true;
   }

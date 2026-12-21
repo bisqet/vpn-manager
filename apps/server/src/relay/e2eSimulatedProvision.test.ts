@@ -51,6 +51,6 @@ describe("simulated entry/exit provision", () => {
       singbox: { dns: {}, route: { rules: [{ ip_is_private: true }] } },
     });
     expect(bundle["xray.json"]).toContain("geoip:ru");
-    expect(pickSubscriptionFormat("Hiddify/5.9")).toBe("b64");
+    expect(pickSubscriptionFormat("Hiddify/5.9")).toBe("hiddify");
   });
 });

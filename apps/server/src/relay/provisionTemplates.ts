@@ -2,9 +2,12 @@ import { renderGeoRefreshScript, renderGeoRefreshServiceUnit, renderGeoRefreshTi
 import { isSidecarPathSkipped, nginxSubsPathsForConfig } from "./liveImportMerge";
 import {
   DEFAULT_VISION_REALITY_SNI,
+  EXIT_XRAY_CONFIG_PATH,
+  renderExitXraySidecarConfig,
   renderHy2ServerYaml,
   renderTuicSingboxConfig,
   renderVlessVisionSingboxConfig,
+  shouldRenderExitXraySidecar,
   shouldRenderVisionSidecar,
 } from "./relaySidecarAuth";
 import { renderExitSidecarInstallScript } from "./relaySidecarInstall";
@@ -212,7 +215,7 @@ export function renderExitProvisionExtras(
   https_port 8444
 }
 ${tls} {
-  tls internal
+  tls ${config.sidecarTls?.verified && config.sidecarTls?.domain?.trim() ? `${certPath} ${keyPath}` : "internal"}
   respond "ok" 200
 }
 `,
@@ -301,6 +304,28 @@ WantedBy=multi-user.target
       "vpn-manager VLESS Reality Vision sing-box exit sidecar",
       `[Service]
 ExecStart=/usr/local/bin/sing-box run -c /opt/vpn-manager/test-vless-vision/config.json
+Restart=on-failure
+RestartSec=3
+[Install]
+WantedBy=multi-user.target
+`,
+    );
+  }
+
+  if (shouldRenderExitXraySidecar(config, secrets, opts)) {
+    files[EXIT_XRAY_CONFIG_PATH] = renderExitXraySidecarConfig({
+      config,
+      secrets,
+      certPath,
+      keyPath,
+      tlsName: tls,
+      subscribers,
+      lockSeed: secrets.subscriptionSyncKey,
+    });
+    files[`${SYSTEMD}/test-xray-exit.service`] = systemdUnitAfterNetwork(
+      "vpn-manager Xray multi-protocol exit sidecar",
+      `[Service]
+ExecStart=/usr/local/bin/xray run -c ${EXIT_XRAY_CONFIG_PATH}
 Restart=on-failure
 RestartSec=3
 [Install]
