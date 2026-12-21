@@ -229,7 +229,7 @@ function entryFastJson(
     const managedFast = buildManagedEntryHy2FastInbound(config, secrets, subscribers);
     if (managedFast) inbounds.push(managedFast);
   }
-  const routeFinal = adopt?.entryRouteFinal ?? "direct-wan";
+  const routeFinal = adopt?.entryRouteFinal ?? (userspace ? "wg-fra" : "direct-wan");
   const outbounds: unknown[] = [
     {
       type: "direct",

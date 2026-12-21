@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { activeCdnFallback } from "./cdnFallback/schema";
+import { resolveSidecarTls } from "./relayProfileNames";
 import { relayPairConfigSchema, type RelayApplyStatus, type RelayHealthSnapshot } from "./types";
 
 export type ChainRelaySummary = {
@@ -15,6 +16,16 @@ export type ChainRelaySummary = {
   cdnProvider: string | null;
   cdnDeliveryDomain: string | null;
   cdnXhttpPath: string | null;
+  profileNamePrefix: string;
+  xrealityEntryPort: number;
+  sidecarTls: {
+    verified: boolean;
+    domain: string | null;
+    certPath: string | null;
+    keyPath: string | null;
+    entryCertPath: string | null;
+    entryKeyPath: string | null;
+  };
   protocols: string[];
 };
 
@@ -168,10 +179,24 @@ export function buildChainRelaySummary(
     };
   }
 
-  const protocols = ["Hysteria2", "TUIC", "VLESS Vision"];
+  const tls = resolveSidecarTls(config);
+  const protocols: string[] = [];
+  if (tls.fastRuEnabled) protocols.push("Hysteria2 Fast");
+  protocols.push(
+    "Hysteria2",
+    "Hysteria2 Backup",
+    "TUIC",
+    "VLESS Vision",
+    "VLESS TCP REALITY",
+    "VLESS XHTTP H3",
+    "VLESS XHTTP Selfsteal",
+    "VLESS XHTTP REALITY",
+  );
   if (activeCdn) {
     protocols.push("CDN Bypass");
   }
+  const xrealityEntryPort =
+    config.ratholeServices?.find((s) => s.name === "xreality")?.entryBindPort ?? 2083;
 
   return {
     relayPairId: row.id,
@@ -186,6 +211,16 @@ export function buildChainRelaySummary(
     cdnProvider: config.cdnFallback?.provider ?? null,
     cdnDeliveryDomain: config.cdnFallback?.deliveryDomain ?? null,
     cdnXhttpPath: config.cdnFallback?.xhttpPath ?? null,
+    profileNamePrefix: config.profileNamePrefix ?? "De-frankfurt",
+    xrealityEntryPort,
+    sidecarTls: {
+      verified: Boolean(config.sidecarTls?.verified),
+      domain: config.sidecarTls?.domain ?? null,
+      certPath: config.sidecarTls?.certPath ?? null,
+      keyPath: config.sidecarTls?.keyPath ?? null,
+      entryCertPath: config.sidecarTls?.entryCertPath ?? null,
+      entryKeyPath: config.sidecarTls?.entryKeyPath ?? null,
+    },
     protocols,
   };
 }

@@ -7,7 +7,7 @@ export const DEFAULT_RATHOLE_SERVICES: RatholeServiceDef[] = [
   { name: "h3", protocol: "udp", exitLocalPort: 17443, entryBindPort: 17443 },
   { name: "awg", protocol: "udp", exitLocalPort: 14723, entryBindPort: 14723 },
   { name: "tuic", protocol: "udp", exitLocalPort: 15831, entryBindPort: 15831 },
-  { name: "xreality", protocol: "tcp", exitLocalPort: 2053, entryBindPort: 2053 },
+  { name: "xreality", protocol: "tcp", exitLocalPort: 2053, entryBindPort: 2083 },
   { name: "vision", protocol: "tcp", exitLocalPort: 9443, entryBindPort: 9443 },
   { name: "selfsteal", protocol: "tcp", exitLocalPort: 8443, entryBindPort: 12043 },
   { name: "yahoo", protocol: "tcp", exitLocalPort: 51468, entryBindPort: 51468 },

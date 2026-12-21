@@ -169,6 +169,12 @@ export function renderVlessVisionSingboxConfig(input: {
   shortIds: string[];
   subscribers: SidecarSubscriber[];
   lockSeed?: string;
+  tcpReality?: {
+    listenPort: number;
+    sni: string;
+    privateKeyB64: string;
+    shortIds: string[];
+  };
 }): string {
   let users = input.subscribers
     .filter((s) => !s.disabled)
@@ -184,31 +190,55 @@ export function renderVlessVisionSingboxConfig(input: {
     const lock = sidecarLockCredentials(input.lockSeed);
     users = [{ name: lock.hy2User, uuid: lock.tuicUuid, flow: "xtls-rprx-vision" }];
   }
+  const inbounds: Record<string, unknown>[] = [
+    {
+      type: "vless",
+      tag: "vless-vision-in",
+      listen: "127.0.0.1",
+      listen_port: input.listenPort,
+      users,
+      tls: {
+        enabled: true,
+        server_name: input.sni,
+        reality: {
+          enabled: true,
+          handshake: {
+            server: input.sni,
+            server_port: 443,
+          },
+          private_key: input.privateKeyB64,
+          short_id: input.shortIds,
+        },
+      },
+    },
+  ];
+  if (input.tcpReality) {
+    const plainUsers = users.map((u) => ({ name: u.name, uuid: u.uuid }));
+    inbounds.push({
+      type: "vless",
+      tag: "tcp-reality-in",
+      listen: "127.0.0.1",
+      listen_port: input.tcpReality.listenPort,
+      users: plainUsers,
+      tls: {
+        enabled: true,
+        server_name: input.tcpReality.sni,
+        reality: {
+          enabled: true,
+          handshake: {
+            server: input.tcpReality.sni,
+            server_port: 443,
+          },
+          private_key: input.tcpReality.privateKeyB64,
+          short_id: input.tcpReality.shortIds,
+        },
+      },
+    });
+  }
   return JSON.stringify(
     {
       log: { level: "warn" },
-      inbounds: [
-        {
-          type: "vless",
-          tag: "vless-vision-in",
-          listen: "127.0.0.1",
-          listen_port: input.listenPort,
-          users,
-          tls: {
-            enabled: true,
-            server_name: input.sni,
-            reality: {
-              enabled: true,
-              handshake: {
-                server: input.sni,
-                server_port: 443,
-              },
-              private_key: input.privateKeyB64,
-              short_id: input.shortIds,
-            },
-          },
-        },
-      ],
+      inbounds,
       outbounds: [{ type: "direct", tag: "direct" }],
       route: { final: "direct" },
     },
@@ -258,7 +288,6 @@ export function renderExitXraySidecarConfig(input: {
 }): string {
   const selfsteal = input.secrets.panelRealityByTag!["relay-selfsteal"]!;
   const xhttpRel = input.secrets.panelRealityByTag!["relay-xhttp-reality"]!;
-  const tcpRel = input.secrets.panelRealityByTag!["relay-tcp-reality"]!;
   const decryption = input.secrets.exitXrayVlessencDecryption!.trim();
 
   let baseClients = input.subscribers
@@ -339,26 +368,6 @@ export function renderExitXraySidecarConfig(input: {
               },
             },
           },
-          {
-            tag: "tcp-reality-in",
-            listen: "127.0.0.1",
-            port: 51468,
-            protocol: "vless",
-            settings: {
-              clients: baseClients,
-              decryption: "none",
-            },
-            streamSettings: {
-              network: "tcp",
-              security: "reality",
-              realitySettings: {
-                dest: `${DEFAULT_TCP_REALITY_SNI}:443`,
-                serverNames: [DEFAULT_TCP_REALITY_SNI],
-                privateKey: tcpRel.privateKeyB64,
-                shortIds: tcpRel.shortIds,
-              },
-            },
-          },
         ],
         outbounds: [
           { tag: "direct", protocol: "freedom" },
@@ -435,6 +444,7 @@ export function renderExitSidecarAuthFiles(input: {
   };
   if (includeVision) {
     const vision = input.secrets.panelRealityByTag!["relay-vision"]!;
+    const tcpRel = input.secrets.panelRealityByTag?.["relay-tcp-reality"];
     out["/opt/vpn-manager/test-vless-vision/config.json"] = renderVlessVisionSingboxConfig({
       listenPort: 9443,
       sni: DEFAULT_VISION_REALITY_SNI,
@@ -442,6 +452,15 @@ export function renderExitSidecarAuthFiles(input: {
       shortIds: vision.shortIds,
       subscribers: input.subscribers,
       lockSeed,
+      tcpReality:
+        tcpRel?.privateKeyB64 && tcpRel.shortIds[0]
+          ? {
+              listenPort: 51468,
+              sni: DEFAULT_TCP_REALITY_SNI,
+              privateKeyB64: tcpRel.privateKeyB64,
+              shortIds: tcpRel.shortIds,
+            }
+          : undefined,
     });
   }
   if (includeExitXray) {

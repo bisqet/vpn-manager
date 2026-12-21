@@ -123,6 +123,8 @@ export function enrichRelaySubscriberArtifacts(
   const vlessenc = secrets.exitXrayVlessencEncryption?.trim() || undefined;
   const exitXrayEnabled = !config.adoption && process.env.RELAY_E2E_LOCAL_XRAY !== "1" && config.relayE2eDockerMode !== true;
   const selfstealSni = sidecarTls.verified ? sidecarTls.hy2Sni : (config.exitAddresses.tlsName ?? "relay.example");
+  const xhttpRealityPort =
+    config.ratholeServices?.find((s) => s.name === "xreality")?.entryBindPort ?? XHTTP_REALITY_PORT;
 
   const lines: string[] = [];
   if (fastActive) {
@@ -176,7 +178,7 @@ export function enrichRelaySubscriberArtifacts(
       vlessRealityLink({
         uuid,
         host,
-        port: XHTTP_REALITY_PORT,
+        port: xhttpRealityPort,
         publicKeyB64: xhttpRel.publicKeyB64,
         shortId: xhttpRel.shortIds[0] ?? "",
         sni: DEFAULT_XHTTP_REALITY_SNI,
@@ -344,7 +346,7 @@ export function enrichRelaySubscriberArtifacts(
         vnext: [
           {
             address: host,
-            port: XHTTP_REALITY_PORT,
+            port: xhttpRealityPort,
             users: [{ id: uuid, encryption: "none" }],
           },
         ],

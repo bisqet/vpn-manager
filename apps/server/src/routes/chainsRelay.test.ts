@@ -75,7 +75,16 @@ describe("chains <-> relay unified API", () => {
     expect(ensureBody.created).toBe(true);
     expect(ensureBody.chain.relay?.relayPairId).toBe(ensureBody.relayPairId);
     expect(ensureBody.chain.relay?.applyStatus).toBe("draft");
-    expect(ensureBody.chain.relay?.protocols).toEqual(["Hysteria2", "TUIC", "VLESS Vision"]);
+    expect(ensureBody.chain.relay?.protocols).toEqual([
+      "Hysteria2",
+      "Hysteria2 Backup",
+      "TUIC",
+      "VLESS Vision",
+      "VLESS TCP REALITY",
+      "VLESS XHTTP H3",
+      "VLESS XHTTP Selfsteal",
+      "VLESS XHTTP REALITY",
+    ]);
     expect(ensureBody.chain.relay?.cdnFallbackEnabled).toBe(false);
 
     // Check generated relay_pairs config and Reality keys

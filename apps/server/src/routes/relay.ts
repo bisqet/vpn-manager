@@ -1006,6 +1006,62 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     });
   });
 
+
+  app.patch("/:id/tls-profiles", async (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) return c.json({ error: "invalid id" }, 400);
+    const body = await readJson(c);
+    if (!body || typeof body !== "object") return c.json({ error: "invalid body" }, 400);
+    const row = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id);
+    if (!row) return c.json({ error: "not found" }, 404);
+    let config = parseConfig(row.config_json);
+    const raw = body as {
+      profileNamePrefix?: unknown;
+      xrealityEntryPort?: unknown;
+      sidecarTls?: {
+        verified?: unknown;
+        domain?: unknown;
+        certPath?: unknown;
+        keyPath?: unknown;
+        entryCertPath?: unknown;
+        entryKeyPath?: unknown;
+      };
+    };
+    if (typeof raw.profileNamePrefix === "string" && raw.profileNamePrefix.trim()) {
+      config = { ...config, profileNamePrefix: raw.profileNamePrefix.trim() };
+    }
+    if (typeof raw.xrealityEntryPort === "number" && Number.isInteger(raw.xrealityEntryPort) && raw.xrealityEntryPort >= 1 && raw.xrealityEntryPort <= 65535) {
+      const services = (config.ratholeServices ?? []).map((s) =>
+        s.name === "xreality" ? { ...s, entryBindPort: raw.xrealityEntryPort as number } : s,
+      );
+      config = { ...config, ratholeServices: services };
+    }
+    if (raw.sidecarTls && typeof raw.sidecarTls === "object") {
+      const st = raw.sidecarTls;
+      const optStr = (v: unknown, prev?: string) =>
+        v === undefined ? prev : typeof v === "string" && v.trim() ? v.trim() : undefined;
+      const nextTls = {
+        verified: typeof st.verified === "boolean" ? st.verified : Boolean(config.sidecarTls?.verified),
+        domain: optStr(st.domain, config.sidecarTls?.domain),
+        certPath: optStr(st.certPath, config.sidecarTls?.certPath),
+        keyPath: optStr(st.keyPath, config.sidecarTls?.keyPath),
+        entryCertPath: optStr(st.entryCertPath, config.sidecarTls?.entryCertPath),
+        entryKeyPath: optStr(st.entryKeyPath, config.sidecarTls?.entryKeyPath),
+      };
+      if (nextTls.verified && !nextTls.domain) {
+        return c.json({ error: "domain is required when verified TLS is enabled" }, 400);
+      }
+      config = { ...config, sidecarTls: nextTls };
+    }
+    relayPairConfigSchema.parse(config);
+    db.query(`UPDATE relay_pairs SET config_json = ?, updated_at = datetime('now') WHERE id = ?`).run(
+      JSON.stringify(config),
+      id,
+    );
+    const updated = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id)!;
+    return c.json({ relayPair: toDto(updated) });
+  });
+
   app.patch("/:id/cdn-fallback", async (c) => {
     const id = parseId(c.req.param("id"));
     if (id === null) return c.json({ error: "invalid id" }, 400);
