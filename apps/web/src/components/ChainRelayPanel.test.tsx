@@ -170,6 +170,31 @@ describe("ChainRelayPanel", () => {
         await new Promise((r) => setTimeout(r, 20));
       });
       expect(container.textContent).toContain("/sub/tok-1");
+
+      // CDN bypass card: no legacy RU label, compact when off, helper text + guide when enabled
+      expect(container.textContent).not.toContain("Обход БС");
+      const cdnToggle = Array.from(container.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Whitelist / CDN bypass"),
+      );
+      expect(cdnToggle).toBeTruthy();
+      await act(async () => {
+        cdnToggle!.click();
+      });
+      expect(container.textContent).toContain("Off. Enable to add a whitelist bypass profile");
+      expect(container.querySelector('[data-testid="cdn-setup-guide"]')).toBeNull();
+      const checkbox = Array.from(container.querySelectorAll('input[type="checkbox"]')).find((el) =>
+        el.parentElement?.textContent?.includes("Enable CDN bypass fallback in subscriptions"),
+      ) as HTMLInputElement | undefined;
+      expect(checkbox).toBeTruthy();
+      await act(async () => {
+        checkbox!.click();
+      });
+      const cdnText = container.textContent ?? "";
+      expect(cdnText).toContain("HTTPS domain pointing to your CDN resource");
+      expect(cdnText).toContain("Which CDN sits in front of your exit server's nginx");
+      expect(cdnText).toContain("Must match the nginx location path");
+      expect(container.querySelector('[data-testid="cdn-setup-guide"]')).toBeTruthy();
+      expect(cdnText).toContain("Where to get these values?");
     } finally {
       globalThis.fetch = origFetch;
       root.unmount();

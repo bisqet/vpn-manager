@@ -110,7 +110,7 @@ describe("ReverseTunnelModal", () => {
     const text = container.textContent ?? "";
     expect(text).toContain("Direct SSH to DE Exit failed");
     expect(text).toContain("1. VLESS-Reality");
-    expect(text).toContain("2. Reverse tunnel through CDN");
+    expect(text).toContain("2. Reverse tunnel SSH through CDN");
     expect(text).toContain("Step-by-step instructions (VLESS-Reality)");
 
     // Click Enable & generate command
@@ -141,13 +141,13 @@ describe("ReverseTunnelModal", () => {
 
     // Switch to CDN tab and verify CDN instructions & nginx snippet
     const cdnTab = [...container.querySelectorAll("button")].find((b) =>
-      b.textContent?.includes("2. Reverse tunnel through CDN"),
+      b.textContent?.includes("2. Reverse tunnel SSH through CDN"),
     );
     await act(async () => {
       cdnTab!.click();
       await new Promise((r) => setTimeout(r, 10));
     });
-    expect(container.textContent).toContain("Step-by-step instructions (Reverse tunnel through CDN)");
+    expect(container.textContent).toContain("Step-by-step instructions (Reverse tunnel SSH through CDN)");
     expect(container.textContent).toContain("Nginx location block");
     expect(container.textContent).toContain("Yandex Cloud CDN or Cloudflare");
   });

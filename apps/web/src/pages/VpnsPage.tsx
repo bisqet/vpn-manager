@@ -860,7 +860,7 @@ export default function VpnsPage() {
                               style={secondaryButtonStyle}
                               type="button"
                             >
-                              {profile.mgmtTunnel?.enabled ? "Tunnel ✓" : "Reverse tunnel"}
+                              {profile.mgmtTunnel?.enabled ? "Tunnel ✓" : "Reverse tunnel SSH"}
                             </button>
                             <button
                               disabled={editDisabled}
@@ -947,7 +947,7 @@ export default function VpnsPage() {
                         style={secondaryButtonStyle}
                         type="button"
                       >
-                        {profile.mgmtTunnel?.enabled ? "Tunnel ✓" : "Reverse tunnel"}
+                        {profile.mgmtTunnel?.enabled ? "Tunnel ✓" : "Reverse tunnel SSH"}
                       </button>
                       <button
                         disabled={editDisabled}
