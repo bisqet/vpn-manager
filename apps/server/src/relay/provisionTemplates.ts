@@ -21,6 +21,7 @@ import {
 import { requireHy2ObfsSecrets, requireTuicTlsPaths } from "./relayRenderGuards";
 import { renderSubscriptionServerPy } from "./subscriptionServerPy";
 import { appendCdnFallbackExitFiles } from "./cdnFallback/render";
+import { deriveRelayStatsSecret, RELAY_STATS_PORTS } from "./relayStatsConfig";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 
 const SYSTEMD = "/etc/systemd/system";
@@ -183,6 +184,11 @@ export function renderExitProvisionExtras(
   const obfs = requireHy2ObfsSecrets(secrets, config, "hy2");
   const obfsB = requireHy2ObfsSecrets(secrets, config, "hy2b");
   const { certPath, keyPath } = requireTuicTlsPaths(secrets, config);
+  const dockerMode = process.env.RELAY_E2E_LOCAL_XRAY === "1" || config.relayE2eDockerMode === true;
+  const statsSecret =
+    !dockerMode && secrets.subscriptionSyncKey
+      ? deriveRelayStatsSecret(secrets.subscriptionSyncKey)
+      : null;
 
   const files: Record<string, string> = {
     "/opt/vpn-manager/test-hy2/config.yaml": renderHy2ServerYaml({
@@ -193,6 +199,9 @@ export function renderExitProvisionExtras(
       tlsCertPath: certPath,
       tlsKeyPath: keyPath,
       lockSeed: secrets.subscriptionSyncKey,
+      ...(statsSecret
+        ? { trafficStats: { listen: `127.0.0.1:${RELAY_STATS_PORTS.hy2}`, secret: statsSecret } }
+        : {}),
     }),
     "/opt/vpn-manager/test-hy2-b/config.yaml": renderHy2ServerYaml({
       listenPort: 16443,
@@ -202,6 +211,9 @@ export function renderExitProvisionExtras(
       tlsCertPath: certPath,
       tlsKeyPath: keyPath,
       lockSeed: secrets.subscriptionSyncKey,
+      ...(statsSecret
+        ? { trafficStats: { listen: `127.0.0.1:${RELAY_STATS_PORTS.hy2b}`, secret: statsSecret } }
+        : {}),
     }),
     "/opt/vpn-manager/test-tuic/config.json": renderTuicSingboxConfig({
       listenPort: 15831,
@@ -210,6 +222,9 @@ export function renderExitProvisionExtras(
       keyPath,
       subscribers,
       lockSeed: secrets.subscriptionSyncKey,
+      ...(statsSecret
+        ? { clashApi: { listen: `127.0.0.1:${RELAY_STATS_PORTS.singboxTuic}`, secret: statsSecret } }
+        : {}),
     }),
     "/opt/vpn-manager/test-selfsteal/Caddyfile": `{
   auto_https disable_redirects
@@ -310,6 +325,9 @@ WantedBy=multi-user.target
               shortIds: tcpRel.shortIds,
             }
           : undefined,
+      ...(statsSecret
+        ? { clashApi: { listen: `127.0.0.1:${RELAY_STATS_PORTS.singboxVision}`, secret: statsSecret } }
+        : {}),
     });
     files[`${SYSTEMD}/test-vless-vision.service`] = systemdUnitAfterNetwork(
       "vpn-manager VLESS Reality Vision sing-box exit sidecar",

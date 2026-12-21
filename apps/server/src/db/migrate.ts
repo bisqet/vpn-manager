@@ -8,6 +8,7 @@ import { migrateVpnProfileServerStatusIfNeeded } from "./migrateVpnProfileServer
 import { migrateVpnProfileOperationalStatusIfNeeded } from "./migrateVpnProfileOperationalStatus";
 import { migrateRelayTopologyIfNeeded } from "./migrateRelayTopology";
 import { migrateVpnUsersIfNeeded } from "./migrateVpnUsers";
+import { migrateUserTrafficStatsIfNeeded } from "./migrateUserTrafficStats";
 import { migrateSecurityHardeningIfNeeded } from "./migrateSecurityHardening";
 import { migrateDiscordMonitoringIfNeeded } from "./migrateDiscordMonitoring";
 import schema from "./schema.sql" with { type: "text" };
@@ -17,6 +18,7 @@ export function migrate(db: Database): void {
   migrateDiscordMonitoringIfNeeded(db);
   migrateRelayTopologyIfNeeded(db);
   migrateVpnUsersIfNeeded(db);
+  migrateUserTrafficStatsIfNeeded(db);
   migratePerHopRoutingIfNeeded(db);
   migrateRoutingDefaultActionsIfNeeded(db);
   migrateVpnProfileOperationalStatusIfNeeded(db);

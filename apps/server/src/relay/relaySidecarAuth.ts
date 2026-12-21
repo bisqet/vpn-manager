@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { normalizeVlessUuid } from "./relayPanelClientMerge";
 import { requireHy2ObfsSecrets, requireTuicTlsPaths } from "./relayRenderGuards";
+import { deriveRelayStatsSecret, RELAY_STATS_PORTS } from "./relayStatsConfig";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 
 /** Deterministic per pair; derived from encrypted sync key, not shipped in the public repo. */
@@ -64,6 +65,8 @@ export function renderHy2ServerYaml(input: {
   geoipPath?: string;
   /** When no enabled subscribers, derive non-published lock userpass from this. */
   lockSeed?: string;
+  /** Optional localhost-only Hysteria2 trafficStats HTTP API. */
+  trafficStats?: { listen: string; secret: string };
 }): string {
   const userpass = hy2UserpassMap(input.subscribers);
   if (Object.keys(userpass).length === 0) {
@@ -86,7 +89,7 @@ obfs:
 auth:
   type: userpass
   userpass:
-${userpassBody}
+${userpassBody}${input.trafficStats ? `\ntrafficStats:\n  listen: ${input.trafficStats.listen}\n  secret: ${input.trafficStats.secret}` : ""}
 outbounds:
   - name: ruexit
     type: socks5
@@ -109,6 +112,7 @@ export function renderTuicSingboxConfig(input: {
   keyPath: string;
   subscribers: SidecarSubscriber[];
   lockSeed?: string;
+  clashApi?: { listen: string; secret: string };
 }): string {
   let users = input.subscribers
     .filter((s) => !s.disabled)
@@ -125,6 +129,16 @@ export function renderTuicSingboxConfig(input: {
   }
   return JSON.stringify(
     {
+      ...(input.clashApi
+        ? {
+            experimental: {
+              clash_api: {
+                external_controller: input.clashApi.listen,
+                secret: input.clashApi.secret,
+              },
+            },
+          }
+        : {}),
       inbounds: [
         {
           type: "tuic",
@@ -175,6 +189,7 @@ export function renderVlessVisionSingboxConfig(input: {
     privateKeyB64: string;
     shortIds: string[];
   };
+  clashApi?: { listen: string; secret: string };
 }): string {
   let users = input.subscribers
     .filter((s) => !s.disabled)
@@ -238,6 +253,16 @@ export function renderVlessVisionSingboxConfig(input: {
   return JSON.stringify(
     {
       log: { level: "warn" },
+      ...(input.clashApi
+        ? {
+            experimental: {
+              clash_api: {
+                external_controller: input.clashApi.listen,
+                secret: input.clashApi.secret,
+              },
+            },
+          }
+        : {}),
       inbounds,
       outbounds: [{ type: "direct", tag: "direct" }],
       route: { final: "direct" },
@@ -306,6 +331,21 @@ export function renderExitXraySidecarConfig(input: {
     JSON.stringify(
       {
         log: { loglevel: "warning" },
+        stats: {},
+        api: {
+          tag: "api",
+          listen: `127.0.0.1:${RELAY_STATS_PORTS.xrayExit}`,
+          services: ["StatsService"],
+        },
+        policy: {
+          levels: {
+            "0": {
+              statsUserUplink: true,
+              statsUserDownlink: true,
+              statsUserOnline: true,
+            },
+          },
+        },
         inbounds: [
           {
             tag: "xhttp-h3-in",
@@ -404,6 +444,8 @@ export function renderExitSidecarAuthFiles(input: {
   const tlsName = input.config.sidecarTls?.domain?.trim() || input.config.exitAddresses.tlsName || "relay.example";
   const { certPath, keyPath } = requireTuicTlsPaths(input.secrets, input.config);
   const lockSeed = input.secrets.subscriptionSyncKey;
+  const dockerHy2 = process.env.RELAY_E2E_LOCAL_XRAY === "1" || input.config.relayE2eDockerMode === true;
+  const statsSecret = !dockerHy2 && lockSeed ? deriveRelayStatsSecret(lockSeed) : null;
   const hy2 = renderHy2ServerYaml({
     listenPort: 443,
     obfsPassword: obfs,
@@ -412,6 +454,9 @@ export function renderExitSidecarAuthFiles(input: {
     tlsCertPath: certPath,
     tlsKeyPath: keyPath,
     lockSeed,
+    ...(statsSecret
+      ? { trafficStats: { listen: `127.0.0.1:${RELAY_STATS_PORTS.hy2}`, secret: statsSecret } }
+      : {}),
   });
   const hy2b = renderHy2ServerYaml({
     listenPort: 16443,
@@ -421,8 +466,10 @@ export function renderExitSidecarAuthFiles(input: {
     tlsCertPath: certPath,
     tlsKeyPath: keyPath,
     lockSeed,
+    ...(statsSecret
+      ? { trafficStats: { listen: `127.0.0.1:${RELAY_STATS_PORTS.hy2b}`, secret: statsSecret } }
+      : {}),
   });
-  const dockerHy2 = process.env.RELAY_E2E_LOCAL_XRAY === "1";
   const includeVision = shouldRenderVisionSidecar(input.config, input.secrets, {
     skipVisionSidecar: input.skipVisionSidecar,
   });
@@ -439,6 +486,9 @@ export function renderExitSidecarAuthFiles(input: {
       keyPath,
       subscribers: input.subscribers,
       lockSeed,
+      ...(statsSecret
+        ? { clashApi: { listen: `127.0.0.1:${RELAY_STATS_PORTS.singboxTuic}`, secret: statsSecret } }
+        : {}),
     }),
     "/usr/local/sbin/vpn-relay-reload-sidecars.sh": renderSidecarReloadScript({ includeVision, includeExitXray }),
   };
@@ -461,6 +511,9 @@ export function renderExitSidecarAuthFiles(input: {
               shortIds: tcpRel.shortIds,
             }
           : undefined,
+      ...(statsSecret
+        ? { clashApi: { listen: `127.0.0.1:${RELAY_STATS_PORTS.singboxVision}`, secret: statsSecret } }
+        : {}),
     });
   }
   if (includeExitXray) {

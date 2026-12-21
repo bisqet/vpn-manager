@@ -134,3 +134,86 @@ test("resolvePublicSubscriptionUrl prefers configured custom subscription domain
     }),
   ).toBe(`${window.location.origin}/panel/sub/tok-123`);
 });
+
+test("UsersPage renders per-user traffic stats, progress bar, online status, and Refresh stats button", async () => {
+  const { formatTrafficBytes } = await import("../api/users");
+  expect(formatTrafficBytes(0)).toBe("0 B");
+  expect(formatTrafficBytes(1536)).toBe("1.50 KB");
+  expect(formatTrafficBytes(50 * 1024 * 1024)).toBe("50.0 MB");
+  expect(formatTrafficBytes(2.5 * 1024 * 1024 * 1024)).toBe("2.50 GB");
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith("/api/users")) {
+      return new Response(
+        JSON.stringify({
+          users: [
+            {
+              id: "u-stats",
+              name: "Bob",
+              enabled: true,
+              status: "online",
+              uploadBytes: 1024 * 1024 * 50,
+              downloadBytes: 1024 * 1024 * 450,
+              totalBytes: 1024 * 1024 * 500,
+              trafficLimitBytes: 1024 * 1024 * 1024,
+              trafficLimitGb: 1,
+              expireAt: 1893456000,
+              lastSeenAt: "2026-12-21 10:00:00",
+              onlineConnections: 2,
+              subscriptionPath: "/sub/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              subscriptionUrl: "https://example.com/sub/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+              chainIds: [],
+              chains: [],
+              createdAt: "2026-12-20 00:00:00",
+              updatedAt: "2026-12-20 00:00:00",
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url.endsWith("/api/chains")) {
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return new Response("Not found", { status: 404 });
+  }) as typeof fetch;
+
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = ReactDOM.createRoot(container);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+  try {
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <UsersPage />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    expect(container.textContent).toContain("Refresh stats");
+    expect(container.textContent).toContain("Online (2)");
+    expect(container.textContent).toContain("50.0 MB");
+    expect(container.textContent).toContain("450 MB");
+    expect(container.textContent).toContain("49% of 1.00 GB used");
+    expect(container.textContent).toContain("Reset traffic");
+    expect(container.textContent).toContain("Edit");
+  } finally {
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+    globalThis.fetch = origFetch;
+  }
+});

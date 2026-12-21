@@ -4,6 +4,7 @@ import { Hono } from "hono";
 import { resolveEffectiveSubscriptionBaseUrl } from "../db/appSettings";
 import { backfillVpnUsersFromRelaySubscribers } from "../db/migrateVpnUsers";
 import { activeCdnFallback } from "../relay/cdnFallback/schema";
+import { syncAllRelayTrafficStats } from "../relay/relayTrafficCollector";
 import { relayPairConfigSchema } from "../relay/types";
 import { renderUnifiedUserSubscription } from "../users/unifiedSubscription";
 import {
@@ -26,9 +27,70 @@ type VpnUserRow = {
   name: string;
   subscription_token: string;
   enabled: number;
+  upload_bytes: number;
+  download_bytes: number;
+  traffic_limit_bytes: number;
+  expire_at: number;
+  last_seen_at: string | null;
+  online_connections: number;
+  stats_updated_at: string | null;
   created_at: string;
   updated_at: string;
 };
+
+export type VpnUserStatus = "online" | "active" | "disabled" | "over_limit" | "expired";
+
+const BYTES_PER_GB = 1024 * 1024 * 1024;
+
+function computeUserStatus(row: VpnUserRow, nowSec = Math.floor(Date.now() / 1000)): VpnUserStatus {
+  if (row.enabled !== 1) return "disabled";
+  if (row.expire_at > 0 && row.expire_at <= nowSec) return "expired";
+  const totalUsed = (row.upload_bytes ?? 0) + (row.download_bytes ?? 0);
+  if (row.traffic_limit_bytes > 0 && totalUsed >= row.traffic_limit_bytes) return "over_limit";
+  if ((row.online_connections ?? 0) > 0) return "online";
+  return "active";
+}
+
+function parseTrafficLimitBytes(body: Record<string, unknown>): { provided: boolean; value?: number; error?: string } {
+  if ("trafficLimitBytes" in body && body.trafficLimitBytes !== undefined) {
+    if (body.trafficLimitBytes === null) return { provided: true, value: 0 };
+    if (typeof body.trafficLimitBytes !== "number" || !Number.isFinite(body.trafficLimitBytes) || body.trafficLimitBytes < 0) {
+      return { provided: true, error: "trafficLimitBytes must be a non-negative number" };
+    }
+    return { provided: true, value: Math.floor(body.trafficLimitBytes) };
+  }
+  if ("trafficLimitGb" in body && body.trafficLimitGb !== undefined) {
+    if (body.trafficLimitGb === null) return { provided: true, value: 0 };
+    if (typeof body.trafficLimitGb !== "number" || !Number.isFinite(body.trafficLimitGb) || body.trafficLimitGb < 0) {
+      return { provided: true, error: "trafficLimitGb must be a non-negative number" };
+    }
+    return { provided: true, value: Math.round(body.trafficLimitGb * BYTES_PER_GB) };
+  }
+  return { provided: false };
+}
+
+function parseExpireAt(body: Record<string, unknown>): { provided: boolean; value?: number; error?: string } {
+  if (!("expireAt" in body) || body.expireAt === undefined) {
+    return { provided: false };
+  }
+  if (body.expireAt === null || body.expireAt === 0 || body.expireAt === "") {
+    return { provided: true, value: 0 };
+  }
+  if (typeof body.expireAt === "number") {
+    if (!Number.isFinite(body.expireAt) || body.expireAt < 0) {
+      return { provided: true, error: "expireAt must be a non-negative Unix timestamp in seconds" };
+    }
+    return { provided: true, value: Math.floor(body.expireAt) };
+  }
+  if (typeof body.expireAt === "string") {
+    const ms = Date.parse(body.expireAt);
+    if (!Number.isFinite(ms) || ms < 0) {
+      return { provided: true, error: "expireAt must be a valid ISO date or Unix timestamp" };
+    }
+    return { provided: true, value: Math.floor(ms / 1000) };
+  }
+  return { provided: true, error: "expireAt must be a Unix timestamp, ISO date string, or null" };
+}
 
 type UserChainDetailRow = {
   chain_id: number;
@@ -52,6 +114,16 @@ export type VpnUserDto = {
   id: string;
   name: string;
   enabled: boolean;
+  status: VpnUserStatus;
+  uploadBytes: number;
+  downloadBytes: number;
+  totalBytes: number;
+  trafficLimitBytes: number;
+  trafficLimitGb: number;
+  expireAt: number;
+  lastSeenAt: string | null;
+  onlineConnections: number;
+  statsUpdatedAt: string | null;
   subscriptionPath: string;
   subscriptionUrl: string;
   subscriptionBaseConfigured: boolean;
@@ -105,7 +177,11 @@ function loadUserDto(
 ): VpnUserDto | null {
   const row = db
     .query<VpnUserRow, [string]>(
-      "SELECT id, name, subscription_token, enabled, created_at, updated_at FROM vpn_users WHERE id = ?",
+      `SELECT id, name, subscription_token, enabled,
+              upload_bytes, download_bytes, traffic_limit_bytes, expire_at,
+              last_seen_at, online_connections, stats_updated_at,
+              created_at, updated_at
+       FROM vpn_users WHERE id = ?`,
     )
     .get(userId);
   if (!row) return null;
@@ -145,10 +221,24 @@ function loadUserDto(
     effectiveSubscriptionBaseUrl,
   );
 
+  const uploadBytes = row.upload_bytes ?? 0;
+  const downloadBytes = row.download_bytes ?? 0;
+  const trafficLimitBytes = row.traffic_limit_bytes ?? 0;
+  const expireAt = row.expire_at ?? 0;
   return {
     id: row.id,
     name: row.name,
     enabled: row.enabled === 1,
+    status: computeUserStatus(row),
+    uploadBytes,
+    downloadBytes,
+    totalBytes: uploadBytes + downloadBytes,
+    trafficLimitBytes,
+    trafficLimitGb: trafficLimitBytes > 0 ? Number((trafficLimitBytes / BYTES_PER_GB).toFixed(2)) : 0,
+    expireAt,
+    lastSeenAt: row.last_seen_at ?? null,
+    onlineConnections: row.online_connections ?? 0,
+    statsUpdatedAt: row.stats_updated_at ?? null,
     subscriptionPath,
     subscriptionUrl,
     subscriptionBaseConfigured,
@@ -228,13 +318,20 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
     }
 
     const enabled = typeof body.enabled === "boolean" ? body.enabled : true;
+    const limitParsed = parseTrafficLimitBytes(body);
+    if (limitParsed.error) return c.json({ error: limitParsed.error }, 400);
+    const expireParsed = parseExpireAt(body);
+    if (expireParsed.error) return c.json({ error: expireParsed.error }, 400);
+    const trafficLimitBytes = limitParsed.value ?? 0;
+    const expireAt = expireParsed.value ?? 0;
+
     const id = crypto.randomUUID();
     const subscriptionToken = crypto.randomUUID();
 
     db.query(
-      `INSERT INTO vpn_users (id, name, subscription_token, enabled)
-       VALUES (?, ?, ?, ?)`,
-    ).run(id, name, subscriptionToken, enabled ? 1 : 0);
+      `INSERT INTO vpn_users (id, name, subscription_token, enabled, traffic_limit_bytes, expire_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(id, name, subscriptionToken, enabled ? 1 : 0, trafficLimitBytes, expireAt);
 
     const syncResults: ChainSyncResult[] = [];
     for (const chainId of chainIds) {
@@ -252,15 +349,68 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
       );
     }
 
+    if (trafficLimitBytes > 0 || expireAt > 0) {
+      db.query(
+        `UPDATE relay_subscribers
+         SET traffic_total = ?, traffic_expire = ?, updated_at = datetime('now')
+         WHERE id IN (
+           SELECT relay_subscriber_id FROM vpn_user_chains
+           WHERE user_id = ? AND relay_subscriber_id IS NOT NULL
+         )`,
+      ).run(trafficLimitBytes, expireAt, id);
+    }
+
     const user = loadUserDto(db, c, id, slug)!;
     return c.json({ user, syncResults }, 201);
+  });
+
+  app.post("/stats/sync", async (c) => {
+    backfillVpnUsersFromRelaySubscribers(db);
+    if (!opts.sshExec) {
+      const rows = db
+        .query<{ id: string }, []>("SELECT id FROM vpn_users ORDER BY created_at ASC, name ASC")
+        .all();
+      const users = rows
+        .map((r) => loadUserDto(db, c, r.id, slug))
+        .filter((u): u is VpnUserDto => u !== null);
+      return c.json({
+        ok: true,
+        syncedPairs: 0,
+        skipped: true,
+        reason: "SSH is disabled",
+        errors: [],
+        users,
+      });
+    }
+
+    const syncRes = await syncAllRelayTrafficStats({
+      db,
+      masterKey: opts.masterKey,
+      sshExec: opts.sshExec,
+    });
+    const rows = db
+      .query<{ id: string }, []>("SELECT id FROM vpn_users ORDER BY created_at ASC, name ASC")
+      .all();
+    const users = rows
+      .map((r) => loadUserDto(db, c, r.id, slug))
+      .filter((u): u is VpnUserDto => u !== null);
+    return c.json({
+      ok: true,
+      syncedPairs: syncRes.syncedPairs,
+      errors: syncRes.errors,
+      users,
+    });
   });
 
   app.patch("/:id", async (c) => {
     const id = c.req.param("id");
     const existing = db
       .query<VpnUserRow, [string]>(
-        "SELECT id, name, subscription_token, enabled, created_at, updated_at FROM vpn_users WHERE id = ?",
+        `SELECT id, name, subscription_token, enabled,
+                upload_bytes, download_bytes, traffic_limit_bytes, expire_at,
+                last_seen_at, online_connections, stats_updated_at,
+                created_at, updated_at
+         FROM vpn_users WHERE id = ?`,
       )
       .get(id);
     if (!existing) return c.json({ error: "User not found" }, 404);
@@ -365,15 +515,77 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
       }
     }
 
+    const limitParsed = parseTrafficLimitBytes(body);
+    if (limitParsed.error) return c.json({ error: limitParsed.error }, 400);
+    if (limitParsed.provided) {
+      db.query(
+        "UPDATE vpn_users SET traffic_limit_bytes = ?, updated_at = datetime('now') WHERE id = ?",
+      ).run(limitParsed.value!, id);
+      db.query(
+        `UPDATE relay_subscribers
+         SET traffic_total = ?, updated_at = datetime('now')
+         WHERE id IN (
+           SELECT relay_subscriber_id FROM vpn_user_chains
+           WHERE user_id = ? AND relay_subscriber_id IS NOT NULL
+         )`,
+      ).run(limitParsed.value!, id);
+    }
+
+    const expireParsed = parseExpireAt(body);
+    if (expireParsed.error) return c.json({ error: expireParsed.error }, 400);
+    if (expireParsed.provided) {
+      db.query(
+        "UPDATE vpn_users SET expire_at = ?, updated_at = datetime('now') WHERE id = ?",
+      ).run(expireParsed.value!, id);
+      db.query(
+        `UPDATE relay_subscribers
+         SET traffic_expire = ?, updated_at = datetime('now')
+         WHERE id IN (
+           SELECT relay_subscriber_id FROM vpn_user_chains
+           WHERE user_id = ? AND relay_subscriber_id IS NOT NULL
+         )`,
+      ).run(expireParsed.value!, id);
+    }
+
     const user = loadUserDto(db, c, id, slug)!;
     return c.json({ user, syncResults });
+  });
+
+  app.post("/:id/reset-traffic", (c) => {
+    const id = c.req.param("id");
+    const existing = db
+      .query<{ id: string }, [string]>("SELECT id FROM vpn_users WHERE id = ?")
+      .get(id);
+    if (!existing) return c.json({ error: "User not found" }, 404);
+
+    const tx = db.transaction(() => {
+      db.query(
+        "UPDATE vpn_users SET upload_bytes = 0, download_bytes = 0, updated_at = datetime('now') WHERE id = ?",
+      ).run(id);
+      db.query(
+        `UPDATE relay_subscribers
+         SET traffic_upload = 0, traffic_download = 0, updated_at = datetime('now')
+         WHERE id IN (
+           SELECT relay_subscriber_id FROM vpn_user_chains
+           WHERE user_id = ? AND relay_subscriber_id IS NOT NULL
+         )`,
+      ).run(id);
+    });
+    tx();
+
+    const user = loadUserDto(db, c, id, slug)!;
+    return c.json({ ok: true, user });
   });
 
   app.post("/:id/rotate-token", async (c) => {
     const id = c.req.param("id");
     const existing = db
       .query<VpnUserRow, [string]>(
-        "SELECT id, name, subscription_token, enabled, created_at, updated_at FROM vpn_users WHERE id = ?",
+        `SELECT id, name, subscription_token, enabled,
+              upload_bytes, download_bytes, traffic_limit_bytes, expire_at,
+              last_seen_at, online_connections, stats_updated_at,
+              created_at, updated_at
+       FROM vpn_users WHERE id = ?`,
       )
       .get(id);
     if (!existing) return c.json({ error: "User not found" }, 404);
@@ -400,7 +612,11 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
     const id = c.req.param("id");
     const existing = db
       .query<VpnUserRow, [string]>(
-        "SELECT id, name, subscription_token, enabled, created_at, updated_at FROM vpn_users WHERE id = ?",
+        `SELECT id, name, subscription_token, enabled,
+              upload_bytes, download_bytes, traffic_limit_bytes, expire_at,
+              last_seen_at, online_connections, stats_updated_at,
+              created_at, updated_at
+       FROM vpn_users WHERE id = ?`,
       )
       .get(id);
     if (!existing) return c.json({ error: "User not found" }, 404);

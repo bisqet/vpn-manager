@@ -19,6 +19,7 @@ import { routingRoutes } from "./routes/routing";
 import { settingsRoutes } from "./routes/settings";
 import { monitoringRoutes } from "./routes/monitoring";
 import { startStabilityMonitor } from "./monitoring/stabilityMonitor";
+import { startTrafficStatsCollector } from "./relay/relayTrafficCollector";
 import { relayRoutes } from "./routes/relay";
 import { publicSubscriptionRoutes, usersRoutes } from "./routes/users";
 import { buildSshExecUsingSpawn } from "./vpn/sshExec";
@@ -199,6 +200,9 @@ function getServerState() {
   serverState = { app, env };
   if (process.env.VPN_MANAGER_MONITORING_DISABLED !== "1") {
     void startStabilityMonitor({ db, env: { databasePath: env.databasePath, masterKey: env.masterKey } });
+    if (relaySshExec) {
+      startTrafficStatsCollector({ db, masterKey: env.masterKey, sshExec: relaySshExec });
+    }
   }
   return serverState;
 }
