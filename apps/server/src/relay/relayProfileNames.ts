@@ -25,7 +25,7 @@ const PROFILE_LABELS: Record<RelayProfileKind, string> = {
   xhttpReality: "VLESS XHTTP REALITY",
   tcpReality: "VLESS TCP REALITY",
   xhttp: "VLESS XHTTP",
-  cdn: "CDN",
+  cdn: "whitelist bypass",
 };
 
 /** Human-readable client profile name: "<profileNamePrefix|displayName> <Protocol>". */
