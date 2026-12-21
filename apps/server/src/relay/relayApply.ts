@@ -24,7 +24,8 @@ import type { CredentialReplacePair } from "./relaySubscriberCredentialSubstitut
 import { decryptXuiSecretsJson } from "../crypto/xuiSecrets";
 import { buildPanelHttpsUrl } from "../net/panelAddress";
 import { effectiveRelaySftpFileMode, fetchRemoteFileMeta } from "./relayRemoteFileMeta";
-import { filterChangedFiles, relayBackupPathsForSide } from "./relayApplyPaths";
+import { RELAY_ETC_DIR } from "./defaults";
+import { exitActiveStackDriftPaths, filterChangedFiles, relayBackupPathsForSide } from "./relayApplyPaths";
 import { activeCdnFallback } from "./cdnFallback/schema";
 import type { RelayHealthSnapshot, RelayPairConfig } from "./types";
 import { compensatePanelMutations, type PanelMutationLedgerEntry } from "../xui/panelClientCompensate";
@@ -86,6 +87,7 @@ export async function applyRelayPair(opts: {
   relayPairId: number;
   sshExec: SshExecFn;
   subscriberApply?: { mutation?: RelaySubscriberMutation };
+  force?: boolean;
 }): Promise<{ backupStamp: string | null; noop?: boolean }> {
   const row = opts.db
     .query<
@@ -179,9 +181,20 @@ export async function applyRelayPair(opts: {
   const entryChangedSet = new Set(Object.keys(entryChanged));
   const exitChangedSet = new Set(Object.keys(exitChanged));
 
+  const exitActiveDrift = exitActiveStackDriftPaths(exitDesired, exitActual, backboneActive);
+  for (const p of exitActiveDrift) exitChangedSet.add(p);
+  if (opts.force) {
+    if (exitDesired[`${RELAY_ETC_DIR}/fast.${backboneActive}.json`] !== undefined) {
+      exitChangedSet.add(`${RELAY_ETC_DIR}/fast.json`);
+    }
+    if (exitDesired[`${RELAY_ETC_DIR}/rathole-client.${backboneActive}.toml`] !== undefined) {
+      exitChangedSet.add(`${RELAY_ETC_DIR}/rathole-client.toml`);
+    }
+  }
+
   const fileDrift =
     entryChangedSet.size > 0 || exitChangedSet.size > 0;
-  if (!fileDrift && !subscriberApply) {
+  if (!fileDrift && !subscriberApply && !opts.force) {
     return { backupStamp: null, noop: true };
   }
 
@@ -252,8 +265,8 @@ done
     });
   };
 
-  const entryCreated = [...entryChangedSet].filter((p) => entryActual[p] === undefined);
-  const exitCreated = [...exitChangedSet].filter((p) => exitActual[p] === undefined);
+  const entryCreated = Object.keys(entryChanged).filter((p) => entryActual[p] === undefined);
+  const exitCreated = Object.keys(exitChanged).filter((p) => exitActual[p] === undefined);
   await writeCreatedManifest(entryConn, entryCreated);
   await writeCreatedManifest(exitConn, exitCreated);
 
@@ -448,19 +461,21 @@ done
     }
   }
 
+  const entryUploadKeys = Object.keys(entryChanged);
+  const exitUploadKeys = Object.keys(exitChanged);
   const entryMeta =
-    entryChangedSet.size > 0
-      ? await fetchRemoteFileMeta(opts.sshExec, entryConn, Object.keys(entryChanged))
+    entryUploadKeys.length > 0
+      ? await fetchRemoteFileMeta(opts.sshExec, entryConn, entryUploadKeys)
       : {};
   const exitMeta =
-    exitChangedSet.size > 0
-      ? await fetchRemoteFileMeta(opts.sshExec, exitConn, Object.keys(exitChanged))
+    exitUploadKeys.length > 0
+      ? await fetchRemoteFileMeta(opts.sshExec, exitConn, exitUploadKeys)
       : {};
 
-  if (entryChangedSet.size > 0) {
+  if (entryUploadKeys.length > 0) {
     await sftpUpload(entryConn, toSftpFiles(entryChanged, entryMeta), opts.sshExec);
   }
-  if (exitChangedSet.size > 0) {
+  if (exitUploadKeys.length > 0) {
     await sftpUpload(exitConn, toSftpFiles(exitChanged, exitMeta), opts.sshExec);
   }
 

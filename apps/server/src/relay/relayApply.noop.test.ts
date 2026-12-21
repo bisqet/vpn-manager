@@ -15,9 +15,28 @@ const masterKey = crypto.getRandomValues(new Uint8Array(32));
 describe("applyRelayPair idempotent", () => {
   let db: Database;
   let sshExec: SshExecFn;
-  let remoteFiles: Record<string, string>;
+  let entryFiles: Record<string, string>;
+  let exitFiles: Record<string, string>;
   let uploadCount = 0;
   let phaseScripts: string[] = [];
+
+  const makeMockSshExec = (
+    entryMap: Record<string, string>,
+    exitMap: Record<string, string>,
+  ): SshExecFn => {
+    return async ({ host, remoteScript }) => {
+      phaseScripts.push(remoteScript);
+      if (remoteScript.includes("sha256sum")) {
+        uploadCount += 1;
+        return { code: 0, stdout: "", stderr: "" };
+      }
+      if (remoteScript.includes("___META___")) {
+        return { code: 0, stdout: "", stderr: "" };
+      }
+      const files = host === "entry.test" ? entryMap : exitMap;
+      return { code: 0, stdout: mockRemoteFetchStdout(remoteScript, files), stderr: "" };
+    };
+  };
 
   beforeAll(async () => {
     const { config, secrets } = buildAdoptExistingPairFixture();
@@ -36,29 +55,21 @@ describe("applyRelayPair idempotent", () => {
        VALUES ('pair', 1, 2, ?, ?, ?, 'draft')`,
     ).run(JSON.stringify(withDefaultRelayConfig(config)), enc.ciphertext, enc.nonce);
 
-    remoteFiles = {
-      ...renderEntryRelayFiles(config, secrets).files,
-      ...renderExitRelayFiles(config, secrets).files,
+    entryFiles = renderEntryRelayFiles(config, secrets).files;
+    const renderedExit = renderExitRelayFiles(config, secrets).files;
+    exitFiles = {
+      ...renderedExit,
+      "/etc/vpn-relay/backbone.active": "v6\n",
+      "/etc/vpn-relay/fast.json": renderedExit["/etc/vpn-relay/fast.v6.json"]!,
+      "/etc/vpn-relay/rathole-client.toml": renderedExit["/etc/vpn-relay/rathole-client.v6.toml"]!,
     };
-    const mockFetchStdout = mockRemoteFetchStdout;
-
-    sshExec = async ({ remoteScript }) => {
-      phaseScripts.push(remoteScript);
-      if (remoteScript.includes("sha256sum")) {
-        uploadCount += 1;
-        return { code: 0, stdout: "", stderr: "" };
-      }
-      if (remoteScript.includes("___META___")) {
-        return { code: 0, stdout: "", stderr: "" };
-      }
-      return { code: 0, stdout: mockFetchStdout(remoteScript, remoteFiles), stderr: "" };
-    };
+    sshExec = makeMockSshExec(entryFiles, exitFiles);
   });
 
   test("exit preflight failure does not upload to entry", async () => {
     uploadCount = 0;
-    const staleHost = {
-      ...remoteFiles,
+    const staleEntry = {
+      ...entryFiles,
       "/etc/vpn-relay/fast.json": '{"stale-on-host":true}',
     };
     const failExec: SshExecFn = async ({ remoteScript, host }) => {
@@ -72,7 +83,8 @@ describe("applyRelayPair idempotent", () => {
       if (remoteScript.includes("___META___")) {
         return { code: 0, stdout: "", stderr: "" };
       }
-      return { code: 0, stdout: mockRemoteFetchStdout(remoteScript, staleHost), stderr: "" };
+      const files = host === "entry.test" ? staleEntry : exitFiles;
+      return { code: 0, stdout: mockRemoteFetchStdout(remoteScript, files), stderr: "" };
     };
     await expect(applyRelayPair({ db, masterKey, relayPairId: 1, sshExec: failExec })).rejects.toThrow(
       /exit preflight/,
@@ -88,5 +100,46 @@ describe("applyRelayPair idempotent", () => {
     expect(result.backupStamp).toBeNull();
     expect(uploadCount).toBe(0);
     expect(phaseScripts.some((s) => s.includes("systemctl restart"))).toBe(false);
+  });
+
+  test("syncs stale exit active fast.json and rathole-client.toml from active variant and restarts vpn-fast + vpn-relay", async () => {
+    uploadCount = 0;
+    phaseScripts = [];
+    const staleActiveExit = {
+      ...exitFiles,
+      "/etc/vpn-relay/backbone.active": "v4\n",
+      "/etc/vpn-relay/fast.json": '{"inbounds":[]}',
+      "/etc/vpn-relay/rathole-client.toml": "[client]\n",
+    };
+    const result = await applyRelayPair({
+      db,
+      masterKey,
+      relayPairId: 1,
+      sshExec: makeMockSshExec(entryFiles, staleActiveExit),
+    });
+    expect(result.noop).toBeUndefined();
+    expect(result.backupStamp).toBeTruthy();
+    expect(uploadCount).toBe(0);
+    expect(phaseScripts.some((s) => s.includes("copy_if_diff /etc/vpn-relay/fast.$cur.json /etc/vpn-relay/fast.json"))).toBe(true);
+    expect(phaseScripts.some((s) => s.includes("systemctl restart 'vpn-relay.service'"))).toBe(true);
+    expect(phaseScripts.some((s) => s.includes("systemctl restart 'vpn-fast.service'"))).toBe(true);
+  });
+
+  test("force: true syncs active exit stack and restarts vpn-fast + vpn-relay even when all files match", async () => {
+    uploadCount = 0;
+    phaseScripts = [];
+    const result = await applyRelayPair({
+      db,
+      masterKey,
+      relayPairId: 1,
+      sshExec,
+      force: true,
+    });
+    expect(result.noop).toBeUndefined();
+    expect(result.backupStamp).toBeTruthy();
+    expect(uploadCount).toBe(0);
+    expect(phaseScripts.some((s) => s.includes("copy_if_diff /etc/vpn-relay/fast.$cur.json /etc/vpn-relay/fast.json"))).toBe(true);
+    expect(phaseScripts.some((s) => s.includes("systemctl restart 'vpn-relay.service'"))).toBe(true);
+    expect(phaseScripts.some((s) => s.includes("systemctl restart 'vpn-fast.service'"))).toBe(true);
   });
 });

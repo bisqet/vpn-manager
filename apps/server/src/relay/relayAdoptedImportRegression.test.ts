@@ -120,16 +120,23 @@ ExecStart=/usr/local/bin/hysteria server -c /root/test-hy2/config.yaml
       );
     }
 
-    remoteFiles = {
+    const renderedExit = renderExitRelayFiles(importedConfig, importedSecrets).files;
+    const entryHostFiles = {
       ...renderEntryRelayFiles(importedConfig, importedSecrets).files,
-      ...renderExitRelayFiles(importedConfig, importedSecrets).files,
       ...liveEntry,
-      ...liveExit,
     };
+    const exitHostFiles = {
+      ...renderedExit,
+      ...liveExit,
+      "/etc/vpn-relay/backbone.active": "v6\n",
+      "/etc/vpn-relay/fast.json": renderedExit["/etc/vpn-relay/fast.v6.json"]!,
+      "/etc/vpn-relay/rathole-client.toml": renderedExit["/etc/vpn-relay/rathole-client.v6.toml"]!,
+    };
+    remoteFiles = { ...entryHostFiles, ...exitHostFiles };
 
     const mockFetchStdout = mockRemoteFetchStdout;
 
-    sshExec = async ({ remoteScript }) => {
+    sshExec = async ({ host, remoteScript }) => {
       phaseScripts.push(remoteScript);
       if (remoteScript.includes("sha256sum")) {
         uploadCount += 1;
@@ -138,7 +145,8 @@ ExecStart=/usr/local/bin/hysteria server -c /root/test-hy2/config.yaml
       if (remoteScript.includes("___META___")) {
         return { code: 0, stdout: "", stderr: "" };
       }
-      return { code: 0, stdout: mockFetchStdout(remoteScript, remoteFiles), stderr: "" };
+      const files = host === "entry.test" ? entryHostFiles : exitHostFiles;
+      return { code: 0, stdout: mockFetchStdout(remoteScript, files), stderr: "" };
     };
   });
 
