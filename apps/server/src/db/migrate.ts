@@ -4,6 +4,7 @@ import { migrateRoutingDefaultActionsIfNeeded } from "./migrateRoutingDefaultAct
 import { migrateVpnProfile3xUiIfNeeded } from "./migrateVpnProfile3xUi";
 import { migrateVpnProfileXuiPanelPortIfNeeded } from "./migrateVpnProfileXuiPanelPort";
 import { migrateVpnProfilePanelReachabilityIfNeeded } from "./migrateVpnProfilePanelReachability";
+import { migrateVpnProfileServerStatusIfNeeded } from "./migrateVpnProfileServerStatus";
 import { migrateVpnProfileOperationalStatusIfNeeded } from "./migrateVpnProfileOperationalStatus";
 import { migrateRelayTopologyIfNeeded } from "./migrateRelayTopology";
 import { migrateVpnUsersIfNeeded } from "./migrateVpnUsers";
@@ -22,5 +23,6 @@ export function migrate(db: Database): void {
   migrateVpnProfile3xUiIfNeeded(db);
   migrateVpnProfileXuiPanelPortIfNeeded(db);
   migrateVpnProfilePanelReachabilityIfNeeded(db);
+  migrateVpnProfileServerStatusIfNeeded(db);
   migrateSecurityHardeningIfNeeded(db);
 }

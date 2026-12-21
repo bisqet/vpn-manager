@@ -1,0 +1,203 @@
+import type { Database } from "bun:sqlite";
+// @ts-expect-error TS7016 -- ssh2 has no bundled declarations in this workspace
+import { Client } from "ssh2";
+import { decryptVpnPassword } from "../crypto/vpnSecret";
+import { getAppSettings } from "../db/appSettings";
+import { buildSsh2ConnectOptions } from "./ssh2ConnectOptions";
+
+export type ServerReachabilityStatus = "unknown" | "checking" | "online" | "unreachable";
+
+export type SshReachabilityCheckArgs = {
+  host: string;
+  port: number;
+  user: string;
+  password: string;
+  knownHostsFile?: string;
+  timeoutMs: number;
+};
+
+export type SshReachabilityCheckOutcome = {
+  reachable: boolean;
+  latencyMs?: number;
+  error?: string;
+};
+
+export type SshReachabilityCheckFn = (
+  args: SshReachabilityCheckArgs,
+) => Promise<SshReachabilityCheckOutcome>;
+
+export type ServerReachabilityCheckResult = {
+  reachable: boolean;
+  latencyMs?: number;
+  checkedAt: string;
+  error?: string;
+};
+
+const DEFAULT_CHECK_TIMEOUT_MS = 6_000;
+const MAX_ERROR_LENGTH = 240;
+
+function formatError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err ?? "Connection failed");
+  const compact = raw.replace(/\s+/g, " ").trim();
+  return compact.length > MAX_ERROR_LENGTH
+    ? `${compact.slice(0, MAX_ERROR_LENGTH - 1)}…`
+    : compact || "Connection failed";
+}
+
+export function defaultSshReachabilityCheck(
+  args: SshReachabilityCheckArgs,
+): Promise<SshReachabilityCheckOutcome> {
+  return new Promise((resolve) => {
+    const conn = new Client();
+    const startedAt = performance.now();
+    let settled = false;
+
+    function finish(outcome: SshReachabilityCheckOutcome) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        conn.end();
+      } catch {
+        /* ignore */
+      }
+      try {
+        conn.destroy();
+      } catch {
+        /* ignore */
+      }
+      resolve(outcome);
+    }
+
+    const timer = setTimeout(() => {
+      finish({
+        reachable: false,
+        error: `SSH connection timed out after ${args.timeoutMs}ms`,
+      });
+    }, args.timeoutMs);
+
+    conn.on("ready", () => {
+      const latencyMs = Math.max(1, Math.round(performance.now() - startedAt));
+      finish({ reachable: true, latencyMs });
+    });
+
+    conn.on("error", (err: Error) => {
+      finish({ reachable: false, error: formatError(err) });
+    });
+
+    try {
+      conn.connect(
+        buildSsh2ConnectOptions({
+          host: args.host,
+          port: args.port,
+          username: args.user,
+          password: args.password,
+          knownHostsFile: args.knownHostsFile,
+          readyTimeoutMs: args.timeoutMs,
+        }),
+      );
+    } catch (err) {
+      finish({ reachable: false, error: formatError(err) });
+    }
+  });
+}
+
+type ProfileSshRow = {
+  id: number;
+  host: string;
+  ssh_port: number;
+  ssh_user: string;
+  ssh_password_ciphertext: Uint8Array;
+  ssh_password_nonce: Uint8Array;
+};
+
+export async function checkProfileServerStatus(opts: {
+  db: Database;
+  masterKey: Uint8Array;
+  profileId: number;
+  checker?: SshReachabilityCheckFn;
+  timeoutMs?: number;
+}): Promise<ServerReachabilityCheckResult | null> {
+  const row = opts.db
+    .query<ProfileSshRow, [number]>(
+      `SELECT id, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce
+       FROM vpn_profiles WHERE id = ?`,
+    )
+    .get(opts.profileId);
+
+  if (!row) {
+    return null;
+  }
+
+  opts.db
+    .query(
+      `UPDATE vpn_profiles
+       SET server_status = 'checking', server_status_error = NULL
+       WHERE id = ?`,
+    )
+    .run(opts.profileId);
+
+  let password: string;
+  try {
+    password = await decryptVpnPassword(
+      opts.masterKey,
+      row.ssh_password_ciphertext,
+      row.ssh_password_nonce,
+    );
+  } catch (err) {
+    const checkedAt = new Date().toISOString();
+    const error = `Failed to decrypt SSH credentials: ${formatError(err)}`;
+    opts.db
+      .query(
+        `UPDATE vpn_profiles
+         SET server_status = 'unreachable',
+             server_latency_ms = NULL,
+             server_status_error = ?,
+             server_status_checked_at = ?
+         WHERE id = ?`,
+      )
+      .run(error, checkedAt, opts.profileId);
+    return { reachable: false, checkedAt, error };
+  }
+
+  const checker = opts.checker ?? defaultSshReachabilityCheck;
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS;
+  const knownHostsFile = getAppSettings(opts.db).sshKnownHostsFile ?? undefined;
+
+  let outcome: SshReachabilityCheckOutcome;
+  try {
+    outcome = await checker({
+      host: row.host,
+      port: row.ssh_port,
+      user: row.ssh_user,
+      password,
+      knownHostsFile,
+      timeoutMs,
+    });
+  } catch (err) {
+    outcome = { reachable: false, error: formatError(err) };
+  }
+
+  const checkedAt = new Date().toISOString();
+  const status: ServerReachabilityStatus = outcome.reachable ? "online" : "unreachable";
+  const latencyMs = outcome.reachable && outcome.latencyMs != null ? Math.max(0, Math.round(outcome.latencyMs)) : null;
+  const error = outcome.reachable ? null : formatError(outcome.error ?? "SSH unreachable");
+
+  opts.db
+    .query(
+      `UPDATE vpn_profiles
+       SET server_status = ?,
+           server_latency_ms = ?,
+           server_status_error = ?,
+           server_status_checked_at = ?
+       WHERE id = ?`,
+    )
+    .run(status, latencyMs, error, checkedAt, opts.profileId);
+
+  return {
+    reachable: outcome.reachable,
+    ...(latencyMs !== null ? { latencyMs } : {}),
+    checkedAt,
+    ...(error !== null ? { error } : {}),
+  };
+}

@@ -7,8 +7,6 @@ type VpnProfileOption = {
   id: number;
   label: string;
   host: string;
-  panelHostname?: string;
-  operationalStatus: "pending" | "working";
 };
 
 type RelayHealth = {
@@ -116,7 +114,6 @@ export default function RelayPairsPage() {
     setExitProfileId(idStr);
     const found = profilesQuery.data?.find((p) => String(p.id) === idStr);
     if (found?.host) setExitIpv4(found.host);
-    if (found?.panelHostname) setExitTlsName(found.panelHostname);
   }
 
   const createMutation = useMutation({
