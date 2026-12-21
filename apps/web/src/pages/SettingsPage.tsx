@@ -116,7 +116,7 @@ export default function SettingsPage() {
       <header style={headerStyle}>
         <h1 style={titleStyle}>Settings</h1>
         <p style={mutedStyle}>
-          These values are stored in the server database and apply to future VPN setup and clear-server actions.
+          These values are stored in the server database and apply to SSH connections and relay provisioning.
         </p>
       </header>
 
@@ -138,7 +138,7 @@ export default function SettingsPage() {
             checked={vpnSshEnabled}
             onChange={(ev) => setVpnSshEnabled(ev.target.checked)}
           />
-          <span>Enable live SSH (setup and clear-server open real SSH connections)</span>
+          <span>Enable live SSH (browser SSH terminal and remote server actions)</span>
         </label>
 
         <label style={labelStyle}>

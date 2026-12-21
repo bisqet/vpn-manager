@@ -60,8 +60,6 @@ type VpnProfile = {
   host: string;
   sshPort: number;
   sshUser: string;
-  panelHostname: string;
-  operationalStatus: "pending" | "working";
   createdAt: string;
   updatedAt: string;
 };
@@ -655,9 +653,6 @@ export default function ChainsPage() {
       const profile = profilesQuery.data?.find((p) => p.id === hop.vpnProfileId);
       if (!profile) {
         return "A hop VPN profile was not found. Refresh or fix the chain.";
-      }
-      if (profile.operationalStatus !== "working") {
-        return "Every hop VPN profile must have operational status Working.";
       }
     }
     return null;
