@@ -141,8 +141,8 @@ describe("cdn fallback subscription", () => {
   });
 
   test("exitRestartUnitsForChangedPaths restarts custom xray-cdn service only", () => {
-    const units = exitRestartUnitsForChangedPaths(new Set(["/etc/vpn-relay/xray-cdn-retzor.json"]));
-    expect(units).toEqual(["xray-cdn-retzor.service"]);
+    const units = exitRestartUnitsForChangedPaths(new Set(["/etc/vpn-relay/xray-cdn-custom.json"]));
+    expect(units).toEqual(["xray-cdn-custom.service"]);
   });
 
   test("applyCdnFallback no-op when disabled", async () => {
