@@ -1,4 +1,5 @@
 import { RELAY_ETC_DIR } from "./defaults";
+import { XRAY_BACKBONE_CONFIG_PATH, XRAY_BACKBONE_UDP_BRIDGE_PATH } from "./xrayTieredBackbone/constants";
 import { relayApplyContentEqual } from "./fileDiff";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
@@ -210,9 +211,20 @@ export function filterChangedFiles(
   return out;
 }
 
+function changedUsesXrayBackbone(changed: Set<string>): boolean {
+  return (
+    changed.has(XRAY_BACKBONE_CONFIG_PATH) ||
+    changed.has(XRAY_BACKBONE_UDP_BRIDGE_PATH) ||
+    changed.has(`${RELAY_ETC_DIR}/backbone-ladder.json`)
+  );
+}
+
 export function entryRelayUnitNames(): string[] {
   return [
     "vpn-relay.service",
+    "vpn-backbone.service",
+    "vpn-backbone-udp-bridge.service",
+    "vpn-backbone-watchdog.service",
     "vpn-fast.service",
     "vpn-relay-fw.service",
     "vpn-subs-http.service",
@@ -224,6 +236,7 @@ export function entryRelayUnitNames(): string[] {
 export function exitRelayUnitNames(): string[] {
   return [
     "vpn-relay.service",
+    "vpn-backbone.service",
     "vpn-fast.service",
     "vpn-backbone-watch.service",
     "test-hy2.service",
@@ -246,11 +259,16 @@ export function entryRestartUnitsForChangedPaths(changed: Set<string>): string[]
   for (const p of changed) {
     if (p.startsWith("/etc/vpn-relay/")) {
       if (fastJsonOnly) add("vpn-fast.service");
-      else {
+      else if (changedUsesXrayBackbone(changed) || p === XRAY_BACKBONE_CONFIG_PATH) {
+        add("vpn-backbone.service");
+        add("vpn-backbone-udp-bridge.service");
+        add("vpn-fast.service");
+      } else {
         add("vpn-relay.service");
         add("vpn-fast.service");
       }
     }
+    if (p === "/usr/local/sbin/vpn-backbone-watchdog.sh") add("vpn-backbone-watchdog.service");
     if (p === "/usr/local/sbin/vpn-relay-fw.sh") add("vpn-relay-fw.service");
     if (p === "/usr/local/sbin/vpn-fast-check.sh") add("vpn-fast.service");
     if (p.includes("vpn-subs") && !(p.includes("nginx") && p.endsWith(".conf"))) {
@@ -283,7 +301,11 @@ export function exitRestartUnitsForChangedPaths(
       (p.endsWith(".toml") || p.endsWith(".json") || p.endsWith(".nft")) &&
       !isInactiveStackRelayPath(p, backboneActive);
     if (relayEtc || EXIT_DEPLOY_ACTIVE_PATHS.some((ap) => ap === p)) {
-      units.add("vpn-relay.service");
+      if (changedUsesXrayBackbone(changed) || p === XRAY_BACKBONE_CONFIG_PATH) {
+        units.add("vpn-backbone.service");
+      } else {
+        units.add("vpn-relay.service");
+      }
       units.add("vpn-fast.service");
     }
     if (p === "/usr/local/sbin/vpn-backbone-watch.sh") units.add("vpn-backbone-watch.service");

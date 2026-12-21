@@ -82,6 +82,28 @@ export async function generateVlessencKeyPair(): Promise<{ decryption: string; e
 }
 
 /** Idempotently backfill Reality + vlessenc materials for the managed exit Xray sidecar. */
+export async function ensureBackboneRealityMaterial(
+  secrets: import("./types").RelayPairSecrets,
+): Promise<import("./types").RelayPairSecrets> {
+  const tag = "relay-backbone-reality";
+  const cur = secrets.panelRealityByTag?.[tag];
+  if (cur?.privateKeyB64 && cur.publicKeyB64 && cur.shortIds[0]) {
+    return secrets;
+  }
+  const boot = await generateRealityClientMaterial();
+  return {
+    ...secrets,
+    panelRealityByTag: {
+      ...(secrets.panelRealityByTag ?? {}),
+      [tag]: {
+        privateKeyB64: boot.realityPrivateKeyB64,
+        publicKeyB64: boot.realityPublicKeyB64,
+        shortIds: [boot.shortId],
+      },
+    },
+  };
+}
+
 export async function ensureExitXrayMaterials(
   secrets: import("./types").RelayPairSecrets,
 ): Promise<import("./types").RelayPairSecrets> {
@@ -126,6 +148,7 @@ export async function generateRelayPairSecrets(): Promise<import("./types").Rela
   const selfstealReality = await generateRealityClientMaterial();
   const xhttpReality = await generateRealityClientMaterial();
   const tcpReality = await generateRealityClientMaterial();
+  const backboneReality = await generateRealityClientMaterial();
   const vlessenc = await generateVlessencKeyPair();
   return {
     ratholeToken: randomToken(24),
@@ -164,6 +187,11 @@ export async function generateRelayPairSecrets(): Promise<import("./types").Rela
         privateKeyB64: tcpReality.realityPrivateKeyB64,
         publicKeyB64: tcpReality.realityPublicKeyB64,
         shortIds: [tcpReality.shortId],
+      },
+      "relay-backbone-reality": {
+        privateKeyB64: backboneReality.realityPrivateKeyB64,
+        publicKeyB64: backboneReality.realityPublicKeyB64,
+        shortIds: [backboneReality.shortId],
       },
     },
   };

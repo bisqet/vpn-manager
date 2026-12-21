@@ -76,7 +76,12 @@ probe_stack v6 && v6_ok=1 || true
 probe_stack v4 && v4_ok=1 || true
 relay_ok=0
 fast_ok=0
-systemctl is-active --quiet vpn-relay.service && relay_ok=1 || true
+if [ -f /etc/vpn-relay/backbone.json ]; then
+  systemctl is-active --quiet vpn-backbone.service && relay_ok=1 || true
+  [ -f /etc/vpn-relay/backbone.active-tier ] && cur=$(cat /etc/vpn-relay/backbone.active-tier | tr -d '[:space:]')
+else
+  systemctl is-active --quiet vpn-relay.service && relay_ok=1 || true
+fi
 systemctl is-active --quiet vpn-fast.service && fast_ok=1 || true
 echo BACKBONE=$cur
 echo V6_OK=$v6_ok
@@ -89,7 +94,11 @@ export function buildEntryHealthProbeScript(): string {
   return `set -euo pipefail
 relay_ok=0
 fast_ok=0
-systemctl is-active --quiet vpn-relay.service && relay_ok=1 || true
+if [ -f /etc/vpn-relay/backbone.json ]; then
+  systemctl is-active --quiet vpn-backbone.service && relay_ok=1 || true
+else
+  systemctl is-active --quiet vpn-relay.service && relay_ok=1 || true
+fi
 systemctl is-active --quiet vpn-fast.service && fast_ok=1 || true
 echo DETAIL=entry_relay:$relay_ok entry_fast:$fast_ok
 `;

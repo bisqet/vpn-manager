@@ -35,6 +35,7 @@ export function withDefaultRelayConfig(partial: Partial<RelayPairConfig> & Pick<
       ssRuexitPort: 10880,
       ruExitListen: "127.0.0.1",
     },
+    backboneTransport: "xray-tiered",
     ratholeServices: DEFAULT_RATHOLE_SERVICES,
     ...partial,
   };

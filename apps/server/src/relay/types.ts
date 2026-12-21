@@ -45,6 +45,9 @@ export const relayBackboneParamsSchema = z.object({
 
 export type RelayBackboneParams = z.infer<typeof relayBackboneParamsSchema>;
 
+export const relayBackboneTransportSchema = z.enum(["xray-tiered", "rathole"]).default("xray-tiered");
+export type RelayBackboneTransport = z.infer<typeof relayBackboneTransportSchema>;
+
 export const relaySidecarSlotSchema = z.enum(["hy2", "hy2b", "tuic", "selfsteal", "awg", "xray-exit"]);
 
 export const relaySidecarAdoptionSchema = z.object({
@@ -170,6 +173,8 @@ export const relayPairConfigSchema = z.object({
   exitAddresses: relayNodeAddressesSchema,
   reserved: relayReservedPortsSchema.optional(),
   backbone: relayBackboneParamsSchema.optional(),
+  /** `xray-tiered` (default for new pairs) multiplexes entry→exit; `rathole` for adopted legacy. */
+  backboneTransport: relayBackboneTransportSchema.optional(),
   /** Rathole service forwarding table */
   ratholeServices: z.array(ratholeServiceDefSchema).optional(),
   /** Entry uses userspace WireGuard (OpenVZ) */

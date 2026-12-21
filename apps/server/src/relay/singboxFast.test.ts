@@ -25,6 +25,7 @@ const baseSecrets: RelayPairSecrets = {
 
 const ipv4VerifiedConfig: RelayPairConfig = withDefaultRelayConfig({
   name: "ipv4-pair",
+  backboneTransport: "rathole",
   entryAddresses: { ipv4: "198.51.100.10", wanInterface: "ens3" },
   exitAddresses: { ipv4: "203.0.113.20", wanInterface: "ens3" },
   sidecarTls: {

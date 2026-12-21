@@ -1,0 +1,21 @@
+import { RELAY_ETC_DIR } from "../defaults";
+
+export const XRAY_BACKBONE_CONFIG_PATH = `${RELAY_ETC_DIR}/backbone.json`;
+export const XRAY_BACKBONE_UDP_BRIDGE_PATH = `${RELAY_ETC_DIR}/backbone-udp-bridge.json`;
+export const BACKBONE_LADDER_PATH = `${RELAY_ETC_DIR}/backbone-ladder.json`;
+export const BACKBONE_ACTIVE_TIER_PATH = `${RELAY_ETC_DIR}/backbone.active-tier`;
+export const BACKBONE_TIER2_STATE_PATH = `${RELAY_ETC_DIR}/tier2-provisioned.json`;
+
+/** Dedicated VLESS-Reality port for tier1 (not shared with subscriber xreality). */
+export const TIER1_REALITY_PORT = 24789;
+/** Exit nginx TLS front (non-443). */
+export const TIER2_XHTTP_TLS_PORT = 2083;
+/** Xray tier2 XHTTP inbound (behind nginx). */
+export const TIER2_XHTTP_INTERNAL_PORT = 12083;
+export const BACKBONE_API_PORT = 10085;
+export const BACKBONE_ACTIVE_PROBE_PORT = 18081;
+export const UDP_BRIDGE_SOCKS_PORT = 10885;
+
+export const WATCHDOG_ACTIVE_INTERVAL_SEC = 150;
+export const WATCHDOG_FAIL_LIMIT = 2;
+export const WATCHDOG_RECOVERY_INTERVAL_SEC = 20 * 60;
