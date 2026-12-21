@@ -1,6 +1,7 @@
 import { renderGeoRefreshScript, renderGeoRefreshServiceUnit, renderGeoRefreshTimerUnit } from "./geoListRefresh";
 import { isSidecarPathSkipped, nginxSubsPathsForConfig } from "./liveImportMerge";
 import {
+  DEFAULT_TCP_REALITY_SNI,
   DEFAULT_VISION_REALITY_SNI,
   EXIT_XRAY_CONFIG_PATH,
   renderExitXraySidecarConfig,
@@ -292,6 +293,7 @@ WantedBy=multi-user.target
 
   if (shouldRenderVisionSidecar(config, secrets, opts)) {
     const vision = secrets.panelRealityByTag!["relay-vision"]!;
+    const tcpRel = secrets.panelRealityByTag?.["relay-tcp-reality"];
     files["/opt/vpn-manager/test-vless-vision/config.json"] = renderVlessVisionSingboxConfig({
       listenPort: 9443,
       sni: DEFAULT_VISION_REALITY_SNI,
@@ -299,6 +301,15 @@ WantedBy=multi-user.target
       shortIds: vision.shortIds,
       subscribers,
       lockSeed: secrets.subscriptionSyncKey,
+      tcpReality:
+        tcpRel?.privateKeyB64 && tcpRel.shortIds[0]
+          ? {
+              listenPort: 51468,
+              sni: DEFAULT_TCP_REALITY_SNI,
+              privateKeyB64: tcpRel.privateKeyB64,
+              shortIds: tcpRel.shortIds,
+            }
+          : undefined,
     });
     files[`${SYSTEMD}/test-vless-vision.service`] = systemdUnitAfterNetwork(
       "vpn-manager VLESS Reality Vision sing-box exit sidecar",

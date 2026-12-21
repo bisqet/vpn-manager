@@ -237,6 +237,10 @@ describe("relayExitSubscriptionBuild", () => {
       ["xhttp-h3-in", 17443],
       ["xhttp-selfsteal-in", 8443],
       ["xhttp-reality-in", 2053],
+    ]);
+    const visionCfg = JSON.parse(sidecars["/opt/vpn-manager/test-vless-vision/config.json"]!) as { inbounds: { tag: string; listen_port: number }[] };
+    expect(visionCfg.inbounds.map((i) => [i.tag, i.listen_port])).toEqual([
+      ["vless-vision-in", 9443],
       ["tcp-reality-in", 51468],
     ]);
   });
