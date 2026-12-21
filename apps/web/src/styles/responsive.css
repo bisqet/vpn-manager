@@ -56,7 +56,8 @@ pre {
   display: block;
 }
 
-.vm-vpn-cards-mobile {
+.vm-vpn-cards-mobile,
+.vm-vpn-mobile-cards {
   display: none;
 }
 
@@ -237,11 +238,13 @@ pre {
   }
 
   /* Switch VPN table to mobile card layout */
-  .vm-vpn-table-desktop {
-    display: none;
+  .vm-vpn-table-desktop,
+  .vm-desktop-only {
+    display: none !important;
   }
 
-  .vm-vpn-cards-mobile {
+  .vm-vpn-cards-mobile,
+  .vm-vpn-mobile-cards {
     display: grid;
     gap: 12px;
     margin-top: 16px;
@@ -255,6 +258,45 @@ pre {
     display: grid;
     gap: 12px;
     min-width: 0;
+  }
+
+  .vm-vpn-mobile-card-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .vm-vpn-mobile-card-title {
+    font-weight: 600;
+    font-size: 15px;
+    color: #111827;
+    overflow-wrap: anywhere;
+  }
+
+  .vm-vpn-mobile-card-host {
+    font-size: 13px;
+    color: #6b7280;
+    overflow-wrap: anywhere;
+  }
+
+  .vm-vpn-mobile-card-details {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 6px 12px;
+    margin: 0;
+    font-size: 13px;
+  }
+
+  .vm-vpn-mobile-card-details dt {
+    color: #6b7280;
+  }
+
+  .vm-vpn-mobile-card-details dd {
+    margin: 0;
+    color: #111827;
+    overflow-wrap: anywhere;
   }
 
   .vm-vpn-mobile-card-actions {
