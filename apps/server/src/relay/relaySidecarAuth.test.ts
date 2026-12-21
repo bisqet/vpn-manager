@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { renderTuicSingboxConfig } from "./relaySidecarAuth";
 import { renderHy2ServerYaml } from "./relaySidecarAuth";
 
 describe("renderHy2ServerYaml", () => {
@@ -59,5 +60,21 @@ describe("renderHy2ServerYaml", () => {
       ruSocksPort: 10881,
     });
     expect(yaml).toContain("quic:\n  maxIdleTimeout: 60s\n  disablePathMTUDiscovery: true");
+  });
+});
+
+describe("renderTuicSingboxConfig ALPN", () => {
+  test("advertises h3 so tuic:// share-link clients (alpn=h3) can connect", () => {
+    const cfg = JSON.parse(
+      renderTuicSingboxConfig({
+        listenPort: 8443,
+        tlsName: "sub.example.test",
+        certPath: "/tmp/cert.pem",
+        keyPath: "/tmp/key.pem",
+        subscribers: [],
+        lockSeed: "seed",
+      }),
+    );
+    expect(cfg.inbounds[0].tls.alpn).toEqual(["h3"]);
   });
 });

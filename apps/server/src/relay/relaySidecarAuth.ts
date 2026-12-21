@@ -149,6 +149,7 @@ export function renderTuicSingboxConfig(input: {
           tls: {
             enabled: true,
             server_name: input.tlsName,
+            alpn: ["h3"],
             certificate_path: input.certPath,
             key_path: input.keyPath,
           },

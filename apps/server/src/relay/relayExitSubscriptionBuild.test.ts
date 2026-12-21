@@ -39,7 +39,7 @@ describe("relayExitSubscriptionBuild", () => {
     expect(typeof tuic.uuid).toBe("string");
     expect(tuic.password).toBe("a".repeat(32));
     expect(tuic.congestion_control).toBe("bbr");
-    expect(tuic.tls).toEqual({ enabled: true, server_name: "exit.test", insecure: true });
+    expect(tuic.tls).toEqual({ enabled: true, server_name: "exit.test", insecure: true, alpn: ["h3"] });
 
     expect(sb.dns.servers[0]).toEqual({ tag: "local", address: "1.1.1.1" });
     expect(sb.route.rules.filter((r) => r.outbound === "direct")).toHaveLength(1);
@@ -93,7 +93,7 @@ describe("relayExitSubscriptionBuild", () => {
       const hy2Sb = sb.outbounds.find((o) => o.tag === "hy2") as Record<string, unknown>;
       const tuicSb = sb.outbounds.find((o) => o.tag === "tuic") as Record<string, unknown>;
       expect(hy2Sb.tls).toEqual({ enabled: true, server_name: "sub.example.test", insecure: false });
-      expect(tuicSb.tls).toEqual({ enabled: true, server_name: "sub.example.test", insecure: false });
+      expect(tuicSb.tls).toEqual({ enabled: true, server_name: "sub.example.test", insecure: false, alpn: ["h3"] });
 
       const clash = art.clash as { proxies: Record<string, unknown>[] };
       const hy2Clash = clash.proxies.find((p) => p.type === "hysteria2")!;
@@ -102,6 +102,7 @@ describe("relayExitSubscriptionBuild", () => {
       expect(hy2Clash["skip-cert-verify"]).toBe(false);
       expect(tuicClash.sni).toBe("sub.example.test");
       expect(tuicClash["skip-cert-verify"]).toBe(false);
+      expect(tuicClash.alpn).toEqual(["h3"]);
       expect(clashConfigLooksLegacy(JSON.stringify(clash), false)).toBe(false);
       expect(clashConfigLooksLegacy(JSON.stringify(clash), true)).toBe(true);
     }

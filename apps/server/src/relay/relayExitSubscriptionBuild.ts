@@ -349,7 +349,7 @@ export function buildRelaySubscriberArtifacts(
       uuid: vlessId,
       password: input.token,
       congestion_control: "bbr",
-      tls: { enabled: true, server_name: tuicSni, insecure: !sidecarTls.verified },
+      tls: { enabled: true, server_name: tuicSni, insecure: !sidecarTls.verified, alpn: ["h3"] },
     },
     {
       type: "vless",
