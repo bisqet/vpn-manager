@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { decryptRelaySecrets } from "../relay/relaySecretsCrypto";
-import { buildRelaySubscriberArtifacts } from "../relay/relayExitSubscriptionBuild";
+import { buildRelaySubscriberArtifacts, buildXrayLeastLoadBalancer } from "../relay/relayExitSubscriptionBuild";
 import { enrichRelaySubscriberArtifacts } from "../relay/relaySubscriberRealityEnrich";
 import { patchClashRuDirect, patchSingboxRuDirect, patchXrayRuDirect } from "../relay/routingPatch";
 import { encodeSubTxtBody } from "../relay/subscriptionBuild";
@@ -297,17 +297,23 @@ export async function renderUnifiedUserSubscription(input: {
     const proxyNames = allClashProxies.map((p) => String(p.name));
     const clashDoc = patchClashRuDirect({
       dns: { enable: true, nameserver: ["1.1.1.1"] },
-      rules: [proxyNames.length > 0 ? "MATCH,auto" : "MATCH,DIRECT"],
+      rules: [proxyNames.length > 0 ? "MATCH,select" : "MATCH,DIRECT"],
       proxies: allClashProxies,
       "proxy-groups":
         proxyNames.length > 0
           ? [
+              {
+                name: "select",
+                type: "select",
+                proxies: ["auto", ...proxyNames],
+              },
               {
                 name: "auto",
                 type: "url-test",
                 proxies: proxyNames,
                 url: "http://www.gstatic.com/generate_204",
                 interval: 300,
+                tolerance: 150,
               },
             ]
           : [],
@@ -323,25 +329,31 @@ export async function renderUnifiedUserSubscription(input: {
   }
 
   if (format === "singbox") {
-    const outbounds: Record<string, unknown>[] = [
-      ...allSingboxOutbounds,
-      { type: "direct", tag: "direct" },
-    ];
+    const outbounds: Record<string, unknown>[] = [];
     if (allSingboxProxyTags.length > 0) {
-      outbounds.push({
-        type: "urltest",
-        tag: "auto",
-        outbounds: allSingboxProxyTags,
-        url: "https://www.google.com/generate_204",
-        interval: "3m",
-        tolerance: 150,
-        interrupt_exist_connections: false,
-      });
+      outbounds.push(
+        {
+          type: "selector",
+          tag: "select",
+          outbounds: ["auto", ...allSingboxProxyTags],
+          default: "auto",
+        },
+        {
+          type: "urltest",
+          tag: "auto",
+          outbounds: allSingboxProxyTags,
+          url: "https://www.google.com/generate_204",
+          interval: "3m",
+          tolerance: 150,
+          interrupt_exist_connections: false,
+        },
+      );
     }
+    outbounds.push(...allSingboxOutbounds, { type: "direct", tag: "direct" });
     const singboxDoc = patchSingboxRuDirect({
       dns: { servers: [{ tag: "local", address: "1.1.1.1" }], rules: [] },
       outbounds,
-      route: { rules: [], final: allSingboxProxyTags.length > 0 ? "auto" : "direct" },
+      route: { rules: [], final: allSingboxProxyTags.length > 0 ? "select" : "direct" },
     });
     return {
       format,
@@ -366,9 +378,7 @@ export async function renderUnifiedUserSubscription(input: {
     routing:
       allXrayProxyTags.length > 0
         ? {
-            balancers: [
-              { tag: "auto", selector: allXrayProxyTags, strategy: { type: "leastPing" } },
-            ],
+            balancers: [buildXrayLeastLoadBalancer(allXrayProxyTags)],
             rules: [{ type: "field", network: "tcp,udp", balancerTag: "auto" }],
           }
         : { rules: [] },

@@ -1,4 +1,46 @@
+import { resolveSidecarTls } from "./relayProfileNames";
+import { sidecarLockCredentials, type SidecarSubscriber } from "./relaySidecarAuth";
 import type { BackboneStack, RelayBackboneParams, RelayPairConfig, RelayPairSecrets } from "./types";
+
+export const ENTRY_HY2_FAST_PORT = 24443;
+
+/** Build managed sing-box Hysteria2 fast-ru inbound on RU entry (:24443) when verified TLS is configured. */
+export function buildManagedEntryHy2FastInbound(
+  config: RelayPairConfig,
+  secrets: RelayPairSecrets,
+  subscribers: SidecarSubscriber[] = [],
+): Record<string, unknown> | null {
+  if (config.adoption || process.env.RELAY_E2E_LOCAL_XRAY === "1" || config.relayE2eDockerMode === true) {
+    return null;
+  }
+  const tls = resolveSidecarTls(config);
+  const obfs = secrets.hy2ObfsPassword?.trim();
+  if (!tls.fastRuEnabled || !tls.entryCertPath || !tls.entryKeyPath || !obfs) {
+    return null;
+  }
+  let users = subscribers
+    .filter((s) => !s.disabled)
+    .map((s) => ({ name: s.token, password: `${s.token}:${s.token}` }));
+  if (users.length === 0) {
+    const lock = sidecarLockCredentials(secrets.subscriptionSyncKey);
+    users = [{ name: lock.hy2User, password: `${lock.hy2User}:${lock.hy2Pass}` }];
+  }
+  return {
+    type: "hysteria2",
+    tag: "hy2-fast-in",
+    listen: "::",
+    listen_port: ENTRY_HY2_FAST_PORT,
+    obfs: { type: "salamander", password: obfs },
+    users,
+    tls: {
+      enabled: true,
+      server_name: tls.hy2Sni,
+      alpn: ["h3"],
+      certificate_path: tls.entryCertPath,
+      key_path: tls.entryKeyPath,
+    },
+  };
+}
 
 type Json = Record<string, unknown>;
 
@@ -98,6 +140,7 @@ function entryFastJson(
   secrets: RelayPairSecrets,
   backbone: RelayBackboneParams,
   lists: EntryRoutingLists,
+  subscribers: SidecarSubscriber[] = [],
 ): Json {
   const userspace = config.entryUserspaceWireguard;
   const adopt = config.adoption;
@@ -182,6 +225,9 @@ function entryFastJson(
   ];
   if (secrets.entryHy2FastInbound) {
     inbounds.push(secrets.entryHy2FastInbound);
+  } else {
+    const managedFast = buildManagedEntryHy2FastInbound(config, secrets, subscribers);
+    if (managedFast) inbounds.push(managedFast);
   }
   const routeFinal = adopt?.entryRouteFinal ?? "direct-wan";
   const outbounds: unknown[] = [
@@ -253,6 +299,7 @@ export function renderEntryFastJson(
   secrets: RelayPairSecrets,
   backbone: RelayBackboneParams,
   lists: EntryRoutingLists = MINIMAL_ENTRY_ROUTING_LISTS,
+  subscribers: SidecarSubscriber[] = [],
 ): string {
-  return JSON.stringify(entryFastJson(config, secrets, backbone, lists), null, 2) + "\n";
+  return JSON.stringify(entryFastJson(config, secrets, backbone, lists, subscribers), null, 2) + "\n";
 }

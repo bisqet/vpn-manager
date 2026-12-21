@@ -44,7 +44,7 @@ describe("relayExitSubscriptionBuild", () => {
     expect(sb.dns.servers[0]).toEqual({ tag: "local", address: "1.1.1.1" });
     expect(sb.route.rules.filter((r) => r.outbound === "direct")).toHaveLength(1);
     const remoteSets = sb.route.rule_set.filter((r) => r.type === "remote");
-    expect(remoteSets.every((r) => r.download_detour === "auto")).toBe(true);
+    expect(remoteSets.every((r) => r.download_detour === "select")).toBe(true);
 
     const decodedLinks = Buffer.from(art.bundle["sub.txt"], "base64").toString("utf8");
     expect(decodedLinks).toContain("hysteria2://");
@@ -140,5 +140,104 @@ describe("relayExitSubscriptionBuild", () => {
     const decodedLinks = Buffer.from(art.bundle["sub.txt"], "base64").toString("utf8");
     expect(decodedLinks).toContain("insecure=1");
     expect(decodedLinks).toContain("allow_insecure=1");
+  });
+
+  test("full 9 RU-relay profiles with verified sidecarTls, select+auto groups, weighted leastLoad, and no old/yahoo names", async () => {
+    const config = withDefaultRelayConfig({
+      name: "t",
+      entryAddresses: { ipv4: "203.0.113.1" },
+      exitAddresses: { ipv4: "203.0.113.2", tlsName: "exit.test" },
+      profileNamePrefix: "De-frankfurt",
+      sidecarTls: {
+        verified: true,
+        domain: "sub.example.test",
+        certPath: "/etc/vpn-relay/certs/sub.example.test/fullchain.pem",
+        keyPath: "/etc/vpn-relay/certs/sub.example.test/privkey.pem",
+        entryCertPath: "/etc/letsencrypt/live/sub.example.test/fullchain.pem",
+        entryKeyPath: "/etc/letsencrypt/live/sub.example.test/privkey.pem",
+      },
+    });
+    const secrets = await generateRelayPairSecrets();
+    const input = { displayName: "alice", token: "d".repeat(32) };
+    const enriched = enrichRelaySubscriberArtifacts(
+      config,
+      secrets,
+      input,
+      buildRelaySubscriberArtifacts(config, secrets, input),
+    );
+
+    const decodedLinks = Buffer.from(enriched.bundle["sub.txt"], "base64")
+      .toString("utf8")
+      .split("\n")
+      .filter(Boolean);
+    expect(decodedLinks).toHaveLength(9);
+    const fragments = decodedLinks.map((l) => decodeURIComponent(l.slice(l.indexOf("#") + 1)));
+    expect(fragments).toEqual([
+      "De-frankfurt Hysteria2 Fast",
+      "De-frankfurt Hysteria2 Backup",
+      "De-frankfurt VLESS XHTTP H3",
+      "De-frankfurt Hysteria2",
+      "De-frankfurt TUIC",
+      "De-frankfurt VLESS XHTTP Selfsteal",
+      "De-frankfurt VLESS XHTTP REALITY",
+      "De-frankfurt VLESS Vision",
+      "De-frankfurt VLESS TCP REALITY",
+    ]);
+    // No insecure flags and no old/yahoo in any profile name
+    expect(decodedLinks.some((l) => l.includes("insecure=1") || l.includes("allow_insecure=1") || l.includes("allowInsecure=1"))).toBe(false);
+    expect(fragments.some((f) => /old|yahoo/i.test(f))).toBe(false);
+
+    // Sing-box has 6 compatible outbounds (no xhttp) + select + auto
+    const sb = JSON.parse(enriched.bundle["singbox.json"]) as {
+      outbounds: { tag: string; type: string; outbounds?: string[]; transport?: { type?: string } }[];
+      route: { final: string };
+    };
+    expect(sb.route.final).toBe("select");
+    expect(sb.outbounds.some((o) => o.transport?.type === "xhttp")).toBe(false);
+    const sbSelect = sb.outbounds.find((o) => o.tag === "select");
+    const sbAuto = sb.outbounds.find((o) => o.tag === "auto");
+    expect(sbSelect?.type).toBe("selector");
+    expect(sbAuto?.type).toBe("urltest");
+    expect(sbAuto?.outbounds).toEqual(["hy2-fast", "hy2-b", "hy2", "tuic", "vision", "tcp-reality"]);
+    expect(sbSelect?.outbounds).toEqual(["auto", "hy2-fast", "hy2-b", "hy2", "tuic", "vision", "tcp-reality"]);
+
+    // Clash has 6 compatible proxies + select + auto, all verified TLS
+    const clash = enriched.clash as {
+      proxies: { name: string; type: string; "skip-cert-verify"?: boolean }[];
+      "proxy-groups": { name: string; type: string; proxies: string[] }[];
+    };
+    expect(clash.proxies).toHaveLength(6);
+    expect(clash["proxy-groups"].map((g) => g.name)).toEqual(["select", "auto"]);
+    expect(clash.proxies.filter((p) => p.type === "hysteria2" || p.type === "tuic").every((p) => p["skip-cert-verify"] === false)).toBe(true);
+
+    // Xray has weighted leastLoad balancer prioritizing hy2-fast
+    const xr = enriched.xray as {
+      outbounds: { tag: string }[];
+      routing: { balancers: { tag: string; strategy: { type: string; settings: { costs: { match: string; value: number }[] } }; fallbackTag: string }[] };
+    };
+    const balancer = xr.routing.balancers[0]!;
+    expect(balancer.strategy.type).toBe("leastLoad");
+    expect(balancer.fallbackTag).toBe("hy2-fast");
+    expect(balancer.strategy.settings.costs[0]).toEqual({ regexp: true, match: "hy2-fast$", value: 0 });
+    expect(xr.outbounds.map((o) => o.tag)).toContain("xhttp-h3");
+    expect(xr.outbounds.map((o) => o.tag)).toContain("xhttp-selfsteal");
+    expect(xr.outbounds.map((o) => o.tag)).toContain("xhttp-reality");
+    expect(xr.outbounds.map((o) => o.tag)).toContain("tcp-reality");
+
+    // Exit sidecars include test-xray-exit with all 4 inbounds
+    const sidecars = renderExitSidecarAuthFiles({
+      config,
+      secrets,
+      subscribers: [{ token: input.token, disabled: false }],
+    });
+    const xrayCfgRaw = sidecars["/opt/vpn-manager/test-xray-exit/config.json"];
+    expect(xrayCfgRaw).toBeDefined();
+    const xrayCfg = JSON.parse(xrayCfgRaw!) as { inbounds: { tag: string; port: number }[] };
+    expect(xrayCfg.inbounds.map((i) => [i.tag, i.port])).toEqual([
+      ["xhttp-h3-in", 17443],
+      ["xhttp-selfsteal-in", 8443],
+      ["xhttp-reality-in", 2053],
+      ["tcp-reality-in", 51468],
+    ]);
   });
 });

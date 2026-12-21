@@ -45,7 +45,7 @@ export const relayBackboneParamsSchema = z.object({
 
 export type RelayBackboneParams = z.infer<typeof relayBackboneParamsSchema>;
 
-export const relaySidecarSlotSchema = z.enum(["hy2", "hy2b", "tuic", "selfsteal", "awg"]);
+export const relaySidecarSlotSchema = z.enum(["hy2", "hy2b", "tuic", "selfsteal", "awg", "xray-exit"]);
 
 export const relaySidecarAdoptionSchema = z.object({
   slot: relaySidecarSlotSchema,
@@ -156,6 +156,10 @@ export const relaySidecarTlsSchema = z.object({
   certPath: z.string().min(1).optional(),
   /** Optional private key path override on the exit host (defaults to secrets.tuicTlsKeyPath). */
   keyPath: z.string().min(1).optional(),
+  /** Optional certificate path on the entry host for fast-ru Hysteria2 (defaults to certPath). */
+  entryCertPath: z.string().min(1).optional(),
+  /** Optional private key path on the entry host for fast-ru Hysteria2 (defaults to keyPath). */
+  entryKeyPath: z.string().min(1).optional(),
 });
 
 export type RelaySidecarTls = z.infer<typeof relaySidecarTlsSchema>;
@@ -220,6 +224,9 @@ export const relayPairSecretsSchema = z.object({
   cdnEdgeTokenHex: z.string().optional(),
   cdnVlessencServerDecryption: z.string().optional(),
   cdnVlessencClientEncryption: z.string().optional(),
+  /** Exit Xray sidecar VLESS encryption keypair (mlkem768x25519plus.native X25519 auth). */
+  exitXrayVlessencDecryption: z.string().optional(),
+  exitXrayVlessencEncryption: z.string().optional(),
   /** subs-users.json token -> panel email identities for that subscriber */
   subscriberPanelEmailsByToken: z.record(z.string(), z.array(z.string())).optional(),
   panelImportedClients: z

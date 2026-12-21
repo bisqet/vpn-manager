@@ -3,7 +3,7 @@ import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle
 import { fetchRemoteFiles } from "./relayRemote";
 import type { SshExecFn } from "../vpn/sshExec";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
-import { ensureVisionRealityMaterial } from "./keys";
+import { ensureExitXrayMaterials, ensureVisionRealityMaterial } from "./keys";
 import { renderedRelayRemotePaths } from "./relayApplyPaths";
 import { provisionRelayExitLocalPanel } from "./relayE2eLocalPanel";
 import { listRelaySubscribers } from "./relaySubscriberDb";
@@ -46,6 +46,7 @@ export async function buildRelayDesiredState(opts: {
   let secrets = opts.secrets;
   if (!skipExitSubsPipeline && !opts.config.adoption && !dockerE2e) {
     secrets = await ensureVisionRealityMaterial(secrets);
+    secrets = await ensureExitXrayMaterials(secrets);
   }
   let exitHasWorkingPanel = false;
   try {
@@ -94,7 +95,8 @@ export async function buildRelayDesiredState(opts: {
     }
   }
 
-  let entryDesired = { ...renderEntryRelayFiles(opts.config, secrets).files };
+  const sidecarSubs = subsRows.map((s) => ({ token: s.token, disabled: s.disabled === 1 }));
+  let entryDesired = { ...renderEntryRelayFiles(opts.config, secrets, undefined, sidecarSubs).files };
   let exitDesired = {
     ...renderExitRelayFiles(opts.config, secrets, { skipVisionSidecar: exitHasWorkingPanel }).files,
   };

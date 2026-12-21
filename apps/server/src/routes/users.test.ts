@@ -183,11 +183,11 @@ describe("global vpn users and unified multi-chain subscriptions", () => {
 
     const subPath = patched.user.subscriptionPath;
 
-    // 1. Raw format: 6 profiles (3 per chain)
+    // 1. Raw format: 16 profiles (8 per chain without verified sidecarTls)
     const rawRes = await app.request(`${subPath}?format=raw`);
     expect(rawRes.status).toBe(200);
     const rawLines = (await rawRes.text()).trim().split("\n").filter(Boolean);
-    expect(rawLines).toHaveLength(6);
+    expect(rawLines).toHaveLength(16);
     expect(rawLines.some((l) => l.includes("de-frankfurt"))).toBe(true);
     expect(rawLines.some((l) => l.includes("nl-amsterdam"))).toBe(true);
 
@@ -195,9 +195,9 @@ describe("global vpn users and unified multi-chain subscriptions", () => {
     const b64Res = await app.request(subPath);
     expect(b64Res.status).toBe(200);
     const decoded = Buffer.from((await b64Res.text()).trim(), "base64").toString("utf8").trim().split("\n");
-    expect(decoded).toHaveLength(6);
+    expect(decoded).toHaveLength(16);
 
-    // 3. Clash format (via UA and via ?format=clash): 6 unique proxy names
+    // 3. Clash format (via UA and via ?format=clash): 10 unique proxy names (5 per chain)
     const clashRes = await app.request(subPath, {
       headers: { "User-Agent": "ClashMeta/1.18" },
     });
@@ -206,10 +206,13 @@ describe("global vpn users and unified multi-chain subscriptions", () => {
       proxies: { name: string }[];
       "proxy-groups": { name: string; proxies: string[] }[];
     };
-    expect(clashDoc.proxies).toHaveLength(6);
+    expect(clashDoc.proxies).toHaveLength(10);
     const clashNames = clashDoc.proxies.map((p) => p.name);
-    expect(new Set(clashNames).size).toBe(6);
-    expect(clashDoc["proxy-groups"][0]?.proxies).toEqual(clashNames);
+    expect(new Set(clashNames).size).toBe(10);
+    expect(clashDoc["proxy-groups"][0]?.name).toBe("select");
+    expect(clashDoc["proxy-groups"][0]?.proxies).toEqual(["auto", ...clashNames]);
+    expect(clashDoc["proxy-groups"][1]?.name).toBe("auto");
+    expect(clashDoc["proxy-groups"][1]?.proxies).toEqual(clashNames);
 
     // 4. Sing-box format: 6 unique proxy outbound tags + direct + auto
     const sbRes = await app.request(`${subPath}?format=singbox`);
@@ -229,7 +232,7 @@ describe("global vpn users and unified multi-chain subscriptions", () => {
     const sbTags = sbDoc.outbounds.map((o) => o.tag);
     expect(new Set(sbTags).size).toBe(sbTags.length);
     const sbAuto = sbDoc.outbounds.find((o) => o.tag === "auto");
-    expect(sbAuto?.outbounds).toHaveLength(6);
+    expect(sbAuto?.outbounds).toHaveLength(10);
     expect(sbAuto?.interval).toBe("3m");
     expect(sbAuto?.tolerance).toBe(150);
     expect(sbAuto?.interrupt_exist_connections).toBe(false);
@@ -245,7 +248,7 @@ describe("global vpn users and unified multi-chain subscriptions", () => {
     }[];
     const xrayTags = xrayArr[0]!.outbounds.map((o) => o.tag);
     expect(new Set(xrayTags).size).toBe(xrayTags.length);
-    expect(xrayArr[0]!.routing.balancers[0]!.selector).toHaveLength(6);
+    expect(xrayArr[0]!.routing.balancers[0]!.selector).toHaveLength(14);
 
     // Revoke chain2 -> drops to 3 profiles and cleans up relay_subscribers on chain2
     const revokeRes = await app.request(`/api/users/${created.user.id}`, {
@@ -255,7 +258,7 @@ describe("global vpn users and unified multi-chain subscriptions", () => {
     });
     expect(revokeRes.status).toBe(200);
     const afterRevokeRaw = await (await app.request(`${subPath}?format=raw`)).text();
-    expect(afterRevokeRaw.trim().split("\n").filter(Boolean)).toHaveLength(3);
+    expect(afterRevokeRaw.trim().split("\n").filter(Boolean)).toHaveLength(8);
     const chain2Subs = db
       .query<{ count: number }, [number]>(
         "SELECT COUNT(*) AS count FROM relay_subscribers WHERE relay_pair_id = ?",

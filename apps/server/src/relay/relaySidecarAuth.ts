@@ -217,10 +217,165 @@ export function renderVlessVisionSingboxConfig(input: {
   );
 }
 
-export function renderSidecarReloadScript(opts?: { includeVision?: boolean }): string {
-  const units = opts?.includeVision
-    ? "test-hy2.service test-hy2-b.service test-tuic.service test-vless-vision.service"
-    : "test-hy2.service test-hy2-b.service test-tuic.service";
+export const DEFAULT_XHTTP_REALITY_SNI = "de.mirror.debcached.net";
+export const DEFAULT_TCP_REALITY_SNI = "de.mirror.debcached.net";
+export const EXIT_XRAY_CONFIG_PATH = "/opt/vpn-manager/test-xray-exit/config.json";
+
+export function shouldRenderExitXraySidecar(
+  config: RelayPairConfig,
+  secrets: RelayPairSecrets,
+  opts?: { skipVisionSidecar?: boolean },
+): boolean {
+  if (opts?.skipVisionSidecar) return false;
+  if (process.env.RELAY_E2E_LOCAL_XRAY === "1" || config.relayE2eDockerMode === true) return false;
+  if (config.adoption) return false;
+  const selfsteal = secrets.panelRealityByTag?.["relay-selfsteal"];
+  const xhttpRel = secrets.panelRealityByTag?.["relay-xhttp-reality"];
+  const tcpRel = secrets.panelRealityByTag?.["relay-tcp-reality"];
+  return Boolean(
+    selfsteal?.privateKeyB64 &&
+      selfsteal.publicKeyB64 &&
+      selfsteal.shortIds[0] &&
+      xhttpRel?.privateKeyB64 &&
+      xhttpRel.publicKeyB64 &&
+      xhttpRel.shortIds[0] &&
+      tcpRel?.privateKeyB64 &&
+      tcpRel.publicKeyB64 &&
+      tcpRel.shortIds[0] &&
+      secrets.exitXrayVlessencDecryption?.trim() &&
+      secrets.exitXrayVlessencEncryption?.trim(),
+  );
+}
+
+export function renderExitXraySidecarConfig(input: {
+  config: RelayPairConfig;
+  secrets: RelayPairSecrets;
+  certPath: string;
+  keyPath: string;
+  tlsName: string;
+  subscribers: SidecarSubscriber[];
+  lockSeed?: string;
+}): string {
+  const selfsteal = input.secrets.panelRealityByTag!["relay-selfsteal"]!;
+  const xhttpRel = input.secrets.panelRealityByTag!["relay-xhttp-reality"]!;
+  const tcpRel = input.secrets.panelRealityByTag!["relay-tcp-reality"]!;
+  const decryption = input.secrets.exitXrayVlessencDecryption!.trim();
+
+  let baseClients = input.subscribers
+    .filter((s) => !s.disabled)
+    .map((s) => ({ id: normalizeVlessUuid(s.token), email: s.token }));
+  if (baseClients.length === 0) {
+    if (!input.lockSeed) {
+      throw new Error("relay render: exit xray clients empty but lockSeed (subscriptionSyncKey) missing");
+    }
+    const lock = sidecarLockCredentials(input.lockSeed);
+    baseClients = [{ id: lock.tuicUuid, email: lock.hy2User }];
+  }
+  const visionClients = baseClients.map((c) => ({ ...c, flow: "xtls-rprx-vision" }));
+
+  return (
+    JSON.stringify(
+      {
+        log: { loglevel: "warning" },
+        inbounds: [
+          {
+            tag: "xhttp-h3-in",
+            listen: "127.0.0.1",
+            port: 17443,
+            protocol: "vless",
+            settings: {
+              clients: baseClients,
+              decryption,
+            },
+            streamSettings: {
+              network: "xhttp",
+              xhttpSettings: { path: "/live/segments", mode: "auto" },
+              security: "tls",
+              tlsSettings: {
+                alpn: ["h3"],
+                certificates: [{ certificateFile: input.certPath, keyFile: input.keyPath }],
+              },
+            },
+          },
+          {
+            tag: "xhttp-selfsteal-in",
+            listen: "127.0.0.1",
+            port: 8443,
+            protocol: "vless",
+            settings: {
+              clients: visionClients,
+              decryption,
+            },
+            streamSettings: {
+              network: "xhttp",
+              xhttpSettings: { path: "/api/v2/sync", mode: "stream-one" },
+              security: "reality",
+              realitySettings: {
+                dest: "127.0.0.1:8444",
+                serverNames: [input.tlsName],
+                privateKey: selfsteal.privateKeyB64,
+                shortIds: selfsteal.shortIds,
+              },
+            },
+          },
+          {
+            tag: "xhttp-reality-in",
+            listen: "127.0.0.1",
+            port: 2053,
+            protocol: "vless",
+            settings: {
+              clients: baseClients,
+              decryption: "none",
+            },
+            streamSettings: {
+              network: "xhttp",
+              xhttpSettings: { path: "/assets/chunk", mode: "auto" },
+              security: "reality",
+              realitySettings: {
+                dest: `${DEFAULT_XHTTP_REALITY_SNI}:443`,
+                serverNames: [DEFAULT_XHTTP_REALITY_SNI],
+                privateKey: xhttpRel.privateKeyB64,
+                shortIds: xhttpRel.shortIds,
+              },
+            },
+          },
+          {
+            tag: "tcp-reality-in",
+            listen: "127.0.0.1",
+            port: 51468,
+            protocol: "vless",
+            settings: {
+              clients: baseClients,
+              decryption: "none",
+            },
+            streamSettings: {
+              network: "tcp",
+              security: "reality",
+              realitySettings: {
+                dest: `${DEFAULT_TCP_REALITY_SNI}:443`,
+                serverNames: [DEFAULT_TCP_REALITY_SNI],
+                privateKey: tcpRel.privateKeyB64,
+                shortIds: tcpRel.shortIds,
+              },
+            },
+          },
+        ],
+        outbounds: [
+          { tag: "direct", protocol: "freedom" },
+          { tag: "block", protocol: "blackhole" },
+        ],
+      },
+      null,
+      2,
+    ) + "\n"
+  );
+}
+
+export function renderSidecarReloadScript(opts?: { includeVision?: boolean; includeExitXray?: boolean }): string {
+  const unitList = ["test-hy2.service", "test-hy2-b.service", "test-tuic.service"];
+  if (opts?.includeVision) unitList.push("test-vless-vision.service");
+  if (opts?.includeExitXray) unitList.push("test-xray-exit.service");
+  const units = unitList.join(" ");
   return `#!/bin/bash
 set -euo pipefail
 systemctl try-reload-or-restart ${units} 2>/dev/null || {
@@ -262,6 +417,9 @@ export function renderExitSidecarAuthFiles(input: {
   const includeVision = shouldRenderVisionSidecar(input.config, input.secrets, {
     skipVisionSidecar: input.skipVisionSidecar,
   });
+  const includeExitXray = shouldRenderExitXraySidecar(input.config, input.secrets, {
+    skipVisionSidecar: input.skipVisionSidecar,
+  });
   const out: Record<string, string> = {
     "/opt/vpn-manager/test-hy2/config.yaml": dockerHy2 ? hy2YamlForDockerE2e(hy2) : hy2,
     "/opt/vpn-manager/test-hy2-b/config.yaml": dockerHy2 ? hy2YamlForDockerE2e(hy2b) : hy2b,
@@ -273,7 +431,7 @@ export function renderExitSidecarAuthFiles(input: {
       subscribers: input.subscribers,
       lockSeed,
     }),
-    "/usr/local/sbin/vpn-relay-reload-sidecars.sh": renderSidecarReloadScript({ includeVision }),
+    "/usr/local/sbin/vpn-relay-reload-sidecars.sh": renderSidecarReloadScript({ includeVision, includeExitXray }),
   };
   if (includeVision) {
     const vision = input.secrets.panelRealityByTag!["relay-vision"]!;
@@ -282,6 +440,17 @@ export function renderExitSidecarAuthFiles(input: {
       sni: DEFAULT_VISION_REALITY_SNI,
       privateKeyB64: vision.privateKeyB64,
       shortIds: vision.shortIds,
+      subscribers: input.subscribers,
+      lockSeed,
+    });
+  }
+  if (includeExitXray) {
+    out[EXIT_XRAY_CONFIG_PATH] = renderExitXraySidecarConfig({
+      config: input.config,
+      secrets: input.secrets,
+      certPath,
+      keyPath,
+      tlsName,
       subscribers: input.subscribers,
       lockSeed,
     });
