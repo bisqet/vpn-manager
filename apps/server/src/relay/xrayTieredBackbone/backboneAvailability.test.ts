@@ -76,6 +76,18 @@ describe("computeBackboneChainStatus", () => {
     expect(status.outage_count_24h).toBe(1);
     expect(status.downtime_seconds_24h).toBeGreaterThanOrEqual(120);
     expect(status.uptime_24h_pct).not.toBeNull();
+    expect(Array.isArray(status.dynamic_tier_rank)).toBe(true);
+    expect(Array.isArray(status.tier_stability)).toBe(true);
+  });
+
+  test("missing tier_stats in state yields computed rank without error", () => {
+    const status = computeBackboneChainStatus({
+      events: [],
+      state: { active_tier: "tier5-reverse" },
+      now: new Date("2030-06-01T12:00:00Z"),
+    });
+    expect(status.dynamic_tier_rank.length).toBeGreaterThan(0);
+    expect(status.tier_stability.length).toBe(status.dynamic_tier_rank.length);
   });
 });
 

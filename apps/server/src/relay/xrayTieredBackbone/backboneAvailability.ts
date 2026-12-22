@@ -1,3 +1,10 @@
+import {
+  normalizeTierStats,
+  rankDirectTiersByStability,
+  tierStabilitySummaries,
+  type BackboneStabilityState,
+  type TierStabilityRecord,
+} from "./backboneStability";
 import type { BackboneTierId } from "./tiers";
 import { isCdnBackboneTier } from "./tiers";
 
@@ -22,11 +29,23 @@ export type BackboneEvent = {
   latency_ms?: number | null;
 };
 
-export type BackboneWatchdogStateFile = {
+export type BackboneWatchdogStateFile = BackboneStabilityState & {
   active_tier?: string;
   open_outage_started_at?: string | null;
   consecutive_active_failures?: number;
   recovery_elapsed_s?: number;
+  tier_stats?: Partial<Record<string, Partial<TierStabilityRecord>>>;
+};
+
+export type BackboneTierStabilitySummary = {
+  tier: string;
+  rank: number;
+  score: number;
+  probe_ok: number;
+  probe_fail: number;
+  active_failures: number;
+  latency_ewma_ms: number | null;
+  last_fail_at: string | null;
 };
 
 export type BackboneChainStatus = {
@@ -42,6 +61,8 @@ export type BackboneChainStatus = {
   outage_count_7d: number;
   downtime_seconds_7d: number;
   recent_events: BackboneEvent[];
+  dynamic_tier_rank: string[];
+  tier_stability: BackboneTierStabilitySummary[];
 };
 
 const MS_DAY = 86_400_000;
@@ -143,10 +164,28 @@ function uptimePct(events: BackboneEvent[], windowMs: number, nowMs: number): nu
   return Math.min(100, Math.max(0, (up / (monitored / 1000)) * 100));
 }
 
+export function resolveBackboneStabilityView(
+  state: BackboneWatchdogStateFile | null,
+  configuredTiers: BackboneTierId[],
+  nowMs: number,
+): { dynamicRank: BackboneTierId[]; tierStability: BackboneTierStabilitySummary[] } {
+  const defaultLadder = configuredTiers.filter((t) => !isCdnBackboneTier(t));
+  const directConfigured = defaultLadder.length > 0 ? defaultLadder : ([] as BackboneTierId[]);
+  const stats = normalizeTierStats(state?.tier_stats, directConfigured);
+  const dynamicRank =
+    state?.dynamic_rank?.filter((t): t is BackboneTierId =>
+      directConfigured.includes(t as BackboneTierId),
+    ) ??
+    rankDirectTiersByStability(configuredTiers, stats, directConfigured, nowMs);
+  const tierStability = tierStabilitySummaries(dynamicRank, stats, directConfigured, nowMs);
+  return { dynamicRank, tierStability };
+}
+
 export function computeBackboneChainStatus(opts: {
   events: BackboneEvent[];
   state: BackboneWatchdogStateFile | null;
   now?: Date;
+  configuredTiers?: BackboneTierId[];
 }): BackboneChainStatus {
   const now = opts.now ?? new Date();
   const nowMs = now.getTime();
@@ -188,6 +227,18 @@ export function computeBackboneChainStatus(opts: {
     }
   }
 
+  const configured =
+    opts.configuredTiers ??
+    ([
+      "tier5-reverse",
+      "tier3-hy2",
+      "tier2-xhttp-tls",
+      "tier1-reality",
+      "tier4-tuic",
+      "tier6-cdn",
+    ] as BackboneTierId[]);
+  const stabilityView = resolveBackboneStabilityView(state, configured, nowMs);
+
   return {
     active_tier: active,
     status,
@@ -202,6 +253,8 @@ export function computeBackboneChainStatus(opts: {
     outage_count_7d: outages7.length,
     downtime_seconds_7d: downtime7,
     recent_events: recent,
+    dynamic_tier_rank: stabilityView.dynamicRank,
+    tier_stability: stabilityView.tierStability,
   };
 }
 

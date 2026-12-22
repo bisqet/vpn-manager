@@ -237,6 +237,10 @@ describe("xray tiered backbone", () => {
     expect(py).toContain("PROBE_RULE_MAP");
     expect(py).toContain("probe_candidates_parallel");
     expect(py).toContain("first_responder=True");
+    expect(py).toContain("import stability as stab");
+    expect(renderEntryRelayFiles(config, secrets).files["/usr/local/lib/vpn-backbone/stability.py"]).toContain(
+      "rank_direct_tiers",
+    );
     expect(py).toContain("connectivitycheck.gstatic.com/generate_204");
     expect(py).toContain("retry-after-rc56");
     expect(py).toContain("SECONDARY_PROBE_URL");

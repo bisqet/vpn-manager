@@ -13,7 +13,12 @@ import {
   renderExitTier2NginxVhost,
 } from "./renderBackboneXray";
 import { renderBackboneUdpBridgeJson } from "./renderUdpBridge";
-import { WATCHDOG_DEPLOY_PATH, renderBackboneWatchdogPy } from "./renderWatchdog";
+import {
+  STABILITY_DEPLOY_PATH,
+  WATCHDOG_DEPLOY_PATH,
+  renderBackboneStabilityPy,
+  renderBackboneWatchdogPy,
+} from "./renderWatchdog";
 import { renderXrayTieredSystemdUnits } from "./renderSystemd";
 import { BACKBONE_STATE_DIR } from "./constants";
 import { resolveTier2TlsPlan, userSuppliedCustomTier2Domain } from "./tier2Domain";
@@ -35,6 +40,7 @@ export function renderXrayTieredEntryFiles(
     [BACKBONE_LADDER_PATH]: renderBackboneLadderFile(config, tier2Included, services),
     [BACKBONE_ACTIVE_TIER_PATH]: "tier5-reverse\n",
     [WATCHDOG_DEPLOY_PATH]: renderBackboneWatchdogPy(),
+    [STABILITY_DEPLOY_PATH]: renderBackboneStabilityPy(),
     [`${BACKBONE_STATE_DIR}/.keep`]: "",
     ...renderXrayTieredSystemdUnits(),
   };

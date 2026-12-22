@@ -11,6 +11,11 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
+_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+import stability as stab  # noqa: E402
+
 ETC = os.environ.get("VPN_BACKBONE_ETC", "/etc/vpn-relay")
 STATE_DIR = os.environ.get("VPN_BACKBONE_STATE_DIR", "/var/lib/vpn-backbone")
 LADDER_PATH = os.path.join(ETC, "backbone-ladder.json")
@@ -65,6 +70,7 @@ SECONDARY_PROBE_URL = os.environ.get(
 
 MAX_EVENTS_LINES = 10_000
 MAX_EVENTS_AGE_DAYS = 30
+STANDBY_PROBE_EVERY_S = int(os.environ.get("BACKBONE_STANDBY_PROBE_EVERY_S", "90"))
 
 
 def utc_now() -> str:
@@ -112,6 +118,11 @@ def load_state() -> dict[str, Any]:
         "consecutive_active_failures": 0,
         "recovery_elapsed_s": 0,
         "open_outage_started_at": None,
+        "tier_stats": {},
+        "dynamic_rank": [],
+        "last_stability_switch_at": None,
+        "standby_probe_index": 0,
+        "last_standby_probe_at": 0.0,
     }
 
 
@@ -138,6 +149,96 @@ def probeable_tiers(doc: dict[str, Any]) -> list[str]:
 def primary_tier(doc: dict[str, Any]) -> str:
     tiers = ladder_tiers(doc)
     return tiers[0] if tiers else "tier5-reverse"
+
+
+def ensure_stability_state(st: dict[str, Any], doc: dict[str, Any]) -> None:
+    direct = probeable_tiers(doc)
+    st.setdefault("tier_stats", {})
+    st["tier_stats"] = stab.normalize_tier_stats(st.get("tier_stats"), direct)
+    st.setdefault("standby_probe_index", 0)
+    st.setdefault("last_stability_switch_at", None)
+    st.setdefault("last_standby_probe_at", 0.0)
+    refresh_dynamic_rank(st, doc)
+
+
+def refresh_dynamic_rank(st: dict[str, Any], doc: dict[str, Any]) -> None:
+    configured = ladder_tiers(doc)
+    st["dynamic_rank"] = stab.rank_direct_tiers(
+        configured,
+        st.get("tier_stats") or {},
+        configured,
+        time.time(),
+    )
+
+
+def stability_primary(st: dict[str, Any], doc: dict[str, Any]) -> str:
+    ensure_stability_state(st, doc)
+    rank = st.get("dynamic_rank") or []
+    if rank:
+        return rank[0]
+    return primary_tier(doc)
+
+
+def update_tier_probe_stat(st: dict[str, Any], tier: str, ok: bool, latency_ms: float | None) -> None:
+    if "tier_stats" not in st:
+        st["tier_stats"] = {}
+    cur = st["tier_stats"].get(tier) or stab.empty_tier_stats()
+    st["tier_stats"][tier] = stab.record_probe(cur, ok, latency_ms, utc_now())
+
+
+def record_active_drop(st: dict[str, Any], tier: str) -> None:
+    if tier == CDN_TIER:
+        return
+    if "tier_stats" not in st:
+        st["tier_stats"] = {}
+    cur = st["tier_stats"].get(tier) or stab.empty_tier_stats()
+    st["tier_stats"][tier] = stab.record_active_failure(cur, utc_now())
+
+
+def standby_probe_tick(st: dict[str, Any], doc: dict[str, Any], active: str) -> None:
+    ensure_stability_state(st, doc)
+    now = time.time()
+    if now - float(st.get("last_standby_probe_at") or 0) < STANDBY_PROBE_EVERY_S:
+        return
+    st["last_standby_probe_at"] = now
+    direct = [t for t in probeable_tiers(doc) if t != active]
+    if not direct:
+        return
+    idx = int(st.get("standby_probe_index") or 0) % len(direct)
+    tier = direct[idx]
+    st["standby_probe_index"] = (idx + 1) % len(direct)
+    ok, lat, _ = probe_tier(tier)
+    ts = utc_now()
+    cur = st["tier_stats"].get(tier) or stab.empty_tier_stats()
+    st["tier_stats"][tier] = stab.record_probe(cur, ok, lat, ts)
+    st["tier_stats"][tier]["last_standby_probe_at"] = ts
+    refresh_dynamic_rank(st, doc)
+
+
+def maybe_stability_promote(st: dict[str, Any], doc: dict[str, Any], active: str) -> str | None:
+    if active == CDN_TIER:
+        return None
+    ensure_stability_state(st, doc)
+    rank = st.get("dynamic_rank") or []
+    if not rank:
+        return None
+    challenger = rank[0]
+    if challenger == active:
+        return None
+    if not stab.should_promote(
+        active,
+        challenger,
+        st["tier_stats"],
+        ladder_tiers(doc),
+        st.get("last_stability_switch_at"),
+        time.time(),
+    ):
+        return None
+    ok, lat, _ = probe_tier(challenger)
+    cur = st["tier_stats"].get(challenger) or stab.empty_tier_stats()
+    st["tier_stats"][challenger] = stab.record_probe(cur, ok, lat, utc_now())
+    refresh_dynamic_rank(st, doc)
+    return challenger if ok else None
 
 
 def tier_probe_port(tier: str) -> int | None:
@@ -344,9 +445,13 @@ def hot_swap_tier(active_tier: str, doc: dict[str, Any], reason: str) -> str:
 
 
 def run_failover(state: dict[str, Any], doc: dict[str, Any], reason: str, exclude: str | None) -> str:
+    if exclude and exclude != CDN_TIER:
+        record_active_drop(state, exclude)
+    ensure_stability_state(state, doc)
     tiers = ladder_tiers(doc)
     candidates = [t for t in tiers if t != CDN_TIER and t != exclude]
     winner = probe_candidates_parallel(candidates, first_responder=True)
+    refresh_dynamic_rank(state, doc)
     if winner is not None:
         hot_swap_tier(winner, doc, reason)
         return winner
@@ -355,15 +460,12 @@ def run_failover(state: dict[str, Any], doc: dict[str, Any], reason: str, exclud
 
 
 def run_recovery_check(state: dict[str, Any], doc: dict[str, Any]) -> bool:
-    cur = state.get("active_tier") or primary_tier(doc)
-    tiers = ladder_tiers(doc)
-    try:
-        cur_idx = tiers.index(cur)
-    except ValueError:
+    ensure_stability_state(state, doc)
+    cur = state.get("active_tier") or stability_primary(state, doc)
+    rank = state.get("dynamic_rank") or probeable_tiers(doc)
+    candidates = stab.recovery_candidates(rank, cur)
+    if not candidates:
         return False
-    if cur_idx <= 0:
-        return False
-    candidates = tiers[:cur_idx]
     winner = probe_candidates_parallel(candidates, first_responder=False)
     if winner is not None:
         hot_swap_tier(winner, doc, f"recovery from {cur}")
@@ -418,8 +520,11 @@ def main() -> int:
             time.sleep(INTERVAL_S)
             continue
 
+        ensure_stability_state(st, doc)
         ok1, lat1, info1 = probe_port(ACTIVE_PROBE_PORT, url=PROBE_URL)
         if ok1:
+            if active != CDN_TIER:
+                update_tier_probe_stat(st, active, True, lat1)
             log_event({"type": "probe_ok", "tier": active, "latency_ms": lat1})
             st["consecutive_active_failures"] = 0
             if st.get("open_outage_started_at"):
@@ -432,8 +537,26 @@ def main() -> int:
                     }
                 )
                 st["open_outage_started_at"] = None
+            if active != CDN_TIER:
+                standby_probe_tick(st, doc, active)
+                refresh_dynamic_rank(st, doc)
+                promoted = maybe_stability_promote(st, doc, active)
+                if promoted:
+                    method = hot_swap_tier(promoted, doc, "stability-rank-promote")
+                    st["last_stability_switch_at"] = utc_now()
+                    log_event(
+                        {
+                            "type": "tier_switch",
+                            "from_tier": active,
+                            "to_tier": promoted,
+                            "reason": "stability-rank-promote",
+                            "method": method,
+                        }
+                    )
+                    active = promoted
+            ideal = stability_primary(st, doc)
             st["recovery_elapsed_s"] = st.get("recovery_elapsed_s", 0) + INTERVAL_S
-            if active != primary and st["recovery_elapsed_s"] >= RECOVERY_S:
+            if active != ideal and active != CDN_TIER and st["recovery_elapsed_s"] >= RECOVERY_S:
                 st["recovery_elapsed_s"] = 0
                 if run_recovery_check(st, doc):
                     active = open(ACTIVE_PATH, encoding="utf-8").read().strip()

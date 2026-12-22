@@ -1,3 +1,11 @@
+import {
+  emptyTierStabilityRecord,
+  rankDirectTiersByStability,
+  recordActiveTierFailure,
+  recoveryCandidatesAbove,
+  shouldStabilityPromoteActiveTier,
+  type TierStabilityRecord,
+} from "./backboneStability";
 import type { BackboneTierId } from "./tiers";
 import { isCdnBackboneTier, probeableBackboneTiers } from "./tiers";
 import {
@@ -22,6 +30,9 @@ export type BackboneWatchdogState = {
   active: BackboneTierId;
   consecutiveActiveFailures: number;
   ticksSinceRecoveryCheck: number;
+  tierStats?: Partial<Record<BackboneTierId, TierStabilityRecord>>;
+  dynamicRank?: BackboneTierId[];
+  lastStabilitySwitchAt?: string | null;
 };
 
 export type BackboneWatchdogStep = {
@@ -96,18 +107,37 @@ export function probeCandidatesParallel(
   return { winner, probedTiers };
 }
 
+function statsMap(state: BackboneWatchdogState, ladder: BackboneTierId[]): Record<string, TierStabilityRecord> {
+  const out: Record<string, TierStabilityRecord> = {};
+  for (const tier of probeableBackboneTiers(ladder)) {
+    out[tier] = { ...emptyTierStabilityRecord(), ...state.tierStats?.[tier] };
+  }
+  return out;
+}
+
 export function backboneWatchdogStep(
   ladder: BackboneTierId[],
   state: BackboneWatchdogState,
   probe: (tier: BackboneTierId) => boolean,
-  opts?: { tickSec?: number },
+  opts?: { tickSec?: number; nowMs?: number },
 ): BackboneWatchdogStep {
   const tickSec = opts?.tickSec ?? BACKBONE_WATCHDOG_DEFAULTS.activeIntervalSec;
-  let { active, consecutiveActiveFailures, ticksSinceRecoveryCheck } = state;
+  const nowMs = opts?.nowMs ?? Date.now();
+  let {
+    active,
+    consecutiveActiveFailures,
+    ticksSinceRecoveryCheck,
+    tierStats = {},
+    dynamicRank,
+    lastStabilitySwitchAt,
+  } = state;
   let switchedTo: BackboneTierId | null = null;
   let blindCdnSwitch = false;
   let probedTiers: BackboneTierId[] = [];
-  const primary = ladder[0];
+  const statsByTier = statsMap({ ...state, tierStats }, ladder);
+  const rank =
+    dynamicRank ?? rankDirectTiersByStability(ladder, statsByTier, ladder, nowMs);
+  const idealPrimary = rank[0] ?? ladder[0];
 
   const cdnConfigured = ladder.includes("tier6-cdn");
 
@@ -124,10 +154,31 @@ export function backboneWatchdogStep(
   if (activeHealthy) {
     consecutiveActiveFailures = 0;
     ticksSinceRecoveryCheck += tickSec;
-    if (primary && active !== primary && ticksSinceRecoveryCheck >= BACKBONE_WATCHDOG_DEFAULTS.recoveryIntervalSec) {
+    const challenger = rank[0];
+    if (
+      challenger &&
+      challenger !== active &&
+      shouldStabilityPromoteActiveTier({
+        active,
+        challenger,
+        statsByTier,
+        defaultLadder: ladder,
+        lastStabilitySwitchAt,
+        nowMs,
+      }) &&
+      probe(challenger)
+    ) {
+      active = challenger;
+      switchedTo = challenger;
+      lastStabilitySwitchAt = new Date(nowMs).toISOString();
+    } else if (
+      idealPrimary &&
+      active !== idealPrimary &&
+      active !== "tier6-cdn" &&
+      ticksSinceRecoveryCheck >= BACKBONE_WATCHDOG_DEFAULTS.recoveryIntervalSec
+    ) {
       ticksSinceRecoveryCheck = 0;
-      const rank = ladder.indexOf(active);
-      const higher = rank > 0 ? ladder.slice(0, rank).filter((t) => !isCdnBackboneTier(t)) : [];
+      const higher = recoveryCandidatesAbove(rank, active);
       const parallel = probeCandidatesParallel(ladder, higher, probe, { mode: "priority" });
       probedTiers = parallel.probedTiers;
       if (parallel.winner) {
@@ -138,6 +189,12 @@ export function backboneWatchdogStep(
   } else {
     consecutiveActiveFailures += 1;
     ticksSinceRecoveryCheck = 0;
+    if (!isCdnBackboneTier(active)) {
+      tierStats = {
+        ...tierStats,
+        [active]: recordActiveTierFailure(statsByTier[active] ?? emptyTierStabilityRecord(), new Date(nowMs).toISOString()),
+      };
+    }
     if (consecutiveActiveFailures >= BACKBONE_WATCHDOG_DEFAULTS.failLimit) {
       consecutiveActiveFailures = 0;
       const candidates = probeableBackboneTiers(ladder).filter((t) => t !== active);
@@ -154,8 +211,18 @@ export function backboneWatchdogStep(
     }
   }
 
+  const updatedStats = statsMap({ tierStats }, ladder);
+  const updatedRank = rankDirectTiersByStability(ladder, updatedStats, ladder, nowMs);
+
   return {
-    state: { active, consecutiveActiveFailures, ticksSinceRecoveryCheck },
+    state: {
+      active,
+      consecutiveActiveFailures,
+      ticksSinceRecoveryCheck,
+      tierStats,
+      dynamicRank: updatedRank,
+      lastStabilitySwitchAt,
+    },
     switchedTo,
     probedTiers,
     blindCdnSwitch,
