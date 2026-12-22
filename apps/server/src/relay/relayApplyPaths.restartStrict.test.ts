@@ -1,8 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
+  BACKBONE_LADDER_PATH,
+  XRAY_BACKBONE_CONFIG_PATH,
+  XRAY_BACKBONE_EXIT_SYSTEMD_UNIT,
+} from "./xrayTieredBackbone/constants";
+import {
   buildRequireUnitsActiveShell,
   buildRestartUnitsShell,
+  entryRestartUnitsForChangedPaths,
   exitRestartUnitsForChangedPaths,
 } from "./relayApplyPaths";
 
@@ -25,6 +31,24 @@ describe("strict systemd restart scripts", () => {
       backboneActive: "v6",
     });
     expect(units).not.toContain("vpn-relay.service");
+  });
+
+  test("exit xray backbone change restarts exit xray unit only (not entry vpn-backbone or vpn-fast)", () => {
+    const units = exitRestartUnitsForChangedPaths(new Set([XRAY_BACKBONE_CONFIG_PATH, BACKBONE_LADDER_PATH]), {
+      backboneActive: "v6",
+    });
+    expect(units).toContain(XRAY_BACKBONE_EXIT_SYSTEMD_UNIT);
+    expect(units).not.toContain("vpn-backbone.service");
+    expect(units).not.toContain("vpn-fast.service");
+  });
+
+  test("entry xray backbone change still restarts entry backbone units", () => {
+    const units = entryRestartUnitsForChangedPaths(
+      new Set([XRAY_BACKBONE_CONFIG_PATH, "/etc/vpn-relay/fast.json"]),
+    );
+    expect(units).toContain("vpn-backbone.service");
+    expect(units).toContain("vpn-backbone-udp-bridge.service");
+    expect(units).not.toContain(XRAY_BACKBONE_EXIT_SYSTEMD_UNIT);
   });
 
   test("skipMissingUnits scripts pass bash -n and only continue inside loops", () => {

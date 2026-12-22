@@ -2,6 +2,7 @@ import { RELAY_ETC_DIR } from "../defaults";
 import {
   WATCHDOG_SCRIPT_PATH,
   XRAY_BACKBONE_CONFIG_PATH,
+  XRAY_BACKBONE_EXIT_SYSTEMD_UNIT,
   XRAY_BACKBONE_UDP_BRIDGE_PATH,
 } from "./constants";
 
@@ -15,6 +16,23 @@ Wants=network-online.target
 
 ${body.trim()}
 `;
+}
+
+export function renderXrayTieredExitSystemdUnits(): Record<string, string> {
+  return {
+    [`${SYSTEMD}/${XRAY_BACKBONE_EXIT_SYSTEMD_UNIT}`]: unitAfterNetwork(
+      "vpn-manager Xray multiplex backbone (exit)",
+      `[Service]
+Type=simple
+ExecStart=/usr/local/bin/xray run -c ${XRAY_BACKBONE_CONFIG_PATH}
+Restart=on-failure
+RestartSec=3
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+[Install]
+WantedBy=multi-user.target
+`,
+    ),
+  };
 }
 
 export function renderXrayTieredSystemdUnits(): Record<string, string> {

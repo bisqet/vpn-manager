@@ -1,5 +1,9 @@
 import { RELAY_ETC_DIR } from "./defaults";
-import { XRAY_BACKBONE_CONFIG_PATH, XRAY_BACKBONE_UDP_BRIDGE_PATH } from "./xrayTieredBackbone/constants";
+import {
+  XRAY_BACKBONE_CONFIG_PATH,
+  XRAY_BACKBONE_EXIT_SYSTEMD_UNIT,
+  XRAY_BACKBONE_UDP_BRIDGE_PATH,
+} from "./xrayTieredBackbone/constants";
 import { relayApplyContentEqual } from "./fileDiff";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
@@ -262,7 +266,7 @@ export function entryRelayUnitNames(): string[] {
 export function exitRelayUnitNames(): string[] {
   return [
     "vpn-relay.service",
-    "vpn-backbone.service",
+    XRAY_BACKBONE_EXIT_SYSTEMD_UNIT,
     "vpn-fast.service",
     "vpn-backbone-watch.service",
     "test-hy2.service",
@@ -330,11 +334,11 @@ export function exitRestartUnitsForChangedPaths(
       !isInactiveStackRelayPath(p, backboneActive);
     if (relayEtc || EXIT_DEPLOY_ACTIVE_PATHS.some((ap) => ap === p)) {
       if (changedUsesXrayBackbone(changed) || p === XRAY_BACKBONE_CONFIG_PATH) {
-        units.add("vpn-backbone.service");
+        units.add(XRAY_BACKBONE_EXIT_SYSTEMD_UNIT);
       } else {
         units.add("vpn-relay.service");
+        units.add("vpn-fast.service");
       }
-      units.add("vpn-fast.service");
     }
     if (p === "/usr/local/sbin/vpn-backbone-watch.sh") units.add("vpn-backbone-watch.service");
     if (p === "/usr/local/sbin/vpn-fast-nat.sh") units.add("vpn-fast.service");

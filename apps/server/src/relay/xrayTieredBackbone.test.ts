@@ -395,6 +395,8 @@ describe("xray tiered backbone", () => {
     expect(bundle.files["/etc/vpn-relay/backbone.json"]).toBeDefined();
     expect(bundle.files["/etc/vpn-relay/rathole-server.toml"]).toBeUndefined();
     expect(bundle.files["/etc/systemd/system/vpn-backbone.service"]).toContain("xray run");
+    expect(bundle.files["/etc/systemd/system/vpn-backbone-xray-exit.service"]).toContain("xray run");
+    expect(renderExitRelayFiles(config, secrets).files["/etc/systemd/system/vpn-backbone-xray-exit.service"]).toBeDefined();
     const ladder = parseBackboneLadderJson(bundle.files["/etc/vpn-relay/backbone-ladder.json"]!);
     expect(ladder[0]).toBe("tier5-reverse");
     expect(bundle.files["/etc/vpn-relay/backbone.active-tier"]!.trim()).toBe("tier5-reverse");

@@ -34,7 +34,7 @@ export const ENTRY_MANAGED_UNITS = [
 
 export const EXIT_MANAGED_UNITS = [
   "vpn-relay.service",
-  "vpn-backbone.service",
+  "vpn-backbone-xray-exit.service",
   "vpn-fast.service",
   "vpn-ruexit-fw.service",
   "vpn-backbone-watch.service",
