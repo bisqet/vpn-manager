@@ -3,6 +3,7 @@ import type { RatholeServiceDef, RelayPairConfig, RelayPairSecrets } from "../ty
 import {
   BACKBONE_ACTIVE_PROBE_PORT,
   BACKBONE_API_PORT,
+  BACKBONE_TIER5_REVERSE_DOMAIN,
   BACKBONE_TIER_PROBE_BASE_PORT,
   TIER1_REALITY_PORT,
   TIER2_XHTTP_INTERNAL_PORT,
@@ -14,7 +15,7 @@ import { entryForwardInboundTags, entryForwardInbounds, exitForwardDispatcherInb
 import type { Tier2TlsPlan } from "./tier2Domain";
 import type { BackboneTierId } from "./tiers";
 import { probeInboundTag, probeRuleTag, probeableBackboneTiers, tierProbeNumber } from "./tiers";
-import { withTcpSockopt } from "./tcpSockopt";
+import { tier5ReverseTcpSockopt, withTcpSockopt, withTier5ReverseTcpSockopt } from "./tcpSockopt";
 import { backboneVlessUuidFromSyncKey } from "./vlessUuid";
 
 type Json = Record<string, unknown>;
@@ -61,7 +62,16 @@ function tier2Outbound(exitIp: string, domain: string, port: number, uuid: strin
       network: "xhttp",
       security: "tls",
       tlsSettings: { serverName: domain, alpn: ["h2"], allowInsecure: false },
-      xhttpSettings: { path: "/cdn-cgi/trace", mode: "auto" },
+      xhttpSettings: {
+        path: "/cdn-cgi/trace",
+        mode: "auto",
+        extra: {
+          xmux: {
+            hKeepAlivePeriod: 20,
+            hMaxReusableSecs: 55,
+          },
+        },
+      },
     }),
     mux: muxSettings(),
   };
@@ -97,10 +107,10 @@ export function renderEntryBackboneXray(
   if (!reality?.publicKeyB64 || !reality.shortIds[0]) {
     throw new Error("relay render: missing relay-backbone-reality material");
   }
-  const active = opts.activeTier ?? "tier1-reality";
   const ladder = buildDefaultBackboneLadder(config, {
     tier2Enabled: Boolean(opts.tier2),
   });
+  const active = opts.activeTier ?? ladder[0] ?? "tier5-reverse";
   const forwardTags = entryForwardInboundTags(services);
   const hy2Port = services.find((s) => s.name === "hy2")?.exitLocalPort ?? 443;
   const tuicPort = services.find((s) => s.name === "tuic")?.exitLocalPort ?? 15831;
@@ -118,24 +128,6 @@ export function renderEntryBackboneXray(
     tier4TuicDirectOutbound(exitIp, tuicPort, uuid, tlsSni),
     { tag: "tier3-hy2", protocol: "socks", settings: { servers: [{ address: "127.0.0.1", port: UDP_BRIDGE_SOCKS_PORT }] } },
     { tag: "tier4-tuic", protocol: "socks", settings: { servers: [{ address: "127.0.0.1", port: UDP_BRIDGE_SOCKS_PORT }] } },
-    {
-      tag: "tier5-reverse",
-      protocol: "vless",
-      settings: {
-        vnext: [{ address: exitIp, port: TIER1_REALITY_PORT, users: [{ id: uuid, encryption: "none" }] }],
-      },
-      streamSettings: {
-        network: "tcp",
-        security: "reality",
-        realitySettings: {
-          serverName: DEFAULT_TCP_REALITY_SNI,
-          publicKey: reality.publicKeyB64,
-          shortId: reality.shortIds[0],
-          fingerprint: "chrome",
-        },
-      },
-      mux: muxSettings(),
-    },
   ];
 
   if (opts.tier2) {
@@ -175,8 +167,8 @@ export function renderEntryBackboneXray(
         tag: inbound,
         listen: "127.0.0.1",
         port: BACKBONE_TIER_PROBE_BASE_PORT + num - 1,
-        protocol: "http",
-        settings: {},
+        protocol: "socks",
+        settings: { auth: "noauth", udp: true },
       },
     ];
   });
@@ -208,6 +200,9 @@ export function renderEntryBackboneXray(
 
   const doc = {
     log: { loglevel: "warning" },
+    reverse: {
+      portals: [{ tag: "tier5-reverse", domain: BACKBONE_TIER5_REVERSE_DOMAIN }],
+    },
     api: {
       tag: "api",
       listen: `127.0.0.1:${BACKBONE_API_PORT}`,
@@ -222,11 +217,19 @@ export function renderEntryBackboneXray(
         settings: { address: "127.0.0.1" },
       },
       {
+        tag: "tier5-portal-in",
+        listen: "127.0.0.1",
+        port: BACKBONE_API_PORT + 2,
+        protocol: "dokodemo-door",
+        settings: { address: "127.0.0.1", port: 1, network: "tcp" },
+        streamSettings: { sockopt: tier5ReverseTcpSockopt() },
+      },
+      {
         tag: "active-probe-in",
         listen: "127.0.0.1",
         port: BACKBONE_ACTIVE_PROBE_PORT,
-        protocol: "http",
-        settings: {},
+        protocol: "socks",
+        settings: { auth: "noauth", udp: true },
       },
       ...probeInbounds,
       ...entryForwardInbounds(services),
@@ -246,9 +249,10 @@ export function renderExitBackboneXray(
   services: RatholeServiceDef[],
   opts: { tier2?: Tier2TlsPlan | null },
 ): string {
+  const entryIp = config.entryAddresses.ipv4;
   const uuid = backboneVlessUuidFromSyncKey(secrets.subscriptionSyncKey);
   const reality = secrets.panelRealityByTag?.[REALITY_BACKBONE_TAG];
-  if (!reality?.privateKeyB64 || !reality.shortIds[0]) {
+  if (!reality?.privateKeyB64 || !reality.shortIds[0] || !reality.publicKeyB64) {
     throw new Error("relay render: missing relay-backbone-reality material");
   }
 
@@ -304,11 +308,39 @@ export function renderExitBackboneXray(
     settings: { redirect: `${svc.exitLocalHost ?? "127.0.0.1"}:${svc.exitLocalPort}` },
   }));
 
+  const tier5ReverseDialOutbound: Json = {
+    tag: "tier5-reverse-dial",
+    protocol: "vless",
+    settings: {
+      vnext: [
+        {
+          address: entryIp,
+          port: TIER1_REALITY_PORT,
+          users: [{ id: uuid, encryption: "none" }],
+        },
+      ],
+    },
+    streamSettings: withTier5ReverseTcpSockopt({
+      network: "tcp",
+      security: "reality",
+      realitySettings: {
+        serverName: DEFAULT_TCP_REALITY_SNI,
+        publicKey: reality.publicKeyB64,
+        shortId: reality.shortIds[0],
+        fingerprint: "chrome",
+      },
+    }),
+  };
+
   const doc = {
     log: { loglevel: "warning" },
+    reverse: {
+      bridges: [{ tag: "tier5-reverse-tunnel", domain: BACKBONE_TIER5_REVERSE_DOMAIN }],
+    },
     inbounds,
     outbounds: [
       ...localOutbounds,
+      tier5ReverseDialOutbound,
       {
         tag: "direct",
         protocol: "freedom",
@@ -324,6 +356,12 @@ export function renderExitBackboneXray(
       domainStrategy: "AsIs",
       rules: [
         { type: "field", inboundTag: ["ru-hub"], outboundTag: "direct" },
+        {
+          type: "field",
+          inboundTag: ["tier5-reverse-tunnel"],
+          domain: [`full:${BACKBONE_TIER5_REVERSE_DOMAIN}`],
+          outboundTag: "tier5-reverse-dial",
+        },
         ...services.map((svc) => ({
           type: "field",
           inboundTag: backboneInboundTags,

@@ -39,6 +39,8 @@ export function renderBackboneUdpBridgeJson(
         server_port: tuicPort,
         uuid,
         password: uuid,
+        heartbeat: "10s",
+        zero_rtt_handshake: true,
         tls: { enabled: true, server_name: sni, alpn: ["h3"] },
       },
       { type: "direct", tag: "direct" },

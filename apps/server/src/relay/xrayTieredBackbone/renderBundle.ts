@@ -33,7 +33,7 @@ export function renderXrayTieredEntryFiles(
     }),
     [XRAY_BACKBONE_UDP_BRIDGE_PATH]: renderBackboneUdpBridgeJson(config, secrets),
     [BACKBONE_LADDER_PATH]: renderBackboneLadderFile(config, tier2Included, services),
-    [BACKBONE_ACTIVE_TIER_PATH]: "tier1-reality\n",
+    [BACKBONE_ACTIVE_TIER_PATH]: "tier5-reverse\n",
     [WATCHDOG_DEPLOY_PATH]: renderBackboneWatchdogPy(),
     [`${BACKBONE_STATE_DIR}/.keep`]: "",
     ...renderXrayTieredSystemdUnits(),

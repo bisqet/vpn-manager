@@ -28,5 +28,11 @@ export const WATCHDOG_CDN_RECOVERY_INTERVAL_SEC = 180;
 export const WATCHDOG_PROBE_TIMEOUT_SEC = 6;
 export const WATCHDOG_RETRY_DELAY_SEC = 4;
 
+/** Internal reverse-tunnel domain (not routed on the public internet). */
+export const BACKBONE_TIER5_REVERSE_DOMAIN = "vpn-backbone-tier5.internal";
+
+export const WATCHDOG_PROBE_URL = "http://cp.cloudflare.com/generate_204";
+export const WATCHDOG_SECONDARY_PROBE_URL = "http://connectivitycheck.gstatic.com/generate_204";
+
 export const XRAY_API_SERVER = `127.0.0.1:${BACKBONE_API_PORT}`;
 export const WATCHDOG_SCRIPT_PATH = "/usr/local/lib/vpn-backbone/watchdog.py";

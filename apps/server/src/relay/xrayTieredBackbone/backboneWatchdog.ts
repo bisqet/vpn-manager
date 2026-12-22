@@ -47,6 +47,33 @@ export function initBackboneWatchdogState(
   return { active, consecutiveActiveFailures: 0, ticksSinceRecoveryCheck: 0 };
 }
 
+/**
+ * Given probe results for all candidates (in arbitrary completion order), pick the
+ * highest-priority healthy tier per ladder order.
+ */
+export function pickParallelProbeWinner(
+  ladder: BackboneTierId[],
+  candidates: BackboneTierId[],
+  probeOk: (tier: BackboneTierId) => boolean,
+): BackboneTierId | null {
+  const want = new Set(candidates);
+  for (const tier of ladder) {
+    if (!want.has(tier) || isCdnBackboneTier(tier)) continue;
+    if (probeOk(tier)) return tier;
+  }
+  return null;
+}
+
+export function probeCandidatesParallel(
+  ladder: BackboneTierId[],
+  candidates: BackboneTierId[],
+  probe: (tier: BackboneTierId) => boolean,
+): { winner: BackboneTierId | null; probedTiers: BackboneTierId[] } {
+  const probedTiers = [...candidates].filter((t) => !isCdnBackboneTier(t));
+  const winner = pickParallelProbeWinner(ladder, candidates, probe);
+  return { winner, probedTiers };
+}
+
 export function backboneWatchdogStep(
   ladder: BackboneTierId[],
   state: BackboneWatchdogState,
@@ -57,7 +84,8 @@ export function backboneWatchdogStep(
   let { active, consecutiveActiveFailures, ticksSinceRecoveryCheck } = state;
   let switchedTo: BackboneTierId | null = null;
   let blindCdnSwitch = false;
-  const probedTiers: BackboneTierId[] = [];
+  let probedTiers: BackboneTierId[] = [];
+  const primary = ladder[0];
 
   const cdnConfigured = ladder.includes("tier6-cdn");
 
@@ -74,18 +102,15 @@ export function backboneWatchdogStep(
   if (activeHealthy) {
     consecutiveActiveFailures = 0;
     ticksSinceRecoveryCheck += tickSec;
-    if (ticksSinceRecoveryCheck >= BACKBONE_WATCHDOG_DEFAULTS.recoveryIntervalSec) {
+    if (primary && active !== primary && ticksSinceRecoveryCheck >= BACKBONE_WATCHDOG_DEFAULTS.recoveryIntervalSec) {
       ticksSinceRecoveryCheck = 0;
-      const higher = ladder.filter(
-        (t, i) => i < ladder.indexOf(active) && !isCdnBackboneTier(t),
-      );
-      for (const t of higher) {
-        probedTiers.push(t);
-        if (probe(t)) {
-          active = t;
-          switchedTo = t;
-          break;
-        }
+      const rank = ladder.indexOf(active);
+      const higher = rank > 0 ? ladder.slice(0, rank).filter((t) => !isCdnBackboneTier(t)) : [];
+      const parallel = probeCandidatesParallel(ladder, higher, probe);
+      probedTiers = parallel.probedTiers;
+      if (parallel.winner) {
+        active = parallel.winner;
+        switchedTo = parallel.winner;
       }
     }
   } else {
@@ -93,17 +118,13 @@ export function backboneWatchdogStep(
     ticksSinceRecoveryCheck = 0;
     if (consecutiveActiveFailures >= BACKBONE_WATCHDOG_DEFAULTS.failLimit) {
       consecutiveActiveFailures = 0;
-      for (const t of probeableBackboneTiers(ladder)) {
-        probedTiers.push(t);
-        if (probe(t)) {
-          if (t !== active) {
-            switchedTo = t;
-            active = t;
-          }
-          break;
-        }
-      }
-      if (!switchedTo && cdnConfigured) {
+      const candidates = probeableBackboneTiers(ladder).filter((t) => t !== active);
+      const parallel = probeCandidatesParallel(ladder, candidates, probe);
+      probedTiers = parallel.probedTiers;
+      if (parallel.winner && parallel.winner !== active) {
+        switchedTo = parallel.winner;
+        active = parallel.winner;
+      } else if (!parallel.winner && cdnConfigured) {
         active = "tier6-cdn";
         switchedTo = "tier6-cdn";
         blindCdnSwitch = true;
