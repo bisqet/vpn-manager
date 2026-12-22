@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { buildAdoptExistingPairFixture } from "./adoptExistingPairFixture";
-import { EXIT_DEPLOY_ACTIVE_PATHS } from "./relayApplyPaths";
+import { EXIT_DEPLOY_ACTIVE_PATHS, buildRestartUnitsShell } from "./relayApplyPaths";
 import { buildRelayRollbackScript } from "./relayRollback";
 
 describe("relay rollback scripts", () => {
@@ -20,5 +20,11 @@ describe("relay rollback scripts", () => {
     expect(exitScript).toContain('status path');
     expect(exitScript).toContain("absent");
     expect(exitScript).toContain('systemctl mask');
+  });
+
+  test("rollback restart skips systemd units that are not installed", () => {
+    const shell = buildRestartUnitsShell(["vpn-backbone.service"], { skipMissingUnits: true });
+    expect(shell).toContain("list-unit-files 'vpn-backbone.service'");
+    expect(shell).not.toMatch(/^systemctl restart 'vpn-backbone\.service'$/m);
   });
 });

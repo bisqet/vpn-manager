@@ -4,7 +4,9 @@ import {
   BACKBONE_ACTIVE_PROBE_PORT,
   BACKBONE_API_PORT,
   BACKBONE_TIER5_REVERSE_DOMAIN,
+  TIER5_REVERSE_BRIDGE_INBOUND_TAG,
   TIER5_REVERSE_DIAL_OUTBOUND_TAGS,
+  TIER5_REVERSE_PORTAL_OUTBOUND_TAG,
   TIER5_REVERSE_WORKER_COUNT,
   tier5ReverseDialOutboundTag,
   BACKBONE_TIER_PROBE_BASE_PORT,
@@ -29,18 +31,56 @@ function muxSettings(): Record<string, unknown> {
   return { enabled: true, concurrency: 8, xudpConcurrency: 16, xudpProxyUDP443: "reject" };
 }
 
+function freedomAllowAll(tag: string, extra?: Record<string, unknown>): Json {
+  return {
+    tag,
+    protocol: "freedom",
+    settings: {
+      finalRules: [{ action: "allow" }],
+      ...(extra ?? {}),
+    },
+  };
+}
+
+function vlessFlatOutbound(opts: {
+  tag: string;
+  address: string;
+  port: number;
+  id: string;
+  flow?: string;
+  reverse?: { tag: string };
+  streamSettings: Json;
+  mux?: Record<string, unknown>;
+}): Json {
+  const settings: Json = {
+    address: opts.address,
+    port: opts.port,
+    id: opts.id,
+    encryption: "none",
+  };
+  if (opts.flow) settings.flow = opts.flow;
+  if (opts.reverse) settings.reverse = opts.reverse;
+  return {
+    tag: opts.tag,
+    protocol: "vless",
+    settings,
+    streamSettings: opts.streamSettings,
+    ...(opts.mux ? { mux: opts.mux } : {}),
+  };
+}
+
 function tier1Outbound(
   exitIp: string,
   port: number,
   uuid: string,
   reality: { publicKey: string; shortId: string; sni: string },
 ): Json {
-  return {
+  return vlessFlatOutbound({
     tag: "tier1-reality",
-    protocol: "vless",
-    settings: {
-      vnext: [{ address: exitIp, port, users: [{ id: uuid, encryption: "none", flow: "xtls-rprx-vision" }] }],
-    },
+    address: exitIp,
+    port,
+    id: uuid,
+    flow: "xtls-rprx-vision",
     streamSettings: withTcpSockopt({
       network: "tcp",
       security: "reality",
@@ -51,16 +91,15 @@ function tier1Outbound(
         fingerprint: "chrome",
       },
     }),
-  };
+  });
 }
 
 function tier2Outbound(exitIp: string, domain: string, port: number, uuid: string): Json {
-  return {
+  return vlessFlatOutbound({
     tag: "tier2-xhttp-tls",
-    protocol: "vless",
-    settings: {
-      vnext: [{ address: exitIp, port, users: [{ id: uuid, encryption: "none" }] }],
-    },
+    address: exitIp,
+    port,
+    id: uuid,
     streamSettings: withTcpSockopt({
       network: "xhttp",
       security: "tls",
@@ -77,7 +116,7 @@ function tier2Outbound(exitIp: string, domain: string, port: number, uuid: strin
       },
     }),
     mux: muxSettings(),
-  };
+  });
 }
 
 function tier3Hy2DirectOutbound(exitIp: string, port: number, password: string, obfs: string, sni: string): Json {
@@ -107,7 +146,7 @@ export function renderEntryBackboneXray(
   const exitIp = config.exitAddresses.ipv4;
   const uuid = backboneVlessUuidFromSyncKey(secrets.subscriptionSyncKey);
   const reality = secrets.panelRealityByTag?.[REALITY_BACKBONE_TAG];
-  if (!reality?.publicKeyB64 || !reality.shortIds[0]) {
+  if (!reality?.publicKeyB64 || !reality.privateKeyB64 || !reality.shortIds[0]) {
     throw new Error("relay render: missing relay-backbone-reality material");
   }
   const ladder = buildDefaultBackboneLadder(config, {
@@ -125,7 +164,7 @@ export function renderEntryBackboneXray(
       shortId: reality.shortIds[0]!,
       sni: DEFAULT_TCP_REALITY_SNI,
     }),
-    { tag: "direct", protocol: "freedom", settings: {} },
+    freedomAllowAll("direct"),
     { tag: "block", protocol: "blackhole", settings: {} },
     tier3Hy2DirectOutbound(exitIp, hy2Port, uuid, secrets.hy2ObfsPassword ?? "obfs", tlsSni),
     tier4TuicDirectOutbound(exitIp, tuicPort, uuid, tlsSni),
@@ -139,25 +178,20 @@ export function renderEntryBackboneXray(
 
   if (ladder.includes("tier6-cdn") && config.cdnFallback) {
     const cf = config.cdnFallback;
-    outbounds.push({
-      tag: "tier6-cdn",
-      protocol: "vless",
-      settings: {
-        vnext: [
-          {
-            address: cf.cdnDeliveryDomain,
-            port: 443,
-            users: [{ id: uuid, encryption: "none" }],
-          },
-        ],
-      },
-      streamSettings: withTcpSockopt({
-        network: "xhttp",
-        security: "tls",
-        tlsSettings: { serverName: cf.cdnDeliveryDomain, allowInsecure: false },
-        xhttpSettings: { path: cf.xhttpPath, mode: "packet-up" },
+    outbounds.push(
+      vlessFlatOutbound({
+        tag: "tier6-cdn",
+        address: cf.cdnDeliveryDomain,
+        port: 443,
+        id: uuid,
+        streamSettings: withTcpSockopt({
+          network: "xhttp",
+          security: "tls",
+          tlsSettings: { serverName: cf.cdnDeliveryDomain, allowInsecure: false },
+          xhttpSettings: { path: cf.xhttpPath, mode: "packet-up" },
+        }),
       }),
-    });
+    );
   }
 
   const probeTiers = probeableBackboneTiers(ladder);
@@ -200,12 +234,15 @@ export function renderEntryBackboneXray(
     outboundTag: active,
     ruleTag: "active-backbone",
   });
+  routingRules.push({
+    type: "field",
+    inboundTag: ["tier5-portal-in"],
+    outboundTag: TIER5_REVERSE_PORTAL_OUTBOUND_TAG,
+    ruleTag: "tier5-portal-route",
+  });
 
   const doc = {
     log: { loglevel: "warning" },
-    reverse: {
-      portals: [{ tag: "tier5-reverse", domain: BACKBONE_TIER5_REVERSE_DOMAIN }],
-    },
     api: {
       tag: "api",
       listen: `127.0.0.1:${BACKBONE_API_PORT}`,
@@ -223,9 +260,33 @@ export function renderEntryBackboneXray(
         tag: "tier5-portal-in",
         listen: "127.0.0.1",
         port: BACKBONE_API_PORT + 2,
-        protocol: "dokodemo-door",
-        settings: { address: "127.0.0.1", port: 1, network: "tcp" },
-        streamSettings: { sockopt: tier5ReverseTcpSockopt() },
+        protocol: "tunnel",
+      },
+      {
+        tag: "tier5-reverse-accept-in",
+        listen: "0.0.0.0",
+        port: TIER1_REALITY_PORT,
+        protocol: "vless",
+        settings: {
+          clients: [
+            {
+              id: uuid,
+              email: "backbone-reverse@exit",
+              reverse: { tag: TIER5_REVERSE_PORTAL_OUTBOUND_TAG },
+            },
+          ],
+          decryption: "none",
+        },
+        streamSettings: withTcpSockopt({
+          network: "tcp",
+          security: "reality",
+          realitySettings: {
+            dest: `${DEFAULT_TCP_REALITY_SNI}:443`,
+            serverNames: [DEFAULT_TCP_REALITY_SNI],
+            privateKey: reality.privateKeyB64,
+            shortIds: reality.shortIds,
+          },
+        }),
       },
       {
         tag: "active-probe-in",
@@ -313,18 +374,12 @@ export function renderExitBackboneXray(
 
   const tier5ReverseDialOutbounds: Json[] = Array.from({ length: TIER5_REVERSE_WORKER_COUNT }, (_, i) => {
     const idx = i + 1;
-    return {
+    return vlessFlatOutbound({
       tag: tier5ReverseDialOutboundTag(idx),
-      protocol: "vless",
-      settings: {
-        vnext: [
-          {
-            address: entryIp,
-            port: TIER1_REALITY_PORT,
-            users: [{ id: uuid, encryption: "none" }],
-          },
-        ],
-      },
+      address: entryIp,
+      port: TIER1_REALITY_PORT,
+      id: uuid,
+      reverse: { tag: TIER5_REVERSE_BRIDGE_INBOUND_TAG },
       streamSettings: withTier5ReverseTcpSockopt({
         network: "tcp",
         security: "reality",
@@ -335,23 +390,16 @@ export function renderExitBackboneXray(
           fingerprint: "chrome",
         },
       }),
-    };
+    });
   });
 
   const doc = {
     log: { loglevel: "warning" },
-    reverse: {
-      bridges: [{ tag: "tier5-reverse-tunnel", domain: BACKBONE_TIER5_REVERSE_DOMAIN }],
-    },
     inbounds,
     outbounds: [
       ...localOutbounds,
       ...tier5ReverseDialOutbounds,
-      {
-        tag: "direct",
-        protocol: "freedom",
-        settings: { domainStrategy: "UseIPv4" },
-      },
+      freedomAllowAll("direct", { domainStrategy: "UseIPv4" }),
       {
         tag: "block",
         protocol: "blackhole",
@@ -371,7 +419,7 @@ export function renderExitBackboneXray(
         { type: "field", inboundTag: ["ru-hub"], outboundTag: "direct" },
         {
           type: "field",
-          inboundTag: ["tier5-reverse-tunnel"],
+          inboundTag: [TIER5_REVERSE_BRIDGE_INBOUND_TAG],
           domain: [`full:${BACKBONE_TIER5_REVERSE_DOMAIN}`],
           balancerTag: "tier5-reverse-balancer",
         },
