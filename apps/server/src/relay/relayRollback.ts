@@ -33,7 +33,7 @@ export function buildRelayRollbackScript(
       : exitRestartUnitsForChangedPaths(changed, { backboneActive: opts?.backboneActive }));
   const units = dockerE2e
     ? `# docker e2e: restore files only (stack left to proof harness)\n`
-    : buildRestartUnitsShell(restarted);
+    : buildRestartUnitsShell(restarted, { skipMissingUnits: true });
   const unitNames = side === "entry" ? entryRelayUnitNames() : exitRelayUnitNames();
   const nginxReload = side === "entry" && entryNginxPathsChanged(changed);
   return buildRollbackScript(stamp, paths, units, {

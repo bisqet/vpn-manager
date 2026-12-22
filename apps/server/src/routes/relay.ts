@@ -5,6 +5,7 @@ import { decryptVpnPassword } from "../crypto/vpnSecret";
 import { resolveProfileSshEndpoint } from "../vpn/mgmtTunnelTransport";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "../relay/renderRelayBundle";
 import { ensureVisionRealityMaterial, generateRelayPairSecrets, randomToken } from "../relay/keys";
+import { ensureRelaySecretsForRender } from "../relay/relayDesiredState";
 import { buildRelaySubscriptionUrl } from "../relay/relaySubscriptionUrl";
 import { buildRelaySubscriberArtifacts } from "../relay/relayExitSubscriptionBuild";
 import { enrichRelaySubscriberArtifacts } from "../relay/relaySubscriberRealityEnrich";
@@ -269,7 +270,8 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     const row = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id);
     if (!row) return c.json({ error: "not found" }, 404);
     const config = parseConfig(row.config_json);
-    const secrets = await decryptRelaySecrets(opts.masterKey, row.secrets_ciphertext!, row.secrets_nonce!);
+    let secrets = await decryptRelaySecrets(opts.masterKey, row.secrets_ciphertext!, row.secrets_nonce!);
+    secrets = await ensureRelaySecretsForRender(config, secrets);
     const paths = renderedRelayRemotePaths(config, secrets);
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
     const phaseFlags = {

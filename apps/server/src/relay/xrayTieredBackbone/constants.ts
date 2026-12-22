@@ -41,6 +41,12 @@ export const BACKBONE_STABILITY_MODULE_PATH = "/usr/local/lib/vpn-backbone/stabi
 /** Internal reverse-tunnel domain (not routed on the public internet). */
 export const BACKBONE_TIER5_REVERSE_DOMAIN = "vpn-backbone-tier5.internal";
 
+/** Virtual outbound on entry created by the tier5 reverse VLESS client (portal side). */
+export const TIER5_REVERSE_PORTAL_OUTBOUND_TAG = "tier5-reverse";
+
+/** Virtual inbound on exit created by tier5 reverse dial outbounds (bridge side). */
+export const TIER5_REVERSE_BRIDGE_INBOUND_TAG = "tier5-reverse-tunnel";
+
 /** Independent VLESS reverse dial outbounds on exit (one TCP worker each). */
 export const TIER5_REVERSE_WORKER_COUNT = 3;
 

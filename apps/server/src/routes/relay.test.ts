@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite";
 import { SESSION_COOKIE } from "../auth/cookie";
 import { migrate } from "../db/migrate";
 import { createApp } from "../index";
+import { decryptRelaySecrets, encryptRelaySecrets } from "../relay/relaySecretsCrypto";
 
 const masterKey = crypto.getRandomValues(new Uint8Array(32));
 
@@ -74,6 +75,35 @@ describe("relay API", () => {
     );
     expect(bundleRes.status).toBe(200);
     expect(bundleRes.headers.get("X-Sub-Format")).toBe("json");
+  });
+
+  test("apply-plan backfills backbone reality material before rendering paths", async () => {
+    const app = createApp(db, { masterKey, staticDir: null });
+    const row = db.query<{ id: number; secrets_ciphertext: Uint8Array; secrets_nonce: Uint8Array }>(
+      "SELECT id, secrets_ciphertext, secrets_nonce FROM relay_pairs LIMIT 1",
+    ).get();
+    if (!row) throw new Error("expected relay pair from prior test");
+    const secrets = await decryptRelaySecrets(masterKey, row.secrets_ciphertext, row.secrets_nonce);
+    const withoutBackbone = {
+      ...secrets,
+      panelRealityByTag: { ...(secrets.panelRealityByTag ?? {}) },
+    };
+    delete withoutBackbone.panelRealityByTag!["relay-backbone-reality"];
+    const enc = await encryptRelaySecrets(masterKey, withoutBackbone);
+    db.query("UPDATE relay_pairs SET secrets_ciphertext = ?, secrets_nonce = ? WHERE id = ?").run(
+      enc.ciphertext,
+      enc.nonce,
+      row.id,
+    );
+
+    const res = await app.request(`/api/relay-pairs/${row.id}/apply-plan`, {
+      method: "POST",
+      headers: { Cookie: `${SESSION_COOKIE}=session-token` },
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { entryPhases: unknown[]; exitPhases: unknown[] };
+    expect(body.entryPhases.length).toBeGreaterThan(0);
+    expect(body.exitPhases.length).toBeGreaterThan(0);
   });
 
   test("exit-panel-credentials stores panel secrets after login", async () => {

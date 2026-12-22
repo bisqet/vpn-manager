@@ -31,6 +31,24 @@ function readBackboneActive(exitActual: Record<string, string>): "v4" | "v6" {
   return raw === "v4" ? "v4" : "v6";
 }
 
+/** Backfill render-time secret material (apply, apply-plan, desired-state). */
+export async function ensureRelaySecretsForRender(
+  config: RelayPairConfig,
+  secrets: RelayPairSecrets,
+): Promise<RelayPairSecrets> {
+  const dockerE2e = process.env.RELAY_E2E_LOCAL_XRAY === "1";
+  const skipExitSubsPipeline = config.adoption?.skipExitSubsPipeline === true;
+  let next = secrets;
+  if (!skipExitSubsPipeline && !config.adoption && !dockerE2e) {
+    next = await ensureVisionRealityMaterial(next);
+    next = await ensureExitXrayMaterials(next);
+    if (usesXrayTieredBackbone(config)) {
+      next = await ensureBackboneRealityMaterial(next);
+    }
+  }
+  return next;
+}
+
 export async function buildRelayDesiredState(opts: {
   db: Database;
   relayPairId: number;
@@ -44,14 +62,7 @@ export async function buildRelayDesiredState(opts: {
 }): Promise<RelayDesiredState> {
   const dockerE2e = process.env.RELAY_E2E_LOCAL_XRAY === "1";
   const skipExitSubsPipeline = opts.config.adoption?.skipExitSubsPipeline === true;
-  let secrets = opts.secrets;
-  if (!skipExitSubsPipeline && !opts.config.adoption && !dockerE2e) {
-    secrets = await ensureVisionRealityMaterial(secrets);
-    secrets = await ensureExitXrayMaterials(secrets);
-    if (usesXrayTieredBackbone(opts.config)) {
-      secrets = await ensureBackboneRealityMaterial(secrets);
-    }
-  }
+  let secrets = await ensureRelaySecretsForRender(opts.config, opts.secrets);
   let exitHasWorkingPanel = false;
   try {
     const panelRow = opts.db
