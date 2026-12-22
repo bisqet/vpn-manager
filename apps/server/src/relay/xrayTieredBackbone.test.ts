@@ -4,14 +4,26 @@ import { generateRelayPairSecrets } from "./keys";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
 import { renderRelayBundle } from "./renderRelayBundle";
 import { withDefaultRelayConfig as def } from "./defaults";
-import { backboneWatchdogStep, initBackboneWatchdogState } from "./xrayTieredBackbone/backboneWatchdog";
+import {
+  backboneWatchdogStep,
+  initBackboneWatchdogState,
+  pickFirstResponderProbeWinner,
+  pickParallelProbeWinner,
+  probeCandidatesParallel,
+} from "./xrayTieredBackbone/backboneWatchdog";
 import {
   buildDefaultBackboneLadder,
   ladderAfterTier2Provision,
   parseBackboneLadderJson,
 } from "./xrayTieredBackbone/ladder";
 import { defaultSslipDomainForExit, resolveTier2TlsPlan } from "./xrayTieredBackbone/tier2Domain";
-import { probeableBackboneTiers } from "./xrayTieredBackbone/tiers";
+import {
+  TIER5_REVERSE_DIAL_OUTBOUND_TAGS,
+  TIER5_REVERSE_WORKER_COUNT,
+  WATCHDOG_RETRY_DELAY_SEC,
+} from "./xrayTieredBackbone/constants";
+import { tier5ReverseTcpSockopt } from "./xrayTieredBackbone/tcpSockopt";
+import { PROBE_RULE_MAP, probeableBackboneTiers } from "./xrayTieredBackbone/tiers";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import { activeCdnFallback } from "./cdnFallback/schema";
 
@@ -19,6 +31,24 @@ const ENTRY_IP = "203.0.113.10";
 const EXIT_IP = "198.51.100.20";
 
 describe("xray tiered backbone", () => {
+  test("default ladder promotes tier5-reverse ahead of udp and reality tiers", () => {
+    const config = withDefaultRelayConfig({
+      name: "lab",
+      entryAddresses: { ipv4: ENTRY_IP },
+      exitAddresses: { ipv4: EXIT_IP },
+    });
+    const ladder = buildDefaultBackboneLadder(config);
+    expect(ladder[0]).toBe("tier5-reverse");
+    expect(ladder.slice(0, 5)).toEqual([
+      "tier5-reverse",
+      "tier3-hy2",
+      "tier2-xhttp-tls",
+      "tier1-reality",
+      "tier4-tuic",
+    ]);
+    expect(ladder.indexOf("tier2-xhttp-tls")).toBe(ladder.indexOf("tier3-hy2") + 1);
+  });
+
   test("default sslip.io tier2 with pinned exit IP in outbound", async () => {
     const config = withDefaultRelayConfig({
       name: "lab",
@@ -33,6 +63,10 @@ describe("xray tiered backbone", () => {
     expect(t2).toBeDefined();
     expect(t2.settings.vnext[0].address).toBe(EXIT_IP);
     expect(t2.streamSettings.tlsSettings.serverName).toBe("198-51-100-20.sslip.io");
+    expect(t2.streamSettings.xhttpSettings.extra.xmux).toEqual({
+      hKeepAlivePeriod: 20,
+      hMaxReusableSecs: 55,
+    });
     const plan = resolveTier2TlsPlan(config);
     expect(plan?.exitIpPinned).toBe(EXIT_IP);
     expect(defaultSslipDomainForExit(EXIT_IP)).toBe("198-51-100-20.sslip.io");
@@ -99,6 +133,65 @@ describe("xray tiered backbone", () => {
     expect(entry.outbounds.some((o: { tag: string }) => o.tag === "tier6-cdn")).toBe(true);
   });
 
+  test("parallel probe winner respects ladder priority not completion order", () => {
+    const ladder = buildDefaultBackboneLadder(
+      def({
+        name: "x",
+        entryAddresses: { ipv4: ENTRY_IP },
+        exitAddresses: { ipv4: EXIT_IP },
+      }),
+    );
+    const candidates = probeableBackboneTiers(ladder);
+    const winner = pickParallelProbeWinner(ladder, candidates, (t) =>
+      ["tier1-reality", "tier5-reverse"].includes(t),
+    );
+    expect(winner).toBe("tier5-reverse");
+    const { winner: w2 } = probeCandidatesParallel(ladder, candidates, (t) => t === "tier3-hy2", {
+      mode: "priority",
+    });
+    expect(w2).toBe("tier3-hy2");
+  });
+
+  test("first_responder failover picks fastest OK tier; recovery stays priority-ordered", () => {
+    const ladder = buildDefaultBackboneLadder(
+      def({
+        name: "x",
+        entryAddresses: { ipv4: ENTRY_IP },
+        exitAddresses: { ipv4: EXIT_IP },
+      }),
+    );
+    const completion = [
+      "tier4-tuic",
+      "tier2-xhttp-tls",
+      "tier3-hy2",
+    ] as const;
+    const probeOk = (t: string) => t === "tier2-xhttp-tls" || t === "tier3-hy2";
+    expect(pickFirstResponderProbeWinner([...completion], probeOk)).toBe("tier2-xhttp-tls");
+    expect(
+      probeCandidatesParallel(ladder, [...completion], probeOk, {
+        mode: "first_responder",
+        completionOrder: [...completion],
+      }).winner,
+    ).toBe("tier2-xhttp-tls");
+    expect(
+      probeCandidatesParallel(ladder, ["tier2-xhttp-tls", "tier3-hy2"], probeOk, {
+        mode: "priority",
+      }).winner,
+    ).toBe("tier3-hy2");
+    const st = {
+      active: "tier5-reverse" as const,
+      consecutiveActiveFailures: 1,
+      ticksSinceRecoveryCheck: 0,
+    };
+    const step = backboneWatchdogStep(
+      ladder,
+      st,
+      (t) => t === "tier2-xhttp-tls",
+      { tickSec: 150 },
+    );
+    expect(step.switchedTo).toBe("tier2-xhttp-tls");
+  });
+
   test("watchdog never probes tier6 and supports blind CDN switch", () => {
     const ladder = buildDefaultBackboneLadder(
       def({
@@ -117,7 +210,7 @@ describe("xray tiered backbone", () => {
     );
     expect(probeableBackboneTiers(ladder)).not.toContain("tier6-cdn");
 
-    let st = initBackboneWatchdogState(ladder, (t) => t === "tier1-reality");
+    let st = initBackboneWatchdogState(ladder, (t) => t === "tier5-reverse");
     let step = backboneWatchdogStep(ladder, st, () => false);
     st = step.state;
     step = backboneWatchdogStep(ladder, st, () => false);
@@ -140,6 +233,32 @@ describe("xray tiered backbone", () => {
     expect(py).toContain("events.jsonl");
     expect(py).toContain("CDN_RECOVERY_S");
     expect(py).toContain("PROBE_TIMEOUT_S");
+    expect(py).toContain('WATCHDOG_RETRY_DELAY_S", "1"');
+    expect(py).toContain("PROBE_RULE_MAP");
+    expect(py).toContain("probe_candidates_parallel");
+    expect(py).toContain("first_responder=True");
+    expect(py).toContain("import stability as stab");
+    expect(renderEntryRelayFiles(config, secrets).files["/usr/local/lib/vpn-backbone/stability.py"]).toContain(
+      "rank_direct_tiers",
+    );
+    expect(py).toContain("connectivitycheck.gstatic.com/generate_204");
+    expect(py).toContain("retry-after-rc56");
+    expect(py).toContain("SECONDARY_PROBE_URL");
+  });
+
+  test("active-check secondary retry delay is 1s", () => {
+    expect(WATCHDOG_RETRY_DELAY_SEC).toBe(1);
+    expect(tier5ReverseTcpSockopt()).toEqual({
+      tcpKeepAliveIdle: 2,
+      tcpKeepAliveInterval: 1,
+      tcpUserTimeout: 3000,
+      tcpNoDelay: true,
+    });
+  });
+
+  test("PROBE_RULE_MAP is fixed regardless of ladder order", () => {
+    expect(PROBE_RULE_MAP["probe-tier5"]).toBe("tier5-reverse");
+    expect(PROBE_RULE_MAP["probe-tier1"]).toBe("tier1-reality");
   });
 
   test("tier1-reality outbound has no mux and TCP outbounds have sockopt", async () => {
@@ -155,9 +274,24 @@ describe("xray tiered backbone", () => {
     const t1 = entry.outbounds.find((o: { tag: string }) => o.tag === "tier1-reality");
     expect(t1.mux).toBeUndefined();
     expect(t1.streamSettings.sockopt.tcpKeepAliveIdle).toBe(25);
+    const portalIn = entry.inbounds.find((i: { tag: string }) => i.tag === "tier5-portal-in");
+    expect(portalIn.streamSettings.sockopt).toEqual(tier5ReverseTcpSockopt());
+    expect(entry.reverse.portals[0].tag).toBe("tier5-reverse");
+    const activeRule = entry.routing.rules.find((r: { ruleTag?: string }) => r.ruleTag === "active-backbone") as {
+      outboundTag: string;
+    };
+    expect(activeRule.outboundTag).toBe("tier5-reverse");
     const rules = entry.routing.rules.map((r: { ruleTag?: string }) => r.ruleTag).filter(Boolean);
     expect(rules).toContain("probe-tier1");
     expect(rules).toContain("active-backbone");
+    const probeIn = entry.inbounds.find((i: { tag: string }) => i.tag === "probe-tier1-in");
+    expect(probeIn.protocol).toBe("socks");
+    const bridge = JSON.parse(
+      renderEntryRelayFiles(config, secrets).files["/etc/vpn-relay/backbone-udp-bridge.json"]!,
+    );
+    const tuic = bridge.outbounds.find((o: { tag: string }) => o.tag === "tuic-out");
+    expect(tuic.heartbeat).toBe("10s");
+    expect(tuic.zero_rtt_handshake).toBe(true);
   });
 
   test("backward compatibility: adopted pairs keep rathole bundle", async () => {
@@ -187,6 +321,20 @@ describe("xray tiered backbone", () => {
     expect(bundle.files["/etc/vpn-relay/rathole-server.toml"]).toBeUndefined();
     expect(bundle.files["/etc/systemd/system/vpn-backbone.service"]).toContain("xray run");
     const ladder = parseBackboneLadderJson(bundle.files["/etc/vpn-relay/backbone-ladder.json"]!);
-    expect(ladder[0]).toBe("tier1-reality");
+    expect(ladder[0]).toBe("tier5-reverse");
+    expect(bundle.files["/etc/vpn-relay/backbone.active-tier"]!.trim()).toBe("tier5-reverse");
+    const exit = JSON.parse(bundle.files["/etc/vpn-relay/backbone.json"]!);
+    const dialTags = exit.outbounds
+      .filter((o: { tag: string }) => o.tag.startsWith("tier5-reverse-dial-"))
+      .map((o: { tag: string }) => o.tag)
+      .sort();
+    expect(dialTags).toEqual([...TIER5_REVERSE_DIAL_OUTBOUND_TAGS].sort());
+    expect(dialTags).toHaveLength(TIER5_REVERSE_WORKER_COUNT);
+    for (const tag of dialTags) {
+      const dial = exit.outbounds.find((o: { tag: string }) => o.tag === tag);
+      expect(dial.streamSettings.sockopt).toEqual(tier5ReverseTcpSockopt());
+    }
+    expect(exit.reverse.bridges[0].tag).toBe("tier5-reverse-tunnel");
+    expect(exit.routing.balancers[0].selector).toEqual(expect.arrayContaining(TIER5_REVERSE_DIAL_OUTBOUND_TAGS));
   });
 });

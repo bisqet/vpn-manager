@@ -26,7 +26,35 @@ export const WATCHDOG_FAIL_LIMIT = 2;
 export const WATCHDOG_RECOVERY_INTERVAL_SEC = 20 * 60;
 export const WATCHDOG_CDN_RECOVERY_INTERVAL_SEC = 180;
 export const WATCHDOG_PROBE_TIMEOUT_SEC = 6;
-export const WATCHDOG_RETRY_DELAY_SEC = 4;
+export const WATCHDOG_RETRY_DELAY_SEC = 1;
+
+/** Used by scoring helpers only; healthy direct tiers are not preempted by rank. */
+export const BACKBONE_STABILITY_SWITCH_MARGIN = 0.12;
+export const BACKBONE_STABILITY_SWITCH_COOLDOWN_SEC = 10 * 60;
+/** Half-life for weighting recent tier failures in stability score. */
+export const BACKBONE_STABILITY_FAIL_HALF_LIFE_SEC = 30 * 60;
+/** Probe one standby direct tier every N seconds while active is healthy. */
+export const BACKBONE_STANDBY_PROBE_EVERY_SEC = 90;
+
+export const BACKBONE_STABILITY_MODULE_PATH = "/usr/local/lib/vpn-backbone/stability.py";
+
+/** Internal reverse-tunnel domain (not routed on the public internet). */
+export const BACKBONE_TIER5_REVERSE_DOMAIN = "vpn-backbone-tier5.internal";
+
+/** Independent VLESS reverse dial outbounds on exit (one TCP worker each). */
+export const TIER5_REVERSE_WORKER_COUNT = 3;
+
+export function tier5ReverseDialOutboundTag(workerIndex: number): string {
+  return `tier5-reverse-dial-${workerIndex}`;
+}
+
+export const TIER5_REVERSE_DIAL_OUTBOUND_TAGS = Array.from(
+  { length: TIER5_REVERSE_WORKER_COUNT },
+  (_, i) => tier5ReverseDialOutboundTag(i + 1),
+);
+
+export const WATCHDOG_PROBE_URL = "http://cp.cloudflare.com/generate_204";
+export const WATCHDOG_SECONDARY_PROBE_URL = "http://connectivitycheck.gstatic.com/generate_204";
 
 export const XRAY_API_SERVER = `127.0.0.1:${BACKBONE_API_PORT}`;
 export const WATCHDOG_SCRIPT_PATH = "/usr/local/lib/vpn-backbone/watchdog.py";

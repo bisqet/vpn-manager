@@ -43,6 +43,17 @@ export type BackboneChainStatus = {
     resolved_by?: string;
     reason?: string;
   }[];
+  dynamic_tier_rank: string[];
+  tier_stability: {
+    tier: string;
+    rank: number;
+    score: number;
+    probe_ok: number;
+    probe_fail: number;
+    active_failures: number;
+    latency_ewma_ms: number | null;
+    last_fail_at: string | null;
+  }[];
   timeline_24h?: BackboneTimelineBucket[];
 };
 
@@ -657,6 +668,24 @@ export function ChainRelayPanel({
                     </div>
                   );
                 })()}
+                {backboneStatusQuery.data.status.tier_stability?.length ? (
+                  <div style={{ marginTop: "6px" }}>
+                    <strong>Stability rank:</strong>{" "}
+                    {backboneStatusQuery.data.status.dynamic_tier_rank.join(" → ")}
+                    <div style={{ marginTop: "4px", fontSize: "12px", color: "#4b5563" }}>
+                      {backboneStatusQuery.data.status.tier_stability.map((row) => (
+                        <span key={row.tier}>
+                          <code>{row.tier}</code> score {row.score.toFixed(2)} · ok {row.probe_ok} / fail{" "}
+                          {row.probe_fail}
+                          {row.latency_ewma_ms != null
+                            ? ` · ${Math.round(row.latency_ewma_ms)}ms`
+                            : ""}
+                          {" · "}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
               </div>
             ) : backboneStatusQuery.isPending ? (
               <div style={{ marginTop: "10px", fontSize: "12px", color: "#6b7280" }}>Backbone status: loading…</div>

@@ -8,26 +8,25 @@ export type BackboneLadderOpts = {
   tier2Enabled?: boolean;
 };
 
-const BASE_TIERS: BackboneTierId[] = [
-  "tier1-reality",
-  "tier2-xhttp-tls",
-  "tier3-hy2",
-  "tier4-tuic",
+/** Probeable tiers in failover priority (tier2 inserted after tier3-hy2 when enabled). */
+const CORE_LADDER_HEAD: BackboneTierId[] = [
   "tier5-reverse",
+  "tier3-hy2",
+  "tier1-reality",
+  "tier4-tuic",
 ];
 
 export function buildDefaultBackboneLadder(
   config: RelayPairConfig,
   opts?: BackboneLadderOpts,
 ): BackboneTierId[] {
-  const ladder: BackboneTierId[] = ["tier1-reality"];
+  const ladder: BackboneTierId[] = [...CORE_LADDER_HEAD];
 
   const tier2On = opts?.tier2Enabled !== false;
   if (tier2On) {
-    ladder.push("tier2-xhttp-tls");
+    const afterHy2 = ladder.indexOf("tier3-hy2");
+    ladder.splice(afterHy2 + 1, 0, "tier2-xhttp-tls");
   }
-
-  ladder.push("tier3-hy2", "tier4-tuic", "tier5-reverse");
 
   if (activeCdnFallback(config)) {
     ladder.push("tier6-cdn");

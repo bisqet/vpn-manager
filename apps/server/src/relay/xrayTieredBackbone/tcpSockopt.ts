@@ -12,3 +12,21 @@ export function withTcpSockopt(streamSettings: Record<string, unknown>): Record<
   const sockopt = { ...((streamSettings.sockopt as Record<string, unknown>) ?? {}), ...backboneTcpSockopt() };
   return { ...streamSettings, sockopt };
 }
+
+/** TCP keepalive for tier5 reverse portal / tunnel legs (reap half-open sockets quickly). */
+export function tier5ReverseTcpSockopt(): Record<string, unknown> {
+  return {
+    tcpKeepAliveIdle: 2,
+    tcpKeepAliveInterval: 1,
+    tcpUserTimeout: 3000,
+    tcpNoDelay: true,
+  };
+}
+
+export function withTier5ReverseTcpSockopt(streamSettings: Record<string, unknown>): Record<string, unknown> {
+  const sockopt = {
+    ...((streamSettings.sockopt as Record<string, unknown>) ?? {}),
+    ...tier5ReverseTcpSockopt(),
+  };
+  return { ...streamSettings, sockopt };
+}
