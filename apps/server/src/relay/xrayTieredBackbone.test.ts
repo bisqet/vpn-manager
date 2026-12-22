@@ -32,7 +32,8 @@ import {
 import { tier5ReverseTcpSockopt } from "./xrayTieredBackbone/tcpSockopt";
 import { PROBE_RULE_MAP, probeableBackboneTiers } from "./xrayTieredBackbone/tiers";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
-import { activeCdnFallback } from "./cdnFallback/schema";
+import { ensureCdnFallbackSecrets } from "./cdnFallback/secrets";
+import { activeCdnFallback, type CdnFallbackEndpoint } from "./cdnFallback/schema";
 
 const ENTRY_IP = "203.0.113.10";
 const EXIT_IP = "198.51.100.20";
@@ -136,10 +137,67 @@ describe("xray tiered backbone", () => {
     expect(activeCdnFallback(withCdn)).toBeTruthy();
     const ladder = buildDefaultBackboneLadder(withCdn);
     expect(ladder).toContain("tier6-cdn");
+    const cdnSecrets = ensureCdnFallbackSecrets(secrets).secrets;
+    const entry = JSON.parse(
+      renderEntryRelayFiles(withCdn, cdnSecrets).files["/etc/vpn-relay/backbone.json"]!,
+    );
+    const t6 = entry.outbounds.find((o: { tag: string }) => o.tag === "tier6-cdn");
+    expect(t6).toBeDefined();
+    expect(t6.settings.address).toBe("edge.example.com");
+    expect(t6.streamSettings.tlsSettings.serverName).toBe("edge.example.com");
+    expect(t6.streamSettings.xhttpSettings.path).toBe("/assets/v2/feed");
+    expect(t6.streamSettings.xhttpSettings.host).toBe("edge.example.com");
+    expect(t6.streamSettings.xhttpSettings.extra).toMatchObject({
+      uplinkHTTPMethod: "GET",
+      uplinkDataPlacement: "header",
+      scMaxEachPostBytes: 2048,
+      scMinPostsIntervalMs: 30,
+    });
+  });
+
+  test("tier6 CDN resolves legacy cdnDeliveryDomain when deliveryDomain absent", async () => {
+    const config = withDefaultRelayConfig({
+      name: "lab",
+      entryAddresses: { ipv4: ENTRY_IP },
+      exitAddresses: { ipv4: EXIT_IP },
+      cdnFallback: {
+        enabled: true,
+        provider: "custom",
+        cdnDeliveryDomain: "cdn.example.com",
+      } as CdnFallbackEndpoint & { cdnDeliveryDomain: string },
+    });
+    expect(activeCdnFallback(config)?.deliveryDomain).toBe("cdn.example.com");
+    const secrets = ensureCdnFallbackSecrets(await generateRelayPairSecrets()).secrets;
+    const entry = JSON.parse(
+      renderEntryRelayFiles(config, secrets).files["/etc/vpn-relay/backbone.json"]!,
+    );
+    const t6 = entry.outbounds.find((o: { tag: string }) => o.tag === "tier6-cdn");
+    expect(t6.settings.address).toBe("cdn.example.com");
+    expect(t6.streamSettings.tlsSettings.serverName).toBe("cdn.example.com");
+  });
+
+  test("tier6 CDN uses vlessenc client encryption when enabled", async () => {
+    const withCdn = withDefaultRelayConfig({
+      name: "lab",
+      entryAddresses: { ipv4: ENTRY_IP },
+      exitAddresses: { ipv4: EXIT_IP },
+      cdnFallback: {
+        enabled: true,
+        provider: "custom",
+        deliveryDomain: "cdn.example.com",
+        vlessencEnabled: true,
+        uplinkHTTPMethod: "POST",
+        uplinkDataPlacement: "body",
+      },
+    });
+    const secrets = ensureCdnFallbackSecrets(await generateRelayPairSecrets()).secrets;
     const entry = JSON.parse(
       renderEntryRelayFiles(withCdn, secrets).files["/etc/vpn-relay/backbone.json"]!,
     );
-    expect(entry.outbounds.some((o: { tag: string }) => o.tag === "tier6-cdn")).toBe(true);
+    const t6 = entry.outbounds.find((o: { tag: string }) => o.tag === "tier6-cdn");
+    expect(t6.settings.encryption).toContain("mlkem768x25519plus.native");
+    expect(t6.streamSettings.xhttpSettings.extra.uplinkHTTPMethod).toBe("POST");
+    expect(t6.streamSettings.xhttpSettings.extra.uplinkDataPlacement).toBe("body");
   });
 
   test("parallel probe winner respects ladder priority not completion order", () => {
@@ -386,6 +444,33 @@ describe("xray tiered backbone", () => {
     expect(
       entry.outbounds.some((o) => o.tag === "hy2-dial" || o.tag === "tuic-dial"),
     ).toBe(false);
+  });
+
+  test.skipIf(!HAS_XRAY_BIN)("backbone entry with tier6 CDN passes xray run -test", async () => {
+    const withCdn = withDefaultRelayConfig({
+      name: "lab",
+      entryAddresses: { ipv4: ENTRY_IP },
+      exitAddresses: { ipv4: EXIT_IP },
+      cdnFallback: {
+        enabled: true,
+        provider: "custom",
+        deliveryDomain: "cdn.example.com",
+        vlessencEnabled: true,
+      },
+    });
+    const baseSecrets = await generateRelayPairSecrets();
+    const secrets = {
+      ...ensureCdnFallbackSecrets(baseSecrets).secrets,
+      // Xray 26.x accepts mlkem768x25519plus.native.0rtt.* client keys (same shape as exit sidecar).
+      cdnVlessencClientEncryption: baseSecrets.exitXrayVlessencEncryption,
+    };
+    const entryJson = renderEntryRelayFiles(withCdn, secrets).files["/etc/vpn-relay/backbone.json"]!;
+    const dir = mkdtempSync(join(tmpdir(), "vpn-backbone-xray-cdn-"));
+    const entryPath = join(dir, "entry.json");
+    writeFileSync(entryPath, entryJson);
+    const r = spawnSync(XRAY_BIN, ["run", "-test", "-c", entryPath], { encoding: "utf8" });
+    expect(r.status).toBe(0);
+    expect(`${r.stderr}${r.stdout}`).not.toContain("vnext");
   });
 
   test.skipIf(!HAS_XRAY_BIN)("backbone entry config passes xray run -test (full config)", async () => {

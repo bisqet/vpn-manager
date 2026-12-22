@@ -1,3 +1,5 @@
+import { xhttpExtra } from "../cdnFallback/render";
+import { activeCdnFallback, type CdnFallbackEndpoint } from "../cdnFallback/schema";
 import { DEFAULT_TCP_REALITY_SNI } from "../relaySidecarAuth";
 import type { RatholeServiceDef, RelayPairConfig, RelayPairSecrets } from "../types";
 import {
@@ -48,6 +50,7 @@ function vlessFlatOutbound(opts: {
   port: number;
   id: string;
   flow?: string;
+  encryption?: string;
   reverse?: { tag: string };
   streamSettings: Json;
   mux?: Record<string, unknown>;
@@ -56,7 +59,7 @@ function vlessFlatOutbound(opts: {
     address: opts.address,
     port: opts.port,
     id: opts.id,
-    encryption: "none",
+    encryption: opts.encryption ?? "none",
   };
   if (opts.flow) settings.flow = opts.flow;
   if (opts.reverse) settings.reverse = opts.reverse;
@@ -119,6 +122,40 @@ function tier2Outbound(exitIp: string, domain: string, port: number, uuid: strin
   });
 }
 
+function tier6CdnOutbound(cf: CdnFallbackEndpoint, uuid: string, secrets: RelayPairSecrets): Json {
+  const domain = cf.deliveryDomain!;
+  if (cf.vlessencEnabled && !secrets.cdnVlessencClientEncryption?.trim()) {
+    throw new Error("relay render: tier6-cdn requires cdnVlessencClientEncryption when vlessenc is enabled");
+  }
+  const encryption =
+    cf.vlessencEnabled && secrets.cdnVlessencClientEncryption
+      ? secrets.cdnVlessencClientEncryption
+      : "none";
+  return vlessFlatOutbound({
+    tag: "tier6-cdn",
+    address: domain,
+    port: 443,
+    id: uuid,
+    encryption,
+    streamSettings: withTcpSockopt({
+      network: "xhttp",
+      security: "tls",
+      tlsSettings: {
+        serverName: domain,
+        alpn: ["h2"],
+        fingerprint: "chrome",
+        allowInsecure: false,
+      },
+      xhttpSettings: {
+        path: cf.xhttpPath,
+        host: domain,
+        mode: "packet-up",
+        extra: xhttpExtra(cf),
+      },
+    }),
+  });
+}
+
 /** SOCKS to sing-box UDP bridge ({@link renderBackboneUdpBridgeJson}); hy2/tuic terminate in sing-box, not Xray. */
 function udpBridgeSocksOutbound(tag: string): Json {
   return {
@@ -162,22 +199,9 @@ export function renderEntryBackboneXray(
     outbounds.splice(1, 0, tier2Outbound(exitIp, opts.tier2.domain, TIER2_XHTTP_TLS_PORT, uuid));
   }
 
-  if (ladder.includes("tier6-cdn") && config.cdnFallback) {
-    const cf = config.cdnFallback;
-    outbounds.push(
-      vlessFlatOutbound({
-        tag: "tier6-cdn",
-        address: cf.cdnDeliveryDomain,
-        port: 443,
-        id: uuid,
-        streamSettings: withTcpSockopt({
-          network: "xhttp",
-          security: "tls",
-          tlsSettings: { serverName: cf.cdnDeliveryDomain, allowInsecure: false },
-          xhttpSettings: { path: cf.xhttpPath, mode: "packet-up" },
-        }),
-      }),
-    );
+  const cdnCf = activeCdnFallback(config);
+  if (ladder.includes("tier6-cdn") && cdnCf) {
+    outbounds.push(tier6CdnOutbound(cdnCf, uuid, secrets));
   }
 
   const probeTiers = probeableBackboneTiers(ladder);

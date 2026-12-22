@@ -46,10 +46,20 @@ export const CDN_HEALTHCHECK_PROBE_DOMAINS = [
   "detectportal.firefox.com",
 ] as const;
 
-export function activeCdnFallback(config: { cdnFallback?: CdnFallbackEndpoint | null }): CdnFallbackEndpoint | null {
+/** Persisted configs may use legacy `cdnDeliveryDomain`; prefer canonical `deliveryDomain`. */
+export function cdnDeliveryDomainResolved(
+  cf: CdnFallbackEndpoint & { cdnDeliveryDomain?: string },
+): string | undefined {
+  const domain = cf.deliveryDomain?.trim() || cf.cdnDeliveryDomain?.trim();
+  return domain || undefined;
+}
+
+export function activeCdnFallback(config: {
+  cdnFallback?: (CdnFallbackEndpoint & { cdnDeliveryDomain?: string }) | null;
+}): CdnFallbackEndpoint | null {
   const cf = config.cdnFallback;
   if (!cf?.enabled) return null;
-  const domain = cf.deliveryDomain?.trim();
+  const domain = cdnDeliveryDomainResolved(cf);
   if (!domain) return null;
   return { ...cdnFallbackEndpointSchema.parse(cf), deliveryDomain: domain };
 }
