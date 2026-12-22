@@ -366,10 +366,7 @@ describe("xray tiered backbone", () => {
     expect(bridgeRule).toBeDefined();
   });
 
-  test.skipIf(!HAS_XRAY_BIN)(
-    "backbone entry tier5 VLESS reverse passes xray run -test (hy2/tuic stripped)",
-    async () => {
-    const xrayBin = XRAY_BIN;
+  test("entry hy2/tuic tiers dial local sing-box SOCKS bridge only", async () => {
     const config = withDefaultRelayConfig({
       name: "lab",
       entryAddresses: { ipv4: ENTRY_IP },
@@ -378,27 +375,38 @@ describe("xray tiered backbone", () => {
     const secrets = await generateRelayPairSecrets();
     const entry = JSON.parse(
       renderEntryRelayFiles(config, secrets).files["/etc/vpn-relay/backbone.json"]!,
-    ) as {
-      reverse?: unknown;
-      outbounds: Array<{ tag: string }>;
-      inbounds: Array<{ tag?: string }>;
-      routing: { rules: Array<{ outboundTag?: string }> };
-    };
+    ) as { outbounds: Array<{ tag: string; protocol: string }> };
+    const protocols = new Set(entry.outbounds.map((o) => o.protocol));
+    expect(protocols.has("hysteria2")).toBe(false);
+    expect(protocols.has("tuic")).toBe(false);
+    for (const tag of ["tier3-hy2", "tier4-tuic"] as const) {
+      const ob = entry.outbounds.find((o) => o.tag === tag);
+      expect(ob?.protocol).toBe("socks");
+    }
+    expect(
+      entry.outbounds.some((o) => o.tag === "hy2-dial" || o.tag === "tuic-dial"),
+    ).toBe(false);
+  });
+
+  test.skipIf(!HAS_XRAY_BIN)("backbone entry config passes xray run -test (full config)", async () => {
+    const xrayBin = XRAY_BIN;
+    const config = withDefaultRelayConfig({
+      name: "lab",
+      entryAddresses: { ipv4: ENTRY_IP },
+      exitAddresses: { ipv4: EXIT_IP },
+    });
+    const secrets = await generateRelayPairSecrets();
+    const entryJson = renderEntryRelayFiles(config, secrets).files["/etc/vpn-relay/backbone.json"]!;
+    const entry = JSON.parse(entryJson) as { reverse?: unknown };
     expect(entry.reverse).toBeUndefined();
-    const drop = new Set(["tier3-hy2", "tier4-tuic", "hy2-dial", "tuic-dial"]);
-    entry.outbounds = entry.outbounds.filter((o) => !drop.has(o.tag));
-    entry.routing.rules = entry.routing.rules.filter((r) => !drop.has(r.outboundTag ?? ""));
-    entry.inbounds = entry.inbounds.filter(
-      (i) => !String(i.tag ?? "").includes("tier3") && !String(i.tag ?? "").includes("tier4"),
-    );
     const dir = mkdtempSync(join(tmpdir(), "vpn-backbone-xray-entry-"));
     const entryPath = join(dir, "entry.json");
-    writeFileSync(entryPath, `${JSON.stringify(entry, null, 2)}\n`);
+    writeFileSync(entryPath, entryJson);
     const r = spawnSync(xrayBin, ["run", "-test", "-c", entryPath], { encoding: "utf8" });
     expect(r.status).toBe(0);
     expect(`${r.stderr}${r.stdout}`).not.toContain("legacy reverse");
-    },
-  );
+    expect(`${r.stderr}${r.stdout}`).not.toContain("hysteria2");
+  });
 
   test.skipIf(!HAS_XRAY_BIN)("backbone exit config passes xray run -test without legacy reverse", async () => {
     const xrayBin = XRAY_BIN;
