@@ -20,6 +20,16 @@ function userAgent() {
   return "vpn-manager-download-xray (https://github.com/XTLS/Xray-core)";
 }
 
+function githubFetchHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {
+    Accept: "application/vnd.github+json",
+    "User-Agent": userAgent(),
+  };
+  const token = process.env.GITHUB_TOKEN?.trim() || process.env.GH_TOKEN?.trim();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
+
 function zipAssetNameForHost(): string {
   const { platform, arch } = process;
 
@@ -54,12 +64,7 @@ async function main() {
   const zipName = zipAssetNameForHost();
   const wantBin = binaryBasename();
 
-  const apiRes = await fetch(GITHUB_API, {
-    headers: {
-      Accept: "application/vnd.github+json",
-      "User-Agent": userAgent(),
-    },
-  });
+  const apiRes = await fetch(GITHUB_API, { headers: githubFetchHeaders() });
   if (!apiRes.ok) {
     throw new Error(`GitHub API HTTP ${apiRes.status} — try again later or set a GitHub token for higher rate limits.`);
   }
