@@ -65,11 +65,22 @@ function hhmm(iso: string): string {
   return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
 }
 
+export function formatBackboneTimelineBucketLabel(b: BackboneTimelineBucket): string {
+  const range = `${hhmm(b.start_ts)}–${hhmm(b.end_ts)} · `;
+  if (b.status === "ok") return range + "OK";
+  if (b.status === "outage") {
+    const outageWord = b.outages === 1 ? "outage" : "outages";
+    return `${range}Downtime: ${b.downtime_s}s (${b.outages} ${outageWord})`;
+  }
+  return range + "No data";
+}
+
 function BackboneTimelineBar({ buckets }: { buckets: BackboneTimelineBucket[] }) {
   const [selected, setSelected] = useState<number | null>(null);
   const [hovered, setHovered] = useState<number | null>(null);
   const idx = selected ?? hovered;
   const b = idx !== null ? buckets[idx] : undefined;
+  const detailLabel = b ? formatBackboneTimelineBucketLabel(b) : "\u00a0";
   return (
     <div style={{ marginTop: "6px", maxWidth: "100%" }}>
       <div style={{ display: "flex", gap: "2px", height: "22px", width: "100%" }}>
@@ -89,8 +100,7 @@ function BackboneTimelineBar({ buckets }: { buckets: BackboneTimelineBucket[] })
               borderRadius: "2px",
               cursor: "pointer",
               background: timelineColors[bk.status],
-              outline: idx === i ? "2px solid #111827" : "none",
-              outlineOffset: "1px",
+              boxShadow: idx === i ? "inset 0 0 0 2px #111827" : "none",
             }}
           />
         ))}
@@ -107,16 +117,22 @@ function BackboneTimelineBar({ buckets }: { buckets: BackboneTimelineBucket[] })
         <span>24h ago</span>
         <span>Now</span>
       </div>
-      {b ? (
-        <div style={{ fontSize: "12px", color: "#374151", marginTop: "2px" }}>
-          {hhmm(b.start_ts)}–{hhmm(b.end_ts)} ·{" "}
-          {b.status === "ok"
-            ? "OK"
-            : b.status === "outage"
-              ? "Downtime: " + b.downtime_s + "s (" + b.outages + (b.outages === 1 ? " outage)" : " outages)")
-              : "No data"}
-        </div>
-      ) : null}
+      <div
+        role="status"
+        aria-live="polite"
+        style={{
+          fontSize: "12px",
+          color: b ? "#374151" : "transparent",
+          marginTop: "2px",
+          minHeight: "18px",
+          lineHeight: "18px",
+          whiteSpace: "nowrap",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+        }}
+      >
+        {detailLabel}
+      </div>
     </div>
   );
 }
@@ -223,7 +239,7 @@ export function ChainRelayPanel({
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const [cdnExpanded, setCdnExpanded] = useState(Boolean(relay?.cdnFallbackEnabled));
+  const [cdnExpanded, setCdnExpanded] = useState(false);
   const [cdnEnabled, setCdnEnabled] = useState(Boolean(relay?.cdnFallbackEnabled));
   const [cdnProvider, setCdnProvider] = useState<"yandex-cdn" | "vk-cdn" | "custom">(
     (relay?.cdnProvider as "yandex-cdn" | "vk-cdn" | "custom") || "vk-cdn",
@@ -277,7 +293,6 @@ export function ChainRelayPanel({
     setActionMessage(null);
     setActionError(null);
     setCdnEnabled(Boolean(relay?.cdnFallbackEnabled));
-    setCdnExpanded(Boolean(relay?.cdnFallbackEnabled));
     setCdnProvider((relay?.cdnProvider as "yandex-cdn" | "vk-cdn" | "custom") || "vk-cdn");
     setCdnDomain(relay?.cdnDeliveryDomain ?? "");
     setCdnPath(relay?.cdnXhttpPath || "/assets/v2/feed");
