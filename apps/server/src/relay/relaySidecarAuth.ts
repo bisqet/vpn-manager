@@ -3,6 +3,7 @@ import { normalizeVlessUuid } from "./relayPanelClientMerge";
 import { requireHy2ObfsSecrets, requireTuicTlsPaths } from "./relayRenderGuards";
 import { deriveRelayStatsSecret, RELAY_STATS_PORTS } from "./relayStatsConfig";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
+import { RU_HUB_SOCKS_PORT } from "./xrayTieredBackbone/constants";
 
 /** Deterministic per pair; derived from encrypted sync key, not shipped in the public repo. */
 export function sidecarLockCredentials(syncKey: string): {
@@ -467,7 +468,7 @@ export function renderExitSidecarAuthFiles(input: {
     listenPort: 443,
     obfsPassword: obfs,
     subscribers: input.subscribers,
-    ruSocksPort: 10881,
+    ruSocksPort: RU_HUB_SOCKS_PORT,
     tlsCertPath: certPath,
     tlsKeyPath: keyPath,
     lockSeed,
@@ -479,7 +480,7 @@ export function renderExitSidecarAuthFiles(input: {
     listenPort: 16443,
     obfsPassword: obfsB,
     subscribers: input.subscribers,
-    ruSocksPort: 10881,
+    ruSocksPort: RU_HUB_SOCKS_PORT,
     tlsCertPath: certPath,
     tlsKeyPath: keyPath,
     lockSeed,

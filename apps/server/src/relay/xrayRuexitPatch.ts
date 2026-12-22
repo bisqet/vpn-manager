@@ -1,4 +1,5 @@
 import { ROUTING_DETECT_DOMAINS, ROUTING_SERVICE_DOMAINS, ROUTING_TLDS } from "./routingPatch";
+import { RU_HUB_SOCKS_PORT } from "./xrayTieredBackbone/constants";
 
 const SERVER_RU_DOMAINS = [...ROUTING_TLDS, ...ROUTING_DETECT_DOMAINS, ...ROUTING_SERVICE_DOMAINS];
 
@@ -24,7 +25,7 @@ export function patchXrayServerRuexit(
     {
       tag: "ru-hub",
       listen: "127.0.0.1",
-      port: 10881,
+      port: RU_HUB_SOCKS_PORT,
       protocol: "socks",
       settings: { auth: "noauth", udp: true, ip: "127.0.0.1" },
       sniffing: { enabled: true, destOverride: ["http", "tls", "quic"], routeOnly: true },

@@ -1,5 +1,6 @@
 import { RELAY_ETC_DIR } from "./defaults";
 import {
+  RU_HUB_SOCKS_PORT,
   XRAY_BACKBONE_CONFIG_PATH,
   XRAY_BACKBONE_EXIT_SYSTEMD_UNIT,
   XRAY_BACKBONE_UDP_BRIDGE_PATH,
@@ -181,6 +182,16 @@ done`;
     .join("\n");
 }
 
+/** Stop legacy sing-box `ss-fast-exit` before Xray `ru-hub` binds the same localhost port on tiered exits. */
+export function buildStopLegacyExitVpnFastBeforeXrayShell(): string {
+  return `# ru-hub in backbone.json uses 127.0.0.1:${RU_HUB_SOCKS_PORT}; retire legacy sing-box ss-fast-exit on the same port.
+if systemctl list-unit-files 'vpn-fast.service' 2>/dev/null | grep -qE '^vpn-fast\\.service'; then
+  systemctl stop 'vpn-fast.service' 2>/dev/null || true
+  systemctl disable 'vpn-fast.service' 2>/dev/null || true
+fi
+`;
+}
+
 export function buildRestartUnitsShell(
   units: string[],
   opts?: { daemonReload?: boolean; skipMissingUnits?: boolean },
@@ -318,10 +329,12 @@ export function entryRestartUnitsForChangedPaths(changed: Set<string>): string[]
 
 export function exitRestartUnitsForChangedPaths(
   changed: Set<string>,
-  opts?: { backboneActive?: "v4" | "v6" },
+  opts?: { backboneActive?: "v4" | "v6"; xrayTieredBackbone?: boolean },
 ): string[] {
   const backboneActive = opts?.backboneActive ?? "v6";
+  const xrayTieredBackbone = opts?.xrayTieredBackbone === true;
   const units = new Set<string>();
+  const skipVpnFast = () => xrayTieredBackbone;
   for (const p of changed) {
     const cdnCfgMatch = p.match(/^\/etc\/vpn-relay\/(xray-cdn[a-zA-Z0-9_-]*)\.json$/);
     if (cdnCfgMatch) {
@@ -337,11 +350,11 @@ export function exitRestartUnitsForChangedPaths(
         units.add(XRAY_BACKBONE_EXIT_SYSTEMD_UNIT);
       } else {
         units.add("vpn-relay.service");
-        units.add("vpn-fast.service");
+        if (!skipVpnFast()) units.add("vpn-fast.service");
       }
     }
     if (p === "/usr/local/sbin/vpn-backbone-watch.sh") units.add("vpn-backbone-watch.service");
-    if (p === "/usr/local/sbin/vpn-fast-nat.sh") units.add("vpn-fast.service");
+    if (p === "/usr/local/sbin/vpn-fast-nat.sh" && !skipVpnFast()) units.add("vpn-fast.service");
     if (p === "/usr/local/sbin/vpn-ruexit-fw.sh" || p === "/etc/vpn-relay/ruexit-awg.nft") {
       units.add("vpn-ruexit-fw.service");
     }

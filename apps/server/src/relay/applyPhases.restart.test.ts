@@ -93,7 +93,8 @@ describe("apply phase targeted restarts", () => {
     const systemd = phases.find((p) => p.id === "systemd")!.script;
     expect(systemd).toContain(XRAY_BACKBONE_EXIT_SYSTEMD_UNIT);
     expect(systemd).not.toContain("vpn-backbone.service");
-    expect(systemd).not.toContain("vpn-fast.service");
+    expect(systemd).not.toContain("systemctl restart 'vpn-fast.service'");
+    expect(systemd).toContain("systemctl stop 'vpn-fast.service'");
   });
 
   test("buildRelayTeardownScript exit xray tiered stops exit backbone unit", () => {

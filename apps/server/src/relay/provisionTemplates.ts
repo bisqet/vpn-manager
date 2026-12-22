@@ -12,6 +12,7 @@ import {
   shouldRenderVisionSidecar,
 } from "./relaySidecarAuth";
 import { renderExitSidecarInstallScript } from "./relaySidecarInstall";
+import { RU_HUB_SOCKS_PORT } from "./xrayTieredBackbone/constants";
 import {
   renderExitSubsBuildScript,
   renderExitSubsHttpServerPy,
@@ -195,7 +196,7 @@ export function renderExitProvisionExtras(
       listenPort: 443,
       obfsPassword: obfs,
       subscribers,
-      ruSocksPort: 10881,
+      ruSocksPort: RU_HUB_SOCKS_PORT,
       tlsCertPath: certPath,
       tlsKeyPath: keyPath,
       lockSeed: secrets.subscriptionSyncKey,
@@ -207,7 +208,7 @@ export function renderExitProvisionExtras(
       listenPort: 16443,
       obfsPassword: obfsB,
       subscribers,
-      ruSocksPort: 10881,
+      ruSocksPort: RU_HUB_SOCKS_PORT,
       tlsCertPath: certPath,
       tlsKeyPath: keyPath,
       lockSeed: secrets.subscriptionSyncKey,
