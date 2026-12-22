@@ -119,21 +119,12 @@ function tier2Outbound(exitIp: string, domain: string, port: number, uuid: strin
   });
 }
 
-function tier3Hy2DirectOutbound(exitIp: string, port: number, password: string, obfs: string, sni: string): Json {
+/** SOCKS to sing-box UDP bridge ({@link renderBackboneUdpBridgeJson}); hy2/tuic terminate in sing-box, not Xray. */
+function udpBridgeSocksOutbound(tag: string): Json {
   return {
-    tag: "hy2-dial",
-    protocol: "hysteria2",
-    settings: { servers: [{ address: exitIp, port, password, obfs, obfsPassword: obfs }] },
-    streamSettings: { tls: { serverName: sni, allowInsecure: true } },
-  };
-}
-
-function tier4TuicDirectOutbound(exitIp: string, port: number, uuid: string, sni: string): Json {
-  return {
-    tag: "tuic-dial",
-    protocol: "tuic",
-    settings: { servers: [{ address: exitIp, port, uuid, password: uuid }] },
-    streamSettings: { tls: { serverName: sni, alpn: ["h3"] } },
+    tag,
+    protocol: "socks",
+    settings: { address: "127.0.0.1", port: UDP_BRIDGE_SOCKS_PORT },
   };
 }
 
@@ -154,9 +145,6 @@ export function renderEntryBackboneXray(
   });
   const active = opts.activeTier ?? ladder[0] ?? "tier5-reverse";
   const forwardTags = entryForwardInboundTags(services);
-  const hy2Port = services.find((s) => s.name === "hy2")?.exitLocalPort ?? 443;
-  const tuicPort = services.find((s) => s.name === "tuic")?.exitLocalPort ?? 15831;
-  const tlsSni = opts.tier2?.domain ?? config.exitAddresses.tlsName ?? "example.com";
 
   const outbounds: Json[] = [
     tier1Outbound(exitIp, TIER1_REALITY_PORT, uuid, {
@@ -166,10 +154,8 @@ export function renderEntryBackboneXray(
     }),
     freedomAllowAll("direct"),
     { tag: "block", protocol: "blackhole", settings: {} },
-    tier3Hy2DirectOutbound(exitIp, hy2Port, uuid, secrets.hy2ObfsPassword ?? "obfs", tlsSni),
-    tier4TuicDirectOutbound(exitIp, tuicPort, uuid, tlsSni),
-    { tag: "tier3-hy2", protocol: "socks", settings: { servers: [{ address: "127.0.0.1", port: UDP_BRIDGE_SOCKS_PORT }] } },
-    { tag: "tier4-tuic", protocol: "socks", settings: { servers: [{ address: "127.0.0.1", port: UDP_BRIDGE_SOCKS_PORT }] } },
+    udpBridgeSocksOutbound("tier3-hy2"),
+    udpBridgeSocksOutbound("tier4-tuic"),
   ];
 
   if (opts.tier2) {

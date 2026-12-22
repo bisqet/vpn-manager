@@ -149,22 +149,30 @@ ${removeCreated}${removeCreatedFile}${removeAbsentNowPresent}${restoreUnits}${ng
 `;
 }
 
+function requireUnitActiveBlock(unitShellLiteral: string, unitEchoName: string): string {
+  return `for _try in $(seq 1 15); do
+  if systemctl is-active --quiet ${unitShellLiteral}; then break; fi
+  sleep 1
+  if [ "$_try" -eq 15 ]; then echo "unit ${unitEchoName} not active after restart" >&2; exit 1; fi
+done`;
+}
+
 export function buildRequireUnitsActiveShell(
   units: string[],
   opts?: { skipMissingUnits?: boolean },
 ): string {
   if (units.length === 0) return "";
+  const quoted = units.map((u) => `'${u.replace(/'/g, "'\\''")}'`);
+  if (opts?.skipMissingUnits) {
+    return `for u in ${quoted.join(" ")}; do
+  if ! systemctl list-unit-files "$u" 2>/dev/null | grep -qE '^[^[:space:]]+'; then continue; fi
+  ${requireUnitActiveBlock('"$u"', "$u")}
+done`;
+  }
   return units
     .map((u) => {
-      const prefix = opts?.skipMissingUnits
-        ? `if ! systemctl list-unit-files '${u}' 2>/dev/null | grep -qE '^[^[:space:]]+'; then continue; fi
-`
-        : "";
-      return `${prefix}for _try in $(seq 1 15); do
-  if systemctl is-active --quiet '${u}'; then break; fi
-  sleep 1
-  if [ "$_try" -eq 15 ]; then echo "unit ${u} not active after restart" >&2; exit 1; fi
-done`;
+      const q = `'${u.replace(/'/g, "'\\''")}'`;
+      return requireUnitActiveBlock(q, q);
     })
     .join("\n");
 }
