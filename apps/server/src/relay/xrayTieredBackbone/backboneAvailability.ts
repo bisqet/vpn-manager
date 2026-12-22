@@ -42,9 +42,56 @@ export type BackboneChainStatus = {
   outage_count_7d: number;
   downtime_seconds_7d: number;
   recent_events: BackboneEvent[];
+  timeline_24h: BackboneTimelineBucket[];
+};
+
+export type BackboneTimelineBucket = {
+  start_ts: string;
+  end_ts: string;
+  status: "ok" | "outage" | "no_data";
+  downtime_s: number;
+  outages: number;
 };
 
 const MS_DAY = 86_400_000;
+
+export function computeBackboneTimeline24h(
+  events: BackboneEvent[],
+  nowMs: number,
+  openOutageStartMs: number | null,
+  buckets = 48,
+): BackboneTimelineBucket[] {
+  const span = MS_DAY / buckets;
+  const windowStart = nowMs - MS_DAY;
+  const intervals = outagesFromEvents(events, 0, nowMs).filter((i) => i.end > windowStart);
+  if (openOutageStartMs != null && !intervals.some((i) => i.end >= nowMs)) {
+    intervals.push({ start: openOutageStartMs, end: nowMs });
+  }
+  let firstTs = Number.POSITIVE_INFINITY;
+  for (const e of events) {
+    const t = Date.parse(e.ts);
+    if (!Number.isNaN(t) && t < firstTs) firstTs = t;
+  }
+  const out: BackboneTimelineBucket[] = [];
+  for (let i = 0; i < buckets; i++) {
+    const bs = windowStart + i * span;
+    const be = bs + span;
+    const overlapping = intervals
+      .filter((iv) => iv.start < be && iv.end > bs)
+      .map((iv) => ({ start: Math.max(iv.start, bs), end: Math.min(iv.end, be) }));
+    const down = mergeDowntimeSeconds(overlapping);
+    const status: BackboneTimelineBucket["status"] =
+      overlapping.length > 0 ? "outage" : be >= firstTs ? "ok" : "no_data";
+    out.push({
+      start_ts: new Date(bs).toISOString(),
+      end_ts: new Date(be).toISOString(),
+      status,
+      downtime_s: Math.round(down),
+      outages: overlapping.length,
+    });
+  }
+  return out;
+}
 
 export function parseBackboneEventsJsonl(raw: string): BackboneEvent[] {
   const out: BackboneEvent[] = [];
@@ -202,6 +249,11 @@ export function computeBackboneChainStatus(opts: {
     outage_count_7d: outages7.length,
     downtime_seconds_7d: downtime7,
     recent_events: recent,
+    timeline_24h: computeBackboneTimeline24h(
+      events,
+      nowMs,
+      ongoing && state.open_outage_started_at ? Date.parse(state.open_outage_started_at) : null,
+    ),
   };
 }
 

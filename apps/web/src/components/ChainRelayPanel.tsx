@@ -33,8 +33,93 @@ export type BackboneChainStatus = {
   downtime_seconds_24h: number;
   outage_count_7d: number;
   downtime_seconds_7d: number;
-  recent_events: { ts: string; type: string; tier?: string; duration_s?: number }[];
+  recent_events: {
+    ts: string;
+    type: string;
+    tier?: string;
+    from_tier?: string;
+    to_tier?: string;
+    duration_s?: number;
+    resolved_by?: string;
+    reason?: string;
+  }[];
+  timeline_24h?: BackboneTimelineBucket[];
 };
+
+export type BackboneTimelineBucket = {
+  start_ts: string;
+  end_ts: string;
+  status: "ok" | "outage" | "no_data";
+  downtime_s: number;
+  outages: number;
+};
+
+const timelineColors: Record<BackboneTimelineBucket["status"], string> = {
+  ok: "#10b981",
+  outage: "#f43f5e",
+  no_data: "#e5e7eb",
+};
+
+function hhmm(iso: string): string {
+  const d = new Date(iso);
+  return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+}
+
+function BackboneTimelineBar({ buckets }: { buckets: BackboneTimelineBucket[] }) {
+  const [selected, setSelected] = useState<number | null>(null);
+  const [hovered, setHovered] = useState<number | null>(null);
+  const idx = selected ?? hovered;
+  const b = idx !== null ? buckets[idx] : undefined;
+  return (
+    <div style={{ marginTop: "6px", maxWidth: "100%" }}>
+      <div style={{ display: "flex", gap: "2px", height: "22px", width: "100%" }}>
+        {buckets.map((bk, i) => (
+          <button
+            key={bk.start_ts}
+            type="button"
+            aria-label={hhmm(bk.start_ts) + " " + bk.status}
+            onClick={() => setSelected(selected === i ? null : i)}
+            onMouseEnter={() => setHovered(i)}
+            onMouseLeave={() => setHovered(null)}
+            style={{
+              flex: "1 1 0",
+              minWidth: 0,
+              padding: 0,
+              border: "none",
+              borderRadius: "2px",
+              cursor: "pointer",
+              background: timelineColors[bk.status],
+              outline: idx === i ? "2px solid #111827" : "none",
+              outlineOffset: "1px",
+            }}
+          />
+        ))}
+      </div>
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          fontSize: "11px",
+          color: "#9ca3af",
+          marginTop: "2px",
+        }}
+      >
+        <span>24h ago</span>
+        <span>Now</span>
+      </div>
+      {b ? (
+        <div style={{ fontSize: "12px", color: "#374151", marginTop: "2px" }}>
+          {hhmm(b.start_ts)}–{hhmm(b.end_ts)} ·{" "}
+          {b.status === "ok"
+            ? "OK"
+            : b.status === "outage"
+              ? "Downtime: " + b.downtime_s + "s (" + b.outages + (b.outages === 1 ? " outage)" : " outages)")
+              : "No data"}
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 export type ChainRelaySummary = {
   relayPairId: number;
@@ -489,16 +574,21 @@ export function ChainRelayPanel({
               </span>
             ))}
           </div>
-          {backboneStatusQuery.data?.status ? (
-            <div style={{ marginTop: "10px", fontSize: "13px", color: "#374151", lineHeight: 1.5 }}>
-              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
-                <strong>Backbone tier:</strong>
-                <code>{backboneStatusQuery.data.status.active_tier ?? "—"}</code>
-                <span style={pillStyle}>
-                  {backboneStatusQuery.data.status.status.replaceAll("_", " ")}
-                  {backboneStatusQuery.data.status.ongoing_outage ? " (outage ongoing)" : ""}
-                </span>
-                {relayPairId !== null ? (
+          {relayPairId !== null && relay?.applyStatus === "applied" ? (
+            backboneStatusQuery.data?.status ? (
+              <div style={{ marginTop: "10px", fontSize: "13px", color: "#374151", lineHeight: 1.5 }}>
+                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+                  <strong>Backbone tier:</strong>
+                  <code>{backboneStatusQuery.data.status.active_tier ?? "—"}</code>
+                  <span style={pillStyle}>
+                    {backboneStatusQuery.data.status.status.replaceAll("_", " ")}
+                    {backboneStatusQuery.data.status.ongoing_outage ? " (outage ongoing)" : ""}
+                  </span>
+                  {backboneStatusQuery.data.status.last_latency_ms != null ? (
+                    <span style={{ color: "#6b7280", fontSize: "12px" }}>
+                      {Math.round(backboneStatusQuery.data.status.last_latency_ms)} ms
+                    </span>
+                  ) : null}
                   <button
                     type="button"
                     disabled={backboneRefreshMutation.isPending}
@@ -507,17 +597,76 @@ export function ChainRelayPanel({
                   >
                     {backboneRefreshMutation.isPending ? "Refreshing…" : "Refresh backbone status"}
                   </button>
+                </div>
+                <div>
+                  24h uptime:{" "}
+                  {backboneStatusQuery.data.status.uptime_24h_pct != null
+                    ? `${backboneStatusQuery.data.status.uptime_24h_pct.toFixed(1)}%`
+                    : "—"}{" "}
+                  · downtime {Math.round(backboneStatusQuery.data.status.downtime_seconds_24h)}s (
+                  {backboneStatusQuery.data.status.outage_count_24h} outages)
+                </div>
+                {backboneStatusQuery.data.status.timeline_24h?.length ? (
+                  <BackboneTimelineBar buckets={backboneStatusQuery.data.status.timeline_24h} />
                 ) : null}
+                <div>
+                  7d uptime:{" "}
+                  {backboneStatusQuery.data.status.uptime_7d_pct != null
+                    ? `${backboneStatusQuery.data.status.uptime_7d_pct.toFixed(1)}%`
+                    : "—"}{" "}
+                  · downtime {Math.round(backboneStatusQuery.data.status.downtime_seconds_7d)}s (
+                  {backboneStatusQuery.data.status.outage_count_7d} outages)
+                </div>
+                {(() => {
+                  const notable = backboneStatusQuery.data.status.recent_events
+                    .filter(
+                      (ev) => ev.type === "outage_start" || ev.type === "outage_end" || ev.type === "tier_switch",
+                    )
+                    .slice(0, 5);
+                  if (notable.length === 0) return null;
+                  return (
+                    <div style={{ marginTop: "4px", fontSize: "12px", color: "#6b7280" }}>
+                      <strong>Recent events:</strong>{" "}
+                      {notable
+                        .map((ev) => {
+                          const t = ev.ts.replace("T", " ").replace("Z", " UTC");
+                          if (ev.type === "tier_switch") {
+                            return `${t} switch ${ev.from_tier ?? "?"}→${ev.to_tier ?? ev.tier ?? "?"}`;
+                          }
+                          if (ev.type === "outage_end") {
+                            return `${t} outage ended (${ev.duration_s != null ? `${Math.round(ev.duration_s)}s` : "?"}${ev.resolved_by ? `, ${ev.resolved_by}` : ""})`;
+                          }
+                          return `${t} outage started (${ev.tier ?? "?"})`;
+                        })
+                        .join(" · ")}
+                    </div>
+                  );
+                })()}
               </div>
-              <div>
-                24h uptime:{" "}
-                {backboneStatusQuery.data.status.uptime_24h_pct != null
-                  ? `${backboneStatusQuery.data.status.uptime_24h_pct.toFixed(1)}%`
-                  : "—"}{" "}
-                · downtime {Math.round(backboneStatusQuery.data.status.downtime_seconds_24h)}s (
-                {backboneStatusQuery.data.status.outage_count_24h} outages)
+            ) : backboneStatusQuery.isPending ? (
+              <div style={{ marginTop: "10px", fontSize: "12px", color: "#6b7280" }}>Backbone status: loading…</div>
+            ) : backboneStatusQuery.isError ? (
+              <div
+                style={{
+                  marginTop: "10px",
+                  fontSize: "12px",
+                  color: "#b91c1c",
+                  display: "flex",
+                  gap: "8px",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                }}
+              >
+                <span>Backbone status unavailable: {getErrorMessage(backboneStatusQuery.error)}</span>
+                <button
+                  type="button"
+                  onClick={() => void backboneStatusQuery.refetch()}
+                  style={{ ...secondaryButtonStyle, padding: "2px 8px", fontSize: "12px" }}
+                >
+                  Retry
+                </button>
               </div>
-            </div>
+            ) : null
           ) : null}
         </div>
 

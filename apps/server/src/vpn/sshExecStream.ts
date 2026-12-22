@@ -46,12 +46,16 @@ export function collectSshExecStreamOutput(
       settled = true;
       if (err) reject(err);
       else {
-        const limit = captureLimit(args);
-        resolve({
-          code: exitCode ?? 0,
-          stdout: finalizeCapture(stdout, limit, "stdout"),
-          stderr: finalizeCapture(stderr, limit, "stderr"),
-        });
+        try {
+          const limit = captureLimit(args);
+          resolve({
+            code: exitCode ?? 0,
+            stdout: finalizeCapture(stdout, limit, "stdout"),
+            stderr: finalizeCapture(stderr, limit, "stderr"),
+          });
+        } catch (captureErr) {
+          reject(captureErr);
+        }
       }
     };
 
