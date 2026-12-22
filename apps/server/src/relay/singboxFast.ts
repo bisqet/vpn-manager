@@ -5,6 +5,7 @@ import type { BackboneStack, RelayBackboneParams, RelayPairConfig, RelayPairSecr
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 
 export const ENTRY_HY2_FAST_PORT = 24443;
+/** Rathole fast-path SS on classic exits only; never collides with tiered Xray `ru-hub` on the same host. */
 export const FAST_EXIT_SS_PORT = 10881;
 
 /**

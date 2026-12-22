@@ -15,6 +15,7 @@ import {
   TIER1_REALITY_PORT,
   TIER2_XHTTP_INTERNAL_PORT,
   TIER2_XHTTP_TLS_PORT,
+  RU_HUB_SOCKS_PORT,
   UDP_BRIDGE_SOCKS_PORT,
 } from "./constants";
 import { buildDefaultBackboneLadder, serializeBackboneLadder } from "./ladder";
@@ -353,7 +354,7 @@ export function renderExitBackboneXray(
     {
       tag: "ru-hub",
       listen: "127.0.0.1",
-      port: 10881,
+      port: RU_HUB_SOCKS_PORT,
       protocol: "socks",
       settings: { auth: "noauth", udp: true },
     },

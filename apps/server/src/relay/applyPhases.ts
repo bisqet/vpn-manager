@@ -6,9 +6,11 @@ import {
   entryRelayUnitNames,
   entryRestartUnitsForChangedPaths,
   exitRelayUnitNames,
+  buildStopLegacyExitVpnFastBeforeXrayShell,
   exitRestartUnitsForChangedPaths,
   systemdEnableNowShell,
 } from "./relayApplyPaths";
+import { XRAY_BACKBONE_EXIT_SYSTEMD_UNIT } from "./xrayTieredBackbone/constants";
 
 export type RelayApplyPhase = {
   id: string;
@@ -339,7 +341,12 @@ fi
   const exitChanged = opts.changedPaths ?? new Set<string>();
   const exitRestartUnits = exitRestartUnitsForChangedPaths(exitChanged, {
     backboneActive: opts.backboneActive,
+    xrayTieredBackbone: opts.xrayTieredBackbone,
   });
+  const stopLegacyExitVpnFast =
+    opts.xrayTieredBackbone && exitRestartUnits.includes(XRAY_BACKBONE_EXIT_SYSTEMD_UNIT)
+      ? buildStopLegacyExitVpnFastBeforeXrayShell()
+      : "";
   const exitEnable = systemdEnableNowShell(exitChanged);
   const exitChmodLines = [
     exitChanged.has("/usr/local/sbin/vpn-fast-nat.sh") ? "chmod +x /usr/local/sbin/vpn-fast-nat.sh" : "",
@@ -371,7 +378,7 @@ fi
 ${exitChmodLines}
 systemctl daemon-reload
 ${exitEnable}
-${buildRestartUnitsShell(exitRestartUnits, { daemonReload: false })}`,
+${stopLegacyExitVpnFast}${buildRestartUnitsShell(exitRestartUnits, { daemonReload: false })}`,
     });
     if (!opts.dockerE2e && opts.healthProbe) {
       phases.push({

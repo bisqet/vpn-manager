@@ -20,6 +20,8 @@ export const BACKBONE_API_PORT = 10085;
 export const BACKBONE_ACTIVE_PROBE_PORT = 18081;
 export const BACKBONE_TIER_PROBE_BASE_PORT = 18082;
 export const UDP_BRIDGE_SOCKS_PORT = 10885;
+/** Local SOCKS inbound (`ru-hub`) for exit sidecars (Hysteria2 ruexit outbound). */
+export const RU_HUB_SOCKS_PORT = 10881;
 
 export const BACKBONE_STATE_DIR = "/var/lib/vpn-backbone";
 export const BACKBONE_STATE_PATH = `${BACKBONE_STATE_DIR}/state.json`;
