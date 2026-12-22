@@ -25,6 +25,7 @@ import { buildCdnProviderInstructions } from "../relay/cdnFallback/instructions"
 import { ensureCdnFallbackSecrets, maskSecret } from "../relay/cdnFallback/secrets";
 import { pickSubscriptionFormat, SUBSCRIPTION_FORMAT_FILES } from "../relay/subscriptionUa";
 import { buildEntryRelayApplyPhases, buildExitRelayApplyPhases, buildRelayTeardownScript } from "../relay/applyPhases";
+import { usesXrayTieredBackbone } from "../relay/xrayTieredBackbone/transport";
 import { renderedRelayRemotePaths } from "../relay/relayApplyPaths";
 import { applyRelayPair } from "../relay/relayApply";
 import {
@@ -423,6 +424,8 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
         )
         .get(row.exit_profile_id);
       if (entryProfile && exitProfile) {
+        const config = parseConfig(row.config_json);
+        const xrayTieredBackbone = usesXrayTieredBackbone(config);
         const entryPass = await decryptVpnPassword(
           opts.masterKey,
           entryProfile.ssh_password_ciphertext,
@@ -448,7 +451,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
           port: entryEp.port,
           user: entryProfile.ssh_user,
           password: entryPass,
-          remoteScript: buildRelayTeardownScript("entry"),
+          remoteScript: buildRelayTeardownScript("entry", { xrayTieredBackbone }),
           timeoutMs: 120_000,
         });
         await opts.sshExec({
@@ -456,7 +459,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
           port: exitEp.port,
           user: exitProfile.ssh_user,
           password: exitPass,
-          remoteScript: buildRelayTeardownScript("exit"),
+          remoteScript: buildRelayTeardownScript("exit", { xrayTieredBackbone }),
           timeoutMs: 120_000,
         });
       }

@@ -437,14 +437,18 @@ export function buildExitPreflightPhases(
   }).filter((p) => p.id === "install_bins");
 }
 
-export function buildRelayTeardownScript(side: "entry" | "exit"): string {
+export function buildRelayTeardownScript(
+  side: "entry" | "exit",
+  opts?: { xrayTieredBackbone?: boolean },
+): string {
+  const xrayTiered = opts?.xrayTieredBackbone === true;
   const units =
     side === "entry"
-      ? opts.xrayTieredBackbone
+      ? xrayTiered
         ? "vpn-backbone.service vpn-backbone-udp-bridge.service vpn-backbone-watchdog.service vpn-fast.service vpn-relay-fw.service vpn-subs-http.service"
         : "vpn-relay.service vpn-fast.service vpn-relay-fw.service vpn-subs-http.service"
-      : opts.xrayTieredBackbone
-        ? "vpn-backbone.service vpn-fast.service vpn-ruexit-fw.service"
+      : xrayTiered
+        ? "vpn-backbone-xray-exit.service vpn-ruexit-fw.service"
         : "vpn-relay.service vpn-fast.service vpn-backbone-watch.service vpn-ruexit-fw.service";
   return `set -euo pipefail
 systemctl stop ${units} 2>/dev/null || true

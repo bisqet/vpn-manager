@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { buildEntryRelayApplyPhases, buildExitPreflightPhases, buildExitRelayApplyPhases, renderCoreBinsInstallScript } from "./applyPhases";
+import { XRAY_BACKBONE_CONFIG_PATH, XRAY_BACKBONE_EXIT_SYSTEMD_UNIT } from "./xrayTieredBackbone/constants";
+import {
+  buildEntryRelayApplyPhases,
+  buildExitPreflightPhases,
+  buildExitRelayApplyPhases,
+  buildRelayTeardownScript,
+  renderCoreBinsInstallScript,
+} from "./applyPhases";
 
 describe("apply phase targeted restarts", () => {
   test("entry nginx-only change skips vpn-relay restart", () => {
@@ -74,5 +81,25 @@ describe("apply phase targeted restarts", () => {
   test("buildExitPreflightPhases runs only install_bins before SFTP uploads sidecar script", () => {
     const preflight = buildExitPreflightPhases({ dockerE2e: false });
     expect(preflight.map((p) => p.id)).toEqual(["install_bins"]);
+  });
+
+  test("exit xray tiered apply restarts vpn-backbone-xray-exit not vpn-backbone.service", () => {
+    const phases = buildExitRelayApplyPhases({
+      backupStamp: "t",
+      backupPaths: [],
+      xrayTieredBackbone: true,
+      changedPaths: new Set([XRAY_BACKBONE_CONFIG_PATH]),
+    });
+    const systemd = phases.find((p) => p.id === "systemd")!.script;
+    expect(systemd).toContain(XRAY_BACKBONE_EXIT_SYSTEMD_UNIT);
+    expect(systemd).not.toContain("vpn-backbone.service");
+    expect(systemd).not.toContain("vpn-fast.service");
+  });
+
+  test("buildRelayTeardownScript exit xray tiered stops exit backbone unit", () => {
+    const script = buildRelayTeardownScript("exit", { xrayTieredBackbone: true });
+    expect(script).toContain(XRAY_BACKBONE_EXIT_SYSTEMD_UNIT);
+    expect(script).not.toContain("vpn-backbone.service");
+    expect(script).not.toContain("vpn-fast.service");
   });
 });

@@ -19,7 +19,7 @@ import {
   renderBackboneStabilityPy,
   renderBackboneWatchdogPy,
 } from "./renderWatchdog";
-import { renderXrayTieredSystemdUnits } from "./renderSystemd";
+import { renderXrayTieredExitSystemdUnits, renderXrayTieredSystemdUnits } from "./renderSystemd";
 import { BACKBONE_STATE_DIR } from "./constants";
 import { resolveTier2TlsPlan, userSuppliedCustomTier2Domain } from "./tier2Domain";
 import { renderTier2CertProvisionScript, TIER2_NGINX_CONF } from "./tier2CertApply";
@@ -71,5 +71,6 @@ export function renderXrayTieredExitFiles(
     files["/etc/nginx/conf.d/vpn-manager-backbone-tier2.conf"] = `include ${TIER2_NGINX_CONF};\n`;
   }
 
+  Object.assign(files, renderXrayTieredExitSystemdUnits());
   return files;
 }

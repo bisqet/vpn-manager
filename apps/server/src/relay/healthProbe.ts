@@ -77,12 +77,16 @@ probe_stack v4 && v4_ok=1 || true
 relay_ok=0
 fast_ok=0
 if [ -f /etc/vpn-relay/backbone.json ]; then
-  systemctl is-active --quiet vpn-backbone.service && relay_ok=1 || true
+  systemctl is-active --quiet vpn-backbone-xray-exit.service && relay_ok=1 || true
   [ -f /etc/vpn-relay/backbone.active-tier ] && cur=$(cat /etc/vpn-relay/backbone.active-tier | tr -d '[:space:]')
 else
   systemctl is-active --quiet vpn-relay.service && relay_ok=1 || true
 fi
-systemctl is-active --quiet vpn-fast.service && fast_ok=1 || true
+if systemctl list-unit-files vpn-fast.service 2>/dev/null | grep -qE '^[^[:space:]]+'; then
+  systemctl is-active --quiet vpn-fast.service && fast_ok=1 || true
+else
+  fast_ok=1
+fi
 echo BACKBONE=$cur
 echo V6_OK=$v6_ok
 echo V4_OK=$v4_ok
