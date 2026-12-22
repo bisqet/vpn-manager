@@ -3,7 +3,27 @@ import { act } from "react";
 import ReactDOM from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
-import { ChainRelayPanel, deriveTlsCertPaths, hasCustomTlsPaths, statusBadgeInfo, type ChainRelaySummary } from "./ChainRelayPanel";
+import {
+  ChainRelayPanel,
+  deriveTlsCertPaths,
+  formatBackboneTimelineBucketLabel,
+  hasCustomTlsPaths,
+  statusBadgeInfo,
+  type ChainRelaySummary,
+} from "./ChainRelayPanel";
+
+describe("formatBackboneTimelineBucketLabel", () => {
+  test("formats outage bucket hover text", () => {
+    const label = formatBackboneTimelineBucketLabel({
+      start_ts: "2030-06-15T19:55:00Z",
+      end_ts: "2030-06-15T20:25:00Z",
+      status: "outage",
+      downtime_s: 10,
+      outages: 1,
+    });
+    expect(label).toContain("Downtime: 10s (1 outage)");
+  });
+});
 
 describe("ChainRelayPanel", () => {
   test("statusBadgeInfo maps relay statuses cleanly", () => {
@@ -195,6 +215,74 @@ describe("ChainRelayPanel", () => {
       expect(cdnText).toContain("Must match the nginx location path");
       expect(container.querySelector('[data-testid="cdn-setup-guide"]')).toBeTruthy();
       expect(cdnText).toContain("Where to get these values?");
+    } finally {
+      globalThis.fetch = origFetch;
+      root.unmount();
+      document.body.removeChild(container);
+    }
+  });
+
+  test("CDN bypass section starts collapsed when CDN is enabled on the relay", async () => {
+    const relay: ChainRelaySummary = {
+      relayPairId: 42,
+      name: "ru-to-eu",
+      applyStatus: "applied",
+      backboneActive: "v4",
+      health: {
+        backboneActive: "v4",
+        backboneV4Healthy: true,
+        backboneV6Healthy: null,
+        lastCheckedAt: null,
+        detail: null,
+      },
+      lastApplyError: null,
+      lastApplyAt: "2026-12-20 12:00:00",
+      subscriberCount: 0,
+      cdnFallbackEnabled: true,
+      cdnProvider: "vk-cdn",
+      cdnDeliveryDomain: "cdn.example.com",
+      cdnXhttpPath: "/assets/v2/app",
+      protocols: ["Hysteria2", "TUIC", "VLESS Vision"],
+    };
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ users: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })) as typeof fetch;
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = ReactDOM.createRoot(container);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    try {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={queryClient}>
+            <MemoryRouter>
+              <ChainRelayPanel
+                chainId={1}
+                chainName="ru-to-eu"
+                entryLabel="ru-node"
+                exitLabel="eu-node"
+                relay={relay}
+                onChainUpdated={() => {}}
+              />
+            </MemoryRouter>
+          </QueryClientProvider>,
+        );
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+      });
+
+      expect(container.textContent).not.toContain("Enable CDN bypass fallback in subscriptions");
+      const cdnToggle = Array.from(container.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Whitelist / CDN bypass"),
+      );
+      expect(cdnToggle?.textContent).toContain("▸");
     } finally {
       globalThis.fetch = origFetch;
       root.unmount();

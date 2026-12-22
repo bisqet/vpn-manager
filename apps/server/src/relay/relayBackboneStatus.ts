@@ -75,6 +75,7 @@ printf 'EVENTS_TEXT_BEGIN\\n%s\\nEVENTS_TEXT_END\\n' "$events"
     password,
     remoteScript: script,
     timeoutMs: 45_000,
+    stdoutLimit: 4 * 1024 * 1024,
   });
 
   const stateBlock = res.stdout.split("STATE_JSON_BEGIN\n")[1]?.split("\nSTATE_JSON_END")[0]?.trim() ?? "";

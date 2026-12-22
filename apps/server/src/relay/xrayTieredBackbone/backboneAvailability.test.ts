@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   buildWatchdogAdrulesPayload,
   computeBackboneChainStatus,
+  computeBackboneTimeline24h,
   parseBackboneEventsJsonl,
   pruneBackboneEventsLines,
 } from "./backboneAvailability";
@@ -101,5 +102,42 @@ describe("pruneBackboneEventsLines", () => {
       nowMs: Date.parse("2030-06-01T00:00:00Z"),
     });
     expect(pruned).toEqual([recent]);
+  });
+});
+
+describe("computeBackboneTimeline24h", () => {
+  const now = Date.parse("2026-12-22T12:00:00Z");
+
+  test("no_data before first event, ok after", () => {
+    const tl = computeBackboneTimeline24h([{ ts: "2026-12-22T00:10:00Z", type: "probe_ok" }], now, null);
+    expect(tl.length).toBe(48);
+    expect(tl[0]!.start_ts).toBe("2026-12-21T12:00:00.000Z");
+    expect(tl.filter((b) => b.status === "no_data").length).toBe(24);
+    expect(tl[24]!.status).toBe("ok");
+    expect(tl[47]!.status).toBe("ok");
+  });
+
+  test("outage spanning bucket boundary", () => {
+    const tl = computeBackboneTimeline24h(
+      [
+        { ts: "2026-12-21T12:00:00Z", type: "probe_ok" },
+        { ts: "2026-12-22T06:29:50Z", type: "outage_start" },
+        { ts: "2026-12-22T06:30:12Z", type: "outage_end" },
+      ],
+      now,
+      null,
+    );
+    const out = tl.filter((b) => b.status === "outage");
+    expect(out.length).toBe(2);
+    expect(out[0]!.downtime_s).toBe(10);
+    expect(out[1]!.downtime_s).toBe(12);
+    expect(out[0]!.outages).toBe(1);
+    expect(tl.filter((b) => b.status === "ok").length).toBe(46);
+  });
+
+  test("ongoing outage marks last bucket", () => {
+    const tl = computeBackboneTimeline24h([{ ts: "2026-12-21T12:00:00Z", type: "probe_ok" }], now, now - 60_000);
+    expect(tl[47]!.status).toBe("outage");
+    expect(tl[47]!.downtime_s).toBe(60);
   });
 });

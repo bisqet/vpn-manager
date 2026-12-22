@@ -38,4 +38,15 @@ describe("collectSshExecStreamOutput", () => {
     const result = await resultP;
     expect(result.stdout).toBe("head-tail");
   });
+
+  test("rejects when stdout exceeds capture limit", async () => {
+    const stream = mockExecStream();
+    const resultP = collectSshExecStreamOutput(stream, { stdoutLimit: 8 });
+    stream.emit("data", "0123456789");
+    stream.emit("exit", 0);
+    stream.emit("end");
+    stream.stderr.emit("end");
+    stream.emit("close");
+    await expect(resultP).rejects.toThrow(/stdout exceeded capture limit/);
+  });
 });

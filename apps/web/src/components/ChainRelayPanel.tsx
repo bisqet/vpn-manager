@@ -33,7 +33,16 @@ export type BackboneChainStatus = {
   downtime_seconds_24h: number;
   outage_count_7d: number;
   downtime_seconds_7d: number;
-  recent_events: { ts: string; type: string; tier?: string; duration_s?: number }[];
+  recent_events: {
+    ts: string;
+    type: string;
+    tier?: string;
+    from_tier?: string;
+    to_tier?: string;
+    duration_s?: number;
+    resolved_by?: string;
+    reason?: string;
+  }[];
   dynamic_tier_rank: string[];
   tier_stability: {
     tier: string;
@@ -45,7 +54,99 @@ export type BackboneChainStatus = {
     latency_ewma_ms: number | null;
     last_fail_at: string | null;
   }[];
+  timeline_24h?: BackboneTimelineBucket[];
 };
+
+export type BackboneTimelineBucket = {
+  start_ts: string;
+  end_ts: string;
+  status: "ok" | "outage" | "no_data";
+  downtime_s: number;
+  outages: number;
+};
+
+const timelineColors: Record<BackboneTimelineBucket["status"], string> = {
+  ok: "#10b981",
+  outage: "#f43f5e",
+  no_data: "#e5e7eb",
+};
+
+function hhmm(iso: string): string {
+  const d = new Date(iso);
+  return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+}
+
+export function formatBackboneTimelineBucketLabel(b: BackboneTimelineBucket): string {
+  const range = `${hhmm(b.start_ts)}–${hhmm(b.end_ts)} · `;
+  if (b.status === "ok") return range + "OK";
+  if (b.status === "outage") {
+    const outageWord = b.outages === 1 ? "outage" : "outages";
+    return `${range}Downtime: ${b.downtime_s}s (${b.outages} ${outageWord})`;
+  }
+  return range + "No data";
+}
+
+function BackboneTimelineBar({ buckets }: { buckets: BackboneTimelineBucket[] }) {
+  const [selected, setSelected] = useState<number | null>(null);
+  const [hovered, setHovered] = useState<number | null>(null);
+  const idx = selected ?? hovered;
+  const b = idx !== null ? buckets[idx] : undefined;
+  const detailLabel = b ? formatBackboneTimelineBucketLabel(b) : "\u00a0";
+  return (
+    <div style={{ marginTop: "6px", maxWidth: "100%" }}>
+      <div style={{ display: "flex", gap: "2px", height: "22px", width: "100%" }}>
+        {buckets.map((bk, i) => (
+          <button
+            key={bk.start_ts}
+            type="button"
+            aria-label={hhmm(bk.start_ts) + " " + bk.status}
+            onClick={() => setSelected(selected === i ? null : i)}
+            onMouseEnter={() => setHovered(i)}
+            onMouseLeave={() => setHovered(null)}
+            style={{
+              flex: "1 1 0",
+              minWidth: 0,
+              padding: 0,
+              border: "none",
+              borderRadius: "2px",
+              cursor: "pointer",
+              background: timelineColors[bk.status],
+              boxShadow: idx === i ? "inset 0 0 0 2px #111827" : "none",
+            }}
+          />
+        ))}
+      </div>
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          fontSize: "11px",
+          color: "#9ca3af",
+          marginTop: "2px",
+        }}
+      >
+        <span>24h ago</span>
+        <span>Now</span>
+      </div>
+      <div
+        role="status"
+        aria-live="polite"
+        style={{
+          fontSize: "12px",
+          color: b ? "#374151" : "transparent",
+          marginTop: "2px",
+          minHeight: "18px",
+          lineHeight: "18px",
+          whiteSpace: "nowrap",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+        }}
+      >
+        {detailLabel}
+      </div>
+    </div>
+  );
+}
 
 export type ChainRelaySummary = {
   relayPairId: number;
@@ -149,7 +250,7 @@ export function ChainRelayPanel({
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const [cdnExpanded, setCdnExpanded] = useState(Boolean(relay?.cdnFallbackEnabled));
+  const [cdnExpanded, setCdnExpanded] = useState(false);
   const [cdnEnabled, setCdnEnabled] = useState(Boolean(relay?.cdnFallbackEnabled));
   const [cdnProvider, setCdnProvider] = useState<"yandex-cdn" | "vk-cdn" | "custom">(
     (relay?.cdnProvider as "yandex-cdn" | "vk-cdn" | "custom") || "vk-cdn",
@@ -203,7 +304,6 @@ export function ChainRelayPanel({
     setActionMessage(null);
     setActionError(null);
     setCdnEnabled(Boolean(relay?.cdnFallbackEnabled));
-    setCdnExpanded(Boolean(relay?.cdnFallbackEnabled));
     setCdnProvider((relay?.cdnProvider as "yandex-cdn" | "vk-cdn" | "custom") || "vk-cdn");
     setCdnDomain(relay?.cdnDeliveryDomain ?? "");
     setCdnPath(relay?.cdnXhttpPath || "/assets/v2/feed");
@@ -500,16 +600,21 @@ export function ChainRelayPanel({
               </span>
             ))}
           </div>
-          {backboneStatusQuery.data?.status ? (
-            <div style={{ marginTop: "10px", fontSize: "13px", color: "#374151", lineHeight: 1.5 }}>
-              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
-                <strong>Backbone tier:</strong>
-                <code>{backboneStatusQuery.data.status.active_tier ?? "—"}</code>
-                <span style={pillStyle}>
-                  {backboneStatusQuery.data.status.status.replaceAll("_", " ")}
-                  {backboneStatusQuery.data.status.ongoing_outage ? " (outage ongoing)" : ""}
-                </span>
-                {relayPairId !== null ? (
+          {relayPairId !== null && relay?.applyStatus === "applied" ? (
+            backboneStatusQuery.data?.status ? (
+              <div style={{ marginTop: "10px", fontSize: "13px", color: "#374151", lineHeight: 1.5 }}>
+                <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+                  <strong>Backbone tier:</strong>
+                  <code>{backboneStatusQuery.data.status.active_tier ?? "—"}</code>
+                  <span style={pillStyle}>
+                    {backboneStatusQuery.data.status.status.replaceAll("_", " ")}
+                    {backboneStatusQuery.data.status.ongoing_outage ? " (outage ongoing)" : ""}
+                  </span>
+                  {backboneStatusQuery.data.status.last_latency_ms != null ? (
+                    <span style={{ color: "#6b7280", fontSize: "12px" }}>
+                      {Math.round(backboneStatusQuery.data.status.last_latency_ms)} ms
+                    </span>
+                  ) : null}
                   <button
                     type="button"
                     disabled={backboneRefreshMutation.isPending}
@@ -518,35 +623,94 @@ export function ChainRelayPanel({
                   >
                     {backboneRefreshMutation.isPending ? "Refreshing…" : "Refresh backbone status"}
                   </button>
+                </div>
+                <div>
+                  24h uptime:{" "}
+                  {backboneStatusQuery.data.status.uptime_24h_pct != null
+                    ? `${backboneStatusQuery.data.status.uptime_24h_pct.toFixed(1)}%`
+                    : "—"}{" "}
+                  · downtime {Math.round(backboneStatusQuery.data.status.downtime_seconds_24h)}s (
+                  {backboneStatusQuery.data.status.outage_count_24h} outages)
+                </div>
+                {backboneStatusQuery.data.status.timeline_24h?.length ? (
+                  <BackboneTimelineBar buckets={backboneStatusQuery.data.status.timeline_24h} />
+                ) : null}
+                <div>
+                  7d uptime:{" "}
+                  {backboneStatusQuery.data.status.uptime_7d_pct != null
+                    ? `${backboneStatusQuery.data.status.uptime_7d_pct.toFixed(1)}%`
+                    : "—"}{" "}
+                  · downtime {Math.round(backboneStatusQuery.data.status.downtime_seconds_7d)}s (
+                  {backboneStatusQuery.data.status.outage_count_7d} outages)
+                </div>
+                {(() => {
+                  const notable = backboneStatusQuery.data.status.recent_events
+                    .filter(
+                      (ev) => ev.type === "outage_start" || ev.type === "outage_end" || ev.type === "tier_switch",
+                    )
+                    .slice(0, 5);
+                  if (notable.length === 0) return null;
+                  return (
+                    <div style={{ marginTop: "4px", fontSize: "12px", color: "#6b7280" }}>
+                      <strong>Recent events:</strong>{" "}
+                      {notable
+                        .map((ev) => {
+                          const t = ev.ts.replace("T", " ").replace("Z", " UTC");
+                          if (ev.type === "tier_switch") {
+                            return `${t} switch ${ev.from_tier ?? "?"}→${ev.to_tier ?? ev.tier ?? "?"}`;
+                          }
+                          if (ev.type === "outage_end") {
+                            return `${t} outage ended (${ev.duration_s != null ? `${Math.round(ev.duration_s)}s` : "?"}${ev.resolved_by ? `, ${ev.resolved_by}` : ""})`;
+                          }
+                          return `${t} outage started (${ev.tier ?? "?"})`;
+                        })
+                        .join(" · ")}
+                    </div>
+                  );
+                })()}
+                {backboneStatusQuery.data.status.tier_stability?.length ? (
+                  <div style={{ marginTop: "6px" }}>
+                    <strong>Stability rank:</strong>{" "}
+                    {backboneStatusQuery.data.status.dynamic_tier_rank.join(" → ")}
+                    <div style={{ marginTop: "4px", fontSize: "12px", color: "#4b5563" }}>
+                      {backboneStatusQuery.data.status.tier_stability.map((row) => (
+                        <span key={row.tier}>
+                          <code>{row.tier}</code> score {row.score.toFixed(2)} · ok {row.probe_ok} / fail{" "}
+                          {row.probe_fail}
+                          {row.latency_ewma_ms != null
+                            ? ` · ${Math.round(row.latency_ewma_ms)}ms`
+                            : ""}
+                          {" · "}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
                 ) : null}
               </div>
-              <div>
-                24h uptime:{" "}
-                {backboneStatusQuery.data.status.uptime_24h_pct != null
-                  ? `${backboneStatusQuery.data.status.uptime_24h_pct.toFixed(1)}%`
-                  : "—"}{" "}
-                · downtime {Math.round(backboneStatusQuery.data.status.downtime_seconds_24h)}s (
-                {backboneStatusQuery.data.status.outage_count_24h} outages)
+            ) : backboneStatusQuery.isPending ? (
+              <div style={{ marginTop: "10px", fontSize: "12px", color: "#6b7280" }}>Backbone status: loading…</div>
+            ) : backboneStatusQuery.isError ? (
+              <div
+                style={{
+                  marginTop: "10px",
+                  fontSize: "12px",
+                  color: "#b91c1c",
+                  display: "flex",
+                  gap: "8px",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                }}
+              >
+                <span>Backbone status unavailable: {getErrorMessage(backboneStatusQuery.error)}</span>
+                <button
+                  type="button"
+                  onClick={() => void backboneStatusQuery.refetch()}
+                  style={{ ...secondaryButtonStyle, padding: "2px 8px", fontSize: "12px" }}
+                >
+                  Retry
+                </button>
               </div>
-              {backboneStatusQuery.data.status.tier_stability?.length ? (
-                <div style={{ marginTop: "6px" }}>
-                  <strong>Stability rank:</strong>{" "}
-                  {backboneStatusQuery.data.status.dynamic_tier_rank.join(" → ")}
-                  <div style={{ marginTop: "4px", fontSize: "12px", color: "#4b5563" }}>
-                    {backboneStatusQuery.data.status.tier_stability.map((row) => (
-                      <span key={row.tier}>
-                        <code>{row.tier}</code> score {row.score.toFixed(2)} · ok {row.probe_ok} / fail{" "}
-                        {row.probe_fail}
-                        {row.latency_ewma_ms != null
-                          ? ` · ${Math.round(row.latency_ewma_ms)}ms`
-                          : ""}
-                        {" · "}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-            </div>
+            ) : null
           ) : null}
         </div>
 
