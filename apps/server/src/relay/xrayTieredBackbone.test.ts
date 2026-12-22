@@ -17,7 +17,12 @@ import {
   parseBackboneLadderJson,
 } from "./xrayTieredBackbone/ladder";
 import { defaultSslipDomainForExit, resolveTier2TlsPlan } from "./xrayTieredBackbone/tier2Domain";
-import { TIER5_REVERSE_DIAL_OUTBOUND_TAGS, TIER5_REVERSE_WORKER_COUNT } from "./xrayTieredBackbone/constants";
+import {
+  TIER5_REVERSE_DIAL_OUTBOUND_TAGS,
+  TIER5_REVERSE_WORKER_COUNT,
+  WATCHDOG_RETRY_DELAY_SEC,
+} from "./xrayTieredBackbone/constants";
+import { tier5ReverseTcpSockopt } from "./xrayTieredBackbone/tcpSockopt";
 import { PROBE_RULE_MAP, probeableBackboneTiers } from "./xrayTieredBackbone/tiers";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import { activeCdnFallback } from "./cdnFallback/schema";
@@ -228,12 +233,23 @@ describe("xray tiered backbone", () => {
     expect(py).toContain("events.jsonl");
     expect(py).toContain("CDN_RECOVERY_S");
     expect(py).toContain("PROBE_TIMEOUT_S");
+    expect(py).toContain('WATCHDOG_RETRY_DELAY_S", "1"');
     expect(py).toContain("PROBE_RULE_MAP");
     expect(py).toContain("probe_candidates_parallel");
     expect(py).toContain("first_responder=True");
     expect(py).toContain("connectivitycheck.gstatic.com/generate_204");
     expect(py).toContain("retry-after-rc56");
     expect(py).toContain("SECONDARY_PROBE_URL");
+  });
+
+  test("active-check secondary retry delay is 1s", () => {
+    expect(WATCHDOG_RETRY_DELAY_SEC).toBe(1);
+    expect(tier5ReverseTcpSockopt()).toEqual({
+      tcpKeepAliveIdle: 2,
+      tcpKeepAliveInterval: 1,
+      tcpUserTimeout: 3000,
+      tcpNoDelay: true,
+    });
   });
 
   test("PROBE_RULE_MAP is fixed regardless of ladder order", () => {
@@ -255,7 +271,7 @@ describe("xray tiered backbone", () => {
     expect(t1.mux).toBeUndefined();
     expect(t1.streamSettings.sockopt.tcpKeepAliveIdle).toBe(25);
     const portalIn = entry.inbounds.find((i: { tag: string }) => i.tag === "tier5-portal-in");
-    expect(portalIn.streamSettings.sockopt.tcpKeepAliveIdle).toBe(10);
+    expect(portalIn.streamSettings.sockopt).toEqual(tier5ReverseTcpSockopt());
     expect(entry.reverse.portals[0].tag).toBe("tier5-reverse");
     const activeRule = entry.routing.rules.find((r: { ruleTag?: string }) => r.ruleTag === "active-backbone") as {
       outboundTag: string;
@@ -312,12 +328,7 @@ describe("xray tiered backbone", () => {
     expect(dialTags).toHaveLength(TIER5_REVERSE_WORKER_COUNT);
     for (const tag of dialTags) {
       const dial = exit.outbounds.find((o: { tag: string }) => o.tag === tag);
-      expect(dial.streamSettings.sockopt).toEqual({
-        tcpKeepAliveIdle: 10,
-        tcpKeepAliveInterval: 3,
-        tcpUserTimeout: 10000,
-        tcpNoDelay: true,
-      });
+      expect(dial.streamSettings.sockopt).toEqual(tier5ReverseTcpSockopt());
     }
     expect(exit.reverse.bridges[0].tag).toBe("tier5-reverse-tunnel");
     expect(exit.routing.balancers[0].selector).toEqual(expect.arrayContaining(TIER5_REVERSE_DIAL_OUTBOUND_TAGS));

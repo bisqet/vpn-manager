@@ -16,9 +16,9 @@ export function withTcpSockopt(streamSettings: Record<string, unknown>): Record<
 /** TCP keepalive for tier5 reverse portal / tunnel legs (reap half-open sockets quickly). */
 export function tier5ReverseTcpSockopt(): Record<string, unknown> {
   return {
-    tcpKeepAliveIdle: 10,
-    tcpKeepAliveInterval: 3,
-    tcpUserTimeout: 10000,
+    tcpKeepAliveIdle: 2,
+    tcpKeepAliveInterval: 1,
+    tcpUserTimeout: 3000,
     tcpNoDelay: true,
   };
 }

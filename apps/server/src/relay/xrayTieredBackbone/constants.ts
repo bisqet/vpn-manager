@@ -26,7 +26,7 @@ export const WATCHDOG_FAIL_LIMIT = 2;
 export const WATCHDOG_RECOVERY_INTERVAL_SEC = 20 * 60;
 export const WATCHDOG_CDN_RECOVERY_INTERVAL_SEC = 180;
 export const WATCHDOG_PROBE_TIMEOUT_SEC = 6;
-export const WATCHDOG_RETRY_DELAY_SEC = 4;
+export const WATCHDOG_RETRY_DELAY_SEC = 1;
 
 /** Internal reverse-tunnel domain (not routed on the public internet). */
 export const BACKBONE_TIER5_REVERSE_DOMAIN = "vpn-backbone-tier5.internal";
