@@ -4,6 +4,8 @@ export const XRAY_BACKBONE_CONFIG_PATH = `${RELAY_ETC_DIR}/backbone.json`;
 export const XRAY_BACKBONE_UDP_BRIDGE_PATH = `${RELAY_ETC_DIR}/backbone-udp-bridge.json`;
 /** Exit-side Xray process for tiered backbone (entry uses {@code vpn-backbone.service}). */
 export const XRAY_BACKBONE_EXIT_SYSTEMD_UNIT = "vpn-backbone-xray-exit.service";
+/** Adopted / legacy exit Xray config location (rendered applies use {@link XRAY_BACKBONE_CONFIG_PATH}). */
+export const XRAY_BACKBONE_EXIT_LEGACY_CONFIG_PATH = "/etc/vpn-backbone/xray-exit.json";
 export const BACKBONE_LADDER_PATH = `${RELAY_ETC_DIR}/backbone-ladder.json`;
 export const BACKBONE_ACTIVE_TIER_PATH = `${RELAY_ETC_DIR}/backbone.active-tier`;
 export const BACKBONE_TIER2_STATE_PATH = `${RELAY_ETC_DIR}/tier2-provisioned.json`;
