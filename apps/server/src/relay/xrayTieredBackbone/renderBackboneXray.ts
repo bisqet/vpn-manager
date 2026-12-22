@@ -4,6 +4,9 @@ import {
   BACKBONE_ACTIVE_PROBE_PORT,
   BACKBONE_API_PORT,
   BACKBONE_TIER5_REVERSE_DOMAIN,
+  TIER5_REVERSE_DIAL_OUTBOUND_TAGS,
+  TIER5_REVERSE_WORKER_COUNT,
+  tier5ReverseDialOutboundTag,
   BACKBONE_TIER_PROBE_BASE_PORT,
   TIER1_REALITY_PORT,
   TIER2_XHTTP_INTERNAL_PORT,
@@ -308,29 +311,32 @@ export function renderExitBackboneXray(
     settings: { redirect: `${svc.exitLocalHost ?? "127.0.0.1"}:${svc.exitLocalPort}` },
   }));
 
-  const tier5ReverseDialOutbound: Json = {
-    tag: "tier5-reverse-dial",
-    protocol: "vless",
-    settings: {
-      vnext: [
-        {
-          address: entryIp,
-          port: TIER1_REALITY_PORT,
-          users: [{ id: uuid, encryption: "none" }],
-        },
-      ],
-    },
-    streamSettings: withTier5ReverseTcpSockopt({
-      network: "tcp",
-      security: "reality",
-      realitySettings: {
-        serverName: DEFAULT_TCP_REALITY_SNI,
-        publicKey: reality.publicKeyB64,
-        shortId: reality.shortIds[0],
-        fingerprint: "chrome",
+  const tier5ReverseDialOutbounds: Json[] = Array.from({ length: TIER5_REVERSE_WORKER_COUNT }, (_, i) => {
+    const idx = i + 1;
+    return {
+      tag: tier5ReverseDialOutboundTag(idx),
+      protocol: "vless",
+      settings: {
+        vnext: [
+          {
+            address: entryIp,
+            port: TIER1_REALITY_PORT,
+            users: [{ id: uuid, encryption: "none" }],
+          },
+        ],
       },
-    }),
-  };
+      streamSettings: withTier5ReverseTcpSockopt({
+        network: "tcp",
+        security: "reality",
+        realitySettings: {
+          serverName: DEFAULT_TCP_REALITY_SNI,
+          publicKey: reality.publicKeyB64,
+          shortId: reality.shortIds[0],
+          fingerprint: "chrome",
+        },
+      }),
+    };
+  });
 
   const doc = {
     log: { loglevel: "warning" },
@@ -340,7 +346,7 @@ export function renderExitBackboneXray(
     inbounds,
     outbounds: [
       ...localOutbounds,
-      tier5ReverseDialOutbound,
+      ...tier5ReverseDialOutbounds,
       {
         tag: "direct",
         protocol: "freedom",
@@ -354,13 +360,20 @@ export function renderExitBackboneXray(
     ],
     routing: {
       domainStrategy: "AsIs",
+      balancers: [
+        {
+          tag: "tier5-reverse-balancer",
+          selector: [...TIER5_REVERSE_DIAL_OUTBOUND_TAGS],
+          strategy: { type: "random" },
+        },
+      ],
       rules: [
         { type: "field", inboundTag: ["ru-hub"], outboundTag: "direct" },
         {
           type: "field",
           inboundTag: ["tier5-reverse-tunnel"],
           domain: [`full:${BACKBONE_TIER5_REVERSE_DOMAIN}`],
-          outboundTag: "tier5-reverse-dial",
+          balancerTag: "tier5-reverse-balancer",
         },
         ...services.map((svc) => ({
           type: "field",

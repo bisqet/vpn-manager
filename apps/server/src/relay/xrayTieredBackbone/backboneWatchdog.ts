@@ -64,13 +64,35 @@ export function pickParallelProbeWinner(
   return null;
 }
 
+/** First parallel responder with HTTP 200/204 — ignores ladder rank (emergency failover). */
+export function pickFirstResponderProbeWinner(
+  completionOrder: BackboneTierId[],
+  probeOk: (tier: BackboneTierId) => boolean,
+): BackboneTierId | null {
+  for (const tier of completionOrder) {
+    if (isCdnBackboneTier(tier)) continue;
+    if (probeOk(tier)) return tier;
+  }
+  return null;
+}
+
+export type ProbeParallelMode = "priority" | "first_responder";
+
 export function probeCandidatesParallel(
   ladder: BackboneTierId[],
   candidates: BackboneTierId[],
   probe: (tier: BackboneTierId) => boolean,
+  opts?: { mode?: ProbeParallelMode; completionOrder?: BackboneTierId[] },
 ): { winner: BackboneTierId | null; probedTiers: BackboneTierId[] } {
   const probedTiers = [...candidates].filter((t) => !isCdnBackboneTier(t));
-  const winner = pickParallelProbeWinner(ladder, candidates, probe);
+  const mode = opts?.mode ?? "priority";
+  let winner: BackboneTierId | null = null;
+  if (mode === "first_responder") {
+    const order = opts?.completionOrder ?? probedTiers;
+    winner = pickFirstResponderProbeWinner(order, probe);
+  } else {
+    winner = pickParallelProbeWinner(ladder, candidates, probe);
+  }
   return { winner, probedTiers };
 }
 
@@ -106,7 +128,7 @@ export function backboneWatchdogStep(
       ticksSinceRecoveryCheck = 0;
       const rank = ladder.indexOf(active);
       const higher = rank > 0 ? ladder.slice(0, rank).filter((t) => !isCdnBackboneTier(t)) : [];
-      const parallel = probeCandidatesParallel(ladder, higher, probe);
+      const parallel = probeCandidatesParallel(ladder, higher, probe, { mode: "priority" });
       probedTiers = parallel.probedTiers;
       if (parallel.winner) {
         active = parallel.winner;
@@ -119,7 +141,7 @@ export function backboneWatchdogStep(
     if (consecutiveActiveFailures >= BACKBONE_WATCHDOG_DEFAULTS.failLimit) {
       consecutiveActiveFailures = 0;
       const candidates = probeableBackboneTiers(ladder).filter((t) => t !== active);
-      const parallel = probeCandidatesParallel(ladder, candidates, probe);
+      const parallel = probeCandidatesParallel(ladder, candidates, probe, { mode: "first_responder" });
       probedTiers = parallel.probedTiers;
       if (parallel.winner && parallel.winner !== active) {
         switchedTo = parallel.winner;

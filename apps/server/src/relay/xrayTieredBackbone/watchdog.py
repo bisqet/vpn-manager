@@ -200,8 +200,18 @@ def probe_tier(
     return ok, lat, info
 
 
-def probe_candidates_parallel(candidates: list[str]) -> str | None:
-    """Probe tiers in parallel; return highest-priority healthy tier as soon as known."""
+def probe_candidates_parallel(
+    candidates: list[str],
+    *,
+    first_responder: bool = False,
+) -> str | None:
+    """Probe tiers in parallel.
+
+    When first_responder=True (emergency failover), return the first tier that
+  produces HTTP 200/204 without waiting for slower higher-priority probes.
+    When first_responder=False (scheduled recovery), return the highest-priority
+  healthy tier once all higher-priority candidates have completed.
+    """
     if not candidates:
         return None
     for tier in candidates:
@@ -220,6 +230,11 @@ def probe_candidates_parallel(candidates: list[str]) -> str | None:
             except Exception as exc:
                 ok, lat, info = False, None, str(exc)
             results[tier] = (ok, lat, info)
+            if first_responder:
+                if ok:
+                    winner = tier
+                    break
+                continue
             for c in candidates:
                 if c not in results:
                     break
@@ -331,7 +346,7 @@ def hot_swap_tier(active_tier: str, doc: dict[str, Any], reason: str) -> str:
 def run_failover(state: dict[str, Any], doc: dict[str, Any], reason: str, exclude: str | None) -> str:
     tiers = ladder_tiers(doc)
     candidates = [t for t in tiers if t != CDN_TIER and t != exclude]
-    winner = probe_candidates_parallel(candidates)
+    winner = probe_candidates_parallel(candidates, first_responder=True)
     if winner is not None:
         hot_swap_tier(winner, doc, reason)
         return winner
@@ -349,7 +364,7 @@ def run_recovery_check(state: dict[str, Any], doc: dict[str, Any]) -> bool:
     if cur_idx <= 0:
         return False
     candidates = tiers[:cur_idx]
-    winner = probe_candidates_parallel(candidates)
+    winner = probe_candidates_parallel(candidates, first_responder=False)
     if winner is not None:
         hot_swap_tier(winner, doc, f"recovery from {cur}")
         return True

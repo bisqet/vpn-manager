@@ -8,12 +8,12 @@ export type BackboneLadderOpts = {
   tier2Enabled?: boolean;
 };
 
-/** Probeable tiers in failover priority (tier2 inserted after tier1-reality when enabled). */
+/** Probeable tiers in failover priority (tier2 inserted after tier3-hy2 when enabled). */
 const CORE_LADDER_HEAD: BackboneTierId[] = [
   "tier5-reverse",
-  "tier4-tuic",
   "tier3-hy2",
   "tier1-reality",
+  "tier4-tuic",
 ];
 
 export function buildDefaultBackboneLadder(
@@ -24,8 +24,8 @@ export function buildDefaultBackboneLadder(
 
   const tier2On = opts?.tier2Enabled !== false;
   if (tier2On) {
-    const afterReality = ladder.indexOf("tier1-reality");
-    ladder.splice(afterReality + 1, 0, "tier2-xhttp-tls");
+    const afterHy2 = ladder.indexOf("tier3-hy2");
+    ladder.splice(afterHy2 + 1, 0, "tier2-xhttp-tls");
   }
 
   if (activeCdnFallback(config)) {
