@@ -9,7 +9,7 @@ describe("buildRelayApplyHealthGateScript", () => {
     expect(s).toContain("exit 1");
   });
 
-  test("exit gate checks backbone-specific probe", () => {
+  test("legacy exit gate checks backbone-specific probe", () => {
     const s = buildRelayApplyHealthGateScript("exit", {
       entryIpv4: "10.0.0.1",
       controlPort: 24680,
@@ -17,5 +17,15 @@ describe("buildRelayApplyHealthGateScript", () => {
     expect(s).toContain("V6_OK=1");
     expect(s).toContain("V4_OK=1");
     expect(s).toContain("BACKBONE=");
+  });
+
+  test("tiered exit gate omits rathole stack probe requirements", () => {
+    const s = buildRelayApplyHealthGateScript("exit", {
+      entryIpv4: "10.0.0.1",
+      controlPort: 24680,
+      xrayTieredBackbone: true,
+    });
+    expect(s).not.toContain("missing BACKBONE");
+    expect(s).not.toContain("v6 backbone probe failed");
   });
 });

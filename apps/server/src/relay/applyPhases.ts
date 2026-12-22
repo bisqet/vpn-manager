@@ -377,7 +377,10 @@ ${buildRestartUnitsShell(exitRestartUnits, { daemonReload: false })}`,
       phases.push({
         id: "post_restart_health",
         title: "Verify exit health after restarts",
-        script: buildRelayApplyHealthGateScript("exit", opts.healthProbe),
+        script: buildRelayApplyHealthGateScript("exit", {
+          ...opts.healthProbe,
+          xrayTieredBackbone: opts.xrayTieredBackbone,
+        }),
       });
     }
   }

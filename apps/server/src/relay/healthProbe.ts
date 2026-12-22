@@ -1,5 +1,12 @@
 import type { BackboneStack, RelayHealthSnapshot } from "./types";
 import { BACKBONE_WATCH_DEFAULTS } from "./backboneWatch";
+import {
+  BACKBONE_ACTIVE_TIER_PATH,
+  XRAY_BACKBONE_CONFIG_PATH,
+  XRAY_BACKBONE_EXIT_LEGACY_CONFIG_PATH,
+  XRAY_BACKBONE_EXIT_SYSTEMD_UNIT,
+} from "./xrayTieredBackbone/constants";
+import { RELAY_ETC_DIR } from "./defaults";
 
 export type ParsedHealthProbe = {
   backboneActive: BackboneStack | null;
@@ -46,17 +53,35 @@ export function mergeHealthSnapshot(
   };
 }
 
-export function buildExitHealthProbeScript(opts?: {
+export type ExitHealthProbeOpts = {
   entryIpv4: string;
   entryIpv6?: string;
   controlPort: number;
-}): string {
+  /** When true, remote is known to use Xray tiered backbone (apply health gate). */
+  xrayTieredBackbone?: boolean;
+};
+
+/** Bash fragment: sets shell var `tiered_exit` to 0 or 1. */
+export function buildExitTieredDetectionShell(): string {
+  return `tiered_exit=0
+if [ -f ${XRAY_BACKBONE_CONFIG_PATH} ] || [ -f ${XRAY_BACKBONE_EXIT_LEGACY_CONFIG_PATH} ]; then
+  tiered_exit=1
+elif systemctl list-unit-files ${XRAY_BACKBONE_EXIT_SYSTEMD_UNIT} 2>/dev/null | grep -qE '^[^[:space:]]+'; then
+  tiered_exit=1
+fi`;
+}
+
+export function buildExitHealthProbeScript(opts?: ExitHealthProbeOpts): string {
   const entryIpv4 = opts?.entryIpv4 ?? "ENTRY_IPV4";
   const entryIpv6 = opts?.entryIpv6 ?? "";
   const port = opts?.controlPort ?? 24680;
+  const forceTiered = opts?.xrayTieredBackbone === true;
   const { probeSuccessMin, probeTimeoutSec } = BACKBONE_WATCH_DEFAULTS;
+  const tieredBlock = forceTiered
+    ? "tiered_exit=1"
+    : buildExitTieredDetectionShell();
   return `set -euo pipefail
-RELAY=/etc/vpn-relay
+RELAY=${RELAY_ETC_DIR}
 RU4='${entryIpv4}'
 RU6='${entryIpv6}'
 PORT=${port}
@@ -76,9 +101,10 @@ probe_stack v6 && v6_ok=1 || true
 probe_stack v4 && v4_ok=1 || true
 relay_ok=0
 fast_ok=0
-if [ -f /etc/vpn-relay/backbone.json ]; then
-  systemctl is-active --quiet vpn-backbone-xray-exit.service && relay_ok=1 || true
-  [ -f /etc/vpn-relay/backbone.active-tier ] && cur=$(cat /etc/vpn-relay/backbone.active-tier | tr -d '[:space:]')
+${tieredBlock}
+if [ "$tiered_exit" = 1 ]; then
+  systemctl is-active --quiet ${XRAY_BACKBONE_EXIT_SYSTEMD_UNIT} && relay_ok=1 || true
+  [ -f ${BACKBONE_ACTIVE_TIER_PATH} ] && cur=$(cat ${BACKBONE_ACTIVE_TIER_PATH} | tr -d '[:space:]')
 else
   systemctl is-active --quiet vpn-relay.service && relay_ok=1 || true
 fi
@@ -90,7 +116,7 @@ fi
 echo BACKBONE=$cur
 echo V6_OK=$v6_ok
 echo V4_OK=$v4_ok
-echo DETAIL=relay:$relay_ok fast:$fast_ok probes:v6=$v6_ok,v4=$v4_ok
+echo DETAIL=relay:$relay_ok fast:$fast_ok probes:v6=$v6_ok,v4=$v4_ok tiered=$tiered_exit
 `;
 }
 
@@ -98,7 +124,7 @@ export function buildEntryHealthProbeScript(): string {
   return `set -euo pipefail
 relay_ok=0
 fast_ok=0
-if [ -f /etc/vpn-relay/backbone.json ]; then
+if [ -f ${XRAY_BACKBONE_CONFIG_PATH} ]; then
   systemctl is-active --quiet vpn-backbone.service && relay_ok=1 || true
 else
   systemctl is-active --quiet vpn-relay.service && relay_ok=1 || true
@@ -108,10 +134,12 @@ echo DETAIL=entry_relay:$relay_ok entry_fast:$fast_ok
 `;
 }
 
+export type RelayApplyHealthGateOpts = ExitHealthProbeOpts;
+
 /** Fails the shell when backbone or core units are unhealthy after apply restarts. */
 export function buildRelayApplyHealthGateScript(
   side: "entry" | "exit",
-  opts?: { entryIpv4: string; entryIpv6?: string; controlPort: number },
+  opts?: RelayApplyHealthGateOpts,
 ): string {
   if (side === "entry") {
     return `set -euo pipefail
@@ -124,8 +152,23 @@ echo "$probe" | grep -q 'entry_fast:1' || { echo "entry fast unhealthy" >&2; exi
   const entryIpv4 = opts?.entryIpv4 ?? "ENTRY_IPV4";
   const entryIpv6 = opts?.entryIpv6 ?? "";
   const controlPort = opts?.controlPort ?? 24680;
+  const xrayTiered = opts?.xrayTieredBackbone === true;
+  const probeScript = buildExitHealthProbeScript({
+    entryIpv4,
+    entryIpv6,
+    controlPort,
+    xrayTieredBackbone: xrayTiered,
+  });
+  if (xrayTiered) {
+    return `set -euo pipefail
+probe=$(${probeScript})
+echo "$probe"
+echo "$probe" | grep -q 'relay:1' || { echo "exit relay unhealthy" >&2; exit 1; }
+echo "$probe" | grep -q 'fast:1' || { echo "exit fast unhealthy" >&2; exit 1; }
+`;
+  }
   return `set -euo pipefail
-probe=$(${buildExitHealthProbeScript({ entryIpv4, entryIpv6, controlPort })})
+probe=$(${probeScript})
 echo "$probe"
 cur=$(echo "$probe" | awk -F= '/^BACKBONE=/{print $2; exit}')
 [ "$cur" = v4 ] || [ "$cur" = v6 ] || { echo "missing BACKBONE" >&2; exit 1; }
