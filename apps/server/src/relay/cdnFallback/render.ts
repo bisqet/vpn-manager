@@ -19,7 +19,7 @@ const SYSTEMD = "/etc/systemd/system";
 
 export type CdnSubscriber = { token: string; disabled: boolean; displayName?: string };
 
-function xhttpExtra(cf: CdnFallbackEndpoint): Record<string, unknown> {
+export function xhttpExtra(cf: CdnFallbackEndpoint): Record<string, unknown> {
   return {
     uplinkHTTPMethod: cf.uplinkHTTPMethod,
     uplinkDataPlacement: cf.uplinkDataPlacement,
