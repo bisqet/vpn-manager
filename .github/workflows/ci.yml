@@ -14,6 +14,8 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - name: Install dependencies
         run: bun install
+      - name: Install Xray for backbone config validation tests
+        run: bun run download-xray
       - name: Server unit tests
         run: bun test apps/server
       - name: Web typecheck
@@ -27,6 +29,8 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - name: Install dependencies
         run: bun install
+      - name: Install Xray for backbone config validation tests
+        run: bun run download-xray
       - name: Relay strict docker e2e
         run: bash scripts/relay-e2e/run.sh
       - name: Dump relay e2e docker logs on failure

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,6 +36,8 @@ import { activeCdnFallback } from "./cdnFallback/schema";
 
 const ENTRY_IP = "203.0.113.10";
 const EXIT_IP = "198.51.100.20";
+const XRAY_BIN = join(import.meta.dir, "../../../../tools/xray/xray");
+const HAS_XRAY_BIN = existsSync(XRAY_BIN);
 
 describe("xray tiered backbone", () => {
   test("default ladder promotes tier5-reverse ahead of udp and reality tiers", () => {
@@ -363,8 +366,10 @@ describe("xray tiered backbone", () => {
     expect(bridgeRule).toBeDefined();
   });
 
-  test("backbone entry tier5 VLESS reverse passes xray run -test (hy2/tuic stripped)", async () => {
-    const xrayBin = join(import.meta.dir, "../../../../tools/xray/xray");
+  test.skipIf(!HAS_XRAY_BIN)(
+    "backbone entry tier5 VLESS reverse passes xray run -test (hy2/tuic stripped)",
+    async () => {
+    const xrayBin = XRAY_BIN;
     const config = withDefaultRelayConfig({
       name: "lab",
       entryAddresses: { ipv4: ENTRY_IP },
@@ -392,10 +397,11 @@ describe("xray tiered backbone", () => {
     const r = spawnSync(xrayBin, ["run", "-test", "-c", entryPath], { encoding: "utf8" });
     expect(r.status).toBe(0);
     expect(`${r.stderr}${r.stdout}`).not.toContain("legacy reverse");
-  });
+    },
+  );
 
-  test("backbone exit config passes xray run -test without legacy reverse", async () => {
-    const xrayBin = join(import.meta.dir, "../../../../tools/xray/xray");
+  test.skipIf(!HAS_XRAY_BIN)("backbone exit config passes xray run -test without legacy reverse", async () => {
+    const xrayBin = XRAY_BIN;
     const config = withDefaultRelayConfig({
       name: "lab",
       entryAddresses: { ipv4: ENTRY_IP },
