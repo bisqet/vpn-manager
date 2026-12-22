@@ -215,32 +215,6 @@ def standby_probe_tick(st: dict[str, Any], doc: dict[str, Any], active: str) -> 
     refresh_dynamic_rank(st, doc)
 
 
-def maybe_stability_promote(st: dict[str, Any], doc: dict[str, Any], active: str) -> str | None:
-    if active == CDN_TIER:
-        return None
-    ensure_stability_state(st, doc)
-    rank = st.get("dynamic_rank") or []
-    if not rank:
-        return None
-    challenger = rank[0]
-    if challenger == active:
-        return None
-    if not stab.should_promote(
-        active,
-        challenger,
-        st["tier_stats"],
-        ladder_tiers(doc),
-        st.get("last_stability_switch_at"),
-        time.time(),
-    ):
-        return None
-    ok, lat, _ = probe_tier(challenger)
-    cur = st["tier_stats"].get(challenger) or stab.empty_tier_stats()
-    st["tier_stats"][challenger] = stab.record_probe(cur, ok, lat, utc_now())
-    refresh_dynamic_rank(st, doc)
-    return challenger if ok else None
-
-
 def tier_probe_port(tier: str) -> int | None:
     n = TIER_PROBE_NUM.get(tier)
     if n is None:
@@ -448,8 +422,12 @@ def run_failover(state: dict[str, Any], doc: dict[str, Any], reason: str, exclud
     if exclude and exclude != CDN_TIER:
         record_active_drop(state, exclude)
     ensure_stability_state(state, doc)
-    tiers = ladder_tiers(doc)
-    candidates = [t for t in tiers if t != CDN_TIER and t != exclude]
+    refresh_dynamic_rank(state, doc)
+    rank = state.get("dynamic_rank") or probeable_tiers(doc)
+    candidates = [t for t in rank if t != exclude]
+    for t in probeable_tiers(doc):
+        if t != exclude and t not in candidates:
+            candidates.append(t)
     winner = probe_candidates_parallel(candidates, first_responder=True)
     refresh_dynamic_rank(state, doc)
     if winner is not None:
@@ -540,27 +518,6 @@ def main() -> int:
             if active != CDN_TIER:
                 standby_probe_tick(st, doc, active)
                 refresh_dynamic_rank(st, doc)
-                promoted = maybe_stability_promote(st, doc, active)
-                if promoted:
-                    method = hot_swap_tier(promoted, doc, "stability-rank-promote")
-                    st["last_stability_switch_at"] = utc_now()
-                    log_event(
-                        {
-                            "type": "tier_switch",
-                            "from_tier": active,
-                            "to_tier": promoted,
-                            "reason": "stability-rank-promote",
-                            "method": method,
-                        }
-                    )
-                    active = promoted
-            ideal = stability_primary(st, doc)
-            st["recovery_elapsed_s"] = st.get("recovery_elapsed_s", 0) + INTERVAL_S
-            if active != ideal and active != CDN_TIER and st["recovery_elapsed_s"] >= RECOVERY_S:
-                st["recovery_elapsed_s"] = 0
-                if run_recovery_check(st, doc):
-                    active = open(ACTIVE_PATH, encoding="utf-8").read().strip()
-                    st["active_tier"] = active
         else:
             log_event({"type": "probe_fail", "tier": active, "latency_ms": None, "reason": "active_probe"})
             time.sleep(RETRY_DELAY_S)

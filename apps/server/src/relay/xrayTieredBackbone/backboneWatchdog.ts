@@ -2,8 +2,7 @@ import {
   emptyTierStabilityRecord,
   rankDirectTiersByStability,
   recordActiveTierFailure,
-  recoveryCandidatesAbove,
-  shouldStabilityPromoteActiveTier,
+  recoveryCandidatesForRankedSwitch,
   type TierStabilityRecord,
 } from "./backboneStability";
 import type { BackboneTierId } from "./tiers";
@@ -137,15 +136,37 @@ export function backboneWatchdogStep(
   const statsByTier = statsMap({ ...state, tierStats }, ladder);
   const rank =
     dynamicRank ?? rankDirectTiersByStability(ladder, statsByTier, ladder, nowMs);
-  const idealPrimary = rank[0] ?? ladder[0];
 
   const cdnConfigured = ladder.includes("tier6-cdn");
+  const probeable = probeableBackboneTiers(ladder);
 
   if (isCdnBackboneTier(active)) {
+    ticksSinceRecoveryCheck += tickSec;
+    if (ticksSinceRecoveryCheck >= BACKBONE_WATCHDOG_DEFAULTS.cdnRecoveryIntervalSec) {
+      ticksSinceRecoveryCheck = 0;
+      const cdnRank =
+        dynamicRank ?? rankDirectTiersByStability(ladder, statsByTier, ladder, nowMs);
+      const candidates = recoveryCandidatesForRankedSwitch(cdnRank, active);
+      const parallel = probeCandidatesParallel(ladder, candidates, probe, { mode: "priority" });
+      probedTiers = parallel.probedTiers;
+      if (parallel.winner) {
+        active = parallel.winner;
+        switchedTo = parallel.winner;
+      }
+    }
+    const updatedStats = statsMap({ tierStats }, ladder);
+    const updatedRank = rankDirectTiersByStability(ladder, updatedStats, ladder, nowMs);
     return {
-      state: { active, consecutiveActiveFailures: 0, ticksSinceRecoveryCheck: 0 },
-      switchedTo: null,
-      probedTiers: [],
+      state: {
+        active,
+        consecutiveActiveFailures: 0,
+        ticksSinceRecoveryCheck,
+        tierStats,
+        dynamicRank: updatedRank,
+        lastStabilitySwitchAt,
+      },
+      switchedTo,
+      probedTiers,
       blindCdnSwitch: false,
     };
   }
@@ -154,38 +175,6 @@ export function backboneWatchdogStep(
   if (activeHealthy) {
     consecutiveActiveFailures = 0;
     ticksSinceRecoveryCheck += tickSec;
-    const challenger = rank[0];
-    if (
-      challenger &&
-      challenger !== active &&
-      shouldStabilityPromoteActiveTier({
-        active,
-        challenger,
-        statsByTier,
-        defaultLadder: ladder,
-        lastStabilitySwitchAt,
-        nowMs,
-      }) &&
-      probe(challenger)
-    ) {
-      active = challenger;
-      switchedTo = challenger;
-      lastStabilitySwitchAt = new Date(nowMs).toISOString();
-    } else if (
-      idealPrimary &&
-      active !== idealPrimary &&
-      active !== "tier6-cdn" &&
-      ticksSinceRecoveryCheck >= BACKBONE_WATCHDOG_DEFAULTS.recoveryIntervalSec
-    ) {
-      ticksSinceRecoveryCheck = 0;
-      const higher = recoveryCandidatesAbove(rank, active);
-      const parallel = probeCandidatesParallel(ladder, higher, probe, { mode: "priority" });
-      probedTiers = parallel.probedTiers;
-      if (parallel.winner) {
-        active = parallel.winner;
-        switchedTo = parallel.winner;
-      }
-    }
   } else {
     consecutiveActiveFailures += 1;
     ticksSinceRecoveryCheck = 0;
@@ -197,7 +186,16 @@ export function backboneWatchdogStep(
     }
     if (consecutiveActiveFailures >= BACKBONE_WATCHDOG_DEFAULTS.failLimit) {
       consecutiveActiveFailures = 0;
-      const candidates = probeableBackboneTiers(ladder).filter((t) => t !== active);
+      const failoverRank = rankDirectTiersByStability(
+        ladder,
+        statsMap({ tierStats }, ladder),
+        ladder,
+        nowMs,
+      );
+      const candidates = failoverRank.filter((t) => t !== active);
+      for (const t of probeable) {
+        if (t !== active && !candidates.includes(t)) candidates.push(t);
+      }
       const parallel = probeCandidatesParallel(ladder, candidates, probe, { mode: "first_responder" });
       probedTiers = parallel.probedTiers;
       if (parallel.winner && parallel.winner !== active) {

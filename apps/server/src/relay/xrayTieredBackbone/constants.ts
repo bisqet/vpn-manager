@@ -28,9 +28,8 @@ export const WATCHDOG_CDN_RECOVERY_INTERVAL_SEC = 180;
 export const WATCHDOG_PROBE_TIMEOUT_SEC = 6;
 export const WATCHDOG_RETRY_DELAY_SEC = 1;
 
-/** Stability-based rank switch: challenger must beat active by this fraction. */
+/** Used by scoring helpers only; healthy direct tiers are not preempted by rank. */
 export const BACKBONE_STABILITY_SWITCH_MARGIN = 0.12;
-/** Minimum seconds between stability-driven active-tier promotions while healthy. */
 export const BACKBONE_STABILITY_SWITCH_COOLDOWN_SEC = 10 * 60;
 /** Half-life for weighting recent tier failures in stability score. */
 export const BACKBONE_STABILITY_FAIL_HALF_LIFE_SEC = 30 * 60;

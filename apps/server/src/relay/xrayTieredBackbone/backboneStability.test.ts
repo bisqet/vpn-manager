@@ -6,10 +6,9 @@ import {
   rankDirectTiersByStability,
   recordActiveTierFailure,
   recordTierProbe,
-  shouldStabilityPromoteActiveTier,
+  recoveryCandidatesForRankedSwitch,
 } from "./backboneStability";
-import { BACKBONE_STABILITY_SWITCH_COOLDOWN_SEC } from "./constants";
-import { probeCandidatesParallel, pickFirstResponderProbeWinner } from "./backboneWatchdog";
+import { BACKBONE_WATCHDOG_DEFAULTS, backboneWatchdogStep, probeCandidatesParallel, pickFirstResponderProbeWinner } from "./backboneWatchdog";
 
 const LADDER: BackboneTierId[] = [
   "tier5-reverse",
@@ -20,72 +19,31 @@ const LADDER: BackboneTierId[] = [
   "tier6-cdn",
 ];
 
+const betterTier2Stats = normalizeTierStats(
+  {
+    "tier5-reverse": {
+      ...emptyTierStabilityRecord(),
+      probe_ok: 20,
+      probe_fail: 15,
+      active_failures: 6,
+      last_fail_at: "2030-06-01T11:50:00Z",
+    },
+    "tier2-xhttp-tls": {
+      ...emptyTierStabilityRecord(),
+      probe_ok: 120,
+      probe_fail: 1,
+      latency_ewma_ms: 80,
+    },
+  },
+  LADDER.filter((t) => t !== "tier6-cdn"),
+);
+
 describe("backboneStability scoring", () => {
   test("ranks more reliable tier above unstable default-primary", () => {
     const now = Date.parse("2030-06-01T12:00:00Z");
-    const stats = normalizeTierStats(
-      {
-        "tier5-reverse": {
-          ...emptyTierStabilityRecord(),
-          probe_ok: 20,
-          probe_fail: 15,
-          active_failures: 6,
-          last_fail_at: "2030-06-01T11:50:00Z",
-        },
-        "tier2-xhttp-tls": {
-          ...emptyTierStabilityRecord(),
-          probe_ok: 80,
-          probe_fail: 2,
-          latency_ewma_ms: 120,
-        },
-      },
-      LADDER.filter((t) => t !== "tier6-cdn"),
-    );
-    const rank = rankDirectTiersByStability(LADDER, stats, LADDER, now);
+    const rank = rankDirectTiersByStability(LADDER, betterTier2Stats, LADDER, now);
     expect(rank[0]).toBe("tier2-xhttp-tls");
     expect(rank).not.toContain("tier6-cdn");
-  });
-
-  test("hysteresis blocks small score gaps and cooldown", () => {
-    const now = Date.parse("2030-06-01T12:00:00Z");
-    const stats = normalizeTierStats(
-      {
-        "tier5-reverse": { ...emptyTierStabilityRecord(), probe_ok: 50, probe_fail: 5 },
-        "tier2-xhttp-tls": { ...emptyTierStabilityRecord(), probe_ok: 52, probe_fail: 4 },
-      },
-      LADDER.filter((t) => t !== "tier6-cdn"),
-    );
-    expect(
-      shouldStabilityPromoteActiveTier({
-        active: "tier5-reverse",
-        challenger: "tier2-xhttp-tls",
-        statsByTier: stats,
-        defaultLadder: LADDER,
-        lastStabilitySwitchAt: "2030-06-01T11:55:00Z",
-        nowMs: now,
-      }),
-    ).toBe(false);
-    const betterChallenger = {
-      ...stats,
-      "tier2-xhttp-tls": {
-        ...stats["tier2-xhttp-tls"]!,
-        probe_ok: 120,
-        probe_fail: 1,
-        latency_ewma_ms: 80,
-      },
-    };
-    expect(
-      shouldStabilityPromoteActiveTier({
-        active: "tier5-reverse",
-        challenger: "tier2-xhttp-tls",
-        statsByTier: betterChallenger,
-        defaultLadder: LADDER,
-        lastStabilitySwitchAt: new Date(
-          now - (BACKBONE_STABILITY_SWITCH_COOLDOWN_SEC + 10) * 1000,
-        ).toISOString(),
-        nowMs: now,
-      }),
-    ).toBe(true);
   });
 
   test("normalizeTierStats is backward compatible when stats missing", () => {
@@ -113,6 +71,11 @@ describe("backboneStability scoring", () => {
     expect(rank).not.toContain("tier6-cdn");
   });
 
+  test("recoveryCandidatesForRankedSwitch returns full direct rank when on CDN", () => {
+    const rank = ["tier2-xhttp-tls", "tier5-reverse"] as BackboneTierId[];
+    expect(recoveryCandidatesForRankedSwitch(rank, "tier6-cdn")).toEqual(rank);
+  });
+
   test("first_responder failover still independent of stability rank order", () => {
     const completion = ["tier4-tuic", "tier2-xhttp-tls"] as BackboneTierId[];
     const winner = pickFirstResponderProbeWinner(completion, (t) => t === "tier2-xhttp-tls");
@@ -121,5 +84,60 @@ describe("backboneStability scoring", () => {
       ["tier2-xhttp-tls", "tier3-hy2"].includes(t),
     );
     expect(priority.winner).toBe("tier3-hy2");
+  });
+});
+
+describe("backboneWatchdog stability switching policy", () => {
+  const nowMs = Date.parse("2030-06-01T12:00:00Z");
+
+  test("never preempts a healthy direct tier for a higher-ranked direct tier", () => {
+    const dynamicRank = rankDirectTiersByStability(LADDER, betterTier2Stats, LADDER, nowMs);
+    expect(dynamicRank[0]).toBe("tier2-xhttp-tls");
+    const st = {
+      active: "tier5-reverse" as const,
+      consecutiveActiveFailures: 0,
+      ticksSinceRecoveryCheck: BACKBONE_WATCHDOG_DEFAULTS.recoveryIntervalSec + 10,
+      tierStats: betterTier2Stats,
+      dynamicRank,
+    };
+    const step = backboneWatchdogStep(
+      LADDER,
+      st,
+      (t) => t === "tier5-reverse" || t === "tier2-xhttp-tls",
+      { nowMs, tickSec: 150 },
+    );
+    expect(step.switchedTo).toBeNull();
+    expect(step.state.active).toBe("tier5-reverse");
+  });
+
+  test("failover after active outage uses probe path (not rank promotion while healthy)", () => {
+    const st = {
+      active: "tier5-reverse" as const,
+      consecutiveActiveFailures: 1,
+      ticksSinceRecoveryCheck: 0,
+      tierStats: betterTier2Stats,
+      dynamicRank: rankDirectTiersByStability(LADDER, betterTier2Stats, LADDER, nowMs),
+    };
+    const step = backboneWatchdogStep(LADDER, st, (t) => t === "tier2-xhttp-tls", { nowMs });
+    expect(step.switchedTo).toBe("tier2-xhttp-tls");
+  });
+
+  test("recovering from tier6-cdn picks highest-ranked healthy direct tier", () => {
+    const dynamicRank = rankDirectTiersByStability(LADDER, betterTier2Stats, LADDER, nowMs);
+    const st = {
+      active: "tier6-cdn" as const,
+      consecutiveActiveFailures: 0,
+      ticksSinceRecoveryCheck: BACKBONE_WATCHDOG_DEFAULTS.cdnRecoveryIntervalSec,
+      tierStats: betterTier2Stats,
+      dynamicRank,
+    };
+    const step = backboneWatchdogStep(
+      LADDER,
+      st,
+      (t) => t === "tier2-xhttp-tls",
+      { nowMs, tickSec: 150 },
+    );
+    expect(step.switchedTo).toBe("tier2-xhttp-tls");
+    expect(step.state.active).toBe("tier2-xhttp-tls");
   });
 });

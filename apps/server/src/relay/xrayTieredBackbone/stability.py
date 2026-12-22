@@ -146,6 +146,8 @@ def should_promote(
 
 
 def recovery_candidates(dynamic_rank: list[str], active: str) -> list[str]:
+    if active == CDN_TIER:
+        return list(dynamic_rank)
     try:
         idx = dynamic_rank.index(active)
     except ValueError:

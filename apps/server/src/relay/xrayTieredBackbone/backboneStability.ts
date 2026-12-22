@@ -191,6 +191,17 @@ export function recoveryCandidatesAbove(
   return dynamicRank.slice(0, idx);
 }
 
+/** Tiers to try when leaving CDN or stepping to a higher stability rank after an outage. */
+export function recoveryCandidatesForRankedSwitch(
+  dynamicRank: BackboneTierId[],
+  active: BackboneTierId,
+): BackboneTierId[] {
+  if (isCdnBackboneTier(active)) {
+    return [...dynamicRank];
+  }
+  return recoveryCandidatesAbove(dynamicRank, active);
+}
+
 export function tierStabilitySummaries(
   dynamicRank: BackboneTierId[],
   statsByTier: Record<string, TierStabilityRecord>,
