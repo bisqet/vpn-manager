@@ -259,10 +259,6 @@ export function renderEntryBackboneXray(
     });
   }
 
-  if (tier5Enabled) {
-    outbounds.unshift(freedomAllowAll(TIER5_REVERSE_PORTAL_OUTBOUND_TAG));
-  }
-
   const doc = {
     log: { loglevel: "warning" },
     api: {
