@@ -1,6 +1,9 @@
 import { RELAY_ETC_DIR } from "./defaults";
 import {
+  BACKBONE_LADDER_PATH,
+  BACKBONE_STABILITY_MODULE_PATH,
   RU_HUB_SOCKS_PORT,
+  WATCHDOG_SCRIPT_PATH,
   XRAY_BACKBONE_CONFIG_PATH,
   XRAY_BACKBONE_EXIT_SYSTEMD_UNIT,
   XRAY_BACKBONE_UDP_BRIDGE_PATH,
@@ -150,6 +153,7 @@ for f in ${quoted}; do
   mkdir -p "$(dirname "$f")"
   cp -a "$src" "$f"
 done
+rm -rf '/usr/local/lib/vpn-backbone/__pycache__'
 ${removeCreated}${removeCreatedFile}${removeAbsentNowPresent}${restoreUnits}${nginxBlock}${restartUnits}
 `;
 }
@@ -183,6 +187,15 @@ done`;
 }
 
 /** Stop legacy sing-box `ss-fast-exit` before Xray `ru-hub` binds the same localhost port on tiered exits. */
+/** Ensure ladder/stability modules exist and drop stale CPython bytecode before watchdog restart. */
+export function buildEntryBackboneWatchdogPreflightShell(): string {
+  return `rm -rf '/usr/local/lib/vpn-backbone/__pycache__'
+test -f '${BACKBONE_LADDER_PATH.replace(/'/g, "'\\''")}'
+test -f '${BACKBONE_STABILITY_MODULE_PATH.replace(/'/g, "'\\''")}'
+test -f '${WATCHDOG_SCRIPT_PATH.replace(/'/g, "'\\''")}'
+`;
+}
+
 export function buildStopLegacyExitVpnFastBeforeXrayShell(): string {
   return `# ru-hub in backbone.json uses 127.0.0.1:${RU_HUB_SOCKS_PORT}; retire legacy sing-box ss-fast-exit on the same port.
 if systemctl list-unit-files 'vpn-fast.service' 2>/dev/null | grep -qE '^vpn-fast\\.service'; then
@@ -194,10 +207,11 @@ fi
 
 export function buildRestartUnitsShell(
   units: string[],
-  opts?: { daemonReload?: boolean; skipMissingUnits?: boolean },
+  opts?: { daemonReload?: boolean; skipMissingUnits?: boolean; preRestartShell?: string },
 ): string {
   if (units.length === 0) return "";
   const reload = opts?.daemonReload === false ? "" : "systemctl daemon-reload\n";
+  const pre = opts?.preRestartShell ? `${opts.preRestartShell}\n` : "";
   const restart = units
     .map((u) => {
       if (opts?.skipMissingUnits) {
@@ -206,7 +220,7 @@ export function buildRestartUnitsShell(
       return `systemctl restart '${u}'`;
     })
     .join("\n");
-  return `${reload}${restart}
+  return `${reload}${pre}${restart}
 ${buildRequireUnitsActiveShell(units, opts)}`;
 }
 
@@ -304,6 +318,9 @@ export function entryRestartUnitsForChangedPaths(changed: Set<string>): string[]
         add("vpn-backbone.service");
         add("vpn-backbone-udp-bridge.service");
         add("vpn-fast.service");
+        if (changed.has(BACKBONE_LADDER_PATH)) {
+          add("vpn-backbone-watchdog.service");
+        }
       } else {
         add("vpn-relay.service");
         add("vpn-fast.service");

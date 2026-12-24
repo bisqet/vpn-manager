@@ -17,6 +17,7 @@ describe("relay rollback scripts", () => {
       changedPaths: new Set(["/etc/nginx/conf.d/vpn-subs.conf"]),
     });
     expect(entryScript).toContain("nginx -t");
+    expect(entryScript).toContain("__pycache__");
     expect(exitScript).toContain('status path');
     expect(exitScript).toContain("absent");
     expect(exitScript).toContain('systemctl mask');

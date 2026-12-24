@@ -105,13 +105,14 @@ ${tieredBlock}
 if [ "$tiered_exit" = 1 ]; then
   systemctl is-active --quiet ${XRAY_BACKBONE_EXIT_SYSTEMD_UNIT} && relay_ok=1 || true
   [ -f ${BACKBONE_ACTIVE_TIER_PATH} ] && cur=$(cat ${BACKBONE_ACTIVE_TIER_PATH} | tr -d '[:space:]')
+  fast_ok=1
 else
   systemctl is-active --quiet vpn-relay.service && relay_ok=1 || true
-fi
-if systemctl list-unit-files vpn-fast.service 2>/dev/null | grep -qE '^[^[:space:]]+'; then
-  systemctl is-active --quiet vpn-fast.service && fast_ok=1 || true
-else
-  fast_ok=1
+  if systemctl list-unit-files vpn-fast.service 2>/dev/null | grep -qE '^[^[:space:]]+'; then
+    systemctl is-active --quiet vpn-fast.service && fast_ok=1 || true
+  else
+    fast_ok=1
+  fi
 fi
 echo BACKBONE=$cur
 echo V6_OK=$v6_ok
@@ -164,7 +165,7 @@ echo "$probe" | grep -q 'entry_fast:1' || { echo "entry fast unhealthy" >&2; exi
 probe=$(${probeScript})
 echo "$probe"
 echo "$probe" | grep -q 'relay:1' || { echo "exit relay unhealthy" >&2; exit 1; }
-echo "$probe" | grep -q 'fast:1' || { echo "exit fast unhealthy" >&2; exit 1; }
+echo "$probe" | grep -q 'tiered=1' || { echo "exit tiered backbone detection failed" >&2; exit 1; }
 `;
   }
   return `set -euo pipefail

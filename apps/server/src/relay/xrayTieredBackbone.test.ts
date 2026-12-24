@@ -302,6 +302,9 @@ describe("xray tiered backbone", () => {
     expect(py).toContain("PROBE_TIMEOUT_S");
     expect(py).toContain('WATCHDOG_RETRY_DELAY_S", "1"');
     expect(py).toContain("PROBE_RULE_MAP");
+    expect(py).toContain("DEFAULT_LADDER_DOC");
+    expect(py).toContain("write_active_tier");
+    expect(py).toContain("def verify_live_rules(expected_active: str, doc: dict[str, Any])");
     expect(py).toContain("probe_candidates_parallel");
     expect(py).toContain("first_responder=True");
     expect(py).toContain("import stability as stab");
@@ -342,6 +345,9 @@ describe("xray tiered backbone", () => {
     expect(t1.mux).toBeUndefined();
     expect(t1.streamSettings.sockopt.tcpKeepAliveIdle).toBe(25);
     expect(entry.reverse).toBeUndefined();
+    expect(entry.outbounds.some((o: { tag: string }) => o.tag === TIER5_REVERSE_PORTAL_OUTBOUND_TAG)).toBe(
+      true,
+    );
     const portalIn = entry.inbounds.find((i: { tag: string }) => i.tag === "tier5-portal-in");
     expect(portalIn.protocol).toBe("tunnel");
     const acceptIn = entry.inbounds.find((i: { tag: string }) => i.tag === "tier5-reverse-accept-in");
@@ -484,8 +490,12 @@ describe("xray tiered backbone", () => {
     });
     const secrets = await generateRelayPairSecrets();
     const entryJson = renderEntryRelayFiles(config, secrets).files["/etc/vpn-relay/backbone.json"]!;
-    const entry = JSON.parse(entryJson) as { reverse?: unknown };
+    const entry = JSON.parse(entryJson) as {
+      reverse?: unknown;
+      outbounds: Array<{ tag: string }>;
+    };
     expect(entry.reverse).toBeUndefined();
+    expect(entry.outbounds.some((o) => o.tag === TIER5_REVERSE_PORTAL_OUTBOUND_TAG)).toBe(true);
     const dir = mkdtempSync(join(tmpdir(), "vpn-backbone-xray-entry-"));
     const entryPath = join(dir, "entry.json");
     writeFileSync(entryPath, entryJson);
@@ -503,10 +513,10 @@ describe("xray tiered backbone", () => {
       exitAddresses: { ipv4: EXIT_IP },
     });
     const secrets = await generateRelayPairSecrets();
-    const entry = JSON.parse(
-      renderEntryRelayFiles(config, secrets).files["/etc/vpn-relay/backbone.json"]!,
+    const exitDoc = JSON.parse(
+      renderExitRelayFiles(config, secrets).files["/etc/vpn-relay/backbone.json"]!,
     ) as { reverse?: unknown };
-    expect(entry.reverse).toBeUndefined();
+    expect(exitDoc.reverse).toBeUndefined();
 
     const dir = mkdtempSync(join(tmpdir(), "vpn-backbone-xray-"));
     const exitPath = join(dir, "exit.json");

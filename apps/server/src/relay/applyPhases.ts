@@ -2,6 +2,7 @@ import { RELAY_ETC_DIR } from "./defaults";
 import { buildRelayApplyHealthGateScript } from "./healthProbe";
 import {
   buildBackupScript,
+  buildEntryBackboneWatchdogPreflightShell,
   buildRestartUnitsShell,
   entryRelayUnitNames,
   entryRestartUnitsForChangedPaths,
@@ -10,7 +11,10 @@ import {
   exitRestartUnitsForChangedPaths,
   systemdEnableNowShell,
 } from "./relayApplyPaths";
-import { XRAY_BACKBONE_EXIT_SYSTEMD_UNIT } from "./xrayTieredBackbone/constants";
+import {
+  BACKBONE_LADDER_PATH,
+  XRAY_BACKBONE_EXIT_SYSTEMD_UNIT,
+} from "./xrayTieredBackbone/constants";
 
 export type RelayApplyPhase = {
   id: string;
@@ -181,6 +185,8 @@ export function buildEntryRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayAppl
       script: opts.xrayTieredBackbone
         ? `set -euo pipefail
 test -f ${RELAY_ETC_DIR}/backbone.json
+test -f ${BACKBONE_LADDER_PATH}
+test -f ${RELAY_ETC_DIR}/backbone-udp-bridge.json
 test -f ${RELAY_ETC_DIR}/fast.json
 `
         : `set -euo pipefail
@@ -222,6 +228,9 @@ if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh entry; fi
       });
     }
   } else if (entryRestartUnits.length > 0 || entryEnable.length > 0 || entryChmodLines.length > 0) {
+    const watchdogPreflight = entryRestartUnits.includes("vpn-backbone-watchdog.service")
+      ? buildEntryBackboneWatchdogPreflightShell()
+      : "";
     phases.push({
       id: "systemd",
       title: "Reload systemd and restart affected entry units",
@@ -229,7 +238,10 @@ if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh entry; fi
 ${entryChmodLines}
 systemctl daemon-reload
 ${entryEnable}
-${buildRestartUnitsShell(entryRestartUnits, { daemonReload: false })}`,
+${buildRestartUnitsShell(entryRestartUnits, {
+        daemonReload: false,
+        preRestartShell: watchdogPreflight || undefined,
+      })}`,
     });
     if (!opts.dockerE2e) {
       phases.push({

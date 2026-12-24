@@ -233,24 +233,35 @@ export function renderEntryBackboneXray(
       ruleTag,
     });
   }
+  const activeOutbound =
+    active === "tier5-reverse" && !ladder.includes("tier5-reverse")
+      ? (probeableBackboneTiers(ladder)[0] ?? "tier1-reality")
+      : active;
   routingRules.push({
     type: "field",
     inboundTag: ["active-probe-in"],
-    outboundTag: active,
+    outboundTag: activeOutbound,
     ruleTag: "active-probe-route",
   });
   routingRules.push({
     type: "field",
     inboundTag: forwardTags.length > 0 ? forwardTags : ["fwd-subs"],
-    outboundTag: active,
+    outboundTag: activeOutbound,
     ruleTag: "active-backbone",
   });
-  routingRules.push({
-    type: "field",
-    inboundTag: ["tier5-portal-in"],
-    outboundTag: TIER5_REVERSE_PORTAL_OUTBOUND_TAG,
-    ruleTag: "tier5-portal-route",
-  });
+  const tier5Enabled = ladder.includes("tier5-reverse");
+  if (tier5Enabled) {
+    routingRules.push({
+      type: "field",
+      inboundTag: ["tier5-portal-in"],
+      outboundTag: TIER5_REVERSE_PORTAL_OUTBOUND_TAG,
+      ruleTag: "tier5-portal-route",
+    });
+  }
+
+  if (tier5Enabled) {
+    outbounds.unshift(freedomAllowAll(TIER5_REVERSE_PORTAL_OUTBOUND_TAG));
+  }
 
   const doc = {
     log: { loglevel: "warning" },
@@ -267,38 +278,42 @@ export function renderEntryBackboneXray(
         protocol: "dokodemo-door",
         settings: { address: "127.0.0.1" },
       },
-      {
-        tag: "tier5-portal-in",
-        listen: "127.0.0.1",
-        port: BACKBONE_API_PORT + 2,
-        protocol: "tunnel",
-      },
-      {
-        tag: "tier5-reverse-accept-in",
-        listen: "0.0.0.0",
-        port: TIER1_REALITY_PORT,
-        protocol: "vless",
-        settings: {
-          clients: [
+      ...(tier5Enabled
+        ? [
             {
-              id: uuid,
-              email: "backbone-reverse@exit",
-              reverse: { tag: TIER5_REVERSE_PORTAL_OUTBOUND_TAG },
+              tag: "tier5-portal-in",
+              listen: "127.0.0.1",
+              port: BACKBONE_API_PORT + 2,
+              protocol: "tunnel",
             },
-          ],
-          decryption: "none",
-        },
-        streamSettings: withTcpSockopt({
-          network: "tcp",
-          security: "reality",
-          realitySettings: {
-            dest: `${DEFAULT_TCP_REALITY_SNI}:443`,
-            serverNames: [DEFAULT_TCP_REALITY_SNI],
-            privateKey: reality.privateKeyB64,
-            shortIds: reality.shortIds,
-          },
-        }),
-      },
+            {
+              tag: "tier5-reverse-accept-in",
+              listen: "0.0.0.0",
+              port: TIER1_REALITY_PORT,
+              protocol: "vless",
+              settings: {
+                clients: [
+                  {
+                    id: uuid,
+                    email: "backbone-reverse@exit",
+                    reverse: { tag: TIER5_REVERSE_PORTAL_OUTBOUND_TAG },
+                  },
+                ],
+                decryption: "none",
+              },
+              streamSettings: withTcpSockopt({
+                network: "tcp",
+                security: "reality",
+                realitySettings: {
+                  dest: `${DEFAULT_TCP_REALITY_SNI}:443`,
+                  serverNames: [DEFAULT_TCP_REALITY_SNI],
+                  privateKey: reality.privateKeyB64,
+                  shortIds: reality.shortIds,
+                },
+              }),
+            },
+          ]
+        : []),
       {
         tag: "active-probe-in",
         listen: "127.0.0.1",
@@ -330,6 +345,12 @@ export function renderExitBackboneXray(
   if (!reality?.privateKeyB64 || !reality.shortIds[0] || !reality.publicKeyB64) {
     throw new Error("relay render: missing relay-backbone-reality material");
   }
+
+  const tier2Plan = opts.tier2;
+  const ladder = buildDefaultBackboneLadder(config, {
+    tier2Enabled: Boolean(tier2Plan),
+  });
+  const tier5Enabled = ladder.includes("tier5-reverse");
 
   const inbounds: Json[] = [
     {
@@ -383,26 +404,51 @@ export function renderExitBackboneXray(
     settings: { redirect: `${svc.exitLocalHost ?? "127.0.0.1"}:${svc.exitLocalPort}` },
   }));
 
-  const tier5ReverseDialOutbounds: Json[] = Array.from({ length: TIER5_REVERSE_WORKER_COUNT }, (_, i) => {
-    const idx = i + 1;
-    return vlessFlatOutbound({
-      tag: tier5ReverseDialOutboundTag(idx),
-      address: entryIp,
-      port: TIER1_REALITY_PORT,
-      id: uuid,
-      reverse: { tag: TIER5_REVERSE_BRIDGE_INBOUND_TAG },
-      streamSettings: withTier5ReverseTcpSockopt({
-        network: "tcp",
-        security: "reality",
-        realitySettings: {
-          serverName: DEFAULT_TCP_REALITY_SNI,
-          publicKey: reality.publicKeyB64,
-          shortId: reality.shortIds[0],
-          fingerprint: "chrome",
-        },
-      }),
+  const tier5ReverseDialOutbounds: Json[] = tier5Enabled
+    ? Array.from({ length: TIER5_REVERSE_WORKER_COUNT }, (_, i) => {
+        const idx = i + 1;
+        return vlessFlatOutbound({
+          tag: tier5ReverseDialOutboundTag(idx),
+          address: entryIp,
+          port: TIER1_REALITY_PORT,
+          id: uuid,
+          reverse: { tag: TIER5_REVERSE_BRIDGE_INBOUND_TAG },
+          streamSettings: withTier5ReverseTcpSockopt({
+            network: "tcp",
+            security: "reality",
+            realitySettings: {
+              serverName: DEFAULT_TCP_REALITY_SNI,
+              publicKey: reality.publicKeyB64,
+              shortId: reality.shortIds[0],
+              fingerprint: "chrome",
+            },
+          }),
+        });
+      })
+    : [];
+
+  const routingRules: Json[] = [
+    { type: "field", inboundTag: ["ru-hub"], outboundTag: "direct" },
+    ...services.map((svc) => ({
+      type: "field",
+      inboundTag: backboneInboundTags,
+      port: svc.exitLocalPort,
+      outboundTag: `local-${svc.name}`,
+    })),
+    {
+      type: "field",
+      inboundTag: backboneInboundTags,
+      outboundTag: "direct",
+    },
+  ];
+  if (tier5Enabled) {
+    routingRules.splice(1, 0, {
+      type: "field",
+      inboundTag: [TIER5_REVERSE_BRIDGE_INBOUND_TAG],
+      domain: [`full:${BACKBONE_TIER5_REVERSE_DOMAIN}`],
+      balancerTag: "tier5-reverse-balancer",
     });
-  });
+  }
 
   const doc = {
     log: { loglevel: "warning" },
@@ -419,33 +465,18 @@ export function renderExitBackboneXray(
     ],
     routing: {
       domainStrategy: "AsIs",
-      balancers: [
-        {
-          tag: "tier5-reverse-balancer",
-          selector: [...TIER5_REVERSE_DIAL_OUTBOUND_TAGS],
-          strategy: { type: "random" },
-        },
-      ],
-      rules: [
-        { type: "field", inboundTag: ["ru-hub"], outboundTag: "direct" },
-        {
-          type: "field",
-          inboundTag: [TIER5_REVERSE_BRIDGE_INBOUND_TAG],
-          domain: [`full:${BACKBONE_TIER5_REVERSE_DOMAIN}`],
-          balancerTag: "tier5-reverse-balancer",
-        },
-        ...services.map((svc) => ({
-          type: "field",
-          inboundTag: backboneInboundTags,
-          port: svc.exitLocalPort,
-          outboundTag: `local-${svc.name}`,
-        })),
-        {
-          type: "field",
-          inboundTag: backboneInboundTags,
-          outboundTag: "direct",
-        },
-      ],
+      ...(tier5Enabled
+        ? {
+            balancers: [
+              {
+                tag: "tier5-reverse-balancer",
+                selector: [...TIER5_REVERSE_DIAL_OUTBOUND_TAGS],
+                strategy: { type: "random" },
+              },
+            ],
+          }
+        : {}),
+      rules: routingRules,
     },
   };
   return `${JSON.stringify(doc, null, 2)}\n`;

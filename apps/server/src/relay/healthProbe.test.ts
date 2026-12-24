@@ -52,6 +52,18 @@ describe("buildExitHealthProbeScript", () => {
     expect(script).toContain("list-unit-files vpn-fast.service");
     expect(script).toContain("fast_ok=1");
   });
+
+  test("tiered exit marks fast_ok without checking vpn-fast.service", () => {
+    const script = buildExitHealthProbeScript({
+      entryIpv4: "203.0.113.10",
+      controlPort: 24680,
+      xrayTieredBackbone: true,
+    });
+    const tieredBranch = script.split("else\n  systemctl is-active")[0] ?? "";
+    expect(tieredBranch).toContain('if [ "$tiered_exit" = 1 ]; then');
+    expect(tieredBranch).toContain("fast_ok=1");
+    expect(tieredBranch).not.toContain("vpn-fast.service");
+  });
 });
 
 describe("buildRelayApplyHealthGateScript exit tiered", () => {
@@ -62,7 +74,8 @@ describe("buildRelayApplyHealthGateScript exit tiered", () => {
       xrayTieredBackbone: true,
     });
     expect(s).toContain("relay:1");
-    expect(s).toContain("fast:1");
+    expect(s).toContain("tiered=1");
+    expect(s).not.toContain("exit fast unhealthy");
     expect(s).not.toContain("missing BACKBONE");
     expect(s).not.toContain("V6_OK=1");
     expect(s).toContain("tiered_exit=1");
