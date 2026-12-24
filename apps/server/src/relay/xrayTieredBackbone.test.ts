@@ -23,6 +23,10 @@ import {
 } from "./xrayTieredBackbone/ladder";
 import { defaultSslipDomainForExit, resolveTier2TlsPlan } from "./xrayTieredBackbone/tier2Domain";
 import {
+  BACKBONE_ACTIVE_PROBE_PORT,
+  BACKBONE_API_PORT,
+  BACKBONE_TIER_PROBE_BASE_PORT,
+  TIER1_REALITY_PORT,
   TIER5_REVERSE_BRIDGE_INBOUND_TAG,
   TIER5_REVERSE_DIAL_OUTBOUND_TAGS,
   TIER5_REVERSE_PORTAL_OUTBOUND_TAG,
@@ -331,6 +335,41 @@ describe("xray tiered backbone", () => {
     expect(PROBE_RULE_MAP["probe-tier1"]).toBe("tier1-reality");
   });
 
+  test("tier5 reverse wiring: exit dials entry acceptor; probes match watchdog defaults", async () => {
+    const config = withDefaultRelayConfig({
+      name: "lab",
+      entryAddresses: { ipv4: ENTRY_IP },
+      exitAddresses: { ipv4: EXIT_IP },
+    });
+    const secrets = await generateRelayPairSecrets();
+    const entry = JSON.parse(
+      renderEntryRelayFiles(config, secrets).files["/etc/vpn-relay/backbone.json"]!,
+    ) as {
+      inbounds: Array<{ tag: string; port: number; protocol: string }>;
+      outbounds: Array<{ tag: string; protocol: string; settings?: { address?: string; port?: number } }>;
+    };
+    const exit = JSON.parse(
+      renderExitRelayFiles(config, secrets).files["/etc/vpn-relay/backbone.json"]!,
+    ) as { outbounds: Array<{ tag: string; settings: { address: string; port: number } }> };
+    const acceptIn = entry.inbounds.find((i) => i.tag === "tier5-reverse-accept-in");
+    expect(acceptIn?.port).toBe(TIER1_REALITY_PORT);
+    const portalIn = entry.inbounds.find((i) => i.tag === "tier5-portal-in");
+    expect(portalIn?.port).toBe(BACKBONE_API_PORT + 2);
+    expect(portalIn?.protocol).toBe("tunnel");
+    const activeProbe = entry.inbounds.find((i) => i.tag === "active-probe-in");
+    expect(activeProbe?.port).toBe(BACKBONE_ACTIVE_PROBE_PORT);
+    const tier5Probe = entry.inbounds.find((i) => i.tag === "probe-tier5-in");
+    expect(tier5Probe?.port).toBe(BACKBONE_TIER_PROBE_BASE_PORT + 4);
+    for (const tag of TIER5_REVERSE_DIAL_OUTBOUND_TAGS) {
+      const dial = exit.outbounds.find((o) => o.tag === tag);
+      expect(dial?.settings.address).toBe(ENTRY_IP);
+      expect(dial?.settings.port).toBe(TIER1_REALITY_PORT);
+    }
+    const py = renderEntryRelayFiles(config, secrets).files["/usr/local/lib/vpn-backbone/watchdog.py"]!;
+    expect(py).toContain('"BACKBONE_ACTIVE_PROBE_PORT", "18081"');
+    expect(py).toContain('"BACKBONE_TIER_PROBE_BASE", "18082"');
+  });
+
   test("tier1-reality outbound has no mux and TCP outbounds have sockopt", async () => {
     const config = withDefaultRelayConfig({
       name: "lab",
@@ -345,9 +384,12 @@ describe("xray tiered backbone", () => {
     expect(t1.mux).toBeUndefined();
     expect(t1.streamSettings.sockopt.tcpKeepAliveIdle).toBe(25);
     expect(entry.reverse).toBeUndefined();
-    expect(entry.outbounds.some((o: { tag: string }) => o.tag === TIER5_REVERSE_PORTAL_OUTBOUND_TAG)).toBe(
-      true,
-    );
+    expect(
+      entry.outbounds.some(
+        (o: { tag: string; protocol?: string }) =>
+          o.tag === TIER5_REVERSE_PORTAL_OUTBOUND_TAG && o.protocol === "freedom",
+      ),
+    ).toBe(false);
     const portalIn = entry.inbounds.find((i: { tag: string }) => i.tag === "tier5-portal-in");
     expect(portalIn.protocol).toBe("tunnel");
     const acceptIn = entry.inbounds.find((i: { tag: string }) => i.tag === "tier5-reverse-accept-in");
@@ -495,7 +537,16 @@ describe("xray tiered backbone", () => {
       outbounds: Array<{ tag: string }>;
     };
     expect(entry.reverse).toBeUndefined();
-    expect(entry.outbounds.some((o) => o.tag === TIER5_REVERSE_PORTAL_OUTBOUND_TAG)).toBe(true);
+    expect(
+      entry.outbounds.some(
+        (o: { tag: string; protocol?: string }) =>
+          o.tag === TIER5_REVERSE_PORTAL_OUTBOUND_TAG && o.protocol === "freedom",
+      ),
+    ).toBe(false);
+    const acceptInbound = entry.inbounds.find(
+      (i: { tag: string }) => i.tag === "tier5-reverse-accept-in",
+    ) as { settings: { clients: Array<{ reverse: { tag: string } }> } };
+    expect(acceptInbound.settings.clients[0]?.reverse?.tag).toBe(TIER5_REVERSE_PORTAL_OUTBOUND_TAG);
     const dir = mkdtempSync(join(tmpdir(), "vpn-backbone-xray-entry-"));
     const entryPath = join(dir, "entry.json");
     writeFileSync(entryPath, entryJson);
