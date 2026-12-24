@@ -12,6 +12,7 @@ import {
   mergeHealthSnapshot,
   parseExitHealthProbeOutput,
 } from "./healthProbe";
+import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import type { RelayHealthSnapshot } from "./types";
 
 async function profileConn(db: Database, masterKey: Uint8Array, profileId: number) {
@@ -62,6 +63,7 @@ export async function probeRelayPairHealth(opts: {
       entryIpv4: config.entryAddresses.ipv4,
       entryIpv6: config.entryAddresses.ipv6,
       controlPort: config.backbone?.ratholeControlPort ?? 24680,
+      xrayTieredBackbone: usesXrayTieredBackbone(config),
     }),
     timeoutMs: 60_000,
   });

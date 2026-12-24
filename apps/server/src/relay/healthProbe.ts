@@ -38,6 +38,11 @@ export function parseExitHealthProbeOutput(stdout: string): ParsedHealthProbe {
   };
 }
 
+/** True when exit probe detail reports Xray tiered backbone (no rathole control-port probes). */
+export function healthDetailUsesTieredBackbone(detail: string | null | undefined): boolean {
+  return /(?:^|[\s;])tiered=1(?:$|[\s;])/.test(detail ?? "");
+}
+
 export function mergeHealthSnapshot(
   exit: ParsedHealthProbe,
   entryDetail: string | null,
@@ -96,12 +101,18 @@ probe_stack() {
   for p in "\${pids[@]}"; do wait $p && ok=$((ok+1)); done
   [ $ok -ge ${probeSuccessMin} ]
 }
-v6_ok=0; v4_ok=0
-probe_stack v6 && v6_ok=1 || true
-probe_stack v4 && v4_ok=1 || true
 relay_ok=0
 fast_ok=0
 ${tieredBlock}
+v6_ok=0
+v4_ok=0
+if [ "$tiered_exit" != 1 ]; then
+  probe_stack v6 && v6_ok=1 || true
+  probe_stack v4 && v4_ok=1 || true
+else
+  v6_ok=
+  v4_ok=
+fi
 if [ "$tiered_exit" = 1 ]; then
   systemctl is-active --quiet ${XRAY_BACKBONE_EXIT_SYSTEMD_UNIT} && relay_ok=1 || true
   [ -f ${BACKBONE_ACTIVE_TIER_PATH} ] && cur=$(cat ${BACKBONE_ACTIVE_TIER_PATH} | tr -d '[:space:]')
@@ -115,10 +126,37 @@ else
   fi
 fi
 echo BACKBONE=$cur
-echo V6_OK=$v6_ok
-echo V4_OK=$v4_ok
-echo DETAIL=relay:$relay_ok fast:$fast_ok probes:v6=$v6_ok,v4=$v4_ok tiered=$tiered_exit
+echo V6_OK=\${v6_ok:-}
+echo V4_OK=\${v4_ok:-}
+probe_v6=\${v6_ok:-na}
+probe_v4=\${v4_ok:-na}
+echo DETAIL=relay:$relay_ok fast:$fast_ok probes:v6=$probe_v6,v4=$probe_v4 tiered=$tiered_exit
 `;
+}
+
+/** Throws when post-apply DB health snapshot should block marking the pair applied. */
+export function assertRelayApplyHealthOrThrow(
+  snapshot: RelayHealthSnapshot,
+  opts?: { xrayTieredBackbone?: boolean },
+): void {
+  if (process.env.RELAY_E2E_LOCAL_XRAY === "1") return;
+  const detail = snapshot.detail ?? "";
+  if (/entry_relay:0/.test(detail) || /entry_fast:0/.test(detail)) {
+    throw new Error("post-apply health probe failed (entry)");
+  }
+  if (/(?:^|; )relay:0/.test(detail) || / fast:0/.test(detail)) {
+    throw new Error("post-apply health probe failed (exit)");
+  }
+  const tiered =
+    opts?.xrayTieredBackbone === true || healthDetailUsesTieredBackbone(detail);
+  if (tiered) return;
+  const active = snapshot.backboneActive;
+  if (active === "v6" && snapshot.backboneV6Healthy === false) {
+    throw new Error("post-apply health probe failed (v6 backbone)");
+  }
+  if (active === "v4" && snapshot.backboneV4Healthy === false) {
+    throw new Error("post-apply health probe failed (v4 backbone)");
+  }
 }
 
 export function buildEntryHealthProbeScript(): string {
