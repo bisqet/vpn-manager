@@ -2,7 +2,11 @@ import type { Database } from "bun:sqlite";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { decryptVpnPassword } from "../crypto/vpnSecret";
-import { resolveProfileSshEndpoint } from "../vpn/mgmtTunnelTransport";
+import {
+  buildProfileSshTarget,
+  execSshWithMgmtTunnelFallback,
+  resolveProfileSshEndpoint,
+} from "../vpn/mgmtTunnelTransport";
 import type { SshExecFn } from "../vpn/sshExec";
 import {
   BACKBONE_EVENTS_PATH,
@@ -58,6 +62,12 @@ export async function fetchRelayBackboneChainStatus(opts: {
     host: p.host,
     port: p.ssh_port,
   });
+  const entryTarget = buildProfileSshTarget(endpoint, {
+    host: p.host,
+    port: p.ssh_port,
+    user: p.ssh_user,
+    password,
+  });
 
   const script = `set -euo pipefail
 state=''
@@ -68,11 +78,7 @@ printf 'STATE_JSON_BEGIN\\n%s\\nSTATE_JSON_END\\n' "$state"
 printf 'EVENTS_TEXT_BEGIN\\n%s\\nEVENTS_TEXT_END\\n' "$events"
 `;
 
-  const res = await opts.sshExec({
-    host: endpoint.host,
-    port: endpoint.port,
-    user: p.ssh_user,
-    password,
+  const res = await execSshWithMgmtTunnelFallback(opts.sshExec, entryTarget, {
     remoteScript: script,
     timeoutMs: 45_000,
     stdoutLimit: 4 * 1024 * 1024,

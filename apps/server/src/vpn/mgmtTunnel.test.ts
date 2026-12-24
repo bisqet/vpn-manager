@@ -9,6 +9,7 @@ import {
   renderMgmtBridgeBootstrapScript,
   renderMgmtBridgeXrayConfig,
   renderMgmtPortalXrayConfig,
+  mgmtReverseTunnelTcpSockopt,
 } from "./mgmtTunnelConfig";
 import {
   consumeMgmtTunnelBootstrapToken,
@@ -101,6 +102,12 @@ describe("mgmtTunnelConfig & DB", () => {
     const b1 = renderMgmtBridgeXrayConfig({ tunnel: t1, sshPort: 22, panel });
     expect(b1.reverse.bridges).toEqual([{ tag: `bridge-${p1}`, domain: `srv-${p1}.mgmt.internal` }]);
     expect((b1.outbounds[0]?.streamSettings as { security: string }).security).toBe("reality");
+    expect((b1.outbounds[0]?.streamSettings as { sockopt: Record<string, unknown> }).sockopt).toEqual(
+      mgmtReverseTunnelTcpSockopt(),
+    );
+    expect((realityIn?.streamSettings as { sockopt: Record<string, unknown> }).sockopt).toEqual(
+      mgmtReverseTunnelTcpSockopt(),
+    );
     expect((b1.outbounds[1]?.settings as { redirect: string }).redirect).toBe("127.0.0.1:22");
 
     const b2 = renderMgmtBridgeXrayConfig({ tunnel: t2, sshPort: 2222, panel });

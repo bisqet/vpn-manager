@@ -16,6 +16,26 @@ export const MGMT_BRIDGE_SERVICE_NAME = "vpn-manager-mgmt-bridge.service";
 export const MGMT_BRIDGE_UNINSTALL_COMMAND =
   "sudo systemctl disable --now vpn-manager-mgmt-bridge.service 2>/dev/null || true; sudo rm -rf /etc/systemd/system/vpn-manager-mgmt-bridge.service /etc/vpn-manager-mgmt && sudo systemctl daemon-reload";
 
+/** TCP keepalive for long-lived reverse management tunnel legs (matches tier-5 backbone reverse dial). */
+export function mgmtReverseTunnelTcpSockopt(): Record<string, unknown> {
+  return {
+    tcpKeepAliveIdle: 2,
+    tcpKeepAliveInterval: 1,
+    tcpUserTimeout: 3000,
+    tcpNoDelay: true,
+  };
+}
+
+export function withMgmtReverseTunnelTcpSockopt(
+  streamSettings: Record<string, unknown>,
+): Record<string, unknown> {
+  const sockopt = {
+    ...((streamSettings.sockopt as Record<string, unknown>) ?? {}),
+    ...mgmtReverseTunnelTcpSockopt(),
+  };
+  return { ...streamSettings, sockopt };
+}
+
 export type XrayConfigObject = {
   log: { loglevel: string };
   reverse: {
@@ -119,7 +139,7 @@ export function renderMgmtPortalXrayConfig(
         clients: realityClients,
         decryption: "none",
       },
-      streamSettings: {
+      streamSettings: withMgmtReverseTunnelTcpSockopt({
         network: "tcp",
         security: "reality",
         realitySettings: {
@@ -130,7 +150,7 @@ export function renderMgmtPortalXrayConfig(
           privateKey: panel.realityPrivateKey,
           shortIds: [panel.realityShortId],
         },
-      },
+      }),
     });
 
     for (const t of realityTunnels) {
@@ -153,13 +173,13 @@ export function renderMgmtPortalXrayConfig(
         clients: group.clients,
         decryption: "none",
       },
-      streamSettings: {
+      streamSettings: withMgmtReverseTunnelTcpSockopt({
         network: "ws",
         security: "none",
         wsSettings: {
           path: group.path,
         },
-      },
+      }),
     });
 
     for (const t of group.tunnels) {
@@ -215,7 +235,7 @@ export function renderMgmtBridgeXrayConfig(args: {
           },
         ],
       },
-      streamSettings: {
+      streamSettings: withMgmtReverseTunnelTcpSockopt({
         network: "tcp",
         security: "reality",
         realitySettings: {
@@ -225,7 +245,7 @@ export function renderMgmtBridgeXrayConfig(args: {
           shortId: panel.realityShortId,
           spiderX: "/",
         },
-      },
+      }),
     };
   } else if (tunnel.mode === "cdn-ws") {
     const cdnDomain = (tunnel.cdn_domain || "").trim();
@@ -246,7 +266,7 @@ export function renderMgmtBridgeXrayConfig(args: {
           },
         ],
       },
-      streamSettings: {
+      streamSettings: withMgmtReverseTunnelTcpSockopt({
         network: "ws",
         security: "tls",
         tlsSettings: {
@@ -260,7 +280,7 @@ export function renderMgmtBridgeXrayConfig(args: {
             Host: cdnDomain,
           },
         },
-      },
+      }),
     };
   } else {
     throw new Error(`Unsupported management tunnel mode: ${tunnel.mode}`);
