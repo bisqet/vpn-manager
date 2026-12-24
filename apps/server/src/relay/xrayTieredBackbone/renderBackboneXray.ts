@@ -259,15 +259,12 @@ export function renderEntryBackboneXray(
     });
   }
 
+  if (tier5Enabled) {
+    outbounds.unshift(freedomAllowAll(TIER5_REVERSE_PORTAL_OUTBOUND_TAG));
+  }
+
   const doc = {
     log: { loglevel: "warning" },
-    ...(tier5Enabled
-      ? {
-          reverse: {
-            portals: [{ tag: TIER5_REVERSE_PORTAL_OUTBOUND_TAG, domain: BACKBONE_TIER5_REVERSE_DOMAIN }],
-          },
-        }
-      : {}),
     api: {
       tag: "api",
       listen: `127.0.0.1:${BACKBONE_API_PORT}`,
@@ -455,13 +452,6 @@ export function renderExitBackboneXray(
 
   const doc = {
     log: { loglevel: "warning" },
-    ...(tier5Enabled
-      ? {
-          reverse: {
-            bridges: [{ tag: TIER5_REVERSE_BRIDGE_INBOUND_TAG, domain: BACKBONE_TIER5_REVERSE_DOMAIN }],
-          },
-        }
-      : {}),
     inbounds,
     outbounds: [
       ...localOutbounds,
