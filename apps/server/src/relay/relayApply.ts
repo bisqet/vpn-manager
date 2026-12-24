@@ -1,6 +1,11 @@
 import type { Database } from "bun:sqlite";
 import { decryptVpnPassword } from "../crypto/vpnSecret";
-import { resolveProfileSshEndpoint } from "../vpn/mgmtTunnelTransport";
+import {
+  buildProfileSshTarget,
+  execSshWithMgmtTunnelFallback,
+  resolveProfileSshEndpoint,
+  type ProfileSshTarget,
+} from "../vpn/mgmtTunnelTransport";
 import type { SshExecFn } from "../vpn/sshExec";
 import { buildSftpUploadFn, type SftpUploadFile } from "../vpn/sshSftp";
 import {
@@ -73,12 +78,15 @@ function toSftpFiles(
 
 async function runPhases(
   sshExec: SshExecFn,
-  conn: { host: string; port: number; user: string; password: string },
+  target: ProfileSshTarget,
   phases: { id: string; script: string }[],
   label: string,
 ): Promise<void> {
   for (const phase of phases) {
-    const r = await sshExec({ ...conn, remoteScript: phase.script, timeoutMs: 300_000 });
+    const r = await execSshWithMgmtTunnelFallback(sshExec, target, {
+      remoteScript: phase.script,
+      timeoutMs: target.timeoutMs ?? 300_000,
+    });
     if (r.code !== 0) throw new Error(`${label} ${phase.id}: ${r.stderr || r.stdout}`);
   }
 }
@@ -149,18 +157,38 @@ export async function applyRelayPair(opts: {
       port: exitProfile.ssh_port,
     }),
   ]);
+  const entryTarget = buildProfileSshTarget(
+    entryEndpoint,
+    {
+      host: entryProfile.host,
+      port: entryProfile.ssh_port,
+      user: entryProfile.ssh_user,
+      password: entryPass,
+    },
+    { timeoutMs: sshTimeoutMs },
+  );
+  const exitTarget = buildProfileSshTarget(
+    exitEndpoint,
+    {
+      host: exitProfile.host,
+      port: exitProfile.ssh_port,
+      user: exitProfile.ssh_user,
+      password: exitPass,
+    },
+    { timeoutMs: sshTimeoutMs },
+  );
   const entryConn = {
-    host: entryEndpoint.host,
-    port: entryEndpoint.port,
-    user: entryProfile.ssh_user,
-    password: entryPass,
+    host: entryTarget.host,
+    port: entryTarget.port,
+    user: entryTarget.user,
+    password: entryTarget.password,
     timeoutMs: sshTimeoutMs,
   };
   const exitConn = {
-    host: exitEndpoint.host,
-    port: exitEndpoint.port,
-    user: exitProfile.ssh_user,
-    password: exitPass,
+    host: exitTarget.host,
+    port: exitTarget.port,
+    user: exitTarget.user,
+    password: exitTarget.password,
     timeoutMs: sshTimeoutMs,
   };
 
@@ -177,6 +205,8 @@ export async function applyRelayPair(opts: {
     sshExec: opts.sshExec,
     entryConn,
     exitConn,
+    entryTarget,
+    exitTarget,
     subscriberApply,
   });
   secrets = desiredState.secrets;
@@ -238,13 +268,13 @@ export async function applyRelayPair(opts: {
     },
   };
 
-  await runPhases(opts.sshExec, entryConn, buildEntryPreflightPhases(phaseOpts), "entry preflight");
-  await runPhases(opts.sshExec, exitConn, buildExitPreflightPhases(phaseOpts), "exit preflight");
+  await runPhases(opts.sshExec, entryTarget, buildEntryPreflightPhases(phaseOpts), "entry preflight");
+  await runPhases(opts.sshExec, exitTarget, buildExitPreflightPhases(phaseOpts), "exit preflight");
 
   if (entryChangedSet.size > 0) {
     await runPhases(
       opts.sshExec,
-      entryConn,
+      entryTarget,
       buildEntryRelayApplyPhases({
         backupStamp: stamp,
         backupPaths: entryBackupPaths,
@@ -257,7 +287,7 @@ export async function applyRelayPair(opts: {
   if (exitChangedSet.size > 0) {
     await runPhases(
       opts.sshExec,
-      exitConn,
+      exitTarget,
       buildExitRelayApplyPhases({
         backupStamp: stamp,
         backupPaths: exitBackupPaths,
@@ -268,11 +298,10 @@ export async function applyRelayPair(opts: {
     );
   }
 
-  const writeCreatedManifest = async (conn: typeof entryConn, created: string[]) => {
+  const writeCreatedManifest = async (target: ProfileSshTarget, created: string[]) => {
     if (created.length === 0) return;
     const quoted = created.map((p) => `'${p.replace(/'/g, "'\\''")}'`).join(" ");
-    await opts.sshExec({
-      ...conn,
+    await execSshWithMgmtTunnelFallback(opts.sshExec, target, {
       remoteScript: `set -euo pipefail
 base="/var/backups/vpn-manager-relay/${stamp.replace(/'/g, "'\\''")}"
 mkdir -p "$base"
@@ -286,8 +315,8 @@ done
 
   const entryCreated = Object.keys(entryChanged).filter((p) => entryActual[p] === undefined);
   const exitCreated = Object.keys(exitChanged).filter((p) => exitActual[p] === undefined);
-  await writeCreatedManifest(entryConn, entryCreated);
-  await writeCreatedManifest(exitConn, exitCreated);
+  await writeCreatedManifest(entryTarget, entryCreated);
+  await writeCreatedManifest(exitTarget, exitCreated);
 
   let panelLedger: PanelMutationLedgerEntry[] = [];
   let panelSession: { panelApiBase: string; cookieHeader: string } | null = null;
@@ -306,7 +335,7 @@ done
       if (entryChangedSet.size > 0) {
         await runPhases(
           opts.sshExec,
-          entryConn,
+          entryTarget,
           [
             {
               id: "rollback",
@@ -325,7 +354,7 @@ done
       if (exitChangedSet.size > 0) {
         await runPhases(
           opts.sshExec,
-          exitConn,
+          exitTarget,
           [
             {
               id: "rollback",
@@ -501,7 +530,7 @@ done
   if (entryChangedSet.size > 0) {
     await runPhases(
       opts.sshExec,
-      entryConn,
+      entryTarget,
       buildEntryRelayApplyPhases({
         backupStamp: stamp,
         backupPaths: entryBackupPaths,
@@ -519,15 +548,14 @@ done
       ...phaseOpts,
     }).filter((p) => p.id !== "backup");
     if (dockerE2e) {
-      await opts.sshExec({
-        ...exitConn,
+      await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
         remoteScript: "pkill -x rathole 2>/dev/null || true",
         timeoutMs: 30_000,
       });
     }
     await runPhases(
       opts.sshExec,
-      exitConn,
+      exitTarget,
       exitPhases.filter((p) => !(dockerE2e && !forceExitDeploy && p.id === "deploy_configs")),
       "exit",
     );
@@ -535,8 +563,7 @@ done
 
   const exitE2eXrayChanged = dockerE2e && exitChangedSet.has(e2eXrayConfigPath);
   if (exitChangedSet.size > 0 && (!skipExitSubsPipeline || subscriberApply || exitE2eXrayChanged)) {
-    const reload = await opts.sshExec({
-      ...exitConn,
+    const reload = await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
       remoteScript: `set -euo pipefail
 if [ -f /docker/e2e-mode ]; then
   /docker/e2e-relay-activate.sh exit

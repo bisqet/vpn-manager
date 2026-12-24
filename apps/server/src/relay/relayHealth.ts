@@ -1,6 +1,10 @@
 import type { Database } from "bun:sqlite";
 import { decryptVpnPassword } from "../crypto/vpnSecret";
-import { resolveProfileSshEndpoint } from "../vpn/mgmtTunnelTransport";
+import {
+  buildProfileSshTarget,
+  execSshWithMgmtTunnelFallback,
+  resolveProfileSshEndpoint,
+} from "../vpn/mgmtTunnelTransport";
 import type { SshExecFn } from "../vpn/sshExec";
 import {
   buildEntryHealthProbeScript,
@@ -25,7 +29,12 @@ async function profileConn(db: Database, masterKey: Uint8Array, profileId: numbe
     .get(profileId)!;
   const password = await decryptVpnPassword(masterKey, p.ssh_password_ciphertext, p.ssh_password_nonce);
   const endpoint = await resolveProfileSshEndpoint(db, profileId, { host: p.host, port: p.ssh_port });
-  return { host: endpoint.host, port: endpoint.port, user: p.ssh_user, password };
+  return buildProfileSshTarget(endpoint, {
+    host: p.host,
+    port: p.ssh_port,
+    user: p.ssh_user,
+    password,
+  });
 }
 
 export async function probeRelayPairHealth(opts: {
@@ -42,15 +51,13 @@ export async function probeRelayPairHealth(opts: {
   if (!row) throw new Error("not found");
   const config = JSON.parse(row.config_json) as import("./types").RelayPairConfig;
   const checkedAt = new Date().toISOString();
-  const entryConn = await profileConn(opts.db, opts.masterKey, row.entry_profile_id);
-  const exitConn = await profileConn(opts.db, opts.masterKey, row.exit_profile_id);
-  const entryRes = await opts.sshExec({
-    ...entryConn,
+  const entryTarget = await profileConn(opts.db, opts.masterKey, row.entry_profile_id);
+  const exitTarget = await profileConn(opts.db, opts.masterKey, row.exit_profile_id);
+  const entryRes = await execSshWithMgmtTunnelFallback(opts.sshExec, entryTarget, {
     remoteScript: buildEntryHealthProbeScript(),
     timeoutMs: 60_000,
   });
-  const exitRes = await opts.sshExec({
-    ...exitConn,
+  const exitRes = await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
     remoteScript: buildExitHealthProbeScript({
       entryIpv4: config.entryAddresses.ipv4,
       entryIpv6: config.entryAddresses.ipv6,

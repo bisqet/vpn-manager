@@ -25,6 +25,7 @@ import { buildCdnProviderInstructions } from "../relay/cdnFallback/instructions"
 import { ensureCdnFallbackSecrets, maskSecret } from "../relay/cdnFallback/secrets";
 import { pickSubscriptionFormat, SUBSCRIPTION_FORMAT_FILES } from "../relay/subscriptionUa";
 import { buildEntryRelayApplyPhases, buildExitRelayApplyPhases, buildRelayTeardownScript } from "../relay/applyPhases";
+import { activeCdnFallback } from "../relay/cdnFallback/schema";
 import { usesXrayTieredBackbone } from "../relay/xrayTieredBackbone/transport";
 import { renderedRelayRemotePaths } from "../relay/relayApplyPaths";
 import { applyRelayPair } from "../relay/relayApply";
@@ -275,23 +276,51 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     secrets = await ensureRelaySecretsForRender(config, secrets);
     const paths = renderedRelayRemotePaths(config, secrets);
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-    const phaseFlags = {
+    const activeCdn = activeCdnFallback(config);
+    const cdnPrereqs = activeCdn
+      ? {
+          installXray: !activeCdn.skipXrayService,
+          installNginx: !activeCdn.skipNginxOrigin,
+          installNftables: activeCdn.quotaGuardEnabled,
+        }
+      : undefined;
+    const xrayTieredBackbone = usesXrayTieredBackbone(config);
+    const backboneActive = (row.backbone_active as "v4" | "v6" | null) ?? (config.entryAddresses.ipv6 ? "v6" : "v4");
+    const phaseOpts = {
       skipSidecarInstall: config.adoption?.skipSidecarInstallScript === true,
       skipExitSubsPipeline: config.adoption?.skipExitSubsPipeline === true,
       dockerE2e: process.env.RELAY_E2E_LOCAL_XRAY === "1",
+      backboneActive,
+      xrayTieredBackbone,
+      cdnPrereqs:
+        xrayTieredBackbone && !cdnPrereqs
+          ? { installXray: true }
+          : cdnPrereqs
+            ? { ...cdnPrereqs, installXray: cdnPrereqs.installXray ?? xrayTieredBackbone }
+            : undefined,
+      healthProbe: {
+        entryIpv4: config.entryAddresses.ipv4,
+        entryIpv6: config.entryAddresses.ipv6,
+        controlPort: config.backbone?.ratholeControlPort ?? 24680,
+      },
     };
+    const changedEntry = new Set(paths.entry);
+    const changedExit = new Set(paths.exit);
+    if (xrayTieredBackbone) {
+      changedExit.add("/usr/local/etc/xray/backbone.json");
+    }
     return c.json({
       entryPhases: buildEntryRelayApplyPhases({
         backupStamp: stamp,
         backupPaths: paths.entry,
-        changedPaths: new Set(paths.entry),
-        ...phaseFlags,
+        changedPaths: changedEntry,
+        ...phaseOpts,
       }),
       exitPhases: buildExitRelayApplyPhases({
         backupStamp: stamp,
         backupPaths: paths.exit,
-        changedPaths: new Set(paths.exit),
-        ...phaseFlags,
+        changedPaths: changedExit,
+        ...phaseOpts,
       }),
     });
   });

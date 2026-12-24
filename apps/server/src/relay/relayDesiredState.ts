@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
 import { fetchRemoteFiles } from "./relayRemote";
 import type { SshExecFn } from "../vpn/sshExec";
+import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { ensureBackboneRealityMaterial, ensureExitXrayMaterials, ensureVisionRealityMaterial } from "./keys";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
@@ -57,6 +58,8 @@ export async function buildRelayDesiredState(opts: {
   sshExec: SshExecFn;
   entryConn: { host: string; port: number; user: string; password: string; timeoutMs?: number };
   exitConn: { host: string; port: number; user: string; password: string; timeoutMs?: number };
+  entryTarget?: ProfileSshTarget;
+  exitTarget?: ProfileSshTarget;
   /** When set, apply subscriber-specific file patches (never for import/diff noop). */
   subscriberApply?: { mutation?: RelaySubscriberMutation };
 }): Promise<RelayDesiredState> {
@@ -79,10 +82,16 @@ export async function buildRelayDesiredState(opts: {
   const pathLists = renderedRelayRemotePaths(opts.config, secrets);
 
   const subsRows = listRelaySubscribers(opts.db, opts.relayPairId);
-  const entryActual = await fetchRemoteFiles(opts.sshExec, opts.entryConn, pathLists.entry);
-  const exitActual = await fetchRemoteFiles(opts.sshExec, opts.exitConn, [
-    ...new Set([...pathLists.exit, ...EXIT_DEPLOY_ACTIVE_PATHS, e2eXrayPath]),
-  ]);
+  const entryActual = await fetchRemoteFiles(opts.sshExec, opts.entryConn, pathLists.entry, 120_000, {
+    sshTarget: opts.entryTarget,
+  });
+  const exitActual = await fetchRemoteFiles(
+    opts.sshExec,
+    opts.exitConn,
+    [...new Set([...pathLists.exit, ...EXIT_DEPLOY_ACTIVE_PATHS, e2eXrayPath])],
+    120_000,
+    { sshTarget: opts.exitTarget },
+  );
   const backboneActive = !opts.config.entryAddresses.ipv6 ? "v4" : readBackboneActive(exitActual);
 
   let e2eXrayJson: string | undefined;
@@ -134,7 +143,10 @@ export async function buildRelayDesiredState(opts: {
     prefetch.push("/root/vpn-subs/subs-users.json");
     const need = [...new Set(prefetch)].filter((p) => exitActual[p] === undefined);
     if (need.length > 0) {
-      Object.assign(exitActual, await fetchRemoteFiles(opts.sshExec, opts.exitConn, need));
+      Object.assign(
+        exitActual,
+        await fetchRemoteFiles(opts.sshExec, opts.exitConn, need, 120_000, { sshTarget: opts.exitTarget }),
+      );
     }
   }
 
@@ -151,7 +163,12 @@ export async function buildRelayDesiredState(opts: {
     exitDesired = { ...exitDesired, ...exitDeploy.files };
     const missingOnHost = Object.keys(exitDeploy.files).filter((p) => exitActual[p] === undefined);
     if (missingOnHost.length > 0) {
-      Object.assign(exitActual, await fetchRemoteFiles(opts.sshExec, opts.exitConn, missingOnHost));
+      Object.assign(
+        exitActual,
+        await fetchRemoteFiles(opts.sshExec, opts.exitConn, missingOnHost, 120_000, {
+          sshTarget: opts.exitTarget,
+        }),
+      );
     }
   } else if (opts.subscriberApply) {
     const sidecarPaths = (opts.config.adoption?.sidecarAdoptions ?? [])
@@ -162,7 +179,10 @@ export async function buildRelayDesiredState(opts: {
       "/root/vpn-subs/subs-users.json",
     ].filter((p) => exitActual[p] === undefined);
     if (prefetch.length > 0) {
-      Object.assign(exitActual, await fetchRemoteFiles(opts.sshExec, opts.exitConn, prefetch));
+      Object.assign(
+        exitActual,
+        await fetchRemoteFiles(opts.sshExec, opts.exitConn, prefetch, 120_000, { sshTarget: opts.exitTarget }),
+      );
     }
     const adopted = buildAdoptedSubscriberApplyPatches({
       db: opts.db,

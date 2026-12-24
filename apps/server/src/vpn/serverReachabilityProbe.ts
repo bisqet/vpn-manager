@@ -11,6 +11,7 @@ import {
   type SshTransportKind,
 } from "./mgmtTunnelTransport";
 import { buildSsh2ConnectOptions } from "./ssh2ConnectOptions";
+import { isTransientSshTransportError } from "./sshTransportErrors";
 
 export type ServerReachabilityStatus = "unknown" | "checking" | "online" | "unreachable";
 
@@ -46,15 +47,9 @@ const DEFAULT_CHECK_TIMEOUT_MS = 9_000;
 const DEFAULT_CHECK_MAX_ATTEMPTS = 3;
 const DEFAULT_CHECK_RETRY_DELAY_MS = 450;
 
-const AUTH_FAILURE_PATTERN = /authentication|auth fail|permission denied|password|publickey|host key|hostkey/i;
-const TRANSIENT_FAILURE_PATTERN =
-  /timed out|timeout|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|EPIPE|banner|handshake|socket hang up|connection lost|closed/i;
-
 /** True for network/handshake hiccups worth retrying; never for auth or host-key failures. */
 export function isTransientSshCheckError(error: string | undefined): boolean {
-  if (!error) return false;
-  if (AUTH_FAILURE_PATTERN.test(error)) return false;
-  return TRANSIENT_FAILURE_PATTERN.test(error);
+  return isTransientSshTransportError(error);
 }
 const MAX_ERROR_LENGTH = 240;
 

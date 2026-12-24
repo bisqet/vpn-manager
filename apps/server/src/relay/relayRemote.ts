@@ -1,4 +1,5 @@
 import type { SshExecFn } from "../vpn/sshExec";
+import { execSshWithMgmtTunnelFallback, type ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
 
 function shellQuotePath(p: string): string {
   return `'${p.replace(/'/g, "'\\''")}'`;
@@ -72,7 +73,7 @@ export async function fetchRemoteFiles(
   conn: { host: string; port: number; user: string; password: string },
   paths: readonly string[],
   timeoutMs = 120_000,
-  opts?: { requirePaths?: readonly string[] },
+  opts?: { requirePaths?: readonly string[]; sshTarget?: ProfileSshTarget },
 ): Promise<Record<string, string>> {
   const script = `${paths
     .map(
@@ -81,7 +82,10 @@ export async function fetchRemoteFiles(
     )
     .join("\n")}
 echo "___FETCH_DONE___"`;
-  const res = await sshExec({ ...conn, remoteScript: script, timeoutMs, stdoutLimit: 0 });
+  const execPartial = { remoteScript: script, timeoutMs, stdoutLimit: 0 as const };
+  const res = opts?.sshTarget
+    ? await execSshWithMgmtTunnelFallback(sshExec, opts.sshTarget, execPartial)
+    : await sshExec({ ...conn, ...execPartial });
   if (res.code !== 0) {
     throw new Error(
       `remote file fetch SSH exit ${res.code}${res.stderr?.trim() ? `: ${res.stderr.trim().slice(0, 400)}` : ""}`,

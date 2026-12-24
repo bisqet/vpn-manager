@@ -1,6 +1,11 @@
 import type { Database } from "bun:sqlite";
 import { decryptVpnPassword } from "../crypto/vpnSecret";
-import { resolveProfileSshEndpoint } from "../vpn/mgmtTunnelTransport";
+import {
+  buildProfileSshTarget,
+  execSshWithMgmtTunnelFallback,
+  resolveProfileSshEndpoint,
+  type ProfileSshTarget,
+} from "../vpn/mgmtTunnelTransport";
 import type { SshExecFn } from "../vpn/sshExec";
 import { activeCdnFallback } from "./cdnFallback/schema";
 import { decryptRelaySecrets } from "./relaySecretsCrypto";
@@ -453,7 +458,7 @@ async function loadProfileSshConn(
   db: Database,
   masterKey: Uint8Array,
   profileId: number,
-): Promise<{ host: string; port: number; user: string; password: string } | null> {
+): Promise<ProfileSshTarget | null> {
   const row = db
     .query<ProfileSshRow, [number]>(
       "SELECT host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce FROM vpn_profiles WHERE id = ?",
@@ -466,12 +471,12 @@ async function loadProfileSshConn(
     row.ssh_password_nonce,
   );
   const endpoint = await resolveProfileSshEndpoint(db, profileId, { host: row.host, port: row.ssh_port });
-  return {
-    host: endpoint.host,
-    port: endpoint.port,
+  return buildProfileSshTarget(endpoint, {
+    host: row.host,
+    port: row.ssh_port,
     user: row.ssh_user,
     password,
-  };
+  });
 }
 
 /**
@@ -644,8 +649,7 @@ export async function syncRelayPairTrafficStats(opts: {
   const xrayCdnPort = cdn ? xrayCdnStatsPort(cdn.xrayCdnListenPort) : null;
 
   try {
-    const exitRes = await sshExec({
-      ...exitConn,
+    const exitRes = await execSshWithMgmtTunnelFallback(sshExec, exitConn, {
       remoteScript: buildExitStatsProbeScript({ statsSecret, xrayCdnPort }),
       timeoutMs: 20_000,
     });
@@ -705,8 +709,7 @@ export async function syncRelayPairTrafficStats(opts: {
   const tls = resolveSidecarTls(config);
   if (entryConn && tls.fastRuEnabled) {
     try {
-      const entryRes = await sshExec({
-        ...entryConn,
+      const entryRes = await execSshWithMgmtTunnelFallback(sshExec, entryConn, {
         remoteScript: buildEntryStatsProbeScript({ statsSecret }),
         timeoutMs: 15_000,
       });
@@ -762,7 +765,10 @@ export async function syncRelayPairTrafficStats(opts: {
         })),
       );
       if (script) {
-        await sshExec({ ...entryConn, remoteScript: script, timeoutMs: 15_000 });
+        await execSshWithMgmtTunnelFallback(sshExec, entryConn, {
+          remoteScript: script,
+          timeoutMs: 15_000,
+        });
       }
     } catch {
       // Non-fatal: unified /sub endpoint reads live SQLite directly

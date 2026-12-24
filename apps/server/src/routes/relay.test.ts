@@ -4,6 +4,7 @@ import { SESSION_COOKIE } from "../auth/cookie";
 import { migrate } from "../db/migrate";
 import { createApp } from "../index";
 import { decryptRelaySecrets, encryptRelaySecrets } from "../relay/relaySecretsCrypto";
+import { XRAY_BACKBONE_EXIT_SYSTEMD_UNIT } from "../relay/xrayTieredBackbone/constants";
 
 const masterKey = crypto.getRandomValues(new Uint8Array(32));
 
@@ -104,6 +105,12 @@ describe("relay API", () => {
     const body = (await res.json()) as { entryPhases: unknown[]; exitPhases: unknown[] };
     expect(body.entryPhases.length).toBeGreaterThan(0);
     expect(body.exitPhases.length).toBeGreaterThan(0);
+    const exitSystemd = (
+      body.exitPhases as Array<{ id: string; script: string }>
+    ).find((p) => p.id === "systemd");
+    expect(exitSystemd?.script).toContain(XRAY_BACKBONE_EXIT_SYSTEMD_UNIT);
+    expect(exitSystemd?.script).not.toContain("systemctl restart 'vpn-fast.service'");
+    expect(exitSystemd?.script).toContain("systemctl stop 'vpn-fast.service'");
   });
 
   test("exit-panel-credentials stores panel secrets after login", async () => {

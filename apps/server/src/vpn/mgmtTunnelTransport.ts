@@ -1,6 +1,13 @@
 import type { Database } from "bun:sqlite";
 import { createConnection } from "node:net";
 import { getProfileMgmtTunnel } from "./mgmtTunnelDb";
+import type { SshExecArgs, SshExecFn, SshExecResult } from "./sshExec";
+import {
+  formatSshErrorMessage,
+  isSshAuthError,
+  isSshTransportError,
+  isTransientSshTransportError,
+} from "./sshTransportErrors";
 
 export type SshTransportKind = "direct" | "vless-reality" | "cdn";
 
@@ -13,6 +20,9 @@ export type ResolvedSshEndpoint = {
 
 export type LocalPortProbeFn = (port: number, timeoutMs?: number) => Promise<boolean>;
 
+const SSH_BANNER_PREFIX = "SSH-";
+
+/** True when local reverse-tunnel portal speaks SSH (not merely accepting TCP). */
 export function defaultProbeLocalPort(port: number, timeoutMs = 800): Promise<boolean> {
   return new Promise((resolve) => {
     const socket = createConnection({ host: "127.0.0.1", port });
@@ -21,12 +31,21 @@ export function defaultProbeLocalPort(port: number, timeoutMs = 800): Promise<bo
       if (done) return;
       done = true;
       clearTimeout(timer);
+      socket.removeAllListeners();
       socket.destroy();
       resolve(ok);
     };
     const timer = setTimeout(() => finish(false), timeoutMs);
-    socket.once("connect", () => finish(true));
     socket.once("error", () => finish(false));
+    socket.once("close", () => finish(false));
+    socket.on("data", (chunk: Buffer) => {
+      if (chunk.toString("utf8", 0, Math.min(chunk.length, 8)).startsWith(SSH_BANNER_PREFIX)) {
+        finish(true);
+      }
+    });
+    socket.once("connect", () => {
+      /* wait for SSH- banner or close/timeout — wedged portals accept then reset */
+    });
   });
 }
 
@@ -57,24 +76,108 @@ export async function resolveProfileSshEndpoint(
   };
 }
 
-const AUTH_ERROR_PATTERNS = [
-  /all configured authentication methods failed/i,
-  /authentication failed/i,
-  /permission denied/i,
-  /failed to decrypt ssh credentials/i,
-  /host key verification failed/i,
-];
-
 /**
  * Returns true when an SSH failure looks like a network/DPI/firewall/timeout issue
  * (where a reverse SSH tunnel can help) rather than wrong credentials.
  */
 export function isNetworkUnreachableSshError(error: string | null | undefined): boolean {
   if (!error) return true;
-  for (const pat of AUTH_ERROR_PATTERNS) {
-    if (pat.test(error)) {
-      return false;
+  return !isSshAuthError(error);
+}
+
+export type ProfileSshTarget = {
+  host: string;
+  port: number;
+  user: string;
+  password: string;
+  timeoutMs?: number;
+  knownHostsFile?: string;
+  viaTunnel: boolean;
+  direct: { host: string; port: number };
+};
+
+export function buildProfileSshTarget(
+  endpoint: ResolvedSshEndpoint,
+  creds: { host: string; port: number; user: string; password: string },
+  extras?: { timeoutMs?: number; knownHostsFile?: string },
+): ProfileSshTarget {
+  return {
+    host: endpoint.host,
+    port: endpoint.port,
+    user: creds.user,
+    password: creds.password,
+    timeoutMs: extras?.timeoutMs,
+    knownHostsFile: extras?.knownHostsFile,
+    viaTunnel: endpoint.viaTunnel,
+    direct: { host: creds.host, port: creds.port },
+  };
+}
+
+const DEFAULT_DIRECT_SSH_ATTEMPTS = 3;
+const DEFAULT_DIRECT_RETRY_DELAY_MS = 450;
+
+async function sleepMs(ms: number): Promise<void> {
+  await new Promise<void>((r) => setTimeout(r, ms));
+}
+
+function connFromTarget(
+  target: ProfileSshTarget,
+  host: string,
+  port: number,
+  partial: Pick<SshExecArgs, "remoteScript" | "timeoutMs" | "stdoutLimit">,
+): SshExecArgs {
+  return {
+    host,
+    port,
+    user: target.user,
+    password: target.password,
+    knownHostsFile: target.knownHostsFile,
+    timeoutMs: partial.timeoutMs ?? target.timeoutMs ?? 60_000,
+    remoteScript: partial.remoteScript,
+    stdoutLimit: partial.stdoutLimit,
+  };
+}
+
+async function execDirectWithRetries(
+  sshExec: SshExecFn,
+  target: ProfileSshTarget,
+  partial: Pick<SshExecArgs, "remoteScript" | "timeoutMs" | "stdoutLimit">,
+): Promise<SshExecResult> {
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= DEFAULT_DIRECT_SSH_ATTEMPTS; attempt++) {
+    try {
+      return await sshExec(
+        connFromTarget(target, target.direct.host, target.direct.port, partial),
+      );
+    } catch (err) {
+      lastErr = err;
+      const msg = formatSshErrorMessage(err);
+      if (isSshAuthError(msg)) throw err;
+      const retry =
+        attempt < DEFAULT_DIRECT_SSH_ATTEMPTS && isTransientSshTransportError(msg);
+      if (!retry) throw err;
+      await sleepMs(DEFAULT_DIRECT_RETRY_DELAY_MS);
     }
   }
-  return true;
+  throw lastErr instanceof Error ? lastErr : new Error(formatSshErrorMessage(lastErr));
+}
+
+/**
+ * Run SSH on the resolved endpoint; on transport failure through the mgmt tunnel, fall back to direct SSH.
+ */
+export async function execSshWithMgmtTunnelFallback(
+  sshExec: SshExecFn,
+  target: ProfileSshTarget,
+  partial: Pick<SshExecArgs, "remoteScript" | "timeoutMs" | "stdoutLimit">,
+): Promise<SshExecResult> {
+  try {
+    return await sshExec(connFromTarget(target, target.host, target.port, partial));
+  } catch (firstErr) {
+    const msg = formatSshErrorMessage(firstErr);
+    if (!isSshTransportError(msg)) throw firstErr;
+    if (!target.viaTunnel) {
+      return execDirectWithRetries(sshExec, target, partial);
+    }
+    return execDirectWithRetries(sshExec, target, partial);
+  }
 }
