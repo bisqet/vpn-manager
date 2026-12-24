@@ -1,3 +1,4 @@
+import { MGMT_PORTAL_SERVICE_NAME } from "../vpn/mgmtTunnelConfig";
 import { RELAY_ETC_DIR } from "./defaults";
 import {
   BACKBONE_LADDER_PATH,
@@ -69,6 +70,28 @@ if [ -n "${units}" ]; then
   done
 fi
 `;
+}
+
+/** Units that must be restarted after rollback so no daemon keeps a removed config path open. */
+export function rollbackStackRestartUnits(
+  side: "entry" | "exit",
+  opts?: { xrayTieredBackbone?: boolean },
+): string[] {
+  const xrayTiered = opts?.xrayTieredBackbone === true;
+  if (side === "entry") {
+    return xrayTiered
+      ? [
+          "vpn-backbone.service",
+          "vpn-backbone-udp-bridge.service",
+          "vpn-backbone-watchdog.service",
+          MGMT_PORTAL_SERVICE_NAME,
+          "vpn-fast.service",
+        ]
+      : ["vpn-relay.service", "vpn-fast.service"];
+  }
+  return xrayTiered
+    ? [XRAY_BACKBONE_EXIT_SYSTEMD_UNIT, "vpn-ruexit-fw.service"]
+    : ["vpn-relay.service", "vpn-fast.service", "vpn-backbone-watch.service"];
 }
 
 export function buildRollbackScript(
@@ -154,7 +177,8 @@ for f in ${quoted}; do
   cp -a "$src" "$f"
 done
 rm -rf '/usr/local/lib/vpn-backbone/__pycache__'
-${removeCreated}${removeCreatedFile}${removeAbsentNowPresent}${restoreUnits}${nginxBlock}${restartUnits}
+${removeCreated}${removeCreatedFile}${removeAbsentNowPresent}${restoreUnits}systemctl daemon-reload
+${nginxBlock}${restartUnits}
 `;
 }
 

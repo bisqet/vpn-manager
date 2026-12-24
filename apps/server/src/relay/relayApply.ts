@@ -33,29 +33,12 @@ import { effectiveRelaySftpFileMode, fetchRemoteFileMeta } from "./relayRemoteFi
 import { RELAY_ETC_DIR } from "./defaults";
 import { exitActiveStackDriftPaths, filterChangedFiles, relayBackupPathsForSide } from "./relayApplyPaths";
 import { activeCdnFallback } from "./cdnFallback/schema";
+import { assertRelayApplyHealthOrThrow } from "./healthProbe";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
-import type { RelayHealthSnapshot, RelayPairConfig } from "./types";
+import type { RelayPairConfig } from "./types";
 import { compensatePanelMutations, type PanelMutationLedgerEntry } from "../xui/panelClientCompensate";
 
 const e2eXrayConfigPath = "/usr/local/etc/xray/e2e-config.json";
-
-function assertRelayApplyHealthOrThrow(snapshot: RelayHealthSnapshot): void {
-  if (process.env.RELAY_E2E_LOCAL_XRAY === "1") return;
-  const detail = snapshot.detail ?? "";
-  if (/entry_relay:0/.test(detail) || /entry_fast:0/.test(detail)) {
-    throw new Error("post-apply health probe failed (entry)");
-  }
-  if (/(?:^|; )relay:0/.test(detail) || / fast:0/.test(detail)) {
-    throw new Error("post-apply health probe failed (exit)");
-  }
-  const active = snapshot.backboneActive;
-  if (active === "v6" && snapshot.backboneV6Healthy === false) {
-    throw new Error("post-apply health probe failed (v6 backbone)");
-  }
-  if (active === "v4" && snapshot.backboneV4Healthy === false) {
-    throw new Error("post-apply health probe failed (v4 backbone)");
-  }
-}
 
 const sftpUpload = buildSftpUploadFn();
 
@@ -345,6 +328,7 @@ done
                 dockerE2e,
                 changedPaths: entryChangedSet,
                 backboneActive,
+                xrayTieredBackbone,
               }),
             },
           ],
@@ -364,6 +348,7 @@ done
                 dockerE2e,
                 changedPaths: exitChangedSet,
                 backboneActive,
+                xrayTieredBackbone,
               }),
             },
           ],
@@ -668,7 +653,7 @@ fi
     relayPairId: opts.relayPairId,
     sshExec: opts.sshExec,
   });
-  assertRelayApplyHealthOrThrow(health);
+  assertRelayApplyHealthOrThrow(health, { xrayTieredBackbone });
 
   recordRelayBackupRows(opts.db, opts.relayPairId, stamp, {
     entry: entryChangedSet.size > 0,

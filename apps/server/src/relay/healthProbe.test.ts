@@ -64,6 +64,17 @@ describe("buildExitHealthProbeScript", () => {
     expect(tieredBranch).toContain("fast_ok=1");
     expect(tieredBranch).not.toContain("vpn-fast.service");
   });
+
+  test("tiered exit skips rathole control-port probes", () => {
+    const script = buildExitHealthProbeScript({
+      entryIpv4: "203.0.113.10",
+      controlPort: 24680,
+      xrayTieredBackbone: true,
+    });
+    expect(script).toContain('if [ "$tiered_exit" != 1 ]; then');
+    expect(script).toContain("probe_v6=${v6_ok:-na}");
+    expect(script).not.toMatch(/tiered_exit=1\][\s\S]*probe_stack v6/s);
+  });
 });
 
 describe("buildRelayApplyHealthGateScript exit tiered", () => {

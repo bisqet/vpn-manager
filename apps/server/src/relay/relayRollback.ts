@@ -7,8 +7,10 @@ import {
   exitRelayUnitNames,
   exitRestartUnitsForChangedPaths,
   relayBackupPathsForSide,
+  rollbackStackRestartUnits,
 } from "./relayApplyPaths";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
+import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 
 export function buildRelayRollbackScript(
   stamp: string,
@@ -21,19 +23,30 @@ export function buildRelayRollbackScript(
     changedPaths?: Set<string>;
     backboneActive?: "v4" | "v6";
     restartedUnits?: string[];
+    xrayTieredBackbone?: boolean;
   },
 ): string {
   const paths = relayBackupPathsForSide(side, config, secrets);
   const dockerE2e = opts?.dockerE2e ?? config.relayE2eDockerMode === true;
   const changed = opts?.changedPaths ?? new Set<string>();
-  const restarted =
+  const xrayTieredBackbone = opts?.xrayTieredBackbone ?? usesXrayTieredBackbone(config);
+  const pathBased =
     opts?.restartedUnits ??
     (side === "entry"
       ? entryRestartUnitsForChangedPaths(changed)
-      : exitRestartUnitsForChangedPaths(changed, { backboneActive: opts?.backboneActive }));
+      : exitRestartUnitsForChangedPaths(changed, {
+          backboneActive: opts?.backboneActive,
+          xrayTieredBackbone,
+        }));
+  const restarted = [
+    ...new Set([
+      ...rollbackStackRestartUnits(side, { xrayTieredBackbone }),
+      ...pathBased,
+    ]),
+  ];
   const units = dockerE2e
     ? `# docker e2e: restore files only (stack left to proof harness)\n`
-    : buildRestartUnitsShell(restarted, { skipMissingUnits: true });
+    : buildRestartUnitsShell(restarted, { daemonReload: false, skipMissingUnits: true });
   const unitNames = side === "entry" ? entryRelayUnitNames() : exitRelayUnitNames();
   const nginxReload = side === "entry" && entryNginxPathsChanged(changed);
   return buildRollbackScript(stamp, paths, units, {
