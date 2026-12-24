@@ -27,5 +27,7 @@ describe("buildRelayApplyHealthGateScript", () => {
     });
     expect(s).not.toContain("missing BACKBONE");
     expect(s).not.toContain("v6 backbone probe failed");
+    expect(s).toContain("tiered=1");
+    expect(s).not.toContain("exit fast unhealthy");
   });
 });

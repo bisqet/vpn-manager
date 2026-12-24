@@ -72,6 +72,17 @@ MAX_EVENTS_LINES = 10_000
 MAX_EVENTS_AGE_DAYS = 30
 STANDBY_PROBE_EVERY_S = int(os.environ.get("BACKBONE_STANDBY_PROBE_EVERY_S", "90"))
 
+DEFAULT_LADDER_DOC: dict[str, Any] = {
+    "tiers": [
+        "tier5-reverse",
+        "tier3-hy2",
+        "tier1-reality",
+        "tier4-tuic",
+        "tier2-xhttp-tls",
+    ],
+    "forwardInboundTags": [],
+}
+
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -134,8 +145,24 @@ def save_state(st: dict[str, Any]) -> None:
 
 
 def load_ladder() -> dict[str, Any]:
-    with open(LADDER_PATH, encoding="utf-8") as f:
-        return json.load(f)
+    try:
+        with open(LADDER_PATH, encoding="utf-8") as f:
+            return json.load(f)
+    except (FileNotFoundError, OSError, json.JSONDecodeError) as exc:
+        print(
+            f"vpn-backbone-watchdog: backbone-ladder.json missing or unreadable ({exc}); using built-in default",
+            file=sys.stderr,
+            flush=True,
+        )
+        return json.loads(json.dumps(DEFAULT_LADDER_DOC))
+
+
+def write_active_tier(tier: str) -> None:
+    os.makedirs(ETC, exist_ok=True)
+    tmp = os.path.join(ETC, ".backbone.active-tier.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(tier + "\n")
+    os.replace(tmp, ACTIVE_PATH)
 
 
 def ladder_tiers(doc: dict[str, Any]) -> list[str]:
@@ -382,14 +409,21 @@ def xray_lsrules_map() -> dict[str, str]:
     return rules
 
 
-def verify_live_rules(expected_active: str) -> bool:
+def verify_live_rules(expected_active: str, doc: dict[str, Any]) -> bool:
     try:
         present = xray_lsrules_map()
         if not present:
             return False
-        for rule_tag, outbound in PROBE_RULE_MAP.items():
-            if present.get(rule_tag) != outbound:
+        for tier in probeable_tiers(doc):
+            n = TIER_PROBE_NUM.get(tier)
+            if n is None:
+                continue
+            rule_tag = f"probe-tier{n}"
+            outbound = PROBE_RULE_MAP.get(rule_tag)
+            if outbound is not None and present.get(rule_tag) != outbound:
                 return False
+        if present.get("active-probe-route") != expected_active:
+            return False
         return present.get(RULE_TAG) == expected_active
     except Exception:
         return False
@@ -410,11 +444,10 @@ def hot_swap_tier(active_tier: str, doc: dict[str, Any], reason: str) -> str:
         check=False,
     )
     method = "xray-api-hotswap"
-    if proc.returncode != 0 or not verify_live_rules(active_tier):
+    if proc.returncode != 0 or not verify_live_rules(active_tier, doc):
         subprocess.run(["systemctl", "restart", "vpn-backbone.service"], check=False, timeout=60)
         method = "restart"
-    with open(ACTIVE_PATH, "w", encoding="utf-8") as f:
-        f.write(active_tier + "\n")
+    write_active_tier(active_tier)
     return method
 
 
@@ -547,7 +580,11 @@ def main() -> int:
                         }
                     )
 
-        st["active_tier"] = active if not os.path.isfile(ACTIVE_PATH) else open(ACTIVE_PATH, encoding="utf-8").read().strip()
+        if os.path.isfile(ACTIVE_PATH):
+            file_tier = open(ACTIVE_PATH, encoding="utf-8").read().strip()
+            if file_tier:
+                active = file_tier
+        st["active_tier"] = active
         save_state(st)
         time.sleep(INTERVAL_S)
 

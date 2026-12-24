@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { XRAY_BACKBONE_CONFIG_PATH, XRAY_BACKBONE_EXIT_SYSTEMD_UNIT } from "./xrayTieredBackbone/constants";
+import {
+  BACKBONE_LADDER_PATH,
+  XRAY_BACKBONE_CONFIG_PATH,
+  XRAY_BACKBONE_EXIT_SYSTEMD_UNIT,
+} from "./xrayTieredBackbone/constants";
 import {
   buildEntryRelayApplyPhases,
   buildExitPreflightPhases,
@@ -9,6 +13,31 @@ import {
 } from "./applyPhases";
 
 describe("apply phase targeted restarts", () => {
+  test("tiered entry deploy_configs requires backbone ladder and udp bridge", () => {
+    const phases = buildEntryRelayApplyPhases({
+      backupStamp: "t",
+      backupPaths: [],
+      xrayTieredBackbone: true,
+      changedPaths: new Set(["/etc/vpn-relay/backbone.json"]),
+    });
+    const deploy = phases.find((p) => p.id === "deploy_configs")!.script;
+    expect(deploy).toContain(BACKBONE_LADDER_PATH);
+    expect(deploy).toContain("backbone-udp-bridge.json");
+  });
+
+  test("entry ladder change restarts watchdog with ladder preflight", () => {
+    const phases = buildEntryRelayApplyPhases({
+      backupStamp: "t",
+      backupPaths: [],
+      xrayTieredBackbone: true,
+      changedPaths: new Set([BACKBONE_LADDER_PATH]),
+    });
+    const systemd = phases.find((p) => p.id === "systemd")!.script;
+    expect(systemd).toContain("vpn-backbone-watchdog.service");
+    expect(systemd).toContain(BACKBONE_LADDER_PATH);
+    expect(systemd).toContain("__pycache__");
+  });
+
   test("entry nginx-only change skips vpn-relay restart", () => {
     const phases = buildEntryRelayApplyPhases({
       backupStamp: "t",

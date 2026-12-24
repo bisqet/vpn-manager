@@ -302,6 +302,9 @@ describe("xray tiered backbone", () => {
     expect(py).toContain("PROBE_TIMEOUT_S");
     expect(py).toContain('WATCHDOG_RETRY_DELAY_S", "1"');
     expect(py).toContain("PROBE_RULE_MAP");
+    expect(py).toContain("DEFAULT_LADDER_DOC");
+    expect(py).toContain("write_active_tier");
+    expect(py).toContain("def verify_live_rules(expected_active: str, doc: dict[str, Any])");
     expect(py).toContain("probe_candidates_parallel");
     expect(py).toContain("first_responder=True");
     expect(py).toContain("import stability as stab");
@@ -341,7 +344,7 @@ describe("xray tiered backbone", () => {
     const t1 = entry.outbounds.find((o: { tag: string }) => o.tag === "tier1-reality");
     expect(t1.mux).toBeUndefined();
     expect(t1.streamSettings.sockopt.tcpKeepAliveIdle).toBe(25);
-    expect(entry.reverse).toBeUndefined();
+    expect(entry.reverse?.portals?.[0]?.tag).toBe(TIER5_REVERSE_PORTAL_OUTBOUND_TAG);
     const portalIn = entry.inbounds.find((i: { tag: string }) => i.tag === "tier5-portal-in");
     expect(portalIn.protocol).toBe("tunnel");
     const acceptIn = entry.inbounds.find((i: { tag: string }) => i.tag === "tier5-reverse-accept-in");
@@ -411,7 +414,7 @@ describe("xray tiered backbone", () => {
       const dial = exit.outbounds.find((o: { tag: string }) => o.tag === tag);
       expect(dial.streamSettings.sockopt).toEqual(tier5ReverseTcpSockopt());
     }
-    expect(exit.reverse).toBeUndefined();
+    expect(exit.reverse?.bridges?.[0]?.tag).toBe(TIER5_REVERSE_BRIDGE_INBOUND_TAG);
     for (const tag of dialTags) {
       const dial = exit.outbounds.find((o: { tag: string }) => o.tag === tag) as {
         settings: { reverse: { tag: string }; vnext?: unknown };
@@ -484,8 +487,8 @@ describe("xray tiered backbone", () => {
     });
     const secrets = await generateRelayPairSecrets();
     const entryJson = renderEntryRelayFiles(config, secrets).files["/etc/vpn-relay/backbone.json"]!;
-    const entry = JSON.parse(entryJson) as { reverse?: unknown };
-    expect(entry.reverse).toBeUndefined();
+    const entry = JSON.parse(entryJson) as { reverse?: { portals?: Array<{ tag: string }> } };
+    expect(entry.reverse?.portals?.[0]?.tag).toBe(TIER5_REVERSE_PORTAL_OUTBOUND_TAG);
     const dir = mkdtempSync(join(tmpdir(), "vpn-backbone-xray-entry-"));
     const entryPath = join(dir, "entry.json");
     writeFileSync(entryPath, entryJson);
@@ -503,10 +506,10 @@ describe("xray tiered backbone", () => {
       exitAddresses: { ipv4: EXIT_IP },
     });
     const secrets = await generateRelayPairSecrets();
-    const entry = JSON.parse(
-      renderEntryRelayFiles(config, secrets).files["/etc/vpn-relay/backbone.json"]!,
-    ) as { reverse?: unknown };
-    expect(entry.reverse).toBeUndefined();
+    const exitDoc = JSON.parse(
+      renderExitRelayFiles(config, secrets).files["/etc/vpn-relay/backbone.json"]!,
+    ) as { reverse?: { bridges?: Array<{ tag: string }> } };
+    expect(exitDoc.reverse?.bridges?.[0]?.tag).toBe(TIER5_REVERSE_BRIDGE_INBOUND_TAG);
 
     const dir = mkdtempSync(join(tmpdir(), "vpn-backbone-xray-"));
     const exitPath = join(dir, "exit.json");
