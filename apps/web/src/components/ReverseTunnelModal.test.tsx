@@ -210,7 +210,24 @@ describe("ReverseTunnelModal", () => {
     expect(container.textContent).not.toContain("Nginx location block (on this panel server)");
     expect(container.textContent).toContain("any whitelisted CDN");
     expect(container.textContent).toContain("web console or SSH");
+
     const cdnGuide = container.querySelector('[data-testid="mgmt-tunnel-setup-guide"]');
+    await act(async () => {
+      (cdnGuide!.querySelector("summary") as HTMLElement).click();
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(container.querySelector('[data-testid="cdn-provider-guide-tabs"]')).toBeTruthy();
+    expect(container.textContent).toContain("Yandex Cloud Console");
+    expect(container.textContent).toContain("Copy these values");
+
+    const vkPill = container.querySelector('[data-testid="cdn-provider-guide-vk"]') as HTMLButtonElement;
+    await act(async () => {
+      vkPill.click();
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(container.textContent).toContain("VK Cloud Console");
+    expect(container.textContent).toContain("VK Cloud CDN docs");
+
     const cdnGuideCopies = [...(cdnGuide?.querySelectorAll("button") ?? [])].filter(
       (b) => b.textContent?.trim() === "Copy",
     );

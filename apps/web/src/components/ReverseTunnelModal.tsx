@@ -209,6 +209,76 @@ function GuideValueCopy(props: {
   );
 }
 
+type CdnProviderGuideId = "yandex" | "vk" | "other";
+
+function CdnOriginCopyChecklist(props: {
+  guide: MgmtTunnelSetupGuide;
+  cdnDeliveryLabel: string;
+  copiedKey: string | null;
+  onCopy: (key: string, text: string) => void;
+}) {
+  const { guide, cdnDeliveryLabel, copiedKey, onCopy } = props;
+  return (
+    <ul style={instructionsSubListStyle}>
+      <li>
+        Origin host / address:{" "}
+        <GuideValueCopy
+          copyKey="guide-cdn-origin-host"
+          value={guide.cdn.originHost}
+          copiedKey={copiedKey}
+          onCopy={onCopy}
+        />
+      </li>
+      <li>
+        Origin port:{" "}
+        <GuideValueCopy
+          copyKey="guide-cdn-origin-https"
+          value={String(guide.cdn.originHttpsPort)}
+          copiedKey={copiedKey}
+          onCopy={onCopy}
+        />{" "}
+        (HTTPS to nginx on this panel)
+      </li>
+      <li>
+        WebSocket path to forward:{" "}
+        <GuideValueCopy
+          copyKey="guide-cdn-ws-path"
+          value={guide.cdn.webSocketPath}
+          copiedKey={copiedKey}
+          onCopy={onCopy}
+        />{" "}
+        — enable <strong>WebSocket</strong> / long-lived HTTP upgrades.
+      </li>
+      <li>
+        Delivery domain (paste into <strong>CDN Delivery Domain</strong> above):{" "}
+        {guide.cdn.deliveryDomain ? (
+          <GuideValueCopy
+            copyKey="guide-cdn-delivery"
+            value={guide.cdn.deliveryDomain}
+            copiedKey={copiedKey}
+            onCopy={onCopy}
+          />
+        ) : (
+          <code>{cdnDeliveryLabel}</code>
+        )}
+      </li>
+      <li>
+        <code>Host</code> / SNI header the edge sends to origin:{" "}
+        {guide.cdn.hostHeader ? (
+          <GuideValueCopy
+            copyKey="guide-cdn-host-header"
+            value={guide.cdn.hostHeader}
+            copiedKey={copiedKey}
+            onCopy={onCopy}
+          />
+        ) : (
+          <em>same as your delivery domain once entered</em>
+        )}
+      </li>
+    </ul>
+  );
+}
+
 export function ReverseTunnelModal({
   profile,
   triggeredByFailure = false,
@@ -251,6 +321,7 @@ export function ReverseTunnelModal({
   const [actionError, setActionError] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<ReverseTunnelCheckOutcome | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [cdnProviderGuide, setCdnProviderGuide] = useState<CdnProviderGuideId>("yandex");
 
   useEffect(() => {
     let cancelled = false;
@@ -737,67 +808,132 @@ export function ReverseTunnelModal({
               ) : (
                 <ol style={instructionsListStyle}>
                   <li>
-                    On any whitelisted CDN, create (or edit) a delivery resource with these exact
-                    origin settings:
-                    <ul style={instructionsSubListStyle}>
-                      <li>
-                        Origin host / address:{" "}
-                        <GuideValueCopy
-                          copyKey="guide-cdn-origin-host"
-                          value={guide.cdn.originHost}
-                          copiedKey={copiedKey}
-                          onCopy={handleCopy}
-                        />
-                      </li>
-                      <li>
-                        Origin port:{" "}
-                        <GuideValueCopy
-                          copyKey="guide-cdn-origin-https"
-                          value={String(guide.cdn.originHttpsPort)}
-                          copiedKey={copiedKey}
-                          onCopy={handleCopy}
-                        />{" "}
-                        (HTTPS to nginx on this panel)
-                      </li>
-                      <li>
-                        WebSocket path to forward:{" "}
-                        <GuideValueCopy
-                          copyKey="guide-cdn-ws-path"
-                          value={guide.cdn.webSocketPath}
-                          copiedKey={copiedKey}
-                          onCopy={handleCopy}
-                        />{" "}
-                        — enable <strong>WebSocket</strong> / long-lived HTTP upgrades in the CDN
-                        provider.
-                      </li>
-                      <li>
-                        Delivery domain (copy into <strong>CDN Delivery Domain</strong> above if not
-                        saved yet):{" "}
-                        {guide.cdn.deliveryDomain ? (
-                          <GuideValueCopy
-                            copyKey="guide-cdn-delivery"
-                            value={guide.cdn.deliveryDomain}
-                            copiedKey={copiedKey}
-                            onCopy={handleCopy}
-                          />
-                        ) : (
-                          <code>{cdnDeliveryLabel}</code>
-                        )}
-                      </li>
-                      <li>
-                        <code>Host</code> / SNI header the edge should send to origin:{" "}
-                        {guide.cdn.hostHeader ? (
-                          <GuideValueCopy
-                            copyKey="guide-cdn-host-header"
-                            value={guide.cdn.hostHeader}
-                            copiedKey={copiedKey}
-                            onCopy={handleCopy}
-                          />
-                        ) : (
-                          <em>same as your delivery domain once entered</em>
-                        )}
-                      </li>
-                    </ul>
+                    Configure a whitelisted CDN — pick your provider, then use the copyable values
+                    below:
+                    <div
+                      role="tablist"
+                      aria-label="CDN provider setup guide"
+                      style={cdnProviderPillsStyle}
+                      data-testid="cdn-provider-guide-tabs"
+                    >
+                      {(
+                        [
+                          ["yandex", "Yandex Cloud CDN"],
+                          ["vk", "VK Cloud CDN"],
+                          ["other", "Other whitelisted CDN"],
+                        ] as const
+                      ).map(([id, label]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          role="tab"
+                          aria-selected={cdnProviderGuide === id}
+                          data-testid={`cdn-provider-guide-${id}`}
+                          onClick={() => setCdnProviderGuide(id)}
+                          style={
+                            cdnProviderGuide === id ? cdnProviderPillSelectedStyle : cdnProviderPillStyle
+                          }
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    {cdnProviderGuide === "yandex" ? (
+                      <ol style={providerWalkthroughStyle}>
+                        <li>
+                          Open the{" "}
+                          <a href="https://console.yandex.cloud/" target="_blank" rel="noreferrer">
+                            Yandex Cloud Console
+                          </a>{" "}
+                          (CDN section) and keep the{" "}
+                          <a
+                            href="https://yandex.cloud/en/docs/cdn/"
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            CDN docs
+                          </a>{" "}
+                          handy.
+                        </li>
+                        <li>
+                          Under <strong>Origin group</strong>, add a <strong>Custom source</strong>{" "}
+                          with the panel origin host (see <strong>Origin host</strong> below).
+                        </li>
+                        <li>
+                          Set origin protocol <strong>HTTPS</strong> and port{" "}
+                          <strong>{guide.cdn.originHttpsPort}</strong> (see <strong>Origin port</strong>{" "}
+                          below).
+                        </li>
+                        <li>
+                          Create or edit the CDN resource and enable <strong>WebSocket</strong> / HTTP
+                          upgrade for path <code>{guide.cdn.webSocketPath}</code>.
+                        </li>
+                        <li>
+                          Set the edge <strong>Host</strong> header / SNI sent to origin (match your
+                          delivery hostname — see <strong>Host / SNI</strong> below).
+                        </li>
+                        <li>
+                          Copy the resource <strong>CNAME</strong> / public delivery hostname from the
+                          CDN UI into <strong>CDN Delivery Domain</strong> above (see{" "}
+                          <strong>Delivery domain</strong> below).
+                        </li>
+                      </ol>
+                    ) : null}
+                    {cdnProviderGuide === "vk" ? (
+                      <ol style={providerWalkthroughStyle}>
+                        <li>
+                          Open the{" "}
+                          <a href="https://msk.cloud.vk.com/app/" target="_blank" rel="noreferrer">
+                            VK Cloud Console
+                          </a>{" "}
+                          and refer to the{" "}
+                          <a
+                            href="https://cloud.vk.com/docs/en/networks/cdn"
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            VK Cloud CDN docs
+                          </a>
+                          .
+                        </li>
+                        <li>
+                          Go to <strong>CDN</strong> → <strong>Origin group</strong> and set the origin
+                          to the panel host (see <strong>Origin host</strong> below).
+                        </li>
+                        <li>
+                          Use <strong>HTTPS</strong> on port <strong>{guide.cdn.originHttpsPort}</strong>{" "}
+                          (see <strong>Origin port</strong> below).
+                        </li>
+                        <li>
+                          Enable <strong>WebSocket</strong> support for path{" "}
+                          <code>{guide.cdn.webSocketPath}</code>.
+                        </li>
+                        <li>
+                          Set the <strong>Host</strong> header the edge sends to origin (see{" "}
+                          <strong>Host / SNI</strong> below).
+                        </li>
+                        <li>
+                          Copy the CDN <strong>delivery domain</strong> from the VK UI into{" "}
+                          <strong>CDN Delivery Domain</strong> above.
+                        </li>
+                      </ol>
+                    ) : null}
+                    {cdnProviderGuide === "other" ? (
+                      <p style={providerGenericIntroStyle}>
+                        In your CDN console, point the origin to this panel over HTTPS on port{" "}
+                        <code>{guide.cdn.originHttpsPort}</code>, forward WebSocket upgrades on{" "}
+                        <code>{guide.cdn.webSocketPath}</code>, set <code>Host</code> / SNI to your
+                        delivery hostname, and paste that hostname into <strong>CDN Delivery Domain</strong>{" "}
+                        above.
+                      </p>
+                    ) : null}
+                    <div style={cdnCopyValuesHeadingStyle}>Copy these values</div>
+                    <CdnOriginCopyChecklist
+                      guide={guide}
+                      cdnDeliveryLabel={cdnDeliveryLabel}
+                      copiedKey={copiedKey}
+                      onCopy={handleCopy}
+                    />
                   </li>
                   <li>
                     {nginxConfigured ? (
@@ -1152,6 +1288,58 @@ const instructionsSubListStyle: CSSProperties = {
   fontSize: "12px",
   color: "#475569",
   lineHeight: 1.5,
+};
+
+const cdnProviderPillsStyle: CSSProperties = {
+  display: "flex",
+  flexWrap: "wrap",
+  gap: "6px",
+  marginTop: "10px",
+  marginBottom: "8px",
+};
+
+const cdnProviderPillStyle: CSSProperties = {
+  borderRadius: "999px",
+  border: "1px solid #cbd5e1",
+  background: "#ffffff",
+  color: "#334155",
+  padding: "5px 12px",
+  fontSize: "11px",
+  fontWeight: 600,
+  cursor: "pointer",
+};
+
+const cdnProviderPillSelectedStyle: CSSProperties = {
+  ...cdnProviderPillStyle,
+  border: "1px solid #0f172a",
+  background: "#0f172a",
+  color: "#ffffff",
+};
+
+const providerWalkthroughStyle: CSSProperties = {
+  margin: "4px 0 0",
+  paddingLeft: "18px",
+  display: "grid",
+  gap: "6px",
+  fontSize: "12px",
+  color: "#475569",
+  lineHeight: 1.5,
+};
+
+const providerGenericIntroStyle: CSSProperties = {
+  margin: "6px 0 0",
+  fontSize: "12px",
+  color: "#475569",
+  lineHeight: 1.5,
+};
+
+const cdnCopyValuesHeadingStyle: CSSProperties = {
+  marginTop: "10px",
+  fontSize: "11px",
+  fontWeight: 700,
+  letterSpacing: "0.04em",
+  textTransform: "uppercase",
+  color: "#64748b",
 };
 
 const guideCopyButtonStyle: CSSProperties = {
