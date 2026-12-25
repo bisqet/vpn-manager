@@ -9,7 +9,7 @@ import {
   resolveEnabledDistributedProfileKinds,
 } from "./distributedProfileAggregate";
 import { appendHourlyTraffic, sumTrafficWindow } from "./hourlyTrafficRing";
-import { parseXrayInboundStatsQueryOutput } from "./xrayInboundStats";
+import { listXrayInboundTagsFromStatsOutput, parseXrayInboundStatsQueryOutput } from "./xrayInboundStats";
 import { recordDistributedProfileObservability, listDistributedProfileMetrics } from "./distributedProfileStore";
 import { listChainTunnelSegments, ensureChainSegmentMetricRows } from "./chainSegmentList";
 import { recordChainSegmentProbe, listChainSegmentMetricsForChain, rollupChainTunnelHealth } from "./chainSegmentStore";
@@ -40,6 +40,41 @@ async function seedChain(db: Database, hopCount: number): Promise<number> {
 }
 
 describe("observability aggregates", () => {
+  test("listXrayInboundTagsFromStatsOutput includes zero-valued counters", () => {
+    const raw = JSON.stringify({
+      stat: [{ name: "inbound>>>xhttp-h3-in>>>traffic>>>uplink", value: 0 }],
+    });
+    expect(listXrayInboundTagsFromStatsOutput(raw).has("xhttp-h3-in")).toBe(true);
+    expect(parseXrayInboundStatsQueryOutput(raw).has("xhttp-h3-in")).toBe(false);
+  });
+
+  test("probeDistributedProfileAvailability marks xhttp profiles ok when inbound tags are reported", async () => {
+    const config = relayPairConfigSchema.parse({
+      name: "p",
+      entryAddresses: { ipv4: "192.0.2.1" },
+      exitAddresses: { ipv4: "192.0.2.2", tlsName: "sub.example.test" },
+    });
+    const secrets = await generateRelayPairSecrets();
+    const section = JSON.stringify({
+      stat: [
+        { name: "inbound>>>xhttp-h3-in>>>traffic>>>uplink", value: 0 },
+        { name: "inbound>>>xhttp-selfsteal-in>>>traffic>>>uplink", value: 0 },
+        { name: "inbound>>>xhttp-reality-in>>>traffic>>>uplink", value: 0 },
+      ],
+    });
+    const probes = probeDistributedProfileAvailability({
+      sections: { xray_inbound: section },
+      config,
+      secrets,
+      probedAt: new Date().toISOString(),
+    });
+    for (const kind of ["xhttpH3", "xhttpSelfsteal", "xhttpReality"] as const) {
+      const row = probes.find((p) => p.kind === kind);
+      expect(row?.ok).toBe(true);
+      expect(row?.error).toBeNull();
+    }
+  });
+
   test("parseXrayInboundStatsQueryOutput maps inbound tags", () => {
     const raw = JSON.stringify({
       stat: [

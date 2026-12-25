@@ -11,7 +11,11 @@ import {
 } from "../relay/relayTrafficCollector";
 import { shouldRenderExitXraySidecar, shouldRenderVisionSidecar } from "../relay/relaySidecarAuth";
 import type { RelayPairConfig, RelayPairSecrets } from "../relay/types";
-import { parseXrayInboundStatsQueryOutput, sumUserTrafficTotals } from "./xrayInboundStats";
+import {
+  listXrayInboundTagsFromStatsOutput,
+  parseXrayInboundStatsQueryOutput,
+  sumUserTrafficTotals,
+} from "./xrayInboundStats";
 
 export const DISTRIBUTED_PROFILE_KINDS = [
   "fast",
@@ -271,12 +275,13 @@ export function probeDistributedProfileAvailability(opts: {
   checkSection("tuic", "sb_tuic_v2ray", (s) => parseV2rayStatsGrpcBase64(s) !== null);
   checkSection("fast", "sb_entry_fast_v2ray", (s) => parseV2rayStatsGrpcBase64(s) !== null);
   checkSection("vision", "sb_vision_v2ray", (s) => parseV2rayStatsGrpcBase64(s) !== null);
-  checkSection("xhttpH3", "xray_inbound", (s) => {
-    const inb = parseXrayInboundStatsQueryOutput(s);
-    return inb.has("xhttp-h3-in") || s.includes('"stat"');
-  });
-  checkSection("xhttpSelfsteal", "xray_inbound", (s) => parseXrayInboundStatsQueryOutput(s).has("xhttp-selfsteal-in"));
-  checkSection("xhttpReality", "xray_inbound", (s) => parseXrayInboundStatsQueryOutput(s).has("xhttp-reality-in"));
+  checkSection("xhttpH3", "xray_inbound", (s) => listXrayInboundTagsFromStatsOutput(s).has("xhttp-h3-in"));
+  checkSection("xhttpSelfsteal", "xray_inbound", (s) =>
+    listXrayInboundTagsFromStatsOutput(s).has("xhttp-selfsteal-in"),
+  );
+  checkSection("xhttpReality", "xray_inbound", (s) =>
+    listXrayInboundTagsFromStatsOutput(s).has("xhttp-reality-in"),
+  );
   checkSection("cdn", "xray_cdn", () => true);
 
   if (enabled.has("tcpReality")) {

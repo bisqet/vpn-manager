@@ -356,6 +356,10 @@ export function renderExitXraySidecarConfig(input: {
           services: ["StatsService"],
         },
         policy: {
+          system: {
+            statsInboundUplink: true,
+            statsInboundDownlink: true,
+          },
           levels: {
             "0": {
               statsUserUplink: true,

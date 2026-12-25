@@ -83,6 +83,7 @@ function exitFastJson(
         mtu: backbone.mtu,
         address: [backbone.exitWgAddress],
         private_key: secrets.wgExitPrivateKeyB64,
+        listen_port: backbone.wireguardPort,
         peers: [
           {
             address: entryPeerHost,
@@ -346,8 +347,12 @@ function entryFastJson(
         peers: [
           {
             public_key: secrets.wgExitPublicKeyB64,
+            ...(config.exitAddresses.ipv4?.trim()
+              ? { address: config.exitAddresses.ipv4.trim(), port: backbone.wireguardPort }
+              : {}),
             ...(secrets.wgPresharedKeyB64 ? { pre_shared_key: secrets.wgPresharedKeyB64 } : {}),
             allowed_ips: ["0.0.0.0/0"],
+            persistent_keepalive_interval: 15,
           },
         ],
       },

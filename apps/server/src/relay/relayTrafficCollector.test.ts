@@ -188,11 +188,16 @@ describe("managed relay engine stats config rendering", () => {
     ) as {
       stats?: Record<string, unknown>;
       api?: { listen?: string; services?: string[] };
-      policy?: { levels?: { "0"?: { statsUserUplink?: boolean; statsUserDownlink?: boolean } } };
+      policy?: {
+        system?: { statsInboundUplink?: boolean; statsInboundDownlink?: boolean };
+        levels?: { "0"?: { statsUserUplink?: boolean; statsUserDownlink?: boolean } };
+      };
     };
     expect(exitXray.stats).toEqual({});
     expect(exitXray.api?.listen).toBe(`127.0.0.1:${RELAY_STATS_PORTS.xrayExit}`);
     expect(exitXray.api?.services).toContain("StatsService");
+    expect(exitXray.policy?.system?.statsInboundUplink).toBe(true);
+    expect(exitXray.policy?.system?.statsInboundDownlink).toBe(true);
     expect(exitXray.policy?.levels?.["0"]?.statsUserUplink).toBe(true);
     expect(exitXray.policy?.levels?.["0"]?.statsUserDownlink).toBe(true);
 
