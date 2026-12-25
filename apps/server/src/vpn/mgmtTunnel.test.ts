@@ -1,4 +1,9 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createApp } from "../index";
 import { openDatabase } from "../db/client";
 import { createSession } from "../auth/session";
@@ -25,6 +30,10 @@ import {
 import { checkProfileServerStatus } from "./serverReachabilityProbe";
 
 const TEST_MASTER_KEY = new Uint8Array(32).fill(7);
+
+const XRAY_CANDIDATES = ["/usr/local/bin/xray", "/usr/bin/xray"] as const;
+const XRAY_BIN = XRAY_CANDIDATES.find((p) => existsSync(p));
+const HAS_XRAY_BIN = Boolean(XRAY_BIN);
 
 async function seedProfile(
   db: ReturnType<typeof openDatabase>,
@@ -75,10 +84,19 @@ describe("mgmtTunnelConfig & DB", () => {
     expect(t1.local_port).not.toBe(t2.local_port);
 
     const portal = renderMgmtPortalXrayConfig(enabled, panel);
-    expect(portal.reverse.portals).toEqual([
-      { tag: `portal-${p1}`, domain: `srv-${p1}.mgmt.internal` },
-      { tag: `portal-${p2}`, domain: `srv-${p2}.mgmt.internal` },
-    ]);
+    expect(portal.reverse).toBeUndefined();
+    expect(portal.routing.rules).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          inboundTag: [`ssh-in-${p1}`],
+          outboundTag: `portal-${p1}`,
+        }),
+        expect.objectContaining({
+          inboundTag: [`ssh-in-${p2}`],
+          outboundTag: `portal-${p2}`,
+        }),
+      ]),
+    );
 
     const sshIn1 = portal.inbounds.find((i) => i.tag === `ssh-in-${p1}`);
     expect(sshIn1?.listen).toBe("127.0.0.1");
@@ -88,8 +106,8 @@ describe("mgmtTunnelConfig & DB", () => {
     const realityIn = portal.inbounds.find((i) => i.tag === "mgmt-reality-in");
     expect(realityIn?.listen).toBe("0.0.0.0");
     expect(realityIn?.port).toBe(24443);
-    expect((realityIn?.settings as { clients: Array<{ id: string; flow?: string }> }).clients).toEqual([
-      { id: t1.client_uuid },
+    expect((realityIn?.settings as { clients: Array<{ id: string; reverse: { tag: string } }> }).clients).toEqual([
+      { id: t1.client_uuid, reverse: { tag: `portal-${p1}` } },
     ]);
 
     const cdnIn = portal.inbounds.find((i) => i.tag === "mgmt-cdn-in-24444");
@@ -99,8 +117,15 @@ describe("mgmtTunnelConfig & DB", () => {
     expect((cdnIn?.streamSettings as { wsSettings: { path: string } }).wsSettings.path).toBe("/mgmt-tunnel");
 
     // Bridge configs
+    const cdnClients = (cdnIn?.settings as { clients: Array<{ id: string; reverse: { tag: string } }> }).clients;
+    expect(cdnClients).toEqual([{ id: t2.client_uuid, reverse: { tag: `portal-${p2}` } }]);
+
     const b1 = renderMgmtBridgeXrayConfig({ tunnel: t1, sshPort: 22, panel });
-    expect(b1.reverse.bridges).toEqual([{ tag: `bridge-${p1}`, domain: `srv-${p1}.mgmt.internal` }]);
+    expect(b1.reverse).toBeUndefined();
+    expect(
+      (b1.outbounds[0]?.settings as { reverse: { tag: string }; address: string }).reverse.tag,
+    ).toBe(`bridge-${p1}`);
+    expect((b1.outbounds[0]?.settings as { address: string }).address).toBe("203.0.113.10");
     expect((b1.outbounds[0]?.streamSettings as { security: string }).security).toBe("reality");
     expect((b1.outbounds[0]?.streamSettings as { sockopt: Record<string, unknown> }).sockopt).toEqual(
       mgmtReverseTunnelTcpSockopt(),
@@ -126,6 +151,53 @@ describe("mgmtTunnelConfig & DB", () => {
     expect(nginx).toContain("location /mgmt-tunnel");
     expect(nginx).toContain("proxy_pass http://127.0.0.1:24444;");
     expect(nginx).toContain("proxy_set_header Upgrade $http_upgrade;");
+  });
+
+  test.skipIf(!HAS_XRAY_BIN)("generated portal and bridge configs pass xray run -test (no legacy reverse)", async () => {
+    const db = openDatabase(":memory:");
+    const p1 = await seedProfile(db, { label: "DE Exit", host: "198.51.100.10", sshPort: 22 });
+    const p2 = await seedProfile(db, { label: "NL Exit", host: "198.51.100.20", sshPort: 2222 });
+    const panel = await ensureMgmtTunnelPanelSettings(db, TEST_MASTER_KEY);
+    const t1 = upsertProfileMgmtTunnel(db, {
+      profileId: p1,
+      mode: "vless-reality",
+      panelHost: "203.0.113.10",
+      realityPort: 24443,
+      realitySni: "www.microsoft.com",
+    });
+    const t2 = upsertProfileMgmtTunnel(db, {
+      profileId: p2,
+      mode: "cdn-ws",
+      cdnDomain: "cdn.example.test",
+      cdnPath: "/mgmt-tunnel",
+      cdnOriginPort: 24444,
+    });
+    const enabled = listEnabledMgmtTunnelsWithSshPort(db);
+    const portal = renderMgmtPortalXrayConfig(enabled, panel);
+    const bridgeReality = renderMgmtBridgeXrayConfig({ tunnel: t1, sshPort: 22, panel });
+    const bridgeCdn = renderMgmtBridgeXrayConfig({ tunnel: t2, sshPort: 2222, panel });
+
+    for (const doc of [portal, bridgeReality, bridgeCdn]) {
+      expect(doc.reverse).toBeUndefined();
+    }
+
+    const dir = mkdtempSync(join(tmpdir(), "vpn-mgmt-xray-"));
+    const portalPath = join(dir, "portal.json");
+    writeFileSync(portalPath, JSON.stringify(portal, null, 2));
+    const portalRun = spawnSync(XRAY_BIN!, ["run", "-test", "-c", portalPath], { encoding: "utf8" });
+    expect(portalRun.status).toBe(0);
+    expect(`${portalRun.stderr}${portalRun.stdout}`).not.toContain("legacy reverse");
+
+    for (const [name, doc] of [
+      ["bridge-reality.json", bridgeReality],
+      ["bridge-cdn.json", bridgeCdn],
+    ] as const) {
+      const p = join(dir, name);
+      writeFileSync(p, JSON.stringify(doc, null, 2));
+      const r = spawnSync(XRAY_BIN!, ["run", "-test", "-c", p], { encoding: "utf8" });
+      expect(r.status).toBe(0);
+      expect(`${r.stderr}${r.stdout}`).not.toContain("legacy reverse");
+    }
   });
 
   it("enforces single-use and TTL on bootstrap tokens", async () => {

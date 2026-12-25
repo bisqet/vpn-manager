@@ -38,10 +38,6 @@ export function withMgmtReverseTunnelTcpSockopt(
 
 export type XrayConfigObject = {
   log: { loglevel: string };
-  reverse: {
-    portals?: Array<{ tag: string; domain: string }>;
-    bridges?: Array<{ tag: string; domain: string }>;
-  };
   inbounds: Array<Record<string, unknown>>;
   outbounds: Array<Record<string, unknown>>;
   routing: {
@@ -49,6 +45,32 @@ export type XrayConfigObject = {
     rules: Array<Record<string, unknown>>;
   };
 };
+
+/** Xray 26.x VLESS outbound (flat settings) with optional reverse-proxy bridge tag. */
+function mgmtVlessDialOutbound(opts: {
+  tag: string;
+  address: string;
+  port: number;
+  id: string;
+  reverse?: { tag: string };
+  streamSettings: Record<string, unknown>;
+}): Record<string, unknown> {
+  const settings: Record<string, unknown> = {
+    address: opts.address,
+    port: opts.port,
+    id: opts.id,
+    encryption: "none",
+  };
+  if (opts.reverse) {
+    settings.reverse = opts.reverse;
+  }
+  return {
+    tag: opts.tag,
+    protocol: "vless",
+    settings,
+    streamSettings: opts.streamSettings,
+  };
+}
 
 export function normalizeCdnPath(raw: string | null | undefined): string {
   const trimmed = (raw ?? "").trim();
@@ -60,24 +82,27 @@ export function renderMgmtPortalXrayConfig(
   tunnels: readonly EnabledTunnelWithSshPort[],
   panel: MgmtTunnelPanelSettings,
 ): XrayConfigObject {
-  const portals: Array<{ tag: string; domain: string }> = [];
   const inbounds: Array<Record<string, unknown>> = [];
   const rules: Array<Record<string, unknown>> = [];
 
-  const realityClients: Array<{ id: string }> = [];
+  const realityClients: Array<{ id: string; reverse: { tag: string } }> = [];
   const realityTunnels: EnabledTunnelWithSshPort[] = [];
 
   const cdnGroups = new Map<
     string,
-    { port: number; path: string; tag: string; clients: Array<{ id: string }>; tunnels: EnabledTunnelWithSshPort[] }
+    {
+      port: number;
+      path: string;
+      tag: string;
+      clients: Array<{ id: string; reverse: { tag: string } }>;
+      tunnels: EnabledTunnelWithSshPort[];
+    }
   >();
 
   for (const t of tunnels) {
     if (t.enabled !== 1 || t.mode === "none") continue;
     const portalTag = `portal-${t.profile_id}`;
     const sshInTag = `ssh-in-${t.profile_id}`;
-
-    portals.push({ tag: portalTag, domain: t.reverse_domain });
 
     inbounds.push({
       tag: sshInTag,
@@ -98,7 +123,7 @@ export function renderMgmtPortalXrayConfig(
     });
 
     if (t.mode === "vless-reality") {
-      realityClients.push({ id: t.client_uuid });
+      realityClients.push({ id: t.client_uuid, reverse: { tag: portalTag } });
       realityTunnels.push(t);
     } else if (t.mode === "cdn-ws") {
       const originPort = t.cdn_origin_port ?? panel.cdnOriginPort ?? DEFAULT_MGMT_CDN_ORIGIN_PORT;
@@ -115,7 +140,7 @@ export function renderMgmtPortalXrayConfig(
         };
         cdnGroups.set(key, group);
       }
-      group.clients.push({ id: t.client_uuid });
+      group.clients.push({ id: t.client_uuid, reverse: { tag: portalTag } });
       group.tunnels.push(t);
     }
   }
@@ -194,7 +219,6 @@ export function renderMgmtPortalXrayConfig(
 
   return {
     log: { loglevel: "warning" },
-    reverse: { portals },
     inbounds,
     outbounds: [{ tag: "blackhole", protocol: "blackhole" }],
     routing: {
@@ -223,18 +247,12 @@ export function renderMgmtBridgeXrayConfig(args: {
     const realityPort = tunnel.reality_port ?? panel.realityPort ?? DEFAULT_MGMT_REALITY_PORT;
     const realitySni = (tunnel.reality_sni || panel.realitySni || DEFAULT_MGMT_REALITY_SNI).trim();
 
-    tunnelOutbound = {
+    tunnelOutbound = mgmtVlessDialOutbound({
       tag: "tunnel",
-      protocol: "vless",
-      settings: {
-        vnext: [
-          {
-            address: panelHost,
-            port: realityPort,
-            users: [{ id: tunnel.client_uuid, encryption: "none" }],
-          },
-        ],
-      },
+      address: panelHost,
+      port: realityPort,
+      id: tunnel.client_uuid,
+      reverse: { tag: bridgeTag },
       streamSettings: withMgmtReverseTunnelTcpSockopt({
         network: "tcp",
         security: "reality",
@@ -246,7 +264,7 @@ export function renderMgmtBridgeXrayConfig(args: {
           spiderX: "/",
         },
       }),
-    };
+    });
   } else if (tunnel.mode === "cdn-ws") {
     const cdnDomain = (tunnel.cdn_domain || "").trim();
     if (!cdnDomain) {
@@ -254,18 +272,12 @@ export function renderMgmtBridgeXrayConfig(args: {
     }
     const cdnPath = normalizeCdnPath(tunnel.cdn_path);
 
-    tunnelOutbound = {
+    tunnelOutbound = mgmtVlessDialOutbound({
       tag: "tunnel",
-      protocol: "vless",
-      settings: {
-        vnext: [
-          {
-            address: cdnDomain,
-            port: 443,
-            users: [{ id: tunnel.client_uuid, encryption: "none" }],
-          },
-        ],
-      },
+      address: cdnDomain,
+      port: 443,
+      id: tunnel.client_uuid,
+      reverse: { tag: bridgeTag },
       streamSettings: withMgmtReverseTunnelTcpSockopt({
         network: "ws",
         security: "tls",
@@ -281,16 +293,13 @@ export function renderMgmtBridgeXrayConfig(args: {
           },
         },
       }),
-    };
+    });
   } else {
     throw new Error(`Unsupported management tunnel mode: ${tunnel.mode}`);
   }
 
   return {
     log: { loglevel: "warning" },
-    reverse: {
-      bridges: [{ tag: bridgeTag, domain: tunnel.reverse_domain }],
-    },
     inbounds: [],
     outbounds: [
       tunnelOutbound,
