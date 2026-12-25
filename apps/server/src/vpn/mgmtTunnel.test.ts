@@ -285,6 +285,11 @@ describe("mgmtTunnel HTTP routes", () => {
     const p1 = await seedProfile(db, { label: "DE Exit", host: "198.51.100.10", sshPort: 22 });
 
     const execCalls: string[] = [];
+    const sampleHttpsVhost = `server {
+  listen 443 ssl;
+  server_name panel.example.test;
+}
+`;
     const app = createApp(
       db,
       { masterKey: TEST_MASTER_KEY, staticDir: "" },
@@ -292,6 +297,12 @@ describe("mgmtTunnel HTTP routes", () => {
         profiles: {
           mgmtTunnelLocalExec: async (script) => {
             execCalls.push(script);
+            if (script.includes("for pattern in")) {
+              return { code: 0, stdout: "/etc/nginx/sites-enabled/panel\n", stderr: "" };
+            }
+            if (script.includes("cat ") && script.includes("/etc/nginx/")) {
+              return { code: 0, stdout: sampleHttpsVhost, stderr: "" };
+            }
             return { code: 0, stdout: "ok", stderr: "" };
           },
         },
@@ -385,10 +396,13 @@ describe("mgmtTunnel HTTP routes", () => {
     const cdnBody = (await cdnRes.json()) as {
       tunnel: { mode: string; cdnDomain: string };
       nginxSnippet: string;
+      nginxConfigured: boolean;
     };
     expect(cdnBody.tunnel.mode).toBe("cdn-ws");
     expect(cdnBody.tunnel.cdnDomain).toBe("cdn.example.test");
     expect(cdnBody.nginxSnippet).toContain("location /mgmt-tunnel");
+    expect(cdnBody.nginxConfigured).toBe(true);
+    expect(execCalls.some((s) => s.includes("vpn-manager-mgmt-tunnel.conf"))).toBe(true);
 
     // 6. DELETE disables tunnel
     const delRes = await app.request(`/api/profiles/${p1}/mgmt-tunnel`, {
@@ -396,6 +410,6 @@ describe("mgmtTunnel HTTP routes", () => {
       headers: { Cookie: cookie },
     });
     expect(delRes.status).toBe(200);
-    expect(execCalls.length).toBe(3);
+    expect(execCalls.length).toBeGreaterThanOrEqual(3);
   });
 });

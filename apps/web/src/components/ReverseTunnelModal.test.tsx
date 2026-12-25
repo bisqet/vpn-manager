@@ -108,6 +108,7 @@ describe("ReverseTunnelModal", () => {
                 panelLoopbackOriginPort: 24444,
               },
             },
+            nginxConfigured: false,
             portalApply: { applied: true, activeTunnels: 1 },
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
@@ -200,7 +201,7 @@ describe("ReverseTunnelModal", () => {
       await new Promise((r) => setTimeout(r, 10));
     });
     expect(container.textContent).toContain("Step-by-step instructions (Reverse tunnel SSH through CDN)");
-    expect(container.textContent).toContain("Nginx location block");
+    expect(container.textContent).not.toContain("Nginx location block (on this panel server)");
     expect(container.textContent).toContain("Yandex Cloud CDN or Cloudflare");
   });
 });

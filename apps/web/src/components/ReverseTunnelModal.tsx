@@ -72,6 +72,8 @@ type MgmtTunnelSaveResponse = {
   nginxSnippet: string | null;
   uninstallCommand: string;
   setupGuide: MgmtTunnelSetupGuide;
+  nginxConfigured: boolean;
+  nginxError?: string;
   portalApply: {
     applied: boolean;
     activeTunnels: number;
@@ -238,6 +240,8 @@ export function ReverseTunnelModal({
   const [nginxSnippet, setNginxSnippet] = useState<string | null>(null);
   const [uninstallCommand, setUninstallCommand] = useState<string | null>(null);
   const [setupGuideBase, setSetupGuideBase] = useState<MgmtTunnelSetupGuide | null>(null);
+  const [nginxConfigured, setNginxConfigured] = useState(false);
+  const [nginxError, setNginxError] = useState<string | null>(null);
   const [portalWarning, setPortalWarning] = useState<string | null>(null);
 
   const [saving, setSaving] = useState(false);
@@ -300,6 +304,8 @@ export function ReverseTunnelModal({
     event.preventDefault();
     setActionError(null);
     setPortalWarning(null);
+    setNginxConfigured(false);
+    setNginxError(null);
     setTestResult(null);
 
     if (selectedMode === "vless-reality") {
@@ -354,6 +360,10 @@ export function ReverseTunnelModal({
       if (res.nginxSnippet) setNginxSnippet(res.nginxSnippet);
       setUninstallCommand(res.uninstallCommand);
       setSetupGuideBase(res.setupGuide);
+      if (selectedMode === "cdn-ws") {
+        setNginxConfigured(res.nginxConfigured);
+        setNginxError(res.nginxError ?? null);
+      }
       if (!res.portalApply.applied && res.portalApply.error) {
         setPortalWarning(
           `Tunnel config saved, but reloading vpn-manager-mgmt-portal.service on this panel reported: ${res.portalApply.error}`,
@@ -640,6 +650,21 @@ export function ReverseTunnelModal({
 
             {portalWarning ? <p style={warningBoxStyle}>{portalWarning}</p> : null}
 
+            {selectedMode === "cdn-ws" && nginxConfigured ? (
+              <p role="status" style={successBoxStyle}>
+                Nginx on this panel was updated automatically for WebSocket path{" "}
+                <code>{guide.cdn.webSocketPath}</code> (validated with <code>nginx -t</code> and
+                reloaded).
+              </p>
+            ) : null}
+
+            {selectedMode === "cdn-ws" && nginxError ? (
+              <p role="alert" style={warningBoxStyle}>
+                Automatic nginx setup could not run: {nginxError} Use the manual nginx snippet in the
+                step-by-step guide below.
+              </p>
+            ) : null}
+
             {bootstrapCommand ? (
               <div style={codeSectionStyle}>
                 <div style={codeHeaderStyle}>
@@ -674,22 +699,6 @@ export function ReverseTunnelModal({
                     ? ` Token expires at ${new Date(bootstrapExpiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`
                     : ""}
                 </div>
-              </div>
-            ) : null}
-
-            {selectedMode === "cdn-ws" ? (
-              <div style={codeSectionStyle}>
-                <div style={codeHeaderStyle}>
-                  <strong>Nginx location block (on this panel server)</strong>
-                  <button
-                    onClick={() => void handleCopy("nginx", liveNginxSnippet)}
-                    style={smallButtonStyle}
-                    type="button"
-                  >
-                    {copiedKey === "nginx" ? "Copied!" : "Copy nginx snippet"}
-                  </button>
-                </div>
-                <pre style={codeBlockStyle}>{liveNginxSnippet}</pre>
               </div>
             ) : null}
 
@@ -866,21 +875,39 @@ export function ReverseTunnelModal({
                     </ul>
                   </li>
                   <li>
-                    On this panel server, add the nginx <code>location {guide.cdn.webSocketPath}</code>{" "}
-                    block (above) proxying to loopback port{" "}
-                    <GuideValueCopy
-                      copyKey="guide-cdn-loopback"
-                      value={String(guide.cdn.panelLoopbackOriginPort)}
-                      copiedKey={copiedKey}
-                      onCopy={handleCopy}
-                    />
-                    , then reload:{" "}
-                    <GuideValueCopy
-                      copyKey="guide-nginx-reload"
-                      value="sudo nginx -t && sudo systemctl reload nginx"
-                      copiedKey={copiedKey}
-                      onCopy={handleCopy}
-                    />
+                    {nginxConfigured ? (
+                      <>
+                        Nginx on this panel was configured automatically for{" "}
+                        <code>{guide.cdn.webSocketPath}</code> →{" "}
+                        <code>127.0.0.1:{guide.cdn.panelLoopbackOriginPort}</code> (
+                        <code>nginx -t</code> + reload). No manual edit needed.
+                      </>
+                    ) : (
+                      <>
+                        On this panel server, add this nginx location block (proxy to loopback port{" "}
+                        <GuideValueCopy
+                          copyKey="guide-cdn-loopback"
+                          value={String(guide.cdn.panelLoopbackOriginPort)}
+                          copiedKey={copiedKey}
+                          onCopy={handleCopy}
+                        />
+                        ), then reload:{" "}
+                        <GuideValueCopy
+                          copyKey="guide-nginx-reload"
+                          value="sudo nginx -t && sudo systemctl reload nginx"
+                          copiedKey={copiedKey}
+                          onCopy={handleCopy}
+                        />
+                        <pre style={{ ...codeBlockStyle, marginTop: "8px" }}>{liveNginxSnippet}</pre>
+                        <button
+                          onClick={() => void handleCopy("nginx", liveNginxSnippet)}
+                          style={smallButtonStyle}
+                          type="button"
+                        >
+                          {copiedKey === "nginx" ? "Copied!" : "Copy nginx snippet"}
+                        </button>
+                      </>
+                    )}
                   </li>
                   <li>
                     Click <strong>Enable &amp; generate command</strong> (starts{" "}

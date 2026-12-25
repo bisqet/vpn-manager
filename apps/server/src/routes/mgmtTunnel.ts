@@ -25,6 +25,7 @@ import {
   updateMgmtTunnelPanelDefaults,
   upsertProfileMgmtTunnel,
 } from "../vpn/mgmtTunnelDb";
+import { applyMgmtTunnelCdnNginx } from "../vpn/mgmtTunnelNginxApply";
 import {
   applyMgmtTunnelPortal,
   type LocalExecFn,
@@ -272,6 +273,18 @@ export function profileMgmtTunnelRoutes(db: Database, opts: MgmtTunnelRoutesOpti
       localExec: opts.localExec,
     });
 
+    let nginxConfigured = false;
+    let nginxError: string | undefined;
+    if (tunnelRow.mode === "cdn-ws") {
+      const nginxApply = await applyMgmtTunnelCdnNginx({
+        cdnPath: normalizeCdnPath(tunnelRow.cdn_path),
+        originPort: tunnelRow.cdn_origin_port ?? panel.cdnOriginPort ?? DEFAULT_MGMT_CDN_ORIGIN_PORT,
+        localExec: opts.localExec,
+      });
+      nginxConfigured = nginxApply.nginxConfigured;
+      nginxError = nginxApply.nginxError;
+    }
+
     const token = createMgmtTunnelBootstrapToken(db, id);
     const bootstrap = buildBootstrapArtifacts({
       c,
@@ -301,6 +314,8 @@ export function profileMgmtTunnelRoutes(db: Database, opts: MgmtTunnelRoutesOpti
         tunnelRow.cdn_origin_port ?? panel.cdnOriginPort ?? DEFAULT_MGMT_CDN_ORIGIN_PORT,
       ),
       portalApply,
+      nginxConfigured,
+      ...(nginxError ? { nginxError } : {}),
     });
   });
 
