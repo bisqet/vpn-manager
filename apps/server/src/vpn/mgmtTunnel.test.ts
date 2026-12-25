@@ -11,10 +11,13 @@ import { SESSION_COOKIE } from "../auth/cookie";
 import { encryptVpnPassword } from "../crypto/vpnSecret";
 import {
   renderCdnNginxLocationSnippet,
+  buildMgmtTunnelSetupGuide,
+  renderMgmtBootstrapInlineCommand,
   renderMgmtBridgeBootstrapScript,
   renderMgmtBridgeXrayConfig,
   renderMgmtPortalXrayConfig,
   mgmtReverseTunnelTcpSockopt,
+  MGMT_BOOTSTRAP_INLINE_HEREDOC_DELIMITER,
 } from "./mgmtTunnelConfig";
 import {
   consumeMgmtTunnelBootstrapToken,
@@ -145,6 +148,29 @@ describe("mgmtTunnelConfig & DB", () => {
     expect(script).toContain("vpn-manager-mgmt-bridge.service");
     expect(script).toContain(t1.client_uuid);
     expect(script).not.toContain("test-secret-pw");
+
+    const inline = renderMgmtBootstrapInlineCommand(script);
+    expect(inline.startsWith(`sudo bash <<'${MGMT_BOOTSTRAP_INLINE_HEREDOC_DELIMITER}'\n`)).toBe(true);
+    expect(inline.endsWith(`\n${MGMT_BOOTSTRAP_INLINE_HEREDOC_DELIMITER}`)).toBe(true);
+    expect(inline).toContain(script.trim());
+
+    const collisionScript = `echo ${MGMT_BOOTSTRAP_INLINE_HEREDOC_DELIMITER}\n`;
+    const inlineCollision = renderMgmtBootstrapInlineCommand(collisionScript);
+    expect(inlineCollision.startsWith(`sudo bash <<'${MGMT_BOOTSTRAP_INLINE_HEREDOC_DELIMITER}_2'\n`)).toBe(
+      true,
+    );
+
+    const guide = buildMgmtTunnelSetupGuide({
+      profile: { label: "DE Exit", host: "198.51.100.10", ssh_port: 22 },
+      panel,
+      tunnel: t1,
+      panelPublicHost: "203.0.113.10",
+      cdnPath: "/mgmt-tunnel",
+      cdnOriginPort: 24444,
+    });
+    expect(guide.targetServerLabel).toBe("DE Exit");
+    expect(guide.vlessReality.portalTcpPort).toBe(24443);
+    expect(guide.cdn.originHost).toBe("203.0.113.10");
 
     // Nginx snippet
     const nginx = renderCdnNginxLocationSnippet({ cdnPath: "/mgmt-tunnel", originPort: 24444 });
@@ -331,6 +357,11 @@ describe("mgmtTunnel HTTP routes", () => {
     const p1 = await seedProfile(db, { label: "DE Exit", host: "198.51.100.10", sshPort: 22 });
 
     const execCalls: string[] = [];
+    const sampleHttpsVhost = `server {
+  listen 443 ssl;
+  server_name panel.example.test;
+}
+`;
     const app = createApp(
       db,
       { masterKey: TEST_MASTER_KEY, staticDir: "" },
@@ -338,6 +369,12 @@ describe("mgmtTunnel HTTP routes", () => {
         profiles: {
           mgmtTunnelLocalExec: async (script) => {
             execCalls.push(script);
+            if (script.includes("for pattern in")) {
+              return { code: 0, stdout: "/etc/nginx/sites-enabled/panel\n", stderr: "" };
+            }
+            if (script.includes("cat ") && script.includes("/etc/nginx/")) {
+              return { code: 0, stdout: sampleHttpsVhost, stderr: "" };
+            }
             return { code: 0, stdout: "ok", stderr: "" };
           },
         },
@@ -349,9 +386,14 @@ describe("mgmtTunnel HTTP routes", () => {
       headers: { Cookie: cookie },
     });
     expect(getRes.status).toBe(200);
-    const getBody = (await getRes.json()) as { tunnel: unknown; panelDefaults: { realityPublicKey: string } };
+    const getBody = (await getRes.json()) as {
+      tunnel: unknown;
+      panelDefaults: { realityPublicKey: string };
+      setupGuide: { panelPublicHost: string; vlessReality: { portalTcpPort: number } };
+    };
     expect(getBody.tunnel).toBeNull();
     expect(getBody.panelDefaults.realityPublicKey.length).toBeGreaterThan(20);
+    expect(getBody.setupGuide.vlessReality.portalTcpPort).toBe(24443);
 
     // 2. POST enable VLESS-Reality
     const postRes = await app.request(`/api/profiles/${p1}/mgmt-tunnel`, {
@@ -370,12 +412,18 @@ describe("mgmtTunnel HTTP routes", () => {
       bootstrapToken: string;
       bootstrapUrl: string;
       bootstrapCommand: string;
+      inlineScript: string;
+      inlineCommand: string;
       portalApply: { applied: boolean };
     };
     expect(postBody.tunnel.enabled).toBe(true);
     expect(postBody.tunnel.mode).toBe("vless-reality");
     expect(postBody.portalApply.applied).toBe(true);
     expect(postBody.bootstrapCommand).toContain("curl -fsSL");
+    expect(postBody.inlineScript).toContain("#!/usr/bin/env bash");
+    expect(postBody.inlineScript).toContain("vpn-manager-mgmt-bridge.service");
+    expect(postBody.inlineCommand).toContain("sudo bash <<'");
+    expect(postBody.inlineCommand).toContain(postBody.inlineScript.trim());
     expect(execCalls.length).toBe(1);
 
     // 3. Public bootstrap endpoint (no cookie needed) works once, then 404
@@ -385,6 +433,7 @@ describe("mgmtTunnel HTTP routes", () => {
     const scriptText = await boot1.text();
     expect(scriptText).toContain("vpn-manager-mgmt-bridge.service");
     expect(scriptText).toContain("panel.example.test");
+    expect(scriptText.trim()).toBe(postBody.inlineScript.trim());
 
     const boot2 = await app.request(`/api/mgmt-tunnel/bootstrap/${postBody.bootstrapToken}`);
     expect(boot2.status).toBe(404);
@@ -395,8 +444,14 @@ describe("mgmtTunnel HTTP routes", () => {
       headers: { Cookie: cookie, Host: "panel.example.test" },
     });
     expect(regenRes.status).toBe(200);
-    const regenBody = (await regenRes.json()) as { bootstrapToken: string };
+    const regenBody = (await regenRes.json()) as {
+      bootstrapToken: string;
+      inlineScript: string;
+      inlineCommand: string;
+    };
     expect(regenBody.bootstrapToken).not.toBe(postBody.bootstrapToken);
+    expect(regenBody.inlineScript).toContain("vpn-manager-mgmt-bridge.service");
+    expect(regenBody.inlineCommand).toContain("sudo bash <<'");
 
     // 5. Switch to CDN mode
     const cdnRes = await app.request(`/api/profiles/${p1}/mgmt-tunnel`, {
@@ -413,10 +468,13 @@ describe("mgmtTunnel HTTP routes", () => {
     const cdnBody = (await cdnRes.json()) as {
       tunnel: { mode: string; cdnDomain: string };
       nginxSnippet: string;
+      nginxConfigured: boolean;
     };
     expect(cdnBody.tunnel.mode).toBe("cdn-ws");
     expect(cdnBody.tunnel.cdnDomain).toBe("cdn.example.test");
     expect(cdnBody.nginxSnippet).toContain("location /mgmt-tunnel");
+    expect(cdnBody.nginxConfigured).toBe(true);
+    expect(execCalls.some((s) => s.includes("vpn-manager-mgmt-tunnel.conf"))).toBe(true);
 
     // 6. DELETE disables tunnel
     const delRes = await app.request(`/api/profiles/${p1}/mgmt-tunnel`, {
@@ -424,6 +482,6 @@ describe("mgmtTunnel HTTP routes", () => {
       headers: { Cookie: cookie },
     });
     expect(delRes.status).toBe(200);
-    expect(execCalls.length).toBe(3);
+    expect(execCalls.length).toBeGreaterThanOrEqual(3);
   });
 });

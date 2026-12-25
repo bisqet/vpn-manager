@@ -467,3 +467,87 @@ echo "[vpn-manager] Reverse SSH tunnel bridge (${modeLabel}) is active!"
 echo "[vpn-manager] Return to vpn-manager and click 'Test connection'."
 `;
 }
+
+/** Heredoc delimiter for pasteable web-console bootstrap (must not appear inside the script body). */
+export const MGMT_BOOTSTRAP_INLINE_HEREDOC_DELIMITER = "VPN_MANAGER_MGMT_INLINE_SCRIPT_EOF";
+
+export function pickMgmtBootstrapInlineHeredocDelimiter(script: string): string {
+  const base = MGMT_BOOTSTRAP_INLINE_HEREDOC_DELIMITER;
+  if (!script.includes(base)) return base;
+  let suffix = 2;
+  while (script.includes(`${base}_${suffix}`)) {
+    suffix += 1;
+  }
+  return `${base}_${suffix}`;
+}
+
+/**
+ * Wraps the bootstrap shell script for pasting into a provider web console.
+ * Runs in a bash subshell so `set -e` / `exit` in the script does not detach the session.
+ */
+export function renderMgmtBootstrapInlineCommand(script: string): string {
+  const delimiter = pickMgmtBootstrapInlineHeredocDelimiter(script);
+  const trimmed = script.endsWith("\n") ? script : `${script}\n`;
+  return `sudo bash <<'${delimiter}'\n${trimmed}${delimiter}`;
+}
+
+export type MgmtTunnelSetupGuideDto = {
+  targetServerLabel: string;
+  targetServerHost: string;
+  targetServerSshPort: number;
+  panelPublicHost: string;
+  bridgeSystemdUnit: string;
+  portalSystemdUnit: string;
+  vlessReality: {
+    portalTcpPort: number;
+    targetSni: string;
+  };
+  cdn: {
+    deliveryDomain: string | null;
+    originHost: string;
+    originHttpsPort: number;
+    webSocketPath: string;
+    hostHeader: string | null;
+    panelLoopbackOriginPort: number;
+  };
+};
+
+export function buildMgmtTunnelSetupGuide(args: {
+  profile: { label: string; host: string; ssh_port: number };
+  panel: MgmtTunnelPanelSettings;
+  tunnel: ProfileMgmtTunnelRow | null;
+  panelPublicHost: string;
+  cdnPath: string;
+  cdnOriginPort: number;
+}): MgmtTunnelSetupGuideDto {
+  const panelPublicHost = args.panelPublicHost.trim();
+  const deliveryDomain = args.tunnel?.cdn_domain?.trim() || null;
+  const webSocketPath = normalizeCdnPath(args.tunnel?.cdn_path ?? args.cdnPath);
+
+  return {
+    targetServerLabel: args.profile.label,
+    targetServerHost: args.profile.host,
+    targetServerSshPort: args.profile.ssh_port || 22,
+    panelPublicHost,
+    bridgeSystemdUnit: MGMT_BRIDGE_SERVICE_NAME,
+    portalSystemdUnit: MGMT_PORTAL_SERVICE_NAME,
+    vlessReality: {
+      portalTcpPort:
+        args.tunnel?.reality_port ?? args.panel.realityPort ?? DEFAULT_MGMT_REALITY_PORT,
+      targetSni: (
+        args.tunnel?.reality_sni ||
+        args.panel.realitySni ||
+        DEFAULT_MGMT_REALITY_SNI
+      ).trim(),
+    },
+    cdn: {
+      deliveryDomain,
+      originHost: panelPublicHost,
+      originHttpsPort: 443,
+      webSocketPath,
+      hostHeader: deliveryDomain,
+      panelLoopbackOriginPort:
+        args.tunnel?.cdn_origin_port ?? args.cdnOriginPort ?? DEFAULT_MGMT_CDN_ORIGIN_PORT,
+    },
+  };
+}
