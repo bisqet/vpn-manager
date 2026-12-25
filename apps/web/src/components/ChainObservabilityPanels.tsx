@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { CSSProperties } from "react";
+import { useState, type CSSProperties } from "react";
 import {
   fetchChainSegmentTunnels,
   fetchRelayDistributedProfiles,
@@ -36,8 +36,45 @@ const tdStyle: CSSProperties = {
   verticalAlign: "top",
 };
 
+const collapseToggleStyle: CSSProperties = {
+  width: "100%",
+  display: "flex",
+  justifyContent: "space-between",
+  alignItems: "center",
+  padding: "10px 12px",
+  borderRadius: "10px",
+  border: "1px solid #e5e7eb",
+  background: "#f9fafb",
+  color: "#111827",
+  fontSize: "14px",
+  fontWeight: 600,
+  cursor: "pointer",
+};
+
+const AVAILABILITY_HEALTHY_PCT = 95;
+
+export function isDistributedProfileDegraded(a: DistributedProfileMetrics["availability"]): boolean {
+  return a.pct24h != null && a.pct24h < AVAILABILITY_HEALTHY_PCT;
+}
+
+export function distributedProfileStatsHeaderSummary(profiles: DistributedProfileMetrics[]): string {
+  const upload24h = profiles.reduce((sum, p) => sum + p.traffic.upload24h, 0);
+  const download24h = profiles.reduce((sum, p) => sum + p.traffic.download24h, 0);
+  const countLabel = `${profiles.length} profile${profiles.length === 1 ? "" : "s"}`;
+  return `${countLabel} · ${formatTrafficPair(upload24h, download24h)} (24h)`;
+}
+
+export function distributedProfileWorstUptime24h(profiles: DistributedProfileMetrics[]): number | null {
+  let worst: number | null = null;
+  for (const p of profiles) {
+    if (p.availability.pct24h == null) continue;
+    worst = worst == null ? p.availability.pct24h : Math.min(worst, p.availability.pct24h);
+  }
+  return worst;
+}
+
 function availabilityBlock(a: DistributedProfileMetrics["availability"]): React.ReactNode {
-  const unhealthy = a.pct24h != null && a.pct24h < 95;
+  const unhealthy = isDistributedProfileDegraded(a);
   return (
     <div>
       <div style={{ color: unhealthy ? "#b91c1c" : "#065f46" }}>{pctLabel(a.pct24h)} uptime (24h)</div>
@@ -54,6 +91,7 @@ function availabilityBlock(a: DistributedProfileMetrics["availability"]): React.
 }
 
 export function DistributedProfileStatsPanel({ relayPairId }: { relayPairId: number }) {
+  const [expanded, setExpanded] = useState(false);
   const query = useQuery({
     queryKey: ["distributed-profiles", relayPairId],
     queryFn: () => fetchRelayDistributedProfiles(relayPairId),
@@ -77,39 +115,78 @@ export function DistributedProfileStatsPanel({ relayPairId }: { relayPairId: num
     return null;
   }
 
+  const degradedCount = profiles.filter((p) => isDistributedProfileDegraded(p.availability)).length;
+  const worstUptime = distributedProfileWorstUptime24h(profiles);
+
   return (
-    <div style={{ marginTop: "14px" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-        <strong style={{ fontSize: "13px" }}>Distributed subscription profiles</strong>
-        <button type="button" style={{ fontSize: "12px" }} onClick={() => void query.refetch()}>
+    <div style={{ marginTop: "14px" }} data-testid="distributed-profile-stats-panel">
+      <div style={{ display: "flex", gap: "8px", alignItems: "stretch" }}>
+        <button
+          type="button"
+          data-testid="distributed-profile-stats-toggle"
+          onClick={() => setExpanded((v) => !v)}
+          style={{ ...collapseToggleStyle, flex: 1 }}
+        >
+          <span>
+            {expanded ? "▾" : "▸"} Distributed subscription profiles
+          </span>
+          <span style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "2px" }}>
+            <span style={{ fontSize: "12px", color: "#6b7280", fontWeight: 500 }}>
+              {distributedProfileStatsHeaderSummary(profiles)}
+            </span>
+            {degradedCount > 0 && worstUptime != null ? (
+              <span style={{ fontSize: "12px", color: "#b91c1c", fontWeight: 600 }}>
+                {worstUptime.toFixed(1)}% worst uptime (24h)
+              </span>
+            ) : null}
+          </span>
+        </button>
+        <button
+          type="button"
+          data-testid="distributed-profile-stats-refresh"
+          style={{
+            fontSize: "12px",
+            padding: "0 12px",
+            borderRadius: "10px",
+            border: "1px solid #e5e7eb",
+            background: "#ffffff",
+            cursor: "pointer",
+            flexShrink: 0,
+          }}
+          onClick={() => void query.refetch()}
+        >
           Refresh
         </button>
       </div>
-      <p style={{ margin: "4px 0 0", fontSize: "12px", color: "#6b7280" }}>
-        Per-protocol traffic (24h / 7d / all-time) and availability from relay sidecar stats probes.
-      </p>
-      <table style={tableStyle}>
-        <thead>
-          <tr>
-            <th style={thStyle}>Profile</th>
-            <th style={thStyle}>Traffic (24h)</th>
-            <th style={thStyle}>Traffic (7d)</th>
-            <th style={thStyle}>All-time</th>
-            <th style={thStyle}>Availability</th>
-          </tr>
-        </thead>
-        <tbody>
-          {profiles.map((p) => (
-            <tr key={p.profileKind}>
-              <td style={tdStyle}>{p.label}</td>
-              <td style={tdStyle}>{formatTrafficPair(p.traffic.upload24h, p.traffic.download24h)}</td>
-              <td style={tdStyle}>{formatTrafficPair(p.traffic.upload7d, p.traffic.download7d)}</td>
-              <td style={tdStyle}>{formatTrafficPair(p.traffic.uploadAllTime, p.traffic.downloadAllTime)}</td>
-              <td style={tdStyle}>{availabilityBlock(p.availability)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      {expanded ? (
+        <div data-testid="distributed-profile-stats-body" style={{ marginTop: "10px" }}>
+          <p style={{ margin: "0 0 4px", fontSize: "12px", color: "#6b7280" }}>
+            Per-protocol traffic (24h / 7d / all-time) and availability from relay sidecar stats probes.
+          </p>
+          <table style={tableStyle}>
+            <thead>
+              <tr>
+                <th style={thStyle}>Profile</th>
+                <th style={thStyle}>Traffic (24h)</th>
+                <th style={thStyle}>Traffic (7d)</th>
+                <th style={thStyle}>All-time</th>
+                <th style={thStyle}>Availability</th>
+              </tr>
+            </thead>
+            <tbody>
+              {profiles.map((p) => (
+                <tr key={p.profileKind}>
+                  <td style={tdStyle}>{p.label}</td>
+                  <td style={tdStyle}>{formatTrafficPair(p.traffic.upload24h, p.traffic.download24h)}</td>
+                  <td style={tdStyle}>{formatTrafficPair(p.traffic.upload7d, p.traffic.download7d)}</td>
+                  <td style={tdStyle}>{formatTrafficPair(p.traffic.uploadAllTime, p.traffic.downloadAllTime)}</td>
+                  <td style={tdStyle}>{availabilityBlock(p.availability)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
     </div>
   );
 }
