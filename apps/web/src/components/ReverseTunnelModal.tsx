@@ -730,10 +730,40 @@ export function ReverseTunnelModal({
             ) : null}
 
             {selectedMode === "cdn-ws" && nginxError ? (
-              <p role="alert" style={warningBoxStyle}>
-                Automatic nginx setup could not run: {nginxError} Use the manual nginx snippet in the
-                step-by-step guide below.
-              </p>
+              <div
+                role="alert"
+                data-testid="cdn-nginx-error-fallback"
+                style={nginxErrorFallbackBoxStyle}
+              >
+                <p style={{ margin: 0 }}>
+                  <strong>Automatic nginx setup failed:</strong> {nginxError}
+                </p>
+                <p style={{ ...providerGenericIntroStyle, margin: "10px 0 0" }}>
+                  Add this location block on the panel (proxy to loopback port{" "}
+                  <GuideValueCopy
+                    copyKey="guide-cdn-loopback"
+                    value={String(guide.cdn.panelLoopbackOriginPort)}
+                    copiedKey={copiedKey}
+                    onCopy={handleCopy}
+                  />
+                  ), then reload:{" "}
+                  <GuideValueCopy
+                    copyKey="guide-nginx-reload"
+                    value="sudo nginx -t && sudo systemctl reload nginx"
+                    copiedKey={copiedKey}
+                    onCopy={handleCopy}
+                  />
+                  .
+                </p>
+                <pre style={{ ...codeBlockStyle, marginTop: "8px" }}>{liveNginxSnippet}</pre>
+                <button
+                  onClick={() => void handleCopy("nginx", liveNginxSnippet)}
+                  style={{ ...smallButtonStyle, marginTop: "8px" }}
+                  type="button"
+                >
+                  {copiedKey === "nginx" ? "Copied!" : "Copy nginx snippet"}
+                </button>
+              </div>
             ) : null}
 
             {bootstrapCommand ? (
@@ -806,7 +836,6 @@ export function ReverseTunnelModal({
                   </p>
                 </>
               ) : (
-                <>
                 <ol style={instructionsListStyle}>
                   <li>
                     Configure your whitelisted CDN resource — pick a provider tab, follow the steps,
@@ -952,43 +981,6 @@ export function ReverseTunnelModal({
                     <strong>{guide.targetServerLabel}</strong>.
                   </li>
                 </ol>
-                <details
-                  data-testid="cdn-manual-nginx-fallback"
-                  style={cdnManualNginxDetailsStyle}
-                >
-                  <summary style={instructionsSummaryStyle}>
-                    Manual nginx config (only if automatic setup fails)
-                  </summary>
-                  <p style={providerGenericIntroStyle}>
-                    {nginxConfigured
-                      ? "Automatic nginx setup succeeded on your last enable; use this only if you need to fix nginx manually."
-                      : "If Enable could not update nginx (see the warning above), add this location block on the panel"}{" "}
-                    (proxy to loopback port{" "}
-                    <GuideValueCopy
-                      copyKey="guide-cdn-loopback"
-                      value={String(guide.cdn.panelLoopbackOriginPort)}
-                      copiedKey={copiedKey}
-                      onCopy={handleCopy}
-                    />
-                    ), then reload:{" "}
-                    <GuideValueCopy
-                      copyKey="guide-nginx-reload"
-                      value="sudo nginx -t && sudo systemctl reload nginx"
-                      copiedKey={copiedKey}
-                      onCopy={handleCopy}
-                    />
-                    .
-                  </p>
-                  <pre style={{ ...codeBlockStyle, marginTop: "8px" }}>{liveNginxSnippet}</pre>
-                  <button
-                    onClick={() => void handleCopy("nginx", liveNginxSnippet)}
-                    style={smallButtonStyle}
-                    type="button"
-                  >
-                    {copiedKey === "nginx" ? "Copied!" : "Copy nginx snippet"}
-                  </button>
-                </details>
-                </>
               )}
             </details>
 
@@ -1344,12 +1336,14 @@ const cdnCopyValuesHeadingStyle: CSSProperties = {
   color: "#64748b",
 };
 
-const cdnManualNginxDetailsStyle: CSSProperties = {
-  marginTop: "12px",
-  fontSize: "12px",
-  color: "#475569",
-  borderTop: "1px solid #e5e7eb",
-  paddingTop: "10px",
+const nginxErrorFallbackBoxStyle: CSSProperties = {
+  margin: 0,
+  borderRadius: "10px",
+  border: "1px solid #fcd34d",
+  background: "#fffbeb",
+  color: "#92400e",
+  padding: "12px",
+  fontSize: "13px",
 };
 
 const guideCopyButtonStyle: CSSProperties = {

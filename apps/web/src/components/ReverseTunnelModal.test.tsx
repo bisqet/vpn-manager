@@ -222,8 +222,9 @@ describe("ReverseTunnelModal", () => {
     const cdnSteps = cdnGuide!.querySelectorAll(":scope > ol > li");
     expect(cdnSteps.length).toBe(4);
     expect(container.textContent).toContain("vpn-manager configures nginx");
-    expect(container.textContent).not.toContain("On this panel server, add this nginx location block");
-    expect(container.querySelector('[data-testid="cdn-manual-nginx-fallback"]')).toBeTruthy();
+    expect(container.textContent).not.toContain("Manual nginx config");
+    expect(container.querySelector('[data-testid="cdn-manual-nginx-fallback"]')).toBeNull();
+    expect(container.querySelector('[data-testid="cdn-nginx-error-fallback"]')).toBeNull();
 
     const vkPill = container.querySelector('[data-testid="cdn-provider-guide-vk"]') as HTMLButtonElement;
     await act(async () => {
@@ -237,5 +238,159 @@ describe("ReverseTunnelModal", () => {
       (b) => b.textContent?.trim() === "Copy",
     );
     expect(cdnGuideCopies.length).toBeGreaterThan(0);
+  });
+
+  it("shows manual nginx snippet only next to automatic nginx setup failure", async () => {
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+
+      if (method === "GET" && url.endsWith("/api/profiles/3/mgmt-tunnel")) {
+        return new Response(
+          JSON.stringify({
+            profile: { id: 3, label: "FR Exit", host: "203.0.113.44", sshPort: 22 },
+            tunnel: null,
+            panelDefaults: {
+              panelHost: "panel.example.test",
+              realityPort: 24443,
+              realitySni: "www.microsoft.com",
+              realityPublicKey: "pubkey123",
+              realityShortId: "a1b2c3d4",
+              cdnOriginPort: 24444,
+            },
+            nginxSnippet: "location /mgmt-tunnel { proxy_pass http://127.0.0.1:24444; }",
+            uninstallCommand: "sudo systemctl disable --now vpn-manager-mgmt-bridge.service",
+            setupGuide: {
+              targetServerLabel: "FR Exit",
+              targetServerHost: "203.0.113.44",
+              targetServerSshPort: 22,
+              panelPublicHost: "panel.example.test",
+              bridgeSystemdUnit: "vpn-manager-mgmt-bridge.service",
+              portalSystemdUnit: "vpn-manager-mgmt-portal.service",
+              vlessReality: { portalTcpPort: 24443, targetSni: "www.microsoft.com" },
+              cdn: {
+                deliveryDomain: null,
+                originHost: "panel.example.test",
+                originHttpsPort: 443,
+                webSocketPath: "/mgmt-tunnel",
+                hostHeader: null,
+                panelLoopbackOriginPort: 24444,
+              },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (method === "POST" && url.endsWith("/api/profiles/3/mgmt-tunnel") && body?.mode === "cdn-ws") {
+        return new Response(
+          JSON.stringify({
+            tunnel: {
+              profileId: 3,
+              mode: "cdn-ws",
+              enabled: true,
+              localPort: 22101,
+              reverseDomain: "srv-3.mgmt.internal",
+              panelHost: "panel.example.test",
+              realityPort: null,
+              realitySni: null,
+              cdnDomain: "cdn.example.test",
+              cdnPath: "/mgmt-tunnel",
+              cdnOriginPort: 24444,
+            },
+            bootstrapToken: "tok_cdn_fail",
+            bootstrapUrl: "https://panel.example.test/api/mgmt-tunnel/bootstrap/tok_cdn_fail",
+            bootstrapCommand:
+              'curl -fsSL "https://panel.example.test/api/mgmt-tunnel/bootstrap/tok_cdn_fail" | sudo bash',
+            inlineScript: "#!/usr/bin/env bash\necho cdn",
+            inlineCommand: "sudo bash <<'EOF'\necho cdn\nEOF",
+            bootstrapExpiresAt: "2026-12-21T16:15:00.000Z",
+            nginxSnippet: "location /mgmt-tunnel { proxy_pass http://127.0.0.1:24444; }",
+            uninstallCommand: "sudo systemctl disable --now vpn-manager-mgmt-bridge.service",
+            setupGuide: {
+              targetServerLabel: "FR Exit",
+              targetServerHost: "203.0.113.44",
+              targetServerSshPort: 22,
+              panelPublicHost: "panel.example.test",
+              bridgeSystemdUnit: "vpn-manager-mgmt-bridge.service",
+              portalSystemdUnit: "vpn-manager-mgmt-portal.service",
+              vlessReality: { portalTcpPort: 24443, targetSni: "www.microsoft.com" },
+              cdn: {
+                deliveryDomain: "cdn.example.test",
+                originHost: "panel.example.test",
+                originHttpsPort: 443,
+                webSocketPath: "/mgmt-tunnel",
+                hostHeader: "cdn.example.test",
+                panelLoopbackOriginPort: 24444,
+              },
+            },
+            nginxConfigured: false,
+            nginxError: "nginx -t failed: test",
+            portalApply: { applied: true, activeTunnels: 1 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      return new Response("{}", { status: 404 });
+    }) as typeof fetch;
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(
+        <ReverseTunnelModal
+          profile={{
+            id: 3,
+            label: "FR Exit",
+            host: "203.0.113.44",
+            sshPort: 22,
+            serverStatusError: null,
+          }}
+          onClose={() => {}}
+          onTunnelChanged={() => {}}
+          onTestConnection={async () => ({ reachable: true, transport: "cdn" })}
+        />,
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    const cdnTab = [...container.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("2. Reverse tunnel SSH through CDN"),
+    );
+    await act(async () => {
+      cdnTab!.click();
+      await new Promise((r) => setTimeout(r, 10));
+    });
+
+    const cdnDomainInput = container.querySelector(
+      'input[placeholder="cdn.example.com"]',
+    ) as HTMLInputElement;
+    await act(async () => {
+      const nativeInputValueSetter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype,
+        "value",
+      )?.set;
+      nativeInputValueSetter?.call(cdnDomainInput, "cdn.example.test");
+      const Ev = (cdnDomainInput.ownerDocument.defaultView as Window & typeof globalThis).Event;
+      cdnDomainInput.dispatchEvent(new Ev("input", { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 10));
+    });
+
+    const enableBtn = [...container.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Enable & generate command"),
+    );
+    await act(async () => {
+      enableBtn!.click();
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    expect(container.querySelector('[data-testid="cdn-nginx-error-fallback"]')).toBeTruthy();
+    expect(container.textContent).toContain("Automatic nginx setup failed");
+    expect(container.textContent).toContain("Copy nginx snippet");
+    expect(container.textContent).not.toContain("Manual nginx config");
   });
 });
