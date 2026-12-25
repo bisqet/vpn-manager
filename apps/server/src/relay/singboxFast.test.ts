@@ -74,6 +74,24 @@ describe("singboxFast IPv4-only TSPU-safe rathole tunnel", () => {
     expect(ratholeCli).toContain(`local_addr = "127.0.0.1:${FAST_EXIT_SS_PORT}"`);
   });
 
+  test("entry wg-fra peer includes exit endpoint for userspace wireguard", () => {
+    const entry = JSON.parse(
+      renderEntryFastJson(ipv4VerifiedConfig, baseSecrets, ipv4VerifiedConfig.backbone, MINIMAL_ENTRY_ROUTING_LISTS),
+    );
+    const wg = entry.endpoints.find((e: { tag: string }) => e.tag === "wg-fra");
+    expect(wg.peers[0].address).toBe("203.0.113.20");
+    expect(wg.peers[0].port).toBe(ipv4VerifiedConfig.backbone.wireguardPort);
+    expect(wg.peers[0].persistent_keepalive_interval).toBe(15);
+  });
+
+  test("exit wg-ru listens for entry peer handshake", () => {
+    const exit = JSON.parse(
+      renderExitFastJson(ipv4VerifiedConfig, baseSecrets, ipv4VerifiedConfig.backbone, "v4"),
+    );
+    const wg = exit.endpoints.find((e: { tag: string }) => e.tag === "wg-ru");
+    expect(wg.listen_port).toBe(ipv4VerifiedConfig.backbone.wireguardPort);
+  });
+
   test("keeps WireGuard route when entry has IPv6", () => {
     const dualStack: RelayPairConfig = {
       ...ipv4VerifiedConfig,

@@ -17,11 +17,71 @@ import { parseBackboneLadderDoc } from "./ladder";
 import { TIER5_REVERSE_BRIDGE_INBOUND_TAG } from "./constants";
 import { backboneTier6CdnVlessUuid, backboneVlessUuidFromSyncKey } from "./vlessUuid";
 import { renderXrayTieredEntryFiles } from "./renderBundle";
+import { exitSidecarForwardRoutingRule } from "./renderBackboneXray";
+import { renderBackboneWatchdogPy } from "./renderWatchdog";
 
 const ENTRY_IP = "203.0.113.10";
 const EXIT_IP = "198.51.100.20";
 
 describe("xray tiered backbone regression (post PR #82)", () => {
+  test("exit local-* freedom outbounds allow loopback redirect (finalRules)", async () => {
+    const config = withDefaultRelayConfig({
+      name: "lab",
+      entryAddresses: { ipv4: ENTRY_IP },
+      exitAddresses: { ipv4: EXIT_IP, tlsName: "exit.example.com" },
+    });
+    const secrets = await generateRelayPairSecrets();
+    const exit = JSON.parse(
+      renderExitRelayFiles(config, secrets).files["/etc/vpn-relay/backbone.json"]!,
+    ) as {
+      outbounds: Array<{ tag: string; protocol: string; settings: Record<string, unknown> }>;
+    };
+    const localHy2 = exit.outbounds.find((o) => o.tag === "local-hy2");
+    expect(localHy2?.settings.finalRules).toEqual([{ action: "allow" }]);
+    expect(localHy2?.settings.redirect).toBe("127.0.0.1:443");
+  });
+
+  test("exit sidecar forward rules match loopback IP and port (not bare public :443)", async () => {
+    const config = withDefaultRelayConfig({
+      name: "lab",
+      entryAddresses: { ipv4: ENTRY_IP },
+      exitAddresses: { ipv4: EXIT_IP, tlsName: "exit.example.com" },
+    });
+    const secrets = await generateRelayPairSecrets();
+    const exit = JSON.parse(
+      renderExitRelayFiles(config, secrets).files["/etc/vpn-relay/backbone.json"]!,
+    ) as {
+      routing: { rules: Array<{ inboundTag?: string[]; ip?: string[]; port?: number; outboundTag?: string }> };
+    };
+    const tier1Hy2Rule = exit.routing.rules.find(
+      (r) =>
+        r.outboundTag === "local-hy2" &&
+        r.port === 443 &&
+        r.inboundTag?.includes("tier1-reality-in"),
+    );
+    expect(tier1Hy2Rule?.ip).toEqual(["127.0.0.1"]);
+
+    const bare443 = exit.routing.rules.find(
+      (r) => r.port === 443 && r.outboundTag?.startsWith("local-") && !r.ip?.length,
+    );
+    expect(bare443).toBeUndefined();
+
+    expect(exitSidecarForwardRoutingRule({ inboundTag: ["tier1-reality-in"], port: 443, outboundTag: "local-hy2" })).toEqual({
+      type: "field",
+      inboundTag: ["tier1-reality-in"],
+      ip: ["127.0.0.1"],
+      port: 443,
+      outboundTag: "local-hy2",
+    });
+  });
+
+  test("watchdog python requires HTTPS probe for xray tiers", () => {
+    const py = renderBackboneWatchdogPy();
+    expect(py).toContain("WATCHDOG_HTTPS_PROBE_URL");
+    expect(py).toContain("TIER_REQUIRES_HTTPS_PROBE");
+    expect(py).toContain("probe_active_path");
+  });
+
   test("exit tier5-reverse-tunnel: direct before local-* outbounds; catch-all to direct", async () => {
     const config = withDefaultRelayConfig({
       name: "lab",

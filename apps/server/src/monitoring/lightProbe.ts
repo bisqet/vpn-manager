@@ -25,6 +25,7 @@ export async function defaultTcpConnect(
           sock.end();
           resolve({ ok: true, latencyMs: Math.round(performance.now() - started) });
         },
+        data() {},
         connectError() {
           clearTimeout(timer);
           resolve({ ok: false, latencyMs: Math.round(performance.now() - started) });

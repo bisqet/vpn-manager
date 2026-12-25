@@ -42,6 +42,28 @@ function freedomAllowAll(tag: string, extra?: Record<string, unknown>): Json {
   };
 }
 
+/** Sidecar forwards on exit must allow loopback redirects (Xray 25.8+ freedom finalRules). */
+export function freedomLoopbackRedirect(tag: string, host: string, port: number): Json {
+  return freedomAllowAll(tag, { redirect: `${host}:${port}` });
+}
+
+/** Match dokodemo-forwarded backbone traffic only (loopback dest), not public :443 probes. */
+export const EXIT_SIDECAR_FORWARD_LOOPBACK_IPS = ["127.0.0.1"] as const;
+
+export function exitSidecarForwardRoutingRule(opts: {
+  inboundTag: string[];
+  port: number;
+  outboundTag: string;
+}): Json {
+  return {
+    type: "field",
+    inboundTag: opts.inboundTag,
+    ip: [...EXIT_SIDECAR_FORWARD_LOOPBACK_IPS],
+    port: opts.port,
+    outboundTag: opts.outboundTag,
+  };
+}
+
 function vlessFlatOutbound(opts: {
   tag: string;
   address: string;
@@ -371,11 +393,13 @@ export function renderExitBackboneXray(
   const backboneInboundTags = ["tier1-reality-in", ...(opts.tier2 ? ["tier2-xhttp-in"] : [])];
   const tier5BridgeTag = TIER5_REVERSE_BRIDGE_INBOUND_TAG;
 
-  const localOutbounds: Json[] = services.map((svc) => ({
-    tag: `local-${svc.name}`,
-    protocol: "freedom",
-    settings: { redirect: `${svc.exitLocalHost ?? "127.0.0.1"}:${svc.exitLocalPort}` },
-  }));
+  const localOutbounds: Json[] = services.map((svc) =>
+    freedomLoopbackRedirect(
+      `local-${svc.name}`,
+      svc.exitLocalHost ?? "127.0.0.1",
+      svc.exitLocalPort,
+    ),
+  );
 
   const tier5ReverseDialOutbounds: Json[] = tier5Enabled
     ? Array.from({ length: TIER5_REVERSE_WORKER_COUNT }, (_, i) => {
@@ -400,19 +424,21 @@ export function renderExitBackboneXray(
       })
     : [];
 
-  const forwardPortRules = services.map((svc) => ({
-    type: "field",
-    inboundTag: backboneInboundTags,
-    port: svc.exitLocalPort,
-    outboundTag: `local-${svc.name}`,
-  }));
+  const forwardPortRules = services.map((svc) =>
+    exitSidecarForwardRoutingRule({
+      inboundTag: backboneInboundTags,
+      port: svc.exitLocalPort,
+      outboundTag: `local-${svc.name}`,
+    }),
+  );
   const tier5ForwardPortRules = tier5Enabled
-    ? services.map((svc) => ({
-        type: "field",
-        inboundTag: [tier5BridgeTag],
-        port: svc.exitLocalPort,
-        outboundTag: `local-${svc.name}`,
-      }))
+    ? services.map((svc) =>
+        exitSidecarForwardRoutingRule({
+          inboundTag: [tier5BridgeTag],
+          port: svc.exitLocalPort,
+          outboundTag: `local-${svc.name}`,
+        }),
+      )
     : [];
 
   const routingRules: Json[] = [

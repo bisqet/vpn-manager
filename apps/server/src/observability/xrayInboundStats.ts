@@ -2,6 +2,35 @@ import type { TrafficDelta } from "../relay/relayTrafficCollector";
 
 const INBOUND_TRAFFIC_STAT_RE = /^inbound>>>(.+?)>>>traffic>>>(uplink|downlink)$/;
 
+function readStatArray(parsed: Record<string, unknown>): unknown[] | null {
+  const stats = parsed.stat ?? parsed.stats;
+  return Array.isArray(stats) ? stats : null;
+}
+
+/** Inbound tags present in statsquery output (including zero-valued counters). */
+export function listXrayInboundTagsFromStatsOutput(stdout: string): Set<string> {
+  const result = new Set<string>();
+  const trimmed = stdout.trim();
+  if (!trimmed) return result;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return result;
+  }
+  if (!parsed || typeof parsed !== "object") return result;
+  const stats = readStatArray(parsed as Record<string, unknown>);
+  if (!stats) return result;
+  for (const item of stats) {
+    if (!item || typeof item !== "object") continue;
+    const name = (item as { name?: unknown }).name;
+    if (typeof name !== "string") continue;
+    const m = name.match(INBOUND_TRAFFIC_STAT_RE);
+    if (m?.[1]) result.add(m[1]);
+  }
+  return result;
+}
+
 function safeNonNegativeInt(raw: unknown): number {
   const n = typeof raw === "string" ? Number(raw) : typeof raw === "number" ? raw : NaN;
   if (!Number.isFinite(n) || n <= 0) return 0;
@@ -22,8 +51,8 @@ export function parseXrayInboundStatsQueryOutput(stdout: string): Map<string, Tr
     return result;
   }
   if (!parsed || typeof parsed !== "object") return result;
-  const stats = (parsed as { stat?: unknown }).stat;
-  if (!Array.isArray(stats)) return result;
+  const stats = readStatArray(parsed as Record<string, unknown>);
+  if (!stats) return result;
 
   for (const item of stats) {
     if (!item || typeof item !== "object") continue;

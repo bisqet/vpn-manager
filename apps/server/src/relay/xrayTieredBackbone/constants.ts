@@ -80,6 +80,8 @@ export const TIER5_REVERSE_DIAL_OUTBOUND_TAGS = Array.from(
 
 export const WATCHDOG_PROBE_URL = "http://cp.cloudflare.com/generate_204";
 export const WATCHDOG_SECONDARY_PROBE_URL = "http://connectivitycheck.gstatic.com/generate_204";
+/** HTTPS probe via SOCKS — catches exit :443 hijack into loopback sidecars. */
+export const WATCHDOG_HTTPS_PROBE_URL = "https://www.gstatic.com/generate_204";
 
 export const XRAY_API_SERVER = `127.0.0.1:${BACKBONE_API_PORT}`;
 export const WATCHDOG_SCRIPT_PATH = "/usr/local/lib/vpn-backbone/watchdog.py";

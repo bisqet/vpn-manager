@@ -68,6 +68,13 @@ SECONDARY_PROBE_URL = os.environ.get(
     "WATCHDOG_SECONDARY_PROBE_URL",
     "http://connectivitycheck.gstatic.com/generate_204",
 )
+HTTPS_PROBE_URL = os.environ.get(
+    "WATCHDOG_HTTPS_PROBE_URL",
+    "https://www.gstatic.com/generate_204",
+)
+
+# Xray-backed tiers must pass HTTPS :443 through exit forwarding (not hijacked to local-hy2).
+TIER_REQUIRES_HTTPS_PROBE = frozenset({"tier1-reality", "tier2-xhttp-tls", "tier5-reverse"})
 
 MAX_EVENTS_LINES = 10_000
 MAX_EVENTS_AGE_DAYS = 30
@@ -285,7 +292,7 @@ def probe_port(
         return False, None, str(exc)
 
 
-def probe_tier(
+def probe_tier_http(
     tier: str,
     url: str = PROBE_URL,
     timeout: float = PROBE_TIMEOUT_S,
@@ -301,6 +308,37 @@ def probe_tier(
         ok2, lat2, info2 = probe_port(port, url=url, timeout=min(timeout, 4))
         return ok2, lat2, f"{info2} (retry-after-rc56)"
     return ok, lat, info
+
+
+def probe_tier(
+    tier: str,
+    url: str = PROBE_URL,
+    timeout: float = PROBE_TIMEOUT_S,
+    retry_on_reset: bool = True,
+) -> tuple[bool, float | None, str]:
+    ok, lat, info = probe_tier_http(tier, url=url, timeout=timeout, retry_on_reset=retry_on_reset)
+    if not ok:
+        return ok, lat, info
+    if tier not in TIER_REQUIRES_HTTPS_PROBE:
+        return ok, lat, info
+    port = tier_probe_port(tier)
+    if port is None:
+        return False, None, "no-probe-port"
+    ok_https, lat_https, info_https = probe_port(port, url=HTTPS_PROBE_URL, timeout=timeout)
+    if ok_https:
+        return True, lat_https if lat_https is not None else lat, f"{info}; https:{info_https}"
+    return False, None, f"{info}; https-fail:{info_https}"
+
+
+def probe_active_path(port: int = ACTIVE_PROBE_PORT) -> tuple[bool, float | None, str]:
+    ok_http, lat_http, info_http = probe_port(port, url=PROBE_URL)
+    if not ok_http:
+        return ok_http, lat_http, info_http
+    ok_https, lat_https, info_https = probe_port(port, url=HTTPS_PROBE_URL)
+    if ok_https:
+        lat = lat_https if lat_https is not None else lat_http
+        return True, lat, f"{info_http}; https:{info_https}"
+    return False, None, f"{info_http}; https-fail:{info_https}"
 
 
 def probe_candidates_parallel(
@@ -544,7 +582,7 @@ def main() -> int:
             continue
 
         ensure_stability_state(st, doc)
-        ok1, lat1, info1 = probe_port(ACTIVE_PROBE_PORT, url=PROBE_URL)
+        ok1, lat1, info1 = probe_active_path(ACTIVE_PROBE_PORT)
         if ok1:
             if active != CDN_TIER:
                 update_tier_probe_stat(st, active, True, lat1)
@@ -566,7 +604,19 @@ def main() -> int:
         else:
             log_event({"type": "probe_fail", "tier": active, "latency_ms": None, "reason": "active_probe"})
             time.sleep(RETRY_DELAY_S)
-            ok2, lat2, info2 = probe_port(ACTIVE_PROBE_PORT, url=SECONDARY_PROBE_URL)
+            ok2, lat2, info2 = probe_active_path(ACTIVE_PROBE_PORT)
+            if not ok2:
+                ok_http, lat_http, info_http = probe_port(ACTIVE_PROBE_PORT, url=SECONDARY_PROBE_URL)
+                if ok_http:
+                    ok_https, lat_https, info_https = probe_port(ACTIVE_PROBE_PORT, url=HTTPS_PROBE_URL)
+                    if ok_https:
+                        ok2 = True
+                        lat2 = lat_https if lat_https is not None else lat_http
+                        info2 = f"{info_http}; https:{info_https}"
+                    else:
+                        info2 = f"{info_http}; https-fail:{info_https}"
+                else:
+                    info2 = info_http
             if ok2:
                 log_event({"type": "probe_ok", "tier": active, "latency_ms": lat2})
                 st["consecutive_active_failures"] = 0
