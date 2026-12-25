@@ -85,13 +85,21 @@ describe("DiscordMonitoringPanel", () => {
     expect(guide?.textContent).toContain("Option 1: Webhook");
     expect((guide as HTMLDetailsElement).open).toBe(false);
 
-    const webhook = container.querySelector('input[name="discord-webhook-url"]') as HTMLInputElement;
-    const botToken = container.querySelector('input[name="discord-bot-token"]') as HTMLInputElement;
-    const channelId = container.querySelector('input[name="discord-channel-id"]') as HTMLInputElement;
+    const form = container.querySelector("form");
+    expect(form?.getAttribute("autocomplete")).toBe("off");
+
+    const webhook = container.querySelector('input[name="discord_webhook_url"]') as HTMLInputElement;
+    const botToken = container.querySelector('input[name="discord_bot_token"]') as HTMLInputElement;
+    const channelId = container.querySelector('input[name="discord_channel_id"]') as HTMLInputElement;
     expect(webhook?.getAttribute("autocomplete")).toBe("new-password");
     expect(webhook?.getAttribute("data-lpignore")).toBe("true");
+    expect(webhook?.getAttribute("data-1p-ignore")).toBe("true");
     expect(botToken?.getAttribute("autocomplete")).toBe("new-password");
+    expect(botToken?.getAttribute("data-1p-ignore")).toBe("true");
+    expect(channelId?.getAttribute("autocomplete")).toBe("one-time-code");
+    expect(channelId?.getAttribute("inputmode")).toBe("numeric");
     expect(channelId?.getAttribute("data-lpignore")).toBe("true");
+    expect(channelId?.getAttribute("data-1p-ignore")).toBe("true");
 
     cleanup();
   });

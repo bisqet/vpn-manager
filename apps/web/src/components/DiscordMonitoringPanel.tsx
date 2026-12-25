@@ -17,7 +17,19 @@ function getErrorMessage(error: unknown) {
   return "Something went wrong.";
 }
 
-const discordSecretAutoComplete = "new-password";
+/** Chrome ignores lone `autocomplete=off` near password fields — form + field hints below. */
+const discordSecretFieldProps = {
+  autoComplete: "new-password" as const,
+  "data-lpignore": "true",
+  "data-1p-ignore": "true",
+};
+
+const discordChannelIdFieldProps = {
+  autoComplete: "one-time-code" as const,
+  inputMode: "numeric" as const,
+  "data-lpignore": "true",
+  "data-1p-ignore": "true",
+};
 
 export default function DiscordMonitoringPanel() {
   const queryClient = useQueryClient();
@@ -115,7 +127,7 @@ export default function DiscordMonitoringPanel() {
         </p>
       </header>
 
-      <form onSubmit={handleSubmit} className="vm-card" style={cardStyle}>
+      <form onSubmit={handleSubmit} className="vm-card" style={cardStyle} autoComplete="off">
         <details data-testid="discord-setup-guide" style={setupGuideStyle}>
           <summary style={setupGuideSummaryStyle}>Setup guide</summary>
           <div style={setupGuideBodyStyle}>
@@ -206,13 +218,13 @@ export default function DiscordMonitoringPanel() {
           Discord webhook URL (optional)
           <input
             type="password"
-            name="discord-webhook-url"
+            name="discord_webhook_url"
+            id="discord_webhook_url"
             value={webhookUrl}
             onChange={(e) => setWebhookUrl(e.target.value)}
             placeholder={dto.webhookUrlConfigured ? `Configured (${dto.webhookUrlMasked})` : "https://discord.com/api/webhooks/…"}
             style={inputStyle}
-            autoComplete={discordSecretAutoComplete}
-            data-lpignore="true"
+            {...discordSecretFieldProps}
           />
         </label>
 
@@ -220,13 +232,13 @@ export default function DiscordMonitoringPanel() {
           Bot token (optional)
           <input
             type="password"
-            name="discord-bot-token"
+            name="discord_bot_token"
+            id="discord_bot_token"
             value={botToken}
             onChange={(e) => setBotToken(e.target.value)}
             placeholder={dto.botTokenConfigured ? "Configured (••••)" : "Bot token from Discord Developer Portal"}
             style={inputStyle}
-            autoComplete={discordSecretAutoComplete}
-            data-lpignore="true"
+            {...discordSecretFieldProps}
           />
         </label>
 
@@ -234,14 +246,13 @@ export default function DiscordMonitoringPanel() {
           Channel ID (required for bot mode)
           <input
             type="text"
-            name="discord-channel-id"
+            name="discord_channel_id"
+            id="discord_channel_id"
             value={channelId}
             onChange={(e) => setChannelId(e.target.value)}
             placeholder={dto.channelIdMasked || "Channel snowflake ID"}
             style={inputStyle}
-            autoComplete="off"
-            data-lpignore="true"
-            inputMode="numeric"
+            {...discordChannelIdFieldProps}
           />
         </label>
 
