@@ -762,7 +762,7 @@ export function ReverseTunnelModal({
                 <pre style={codeBlockStyle}>{bootstrapCommand}</pre>
                 <div style={hintTextStyle}>
                   Paste the one-line command into the target server first. If it errors (for example{" "}
-                  <code>curl</code> cannot reach the panel), use <strong>Copy inline script</strong>{" "}
+                  <code>curl</code> cannot reach the panel), click <strong>Copy inline script</strong>{" "}
                   and paste that instead. For self-signed panel TLS, use <code>curl -kfsSL</code>{" "}
                   instead of <code>curl -fsSL</code>.
                   {bootstrapExpiresAt
@@ -788,9 +788,9 @@ export function ReverseTunnelModal({
                     </li>
                     <li>
                       Click <strong>Enable &amp; generate command</strong> above if you have not
-                      already, then copy <strong>Copy command</strong> and paste the one-line{" "}
+                      already, then click <strong>Copy command</strong> and paste the one-line{" "}
                       <code>curl … | sudo bash</code> on the target server. If it errors (for example{" "}
-                      <code>curl</code> cannot reach the panel), use <strong>Copy inline script</strong>{" "}
+                      <code>curl</code> cannot reach the panel), click <strong>Copy inline script</strong>{" "}
                       and paste that instead.
                     </li>
                     <li>
@@ -943,9 +943,9 @@ export function ReverseTunnelModal({
                     tunnel portal on this panel automatically.
                   </li>
                   <li>
-                    On <strong>{guide.targetServerLabel}</strong>, open web console or SSH. Copy{" "}
+                    On <strong>{guide.targetServerLabel}</strong>, open web console or SSH. Click{" "}
                     <strong>Copy command</strong> and paste the one-line <code>curl … | sudo bash</code>.
-                    If it errors, use <strong>Copy inline script</strong> and paste that instead.
+                    If it errors, click <strong>Copy inline script</strong> and paste that instead.
                   </li>
                   <li>
                     Click <strong>Test connection</strong> to verify SSH through the CDN tunnel to{" "}
