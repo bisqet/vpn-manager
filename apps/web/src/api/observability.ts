@@ -1,5 +1,19 @@
 import { apiFetch } from "./client";
 
+export type OnChainMetrics = {
+  requests24h: number;
+  failures24h: number;
+  failureRatePct24h: number | null;
+  successRatePct24h: number | null;
+  requests7d: number;
+  failures7d: number;
+  failureRatePct7d: number | null;
+  requestsAllTime: number;
+  failuresAllTime: number;
+  errorBreakdown24h: Record<string, number>;
+  effectiveAvailabilityPct24h: number | null;
+};
+
 export type DistributedProfileMetrics = {
   profileKind: string;
   label: string;
@@ -33,7 +47,9 @@ export type DistributedProfileMetrics = {
       downtime_s: number;
       outages: number;
     }>;
+    effectivePct24h: number | null;
   };
+  onChain: OnChainMetrics;
 };
 
 export type ChainSegmentTunnelMetrics = {
@@ -47,6 +63,7 @@ export type ChainSegmentTunnelMetrics = {
   toLabel: string;
   probePort: number;
   availability: DistributedProfileMetrics["availability"];
+  onChain: OnChainMetrics;
 };
 
 export async function fetchRelayDistributedProfiles(relayPairId: number): Promise<{

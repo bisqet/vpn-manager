@@ -9,6 +9,7 @@ import {
   type ProbeOutcomeSample,
 } from "./probeSampleRing";
 import type { ChainTunnelSegment } from "./chainSegmentList";
+import { buildOnChainMetricsDto, type OnChainMetricsDto } from "./onChainRecord";
 
 export type ChainSegmentMetricsDto = {
   chainId: number;
@@ -31,7 +32,9 @@ export type ChainSegmentMetricsDto = {
     lastErrorAt: string | null;
     recentErrors: Array<{ at: string; error: string }>;
     timeline24h: ReturnType<typeof computeProbeTimeline24h>;
+    effectivePct24h: number | null;
   };
+  onChain: OnChainMetricsDto;
 };
 
 type SegmentRow = {
@@ -47,6 +50,10 @@ type SegmentRow = {
   last_latency_ms: number | null;
   last_error: string | null;
   last_error_at: string | null;
+  hourly_on_chain_json: string;
+  on_chain_error_json: string;
+  on_chain_requests_total: number;
+  on_chain_failures_total: number;
 };
 
 export function recordChainSegmentProbe(opts: {
@@ -93,7 +100,8 @@ export function listChainSegmentMetricsForChain(
   const rows = db
     .query<SegmentRow, [number]>(
       `SELECT chain_id, segment_index, from_hop_position, to_hop_position, from_profile_id, to_profile_id,
-              probe_port, probe_samples_json, last_probe_at, last_latency_ms, last_error, last_error_at
+              probe_port, probe_samples_json, last_probe_at, last_latency_ms, last_error, last_error_at,
+              hourly_on_chain_json, on_chain_error_json, on_chain_requests_total, on_chain_failures_total
        FROM chain_segment_tunnel_metrics
        WHERE chain_id = ? ORDER BY segment_index ASC`,
     )
@@ -106,6 +114,15 @@ export function listChainSegmentMetricsForChain(
     const row = byIndex.get(seg.segmentIndex);
     const probes = parseProbeSampleRingJson(row?.probe_samples_json);
     const counts24 = countProbeOutcomes(probes, nowMs, 24 * 3_600_000);
+    const probePct24h = computeAvailabilityPercent(probes, nowMs, 24 * 3_600_000);
+    const onChain = buildOnChainMetricsDto({
+      hourlyJson: row?.hourly_on_chain_json,
+      errorJson: row?.on_chain_error_json,
+      requestsTotal: row?.on_chain_requests_total ?? 0,
+      failuresTotal: row?.on_chain_failures_total ?? 0,
+      probePct24h,
+      nowMs,
+    });
     return {
       chainId: seg.chainId,
       segmentIndex: seg.segmentIndex,
@@ -117,7 +134,7 @@ export function listChainSegmentMetricsForChain(
       toLabel: seg.toLabel,
       probePort: row?.probe_port ?? 443,
       availability: {
-        pct24h: computeAvailabilityPercent(probes, nowMs, 24 * 3_600_000),
+        pct24h: probePct24h,
         pct7d: computeAvailabilityPercent(probes, nowMs, 7 * 24 * 3_600_000),
         probeOk24h: counts24.ok,
         probeFail24h: counts24.fail,
@@ -127,7 +144,9 @@ export function listChainSegmentMetricsForChain(
         lastErrorAt: row?.last_error_at ?? null,
         recentErrors: recentErrorEvents(probes, 8),
         timeline24h: computeProbeTimeline24h(probes, nowMs),
+        effectivePct24h: onChain.effectiveAvailabilityPct24h,
       },
+      onChain,
     };
   });
 }
@@ -139,9 +158,18 @@ export function rollupChainTunnelHealth(
     return { pct24h: null, segmentCount: 0, unhealthySegments: 0 };
   }
   const pcts = segments.map((s) => s.availability.pct24h).filter((p): p is number => p != null);
-  const unhealthy = segments.filter((s) => s.availability.pct24h != null && s.availability.pct24h < 95).length;
-  if (pcts.length === 0) return { pct24h: null, segmentCount: segments.length, unhealthySegments: unhealthy };
-  const avg = pcts.reduce((a, b) => a + b, 0) / pcts.length;
+  const effectivePcts = segments
+    .map((s) => s.availability.effectivePct24h ?? s.availability.pct24h)
+    .filter((p): p is number => p != null);
+  const unhealthy = segments.filter((s) => {
+    const e = s.availability.effectivePct24h ?? s.availability.pct24h;
+    return e != null && e < 95;
+  }).length;
+  if (effectivePcts.length === 0 && pcts.length === 0) {
+    return { pct24h: null, segmentCount: segments.length, unhealthySegments: unhealthy };
+  }
+  const rollupSource = effectivePcts.length > 0 ? effectivePcts : pcts;
+  const avg = rollupSource.reduce((a, b) => a + b, 0) / rollupSource.length;
   return {
     pct24h: Math.round(avg * 10) / 10,
     segmentCount: segments.length,

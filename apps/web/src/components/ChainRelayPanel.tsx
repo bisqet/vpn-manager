@@ -3,7 +3,7 @@ import type { CSSProperties, FormEvent } from "react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { ApiError, apiFetch } from "../api/client";
-import { DistributedProfileStatsPanel } from "./ChainObservabilityPanels";
+import { ChainSegmentTunnelPanel, DistributedProfileStatsPanel } from "./ChainObservabilityPanels";
 import {
   createVpnUser,
   fetchVpnUsers,
@@ -716,8 +716,9 @@ export function ChainRelayPanel({
             ) : null
           ) : null}
           {relayPairId !== null && relay?.applyStatus === "applied" ? (
-            <DistributedProfileStatsPanel relayPairId={relayPairId} chainId={chainId} hopCount={hopCount} />
+            <DistributedProfileStatsPanel relayPairId={relayPairId} />
           ) : null}
+          <ChainSegmentTunnelPanel chainId={chainId} hopCount={hopCount} />
         </div>
 
         <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>

@@ -14,7 +14,6 @@ import {
   RELAY_STATS_PORTS,
   xrayCdnStatsPort,
 } from "./relayStatsConfig";
-import { resolveSidecarTls } from "./relayProfileNames";
 import { relayPairConfigSchema, type RelayPairConfig } from "./types";
 import {
   aggregateDistributedProfileTrafficFromProbeSections,
@@ -22,6 +21,11 @@ import {
   resolveEnabledDistributedProfileKinds,
 } from "../observability/distributedProfileAggregate";
 import { recordDistributedProfileObservability } from "../observability/distributedProfileStore";
+import {
+  buildRelayEntryOnChainLogProbeSnippet,
+  buildRelayExitOnChainLogProbeSnippet,
+  ingestRelayOnChainFromProbeStdout,
+} from "../observability/onChainRelayIngest";
 
 export type TrafficDelta = {
   upload: number;
@@ -652,8 +656,17 @@ export async function syncRelayPairTrafficStats(opts: {
 
   try {
     const exitRes = await execSshWithMgmtTunnelFallback(sshExec, exitConn, {
-      remoteScript: buildExitStatsProbeScript({ statsSecret, xrayCdnPort }),
+      remoteScript:
+        buildExitStatsProbeScript({ statsSecret, xrayCdnPort }) +
+        "\n" +
+        buildRelayExitOnChainLogProbeSnippet(db, relayPairId),
       timeoutMs: 20_000,
+    });
+    ingestRelayOnChainFromProbeStdout({
+      db,
+      relayPairId,
+      stdout: exitRes.stdout,
+      nowMs: Date.now(),
     });
     const sections = parseDelimitedProbeOutput(exitRes.stdout);
     Object.assign(probeSections, sections);
@@ -707,6 +720,23 @@ export async function syncRelayPairTrafficStats(opts: {
     };
   }
 
+  const entryConnForOnChain = await loadProfileSshConn(db, masterKey, pair.entry_profile_id);
+  if (entryConnForOnChain) {
+    try {
+      const entryOnChainRes = await execSshWithMgmtTunnelFallback(sshExec, entryConnForOnChain, {
+        remoteScript: buildRelayEntryOnChainLogProbeSnippet(db, relayPairId),
+        timeoutMs: 15_000,
+      });
+      ingestRelayOnChainFromProbeStdout({
+        db,
+        relayPairId,
+        stdout: entryOnChainRes.stdout,
+        nowMs: Date.now(),
+      });
+    } catch {
+      // Non-fatal: exit stats are still valid
+    }
+  }
   const probedAt = new Date().toISOString();
   const nowMs = Date.now();
   try {
