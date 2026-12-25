@@ -24,6 +24,27 @@ type MgmtTunnelDto = {
   cdnOriginPort: number | null;
 };
 
+type MgmtTunnelSetupGuide = {
+  targetServerLabel: string;
+  targetServerHost: string;
+  targetServerSshPort: number;
+  panelPublicHost: string;
+  bridgeSystemdUnit: string;
+  portalSystemdUnit: string;
+  vlessReality: {
+    portalTcpPort: number;
+    targetSni: string;
+  };
+  cdn: {
+    deliveryDomain: string | null;
+    originHost: string;
+    originHttpsPort: number;
+    webSocketPath: string;
+    hostHeader: string | null;
+    panelLoopbackOriginPort: number;
+  };
+};
+
 type MgmtTunnelGetResponse = {
   profile: { id: number; label: string; host: string; sshPort: number };
   tunnel: MgmtTunnelDto | null;
@@ -37,6 +58,7 @@ type MgmtTunnelGetResponse = {
   };
   nginxSnippet: string;
   uninstallCommand: string;
+  setupGuide: MgmtTunnelSetupGuide;
 };
 
 type MgmtTunnelSaveResponse = {
@@ -44,9 +66,12 @@ type MgmtTunnelSaveResponse = {
   bootstrapToken: string;
   bootstrapUrl: string;
   bootstrapCommand: string;
+  inlineScript: string;
+  inlineCommand: string;
   bootstrapExpiresAt: string;
   nginxSnippet: string | null;
   uninstallCommand: string;
+  setupGuide: MgmtTunnelSetupGuide;
   portalApply: {
     applied: boolean;
     activeTunnels: number;
@@ -58,6 +83,8 @@ type MgmtTunnelTokenResponse = {
   bootstrapToken: string;
   bootstrapUrl: string;
   bootstrapCommand: string;
+  inlineScript: string;
+  inlineCommand: string;
   bootstrapExpiresAt: string;
 };
 
@@ -118,6 +145,68 @@ async function copyText(text: string): Promise<boolean> {
   return false;
 }
 
+function mergeSetupGuide(
+  base: MgmtTunnelSetupGuide | null,
+  profile: ReverseTunnelModalProps["profile"],
+  form: {
+    panelHost: string;
+    realityPort: string;
+    realitySni: string;
+    cdnDomain: string;
+    cdnPath: string;
+    cdnOriginPort: string;
+  },
+): MgmtTunnelSetupGuide {
+  const panelPublicHost = form.panelHost.trim() || base?.panelPublicHost || defaultBrowserHost();
+  const trimmedPath = form.cdnPath.trim() || "mgmt-tunnel";
+  const webSocketPath = trimmedPath.startsWith("/") ? trimmedPath : `/${trimmedPath}`;
+  const deliveryDomain = form.cdnDomain.trim() || base?.cdn.deliveryDomain || null;
+
+  return {
+    targetServerLabel: profile.label,
+    targetServerHost: profile.host,
+    targetServerSshPort: profile.sshPort,
+    panelPublicHost,
+    bridgeSystemdUnit: base?.bridgeSystemdUnit ?? "vpn-manager-mgmt-bridge.service",
+    portalSystemdUnit: base?.portalSystemdUnit ?? "vpn-manager-mgmt-portal.service",
+    vlessReality: {
+      portalTcpPort:
+        Number(form.realityPort) || base?.vlessReality.portalTcpPort || 24443,
+      targetSni: form.realitySni.trim() || base?.vlessReality.targetSni || "www.microsoft.com",
+    },
+    cdn: {
+      deliveryDomain,
+      originHost: panelPublicHost,
+      originHttpsPort: 443,
+      webSocketPath,
+      hostHeader: deliveryDomain,
+      panelLoopbackOriginPort:
+        Number(form.cdnOriginPort) || base?.cdn.panelLoopbackOriginPort || 24444,
+    },
+  };
+}
+
+function GuideValueCopy(props: {
+  copyKey: string;
+  value: string;
+  copiedKey: string | null;
+  onCopy: (key: string, text: string) => void;
+}) {
+  const { copyKey, value, copiedKey, onCopy } = props;
+  return (
+    <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+      <code>{value}</code>
+      <button
+        type="button"
+        onClick={() => void onCopy(copyKey, value)}
+        style={guideCopyButtonStyle}
+      >
+        {copiedKey === copyKey ? "Copied!" : "Copy"}
+      </button>
+    </span>
+  );
+}
+
 export function ReverseTunnelModal({
   profile,
   triggeredByFailure = false,
@@ -144,9 +233,11 @@ export function ReverseTunnelModal({
   // Active state & generated artifacts
   const [currentTunnel, setCurrentTunnel] = useState<MgmtTunnelDto | null>(null);
   const [bootstrapCommand, setBootstrapCommand] = useState<string | null>(null);
+  const [inlineCommand, setInlineCommand] = useState<string | null>(null);
   const [bootstrapExpiresAt, setBootstrapExpiresAt] = useState<string | null>(null);
   const [nginxSnippet, setNginxSnippet] = useState<string | null>(null);
   const [uninstallCommand, setUninstallCommand] = useState<string | null>(null);
+  const [setupGuideBase, setSetupGuideBase] = useState<MgmtTunnelSetupGuide | null>(null);
   const [portalWarning, setPortalWarning] = useState<string | null>(null);
 
   const [saving, setSaving] = useState(false);
@@ -168,6 +259,7 @@ export function ReverseTunnelModal({
         setCurrentTunnel(data.tunnel);
         setNginxSnippet(data.nginxSnippet);
         setUninstallCommand(data.uninstallCommand);
+        setSetupGuideBase(data.setupGuide);
 
         const initialHost =
           data.tunnel?.panelHost || data.panelDefaults.panelHost || defaultBrowserHost();
@@ -257,9 +349,11 @@ export function ReverseTunnelModal({
 
       setCurrentTunnel(res.tunnel);
       setBootstrapCommand(res.bootstrapCommand);
+      setInlineCommand(res.inlineCommand);
       setBootstrapExpiresAt(res.bootstrapExpiresAt);
       if (res.nginxSnippet) setNginxSnippet(res.nginxSnippet);
       setUninstallCommand(res.uninstallCommand);
+      setSetupGuideBase(res.setupGuide);
       if (!res.portalApply.applied && res.portalApply.error) {
         setPortalWarning(
           `Tunnel config saved, but reloading vpn-manager-mgmt-portal.service on this panel reported: ${res.portalApply.error}`,
@@ -282,6 +376,7 @@ export function ReverseTunnelModal({
         { method: "POST" },
       );
       setBootstrapCommand(res.bootstrapCommand);
+      setInlineCommand(res.inlineCommand);
       setBootstrapExpiresAt(res.bootstrapExpiresAt);
     } catch (err) {
       setActionError(getErrorMessage(err));
@@ -302,6 +397,7 @@ export function ReverseTunnelModal({
       );
       setCurrentTunnel(null);
       setBootstrapCommand(null);
+      setInlineCommand(null);
       setBootstrapExpiresAt(null);
       setUninstallCommand(res.uninstallCommand);
       if (!res.portalApply.applied && res.portalApply.error) {
@@ -328,11 +424,20 @@ export function ReverseTunnelModal({
     }
   }
 
-  const effectiveRealityPort = Number(realityPort) || 24443;
   const effectiveCdnPath = cdnPath.trim().startsWith("/")
     ? cdnPath.trim()
     : `/${cdnPath.trim() || "mgmt-tunnel"}`;
   const effectiveCdnOriginPort = Number(cdnOriginPort) || 24444;
+  const guide = mergeSetupGuide(setupGuideBase, profile, {
+    panelHost,
+    realityPort,
+    realitySni,
+    cdnDomain,
+    cdnPath,
+    cdnOriginPort,
+  });
+  const cdnDeliveryLabel =
+    guide.cdn.deliveryDomain ?? (cdnDomain.trim() || "your CDN delivery domain from the form above");
   const liveNginxSnippet =
     nginxSnippet ??
     `location ${effectiveCdnPath} {
@@ -425,8 +530,7 @@ export function ReverseTunnelModal({
               >
                 <div style={modeCardTitleStyle}>1. VLESS-Reality</div>
                 <div style={modeCardDescStyle}>
-                  No CDN needed. Masks the reverse SSH tunnel as TLS 1.3 traffic to a whitelisted
-                  SNI.
+                  Masks the reverse SSH tunnel as TLS 1.3 traffic to a whitelisted SNI.
                 </div>
               </button>
 
@@ -540,18 +644,32 @@ export function ReverseTunnelModal({
               <div style={codeSectionStyle}>
                 <div style={codeHeaderStyle}>
                   <strong>One-line bootstrap command (single-use, expires in 15 min)</strong>
-                  <button
-                    onClick={() => void handleCopy("bootstrap", bootstrapCommand)}
-                    style={smallButtonStyle}
-                    type="button"
-                  >
-                    {copiedKey === "bootstrap" ? "Copied!" : "Copy command"}
-                  </button>
+                  <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                    <button
+                      onClick={() => void handleCopy("bootstrap", bootstrapCommand)}
+                      style={smallButtonStyle}
+                      type="button"
+                    >
+                      {copiedKey === "bootstrap" ? "Copied!" : "Copy command"}
+                    </button>
+                    {inlineCommand ? (
+                      <button
+                        onClick={() => void handleCopy("inline", inlineCommand)}
+                        style={smallButtonStyle}
+                        type="button"
+                      >
+                        {copiedKey === "inline" ? "Copied!" : "Copy inline script"}
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
                 <pre style={codeBlockStyle}>{bootstrapCommand}</pre>
                 <div style={hintTextStyle}>
                   If your panel uses a self-signed TLS certificate, replace <code>curl -fsSL</code>{" "}
-                  with <code>curl -kfsSL</code>.
+                  with <code>curl -kfsSL</code>. If the remote server cannot reach this panel on
+                  port 2053 (common with CDN mode or blocked management ports), use{" "}
+                  <strong>Copy inline script</strong> and paste it into your provider&apos;s web
+                  console instead of curling the bootstrap URL.
                   {bootstrapExpiresAt
                     ? ` Token expires at ${new Date(bootstrapExpiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`
                     : ""}
@@ -575,54 +693,236 @@ export function ReverseTunnelModal({
               </div>
             ) : null}
 
-            <div style={instructionsBoxStyle}>
-              <div style={instructionsTitleStyle}>
+            <details
+              data-testid="mgmt-tunnel-setup-guide"
+              style={instructionsDetailsStyle}
+            >
+              <summary style={instructionsSummaryStyle}>
                 Step-by-step instructions (
                 {selectedMode === "vless-reality" ? "VLESS-Reality" : "Reverse tunnel SSH through CDN"})
-              </div>
+              </summary>
               {selectedMode === "vless-reality" ? (
                 <ol style={instructionsListStyle}>
                   <li>
-                    Ensure TCP port <code>{effectiveRealityPort}</code> is open in the firewall on
-                    this panel server (UFW is updated automatically when active).
+                    On this panel server (
+                    <GuideValueCopy
+                      copyKey="guide-panel-host"
+                      value={guide.panelPublicHost}
+                      copiedKey={copiedKey}
+                      onCopy={handleCopy}
+                    />
+                    ), open inbound TCP{" "}
+                    <GuideValueCopy
+                      copyKey="guide-reality-port"
+                      value={String(guide.vlessReality.portalTcpPort)}
+                      copiedKey={copiedKey}
+                      onCopy={handleCopy}
+                    />{" "}
+                    (Reality portal port). UFW on the panel is updated automatically when the tunnel
+                    is active.
                   </li>
                   <li>
-                    Click <strong>Enable &amp; generate command</strong> above to start the panel
-                    portal and create a single-use bootstrap link.
+                    Click <strong>Enable &amp; generate command</strong> above. That starts{" "}
+                    <GuideValueCopy
+                      copyKey="guide-portal-unit"
+                      value={guide.portalSystemdUnit}
+                      copiedKey={copiedKey}
+                      onCopy={handleCopy}
+                    />{" "}
+                    on the panel and issues a single-use bootstrap token (the outbound bridge targets
+                    SNI{" "}
+                    <GuideValueCopy
+                      copyKey="guide-reality-sni"
+                      value={guide.vlessReality.targetSni}
+                      copiedKey={copiedKey}
+                      onCopy={handleCopy}
+                    />
+                    ).
                   </li>
                   <li>
-                    Open your VPS provider&apos;s web console / VNC for{" "}
-                    <strong>{profile.label}</strong>, paste and run the generated one-line command
-                    (takes ~15 s and installs <code>vpn-manager-mgmt-bridge.service</code>).
+                    Open your VPS provider&apos;s web console for{" "}
+                    <strong>
+                      {guide.targetServerLabel}
+                    </strong>{" "}
+                    (
+                    <GuideValueCopy
+                      copyKey="guide-target-host"
+                      value={guide.targetServerHost}
+                      copiedKey={copiedKey}
+                      onCopy={handleCopy}
+                    />
+                    , SSH port{" "}
+                    <GuideValueCopy
+                      copyKey="guide-target-ssh"
+                      value={String(guide.targetServerSshPort)}
+                      copiedKey={copiedKey}
+                      onCopy={handleCopy}
+                    />
+                    ) and run the bootstrap:
+                    <ul style={instructionsSubListStyle}>
+                      <li>
+                        If the server can reach this panel&apos;s HTTPS bootstrap URL, copy{" "}
+                        <strong>Copy command</strong> and paste the one-line{" "}
+                        <code>curl … | sudo bash</code> command.
+                        {bootstrapCommand ? (
+                          <>
+                            {" "}
+                            Current command:{" "}
+                            <GuideValueCopy
+                              copyKey="guide-bootstrap-curl"
+                              value={bootstrapCommand}
+                              copiedKey={copiedKey}
+                              onCopy={handleCopy}
+                            />
+                          </>
+                        ) : (
+                          <> Generate it with <strong>Enable &amp; generate command</strong> first.</>
+                        )}
+                      </li>
+                      <li>
+                        If the server cannot <code>curl</code> the panel (for example management port{" "}
+                        <code>2053</code> or the bootstrap URL is blocked), use{" "}
+                        <strong>Copy inline script</strong> instead and paste the heredoc into the
+                        console (installs{" "}
+                        <GuideValueCopy
+                          copyKey="guide-bridge-unit"
+                          value={guide.bridgeSystemdUnit}
+                          copiedKey={copiedKey}
+                          onCopy={handleCopy}
+                        />
+                        ).
+                      </li>
+                    </ul>
                   </li>
                   <li>
-                    Click <strong>Test connection</strong> below to verify SSH now works over
-                    VLESS-Reality.
+                    Return here and click <strong>Test connection</strong> to confirm SSH to{" "}
+                    <strong>{guide.targetServerLabel}</strong> works over VLESS-Reality to{" "}
+                    <code>{guide.panelPublicHost}:{guide.vlessReality.portalTcpPort}</code>.
                   </li>
                 </ol>
               ) : (
                 <ol style={instructionsListStyle}>
                   <li>
-                    Point your CDN origin (Yandex Cloud CDN or Cloudflare) to this panel server over
-                    HTTPS and allow WebSocket upgrades on <code>{effectiveCdnPath}</code>.
+                    In <strong>Yandex Cloud CDN</strong> or <strong>Cloudflare</strong>, create (or
+                    edit) a CDN resource with these exact origin settings:
+                    <ul style={instructionsSubListStyle}>
+                      <li>
+                        Origin host / address:{" "}
+                        <GuideValueCopy
+                          copyKey="guide-cdn-origin-host"
+                          value={guide.cdn.originHost}
+                          copiedKey={copiedKey}
+                          onCopy={handleCopy}
+                        />
+                      </li>
+                      <li>
+                        Origin port:{" "}
+                        <GuideValueCopy
+                          copyKey="guide-cdn-origin-https"
+                          value={String(guide.cdn.originHttpsPort)}
+                          copiedKey={copiedKey}
+                          onCopy={handleCopy}
+                        />{" "}
+                        (HTTPS to nginx on this panel)
+                      </li>
+                      <li>
+                        WebSocket path to forward:{" "}
+                        <GuideValueCopy
+                          copyKey="guide-cdn-ws-path"
+                          value={guide.cdn.webSocketPath}
+                          copiedKey={copiedKey}
+                          onCopy={handleCopy}
+                        />{" "}
+                        — enable <strong>WebSocket</strong> / long-lived HTTP upgrades in the CDN
+                        provider.
+                      </li>
+                      <li>
+                        Delivery domain (copy into <strong>CDN Delivery Domain</strong> above if not
+                        saved yet):{" "}
+                        {guide.cdn.deliveryDomain ? (
+                          <GuideValueCopy
+                            copyKey="guide-cdn-delivery"
+                            value={guide.cdn.deliveryDomain}
+                            copiedKey={copiedKey}
+                            onCopy={handleCopy}
+                          />
+                        ) : (
+                          <code>{cdnDeliveryLabel}</code>
+                        )}
+                      </li>
+                      <li>
+                        <code>Host</code> / SNI header the edge should send to origin:{" "}
+                        {guide.cdn.hostHeader ? (
+                          <GuideValueCopy
+                            copyKey="guide-cdn-host-header"
+                            value={guide.cdn.hostHeader}
+                            copiedKey={copiedKey}
+                            onCopy={handleCopy}
+                          />
+                        ) : (
+                          <em>same as your delivery domain once entered</em>
+                        )}
+                      </li>
+                    </ul>
                   </li>
                   <li>
-                    Add the <code>location {effectiveCdnPath}</code> block shown above to nginx on
-                    this panel server and reload nginx (
-                    <code>sudo nginx -t &amp;&amp; sudo systemctl reload nginx</code>).
+                    On this panel server, add the nginx <code>location {guide.cdn.webSocketPath}</code>{" "}
+                    block (above) proxying to loopback port{" "}
+                    <GuideValueCopy
+                      copyKey="guide-cdn-loopback"
+                      value={String(guide.cdn.panelLoopbackOriginPort)}
+                      copiedKey={copiedKey}
+                      onCopy={handleCopy}
+                    />
+                    , then reload:{" "}
+                    <GuideValueCopy
+                      copyKey="guide-nginx-reload"
+                      value="sudo nginx -t && sudo systemctl reload nginx"
+                      copiedKey={copiedKey}
+                      onCopy={handleCopy}
+                    />
                   </li>
                   <li>
-                    Click <strong>Enable &amp; generate command</strong>, then open your VPS
-                    provider&apos;s web console / VNC for <strong>{profile.label}</strong> and run
-                    the generated one-line command.
+                    Click <strong>Enable &amp; generate command</strong> (starts{" "}
+                    <code>{guide.portalSystemdUnit}</code> on the panel).
                   </li>
                   <li>
-                    Click <strong>Test connection</strong> below to verify SSH works through the CDN
-                    reverse tunnel.
+                    On{" "}
+                    <strong>{guide.targetServerLabel}</strong> (
+                    <GuideValueCopy
+                      copyKey="guide-target-host-cdn"
+                      value={guide.targetServerHost}
+                      copiedKey={copiedKey}
+                      onCopy={handleCopy}
+                    />
+                    ) open the provider web console and install the bridge (
+                    <code>{guide.bridgeSystemdUnit}</code>):
+                    <ul style={instructionsSubListStyle}>
+                      <li>
+                        Preferred when reachable: <strong>Copy command</strong> (
+                        <code>curl … | sudo bash</code> via CDN / HTTPS).
+                      </li>
+                      <li>
+                        If the server cannot reach the panel bootstrap URL on port{" "}
+                        <code>2053</code> or your management HTTPS port, use{" "}
+                        <strong>Copy inline script</strong> (outbound tunnel uses delivery domain{" "}
+                        {guide.cdn.deliveryDomain ? (
+                          <code>{guide.cdn.deliveryDomain}</code>
+                        ) : (
+                          <code>{cdnDeliveryLabel}</code>
+                        )}{" "}
+                        on <code>443</code>).
+                      </li>
+                    </ul>
+                  </li>
+                  <li>
+                    Click <strong>Test connection</strong> to verify SSH to{" "}
+                    <strong>{guide.targetServerLabel}</strong> via CDN WebSocket path{" "}
+                    <code>{guide.cdn.webSocketPath}</code>.
                   </li>
                 </ol>
               )}
-            </div>
+            </details>
 
             {testResult ? (
               <div
@@ -882,28 +1182,51 @@ const hintTextStyle: CSSProperties = {
   lineHeight: 1.4,
 };
 
-const instructionsBoxStyle: CSSProperties = {
-  borderRadius: "12px",
-  border: "1px solid #e2e8f0",
-  background: "#f8fafc",
-  padding: "14px 16px",
+const instructionsDetailsStyle: CSSProperties = {
+  fontSize: "13px",
+  color: "#374151",
+  background: "#f9fafb",
+  border: "1px solid #e5e7eb",
+  borderRadius: "10px",
+  padding: "10px 12px",
 };
 
-const instructionsTitleStyle: CSSProperties = {
-  fontSize: "13px",
-  fontWeight: 700,
+const instructionsSummaryStyle: CSSProperties = {
+  cursor: "pointer",
+  fontWeight: 600,
   color: "#0f172a",
-  marginBottom: "8px",
 };
 
 const instructionsListStyle: CSSProperties = {
-  margin: 0,
+  margin: "8px 0 0",
   paddingLeft: "20px",
   display: "grid",
-  gap: "6px",
+  gap: "8px",
   fontSize: "13px",
   color: "#334155",
+  lineHeight: 1.55,
+};
+
+const instructionsSubListStyle: CSSProperties = {
+  margin: "6px 0 0",
+  paddingLeft: "18px",
+  display: "grid",
+  gap: "6px",
+  fontSize: "12px",
+  color: "#475569",
   lineHeight: 1.5,
+};
+
+const guideCopyButtonStyle: CSSProperties = {
+  borderRadius: "6px",
+  border: "1px solid #cbd5e1",
+  background: "#ffffff",
+  color: "#0f172a",
+  padding: "2px 8px",
+  fontSize: "11px",
+  fontWeight: 600,
+  cursor: "pointer",
+  verticalAlign: "middle",
 };
 
 const primaryButtonStyle: CSSProperties = {

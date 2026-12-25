@@ -5,9 +5,12 @@ import { z } from "zod";
 import {
   MGMT_BRIDGE_UNINSTALL_COMMAND,
   normalizeCdnPath,
+  buildMgmtTunnelSetupGuide,
   renderCdnNginxLocationSnippet,
+  renderMgmtBootstrapInlineCommand,
   renderMgmtBridgeBootstrapScript,
 } from "../vpn/mgmtTunnelConfig";
+import type { MgmtTunnelPanelSettings, ProfileMgmtTunnelRow } from "../vpn/mgmtTunnelDb";
 import {
   consumeMgmtTunnelBootstrapToken,
   createMgmtTunnelBootstrapToken,
@@ -104,6 +107,70 @@ function buildBootstrapOneLiner(bootstrapUrl: string): string {
   return `curl -fsSL "${bootstrapUrl}" | sudo bash`;
 }
 
+function panelPublicHostFromRequest(c: Context, tunnel: ProfileMgmtTunnelRow | null, panel: MgmtTunnelPanelSettings): string {
+  const fallback =
+    tunnel?.mode === "cdn-ws"
+      ? tunnel.panel_host || tunnel.cdn_domain
+      : tunnel?.panel_host;
+  const base = deriveBootstrapBaseUrl(c, fallback);
+  try {
+    const host = new URL(base).hostname.trim();
+    if (host) return host;
+  } catch {
+    // fall through
+  }
+  return (tunnel?.panel_host || panel.panelHost || "").trim();
+}
+
+function resolveSetupGuide(
+  c: Context,
+  profile: { label: string; host: string; ssh_port: number },
+  panel: MgmtTunnelPanelSettings,
+  tunnel: ProfileMgmtTunnelRow | null,
+  cdnPath: string,
+  cdnOriginPort: number,
+) {
+  const host = panelPublicHostFromRequest(c, tunnel, panel);
+  const panelPublicHost = (tunnel?.panel_host || panel.panelHost || host).trim() || host;
+  return buildMgmtTunnelSetupGuide({
+    profile,
+    panel,
+    tunnel,
+    panelPublicHost,
+    cdnPath,
+    cdnOriginPort,
+  });
+}
+
+function buildBootstrapArtifacts(args: {
+  c: Context;
+  tunnel: ProfileMgmtTunnelRow;
+  profile: { ssh_port: number };
+  panel: MgmtTunnelPanelSettings;
+  token: { rawToken: string; expiresAt: string };
+}) {
+  const { tunnel } = args;
+  const baseUrl = deriveBootstrapBaseUrl(
+    args.c,
+    tunnel.mode === "cdn-ws" ? (tunnel.panel_host || tunnel.cdn_domain) : tunnel.panel_host,
+  );
+  const bootstrapUrl = `${baseUrl}/api/mgmt-tunnel/bootstrap/${args.token.rawToken}`;
+  const inlineScript = renderMgmtBridgeBootstrapScript({
+    tunnel,
+    sshPort: args.profile.ssh_port,
+    panel: args.panel,
+  });
+
+  return {
+    bootstrapToken: args.token.rawToken,
+    bootstrapUrl,
+    bootstrapCommand: buildBootstrapOneLiner(bootstrapUrl),
+    inlineScript,
+    inlineCommand: renderMgmtBootstrapInlineCommand(inlineScript),
+    bootstrapExpiresAt: args.token.expiresAt,
+  };
+}
+
 export function profileMgmtTunnelRoutes(db: Database, opts: MgmtTunnelRoutesOptions) {
   const app = new Hono();
 
@@ -137,6 +204,7 @@ export function profileMgmtTunnelRoutes(db: Database, opts: MgmtTunnelRoutesOpti
         originPort: effectiveCdnOriginPort,
       }),
       uninstallCommand: MGMT_BRIDGE_UNINSTALL_COMMAND,
+      setupGuide: resolveSetupGuide(c, profile, panel, tunnel, effectiveCdnPath, effectiveCdnOriginPort),
     });
   });
 
@@ -205,18 +273,17 @@ export function profileMgmtTunnelRoutes(db: Database, opts: MgmtTunnelRoutesOpti
     });
 
     const token = createMgmtTunnelBootstrapToken(db, id);
-    const baseUrl = deriveBootstrapBaseUrl(
+    const bootstrap = buildBootstrapArtifacts({
       c,
-      tunnelRow.mode === "cdn-ws" ? (tunnelRow.panel_host || tunnelRow.cdn_domain) : tunnelRow.panel_host,
-    );
-    const bootstrapUrl = `${baseUrl}/api/mgmt-tunnel/bootstrap/${token.rawToken}`;
+      tunnel: tunnelRow,
+      profile,
+      panel,
+      token,
+    });
 
     return c.json({
       tunnel: toProfileMgmtTunnelDto(tunnelRow),
-      bootstrapToken: token.rawToken,
-      bootstrapUrl,
-      bootstrapCommand: buildBootstrapOneLiner(bootstrapUrl),
-      bootstrapExpiresAt: token.expiresAt,
+      ...bootstrap,
       nginxSnippet:
         tunnelRow.mode === "cdn-ws"
           ? renderCdnNginxLocationSnippet({
@@ -225,6 +292,14 @@ export function profileMgmtTunnelRoutes(db: Database, opts: MgmtTunnelRoutesOpti
             })
           : null,
       uninstallCommand: MGMT_BRIDGE_UNINSTALL_COMMAND,
+      setupGuide: resolveSetupGuide(
+        c,
+        profile,
+        panel,
+        tunnelRow,
+        normalizeCdnPath(tunnelRow.cdn_path),
+        tunnelRow.cdn_origin_port ?? panel.cdnOriginPort ?? DEFAULT_MGMT_CDN_ORIGIN_PORT,
+      ),
       portalApply,
     });
   });
@@ -241,19 +316,17 @@ export function profileMgmtTunnelRoutes(db: Database, opts: MgmtTunnelRoutesOpti
       return c.json({ error: "Reverse tunnel is not enabled for this server" }, 409);
     }
 
+    const panel = await ensureMgmtTunnelPanelSettings(db, opts.masterKey);
     const token = createMgmtTunnelBootstrapToken(db, id);
-    const baseUrl = deriveBootstrapBaseUrl(
+    const bootstrap = buildBootstrapArtifacts({
       c,
-      tunnel.mode === "cdn-ws" ? (tunnel.panel_host || tunnel.cdn_domain) : tunnel.panel_host,
-    );
-    const bootstrapUrl = `${baseUrl}/api/mgmt-tunnel/bootstrap/${token.rawToken}`;
-
-    return c.json({
-      bootstrapToken: token.rawToken,
-      bootstrapUrl,
-      bootstrapCommand: buildBootstrapOneLiner(bootstrapUrl),
-      bootstrapExpiresAt: token.expiresAt,
+      tunnel,
+      profile,
+      panel,
+      token,
     });
+
+    return c.json(bootstrap);
   });
 
   app.delete("/:id/mgmt-tunnel", async (c) => {

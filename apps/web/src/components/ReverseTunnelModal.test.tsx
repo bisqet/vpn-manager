@@ -43,6 +43,23 @@ describe("ReverseTunnelModal", () => {
             },
             nginxSnippet: "location /mgmt-tunnel { proxy_pass http://127.0.0.1:24444; }",
             uninstallCommand: "sudo systemctl disable --now vpn-manager-mgmt-bridge.service",
+            setupGuide: {
+              targetServerLabel: "DE Exit",
+              targetServerHost: "198.51.100.20",
+              targetServerSshPort: 22,
+              panelPublicHost: "panel.example.test",
+              bridgeSystemdUnit: "vpn-manager-mgmt-bridge.service",
+              portalSystemdUnit: "vpn-manager-mgmt-portal.service",
+              vlessReality: { portalTcpPort: 24443, targetSni: "www.microsoft.com" },
+              cdn: {
+                deliveryDomain: null,
+                originHost: "panel.example.test",
+                originHttpsPort: 443,
+                webSocketPath: "/mgmt-tunnel",
+                hostHeader: null,
+                panelLoopbackOriginPort: 24444,
+              },
+            },
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
@@ -68,9 +85,29 @@ describe("ReverseTunnelModal", () => {
             bootstrapUrl: "https://panel.example.test/api/mgmt-tunnel/bootstrap/tok_test_123",
             bootstrapCommand:
               'curl -fsSL "https://panel.example.test/api/mgmt-tunnel/bootstrap/tok_test_123" | sudo bash',
+            inlineScript: "#!/usr/bin/env bash\nset -euo pipefail\necho bootstrap",
+            inlineCommand:
+              "sudo bash <<'VPN_MANAGER_MGMT_INLINE_SCRIPT_EOF'\n#!/usr/bin/env bash\nset -euo pipefail\necho bootstrap\nVPN_MANAGER_MGMT_INLINE_SCRIPT_EOF",
             bootstrapExpiresAt: "2026-12-21T16:15:00.000Z",
             nginxSnippet: null,
             uninstallCommand: "sudo systemctl disable --now vpn-manager-mgmt-bridge.service",
+            setupGuide: {
+              targetServerLabel: "DE Exit",
+              targetServerHost: "198.51.100.20",
+              targetServerSshPort: 22,
+              panelPublicHost: "panel.example.test",
+              bridgeSystemdUnit: "vpn-manager-mgmt-bridge.service",
+              portalSystemdUnit: "vpn-manager-mgmt-portal.service",
+              vlessReality: { portalTcpPort: 24443, targetSni: "www.microsoft.com" },
+              cdn: {
+                deliveryDomain: null,
+                originHost: "panel.example.test",
+                originHttpsPort: 443,
+                webSocketPath: "/mgmt-tunnel",
+                hostHeader: null,
+                panelLoopbackOriginPort: 24444,
+              },
+            },
             portalApply: { applied: true, activeTunnels: 1 },
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
@@ -110,7 +147,12 @@ describe("ReverseTunnelModal", () => {
     const text = container.textContent ?? "";
     expect(text).toContain("Direct SSH to DE Exit failed");
     expect(text).toContain("1. VLESS-Reality");
+    expect(text).toContain("TLS 1.3 traffic to a whitelisted SNI");
+    expect(text).not.toContain("No CDN needed.");
     expect(text).toContain("2. Reverse tunnel SSH through CDN");
+    const guide = container.querySelector('[data-testid="mgmt-tunnel-setup-guide"]');
+    expect(guide).toBeTruthy();
+    expect(guide?.hasAttribute("open")).toBe(false);
     expect(text).toContain("Step-by-step instructions (VLESS-Reality)");
 
     // Click Enable & generate command
@@ -127,6 +169,16 @@ describe("ReverseTunnelModal", () => {
     expect(container.textContent).toContain(
       'curl -fsSL "https://panel.example.test/api/mgmt-tunnel/bootstrap/tok_test_123" | sudo bash',
     );
+    expect(container.textContent).toContain("Copy inline script");
+    expect(container.textContent).toContain("cannot reach this panel on port 2053");
+
+    await act(async () => {
+      (guide!.querySelector("summary") as HTMLElement).click();
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(container.textContent).toContain("panel.example.test");
+    expect(container.textContent).toContain("24443");
+    expect(container.textContent).toContain("vpn-manager-mgmt-bridge.service");
 
     // Click Test connection
     const testBtn = [...container.querySelectorAll("button")].find((b) =>
