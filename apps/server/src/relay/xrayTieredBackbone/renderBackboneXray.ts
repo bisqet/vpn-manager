@@ -26,6 +26,7 @@ import type { BackboneTierId } from "./tiers";
 import { probeInboundTag, probeRuleTag, probeableBackboneTiers, tierProbeNumber } from "./tiers";
 import { tier5ReverseTcpSockopt, withTcpSockopt, withTier5ReverseTcpSockopt } from "./tcpSockopt";
 import { backboneTier6CdnVlessUuid, backboneVlessUuidFromSyncKey } from "./vlessUuid";
+import { mergeXrayOnChainObservabilityLog } from "../../observability/onChainLogConfig";
 
 type Json = Record<string, unknown>;
 
@@ -324,7 +325,7 @@ export function renderEntryBackboneXray(
       rules: routingRules,
     },
   };
-  return `${JSON.stringify(doc, null, 2)}\n`;
+  return `${JSON.stringify(mergeXrayOnChainObservabilityLog(doc), null, 2)}\n`;
 }
 
 export function renderExitBackboneXray(
@@ -494,7 +495,7 @@ export function renderExitBackboneXray(
       rules: routingRules,
     },
   };
-  return `${JSON.stringify(doc, null, 2)}\n`;
+  return `${JSON.stringify(mergeXrayOnChainObservabilityLog(doc), null, 2)}\n`;
 }
 
 export function renderBackboneLadderFile(

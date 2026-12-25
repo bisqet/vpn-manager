@@ -16,6 +16,7 @@ import {
   recentErrorEvents,
   type ProbeOutcomeSample,
 } from "./probeSampleRing";
+import { buildOnChainMetricsDto, type OnChainMetricsDto } from "./onChainRecord";
 
 export type DistributedProfileMetricsDto = {
   profileKind: RelayProfileKind;
@@ -44,7 +45,10 @@ export type DistributedProfileMetricsDto = {
     lastErrorAt: string | null;
     recentErrors: Array<{ at: string; error: string }>;
     timeline24h: ReturnType<typeof computeProbeTimeline24h>;
+    /** min(probe uptime, on-chain success) when request samples exist */
+    effectivePct24h: number | null;
   };
+  onChain: OnChainMetricsDto;
 };
 
 type MetricsRow = {
@@ -59,6 +63,10 @@ type MetricsRow = {
   last_error_at: string | null;
   last_latency_ms: number | null;
   stats_reset_at: string | null;
+  hourly_on_chain_json: string;
+  on_chain_error_json: string;
+  on_chain_requests_total: number;
+  on_chain_failures_total: number;
 };
 
 export function recordDistributedProfileObservability(opts: {
@@ -170,7 +178,8 @@ export function listDistributedProfileMetrics(
     .query<MetricsRow, [number]>(
       `SELECT relay_pair_id, profile_kind, upload_bytes_total, download_bytes_total,
               hourly_traffic_json, probe_samples_json, last_probe_at, last_error, last_error_at,
-              last_latency_ms, stats_reset_at
+              last_latency_ms, stats_reset_at,
+              hourly_on_chain_json, on_chain_error_json, on_chain_requests_total, on_chain_failures_total
        FROM relay_distributed_profile_metrics
        WHERE relay_pair_id = ?`,
     )
@@ -188,6 +197,15 @@ export function listDistributedProfileMetrics(
     const counts24 = countProbeOutcomes(probes, nowMs, 24 * 3_600_000);
     const uploadAll = row?.upload_bytes_total ?? 0;
     const downloadAll = row?.download_bytes_total ?? 0;
+    const probePct24h = computeAvailabilityPercent(probes, nowMs, 24 * 3_600_000);
+    const onChain = buildOnChainMetricsDto({
+      hourlyJson: row?.hourly_on_chain_json,
+      errorJson: row?.on_chain_error_json,
+      requestsTotal: row?.on_chain_requests_total ?? 0,
+      failuresTotal: row?.on_chain_failures_total ?? 0,
+      probePct24h,
+      nowMs,
+    });
     out.push({
       profileKind: kind,
       label: PROFILE_LABELS[kind],
@@ -205,7 +223,7 @@ export function listDistributedProfileMetrics(
         sinceResetAt: row?.stats_reset_at ?? null,
       },
       availability: {
-        pct24h: computeAvailabilityPercent(probes, nowMs, 24 * 3_600_000),
+        pct24h: probePct24h,
         pct7d: computeAvailabilityPercent(probes, nowMs, 7 * 24 * 3_600_000),
         probeOk24h: counts24.ok,
         probeFail24h: counts24.fail,
@@ -215,7 +233,9 @@ export function listDistributedProfileMetrics(
         lastErrorAt: row?.last_error_at ?? null,
         recentErrors: recentErrorEvents(probes, 8),
         timeline24h: computeProbeTimeline24h(probes, nowMs),
+        effectivePct24h: onChain.effectiveAvailabilityPct24h,
       },
+      onChain,
     });
   }
 

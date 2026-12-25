@@ -24,6 +24,7 @@ import { startTrafficStatsCollector } from "./relay/relayTrafficCollector";
 import { relayRoutes } from "./routes/relay";
 import { observabilityRoutes } from "./routes/observability";
 import { startChainSegmentCollector } from "./observability/chainSegmentCollector";
+import { startChainOnChainCollector } from "./observability/chainOnChainCollector";
 import { publicSubscriptionRoutes, usersRoutes } from "./routes/users";
 import { buildSshExecUsingSpawn } from "./vpn/sshExec";
 import type { SshExecFn } from "./vpn/sshExec";
@@ -208,6 +209,7 @@ function getServerState() {
     void startStabilityMonitor({ db, env: { databasePath: env.databasePath, masterKey: env.masterKey } });
     if (relaySshExec) {
       startTrafficStatsCollector({ db, masterKey: env.masterKey, sshExec: relaySshExec });
+      startChainOnChainCollector({ db, masterKey: env.masterKey, sshExec: relaySshExec });
     }
     startChainSegmentCollector({ db });
   }

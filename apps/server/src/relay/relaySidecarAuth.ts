@@ -4,6 +4,7 @@ import { requireHy2ObfsSecrets, requireTuicTlsPaths } from "./relayRenderGuards"
 import { deriveRelayStatsSecret, RELAY_STATS_PORTS } from "./relayStatsConfig";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { RU_HUB_SOCKS_PORT } from "./xrayTieredBackbone/constants";
+import { mergeSingboxOnChainObservabilityLog } from "../observability/onChainLogConfig";
 
 /** Deterministic per pair; derived from encrypted sync key, not shipped in the public repo. */
 export function sidecarLockCredentials(syncKey: string): {
@@ -145,31 +146,28 @@ export function renderTuicSingboxConfig(input: {
       },
     };
   }
-  return JSON.stringify(
-    {
-      ...(Object.keys(experimental).length > 0 ? { experimental } : {}),
-      inbounds: [
-        {
-          type: "tuic",
-          tag: "tuic-in",
-          listen: "::",
-          listen_port: input.listenPort,
-          users,
-          tls: {
-            enabled: true,
-            server_name: input.tlsName,
-            alpn: ["h3"],
-            certificate_path: input.certPath,
-            key_path: input.keyPath,
-          },
+  const doc = mergeSingboxOnChainObservabilityLog({
+    ...(Object.keys(experimental).length > 0 ? { experimental } : {}),
+    inbounds: [
+      {
+        type: "tuic",
+        tag: "tuic-in",
+        listen: "::",
+        listen_port: input.listenPort,
+        users,
+        tls: {
+          enabled: true,
+          server_name: input.tlsName,
+          alpn: ["h3"],
+          certificate_path: input.certPath,
+          key_path: input.keyPath,
         },
-      ],
-      outbounds: [{ type: "direct", tag: "direct" }],
-      route: { final: "direct" },
-    },
-    null,
-    2,
-  );
+      },
+    ],
+    outbounds: [{ type: "direct", tag: "direct" }],
+    route: { final: "direct" },
+  });
+  return JSON.stringify(doc, null, 2);
 }
 
 export const DEFAULT_VISION_REALITY_SNI = "yahoo.com";
@@ -277,17 +275,13 @@ export function renderVlessVisionSingboxConfig(input: {
       },
     };
   }
-  return JSON.stringify(
-    {
-      log: { level: "warn" },
-      ...(Object.keys(experimental).length > 0 ? { experimental } : {}),
-      inbounds,
-      outbounds: [{ type: "direct", tag: "direct" }],
-      route: { final: "direct" },
-    },
-    null,
-    2,
-  );
+  const doc = mergeSingboxOnChainObservabilityLog({
+    ...(Object.keys(experimental).length > 0 ? { experimental } : {}),
+    inbounds,
+    outbounds: [{ type: "direct", tag: "direct" }],
+    route: { final: "direct" },
+  });
+  return JSON.stringify(doc, null, 2);
 }
 
 export const DEFAULT_XHTTP_REALITY_SNI = "de.mirror.debcached.net";
