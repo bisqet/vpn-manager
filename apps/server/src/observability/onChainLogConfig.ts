@@ -10,10 +10,10 @@ export function mergeXrayOnChainObservabilityLog(xray: Record<string, unknown>):
       : {};
   next.log = {
     ...existing,
-    access: "/dev/stdout",
-    error: "/dev/stdout",
+    // "-" is stdout/stderr plumbing compatible with `xray run -test` and systemd journal.
+    access: "-",
+    error: "-",
     loglevel: typeof existing.loglevel === "string" ? existing.loglevel : "warning",
-    dnsLog: false,
   };
   return next;
 }
