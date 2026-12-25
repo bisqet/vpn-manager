@@ -806,10 +806,12 @@ export function ReverseTunnelModal({
                   </p>
                 </>
               ) : (
+                <>
                 <ol style={instructionsListStyle}>
                   <li>
-                    Configure a whitelisted CDN — pick your provider, then use the copyable values
-                    below:
+                    Configure your whitelisted CDN resource — pick a provider tab, follow the steps,
+                    and paste the delivery domain into <strong>CDN Delivery Domain</strong> above.
+                    Copyable origin values:
                     <div
                       role="tablist"
                       aria-label="CDN provider setup guide"
@@ -936,57 +938,57 @@ export function ReverseTunnelModal({
                     />
                   </li>
                   <li>
-                    {nginxConfigured ? (
-                      <>
-                        Nginx on this panel was configured automatically for{" "}
-                        <code>{guide.cdn.webSocketPath}</code> →{" "}
-                        <code>127.0.0.1:{guide.cdn.panelLoopbackOriginPort}</code> (
-                        <code>nginx -t</code> + reload). No manual edit needed.
-                      </>
-                    ) : (
-                      <>
-                        On this panel server, add this nginx location block (proxy to loopback port{" "}
-                        <GuideValueCopy
-                          copyKey="guide-cdn-loopback"
-                          value={String(guide.cdn.panelLoopbackOriginPort)}
-                          copiedKey={copiedKey}
-                          onCopy={handleCopy}
-                        />
-                        ), then reload:{" "}
-                        <GuideValueCopy
-                          copyKey="guide-nginx-reload"
-                          value="sudo nginx -t && sudo systemctl reload nginx"
-                          copiedKey={copiedKey}
-                          onCopy={handleCopy}
-                        />
-                        <pre style={{ ...codeBlockStyle, marginTop: "8px" }}>{liveNginxSnippet}</pre>
-                        <button
-                          onClick={() => void handleCopy("nginx", liveNginxSnippet)}
-                          style={smallButtonStyle}
-                          type="button"
-                        >
-                          {copiedKey === "nginx" ? "Copied!" : "Copy nginx snippet"}
-                        </button>
-                      </>
-                    )}
+                    Click <strong>Enable &amp; generate command</strong> — vpn-manager configures
+                    nginx for <code>{guide.cdn.webSocketPath}</code>, reloads nginx, and starts the
+                    tunnel portal on this panel automatically.
                   </li>
                   <li>
-                    Click <strong>Enable &amp; generate command</strong> (starts{" "}
-                    <code>{guide.portalSystemdUnit}</code> on the panel).
+                    On <strong>{guide.targetServerLabel}</strong>, open web console or SSH. Copy{" "}
+                    <strong>Copy command</strong> and paste the one-line <code>curl … | sudo bash</code>.
+                    If it errors, use <strong>Copy inline script</strong> and paste that instead.
                   </li>
                   <li>
-                    On <strong>{guide.targetServerLabel}</strong>, connect via web console or SSH.
-                    Copy <strong>Copy command</strong> and paste the one-line{" "}
-                    <code>curl … | sudo bash</code>. If it errors, use{" "}
-                    <strong>Copy inline script</strong> and paste that instead (outbound tunnel uses
-                    your CDN delivery domain on port <code>443</code>).
-                  </li>
-                  <li>
-                    Click <strong>Test connection</strong> to verify SSH to{" "}
-                    <strong>{guide.targetServerLabel}</strong> via CDN WebSocket path{" "}
-                    <code>{guide.cdn.webSocketPath}</code>.
+                    Click <strong>Test connection</strong> to verify SSH through the CDN tunnel to{" "}
+                    <strong>{guide.targetServerLabel}</strong>.
                   </li>
                 </ol>
+                <details
+                  data-testid="cdn-manual-nginx-fallback"
+                  style={cdnManualNginxDetailsStyle}
+                >
+                  <summary style={instructionsSummaryStyle}>
+                    Manual nginx config (only if automatic setup fails)
+                  </summary>
+                  <p style={providerGenericIntroStyle}>
+                    {nginxConfigured
+                      ? "Automatic nginx setup succeeded on your last enable; use this only if you need to fix nginx manually."
+                      : "If Enable could not update nginx (see the warning above), add this location block on the panel"}{" "}
+                    (proxy to loopback port{" "}
+                    <GuideValueCopy
+                      copyKey="guide-cdn-loopback"
+                      value={String(guide.cdn.panelLoopbackOriginPort)}
+                      copiedKey={copiedKey}
+                      onCopy={handleCopy}
+                    />
+                    ), then reload:{" "}
+                    <GuideValueCopy
+                      copyKey="guide-nginx-reload"
+                      value="sudo nginx -t && sudo systemctl reload nginx"
+                      copiedKey={copiedKey}
+                      onCopy={handleCopy}
+                    />
+                    .
+                  </p>
+                  <pre style={{ ...codeBlockStyle, marginTop: "8px" }}>{liveNginxSnippet}</pre>
+                  <button
+                    onClick={() => void handleCopy("nginx", liveNginxSnippet)}
+                    style={smallButtonStyle}
+                    type="button"
+                  >
+                    {copiedKey === "nginx" ? "Copied!" : "Copy nginx snippet"}
+                  </button>
+                </details>
+                </>
               )}
             </details>
 
@@ -1340,6 +1342,14 @@ const cdnCopyValuesHeadingStyle: CSSProperties = {
   letterSpacing: "0.04em",
   textTransform: "uppercase",
   color: "#64748b",
+};
+
+const cdnManualNginxDetailsStyle: CSSProperties = {
+  marginTop: "12px",
+  fontSize: "12px",
+  color: "#475569",
+  borderTop: "1px solid #e5e7eb",
+  paddingTop: "10px",
 };
 
 const guideCopyButtonStyle: CSSProperties = {

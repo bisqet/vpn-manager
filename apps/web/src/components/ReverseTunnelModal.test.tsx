@@ -219,6 +219,11 @@ describe("ReverseTunnelModal", () => {
     expect(container.querySelector('[data-testid="cdn-provider-guide-tabs"]')).toBeTruthy();
     expect(container.textContent).toContain("Yandex Cloud Console");
     expect(container.textContent).toContain("Copy these values");
+    const cdnSteps = cdnGuide!.querySelectorAll(":scope > ol > li");
+    expect(cdnSteps.length).toBe(4);
+    expect(container.textContent).toContain("vpn-manager configures nginx");
+    expect(container.textContent).not.toContain("On this panel server, add this nginx location block");
+    expect(container.querySelector('[data-testid="cdn-manual-nginx-fallback"]')).toBeTruthy();
 
     const vkPill = container.querySelector('[data-testid="cdn-provider-guide-vk"]') as HTMLButtonElement;
     await act(async () => {
