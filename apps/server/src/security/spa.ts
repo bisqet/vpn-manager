@@ -12,6 +12,7 @@ const SPA_ROUTE_ROOTS = new Set([
   "relays",
   "chains",
   "users",
+  "profiles",
   "routing",
   "import",
   "export",

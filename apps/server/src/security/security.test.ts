@@ -165,7 +165,7 @@ describe("security hardening", () => {
       expect(noSlash.headers.get("location")).toBe(`/${slug}/`);
 
       // Unauthenticated protected SPA routes redirect to login
-      for (const protectedPath of ["/", "/index.html", "/vpns", "/relays", "/chains", "/routing", "/import", "/export", "/settings"]) {
+      for (const protectedPath of ["/", "/index.html", "/vpns", "/relays", "/chains", "/profiles", "/routing", "/import", "/export", "/settings"]) {
         const res = await app.request(`http://127.0.0.1/${slug}${protectedPath}`);
         expect(res.status).toBe(302);
         expect(res.headers.get("location")).toBe(`/${slug}/login`);
@@ -276,7 +276,7 @@ describe("security hardening", () => {
       { security: DEFAULT_TEST_SECURITY },
     );
     try {
-      for (const path of ["/", "/vpns", "/chains", "/relays", "/settings"]) {
+      for (const path of ["/", "/vpns", "/chains", "/relays", "/profiles", "/settings"]) {
         const res = await app.request(`http://127.0.0.1${path}`);
         expect(res.status).toBe(302);
         expect(res.headers.get("location")).toBe("/login");
