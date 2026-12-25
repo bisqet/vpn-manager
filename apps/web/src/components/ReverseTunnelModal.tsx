@@ -556,8 +556,8 @@ export function ReverseTunnelModal({
               >
                 <div style={modeCardTitleStyle}>2. Reverse tunnel SSH through CDN</div>
                 <div style={modeCardDescStyle}>
-                  Routes through Yandex Cloud CDN or Cloudflare over HTTPS WebSocket — survives
-                  panel IP blocks and strict whitelists.
+                  Routes through any whitelisted CDN over HTTPS WebSocket — survives panel IP blocks
+                  and strict whitelists.
                 </div>
               </button>
             </div>
@@ -737,8 +737,8 @@ export function ReverseTunnelModal({
               ) : (
                 <ol style={instructionsListStyle}>
                   <li>
-                    In <strong>Yandex Cloud CDN</strong> or <strong>Cloudflare</strong>, create (or
-                    edit) a CDN resource with these exact origin settings:
+                    On any whitelisted CDN, create (or edit) a delivery resource with these exact
+                    origin settings:
                     <ul style={instructionsSubListStyle}>
                       <li>
                         Origin host / address:{" "}

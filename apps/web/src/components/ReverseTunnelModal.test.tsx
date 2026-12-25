@@ -208,7 +208,7 @@ describe("ReverseTunnelModal", () => {
     });
     expect(container.textContent).toContain("Step-by-step instructions (Reverse tunnel SSH through CDN)");
     expect(container.textContent).not.toContain("Nginx location block (on this panel server)");
-    expect(container.textContent).toContain("Yandex Cloud CDN or Cloudflare");
+    expect(container.textContent).toContain("any whitelisted CDN");
     expect(container.textContent).toContain("web console or SSH");
     const cdnGuide = container.querySelector('[data-testid="mgmt-tunnel-setup-guide"]');
     const cdnGuideCopies = [...(cdnGuide?.querySelectorAll("button") ?? [])].filter(
