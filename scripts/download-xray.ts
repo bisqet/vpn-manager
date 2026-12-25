@@ -15,9 +15,22 @@ type ReleaseJson = {
 };
 
 const GITHUB_API = "https://api.github.com/repos/XTLS/Xray-core/releases/latest";
+const LATEST_ZIP_BASE = "https://github.com/XTLS/Xray-core/releases/latest/download";
 
 function userAgent() {
   return "vpn-manager-download-xray (https://github.com/XTLS/Xray-core)";
+}
+
+function githubFetchHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {
+    Accept: "application/vnd.github+json",
+    "User-Agent": userAgent(),
+  };
+  const token = process.env.GITHUB_TOKEN?.trim() || process.env.GH_TOKEN?.trim();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return headers;
 }
 
 function zipAssetNameForHost(): string {
@@ -50,37 +63,29 @@ function binaryBasename(): "xray.exe" | "xray" {
   return process.platform === "win32" ? "xray.exe" : "xray";
 }
 
+async function resolveZipDownload(zipName: string): Promise<{ url: string; tagLabel: string }> {
+  const apiRes = await fetch(GITHUB_API, { headers: githubFetchHeaders() });
+  if (apiRes.ok) {
+    const release = (await apiRes.json()) as ReleaseJson;
+    const asset = release.assets.find((a) => a.name === zipName);
+    if (asset) {
+      return { url: asset.browser_download_url, tagLabel: release.tag_name };
+    }
+    console.warn(`Latest release (${release.tag_name}) missing "${zipName}" — trying /releases/latest/download`);
+  } else {
+    console.warn(`GitHub API HTTP ${apiRes.status} — using /releases/latest/download (no API rate limit)`);
+  }
+  return { url: `${LATEST_ZIP_BASE}/${zipName}`, tagLabel: "latest" };
+}
+
 async function main() {
   const zipName = zipAssetNameForHost();
   const wantBin = binaryBasename();
 
-  const apiRes = await fetch(GITHUB_API, {
-    headers: {
-      Accept: "application/vnd.github+json",
-      "User-Agent": userAgent(),
-    },
-  });
-  if (!apiRes.ok) {
-    throw new Error(`GitHub API HTTP ${apiRes.status} — try again later or set a GitHub token for higher rate limits.`);
-  }
-
-  const release = (await apiRes.json()) as ReleaseJson;
-  const asset = release.assets.find((a) => a.name === zipName);
-  if (!asset) {
-    console.error(`Latest release (${release.tag_name}) has no asset named "${zipName}". Zip assets:`);
-    for (const a of release.assets) {
-      if (a.name.endsWith(".zip") && !a.name.includes(".dgst")) {
-        console.error(`  ${a.name}`);
-      }
-    }
-    process.exit(1);
-  }
-
-  const zipRes = await fetch(asset.browser_download_url, {
-    headers: { "User-Agent": userAgent() },
-  });
+  const { url: zipUrl, tagLabel } = await resolveZipDownload(zipName);
+  const zipRes = await fetch(zipUrl, { headers: { "User-Agent": userAgent() } });
   if (!zipRes.ok) {
-    throw new Error(`Download failed: HTTP ${zipRes.status}`);
+    throw new Error(`Download failed: HTTP ${zipRes.status} (${zipUrl})`);
   }
 
   const zipBytes = new Uint8Array(await zipRes.arrayBuffer());
@@ -114,7 +119,7 @@ async function main() {
     await chmod(outPath, 0o755);
   }
 
-  console.log(`Xray-core ${release.tag_name}`);
+  console.log(`Xray-core ${tagLabel}`);
   console.log(outPath);
 }
 

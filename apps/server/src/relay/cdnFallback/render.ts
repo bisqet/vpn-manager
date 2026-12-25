@@ -1,4 +1,6 @@
 import { normalizeVlessUuid } from "../relayPanelClientMerge";
+import { backboneTier6CdnVlessUuid } from "../xrayTieredBackbone/vlessUuid";
+import { usesXrayTieredBackbone } from "../xrayTieredBackbone/transport";
 import { xrayCdnStatsPort } from "../relayStatsConfig";
 import type { RelayPairConfig, RelayPairSecrets } from "../types";
 import {
@@ -32,6 +34,7 @@ export function renderXrayCdnJson(
   cf: CdnFallbackEndpoint,
   secrets: RelayPairSecrets,
   subscribers: CdnSubscriber[],
+  opts?: { config?: RelayPairConfig },
 ): string {
   const clients = subscribers
     .filter((s) => !s.disabled)
@@ -40,6 +43,16 @@ export function renderXrayCdnJson(
       email: `cdn-${s.token.slice(0, 8)}@vpn-manager.local`,
       flow: "",
     }));
+  if (opts?.config && usesXrayTieredBackbone(opts.config) && secrets.cdnEdgeTokenHex?.trim()) {
+    const id = backboneTier6CdnVlessUuid(secrets);
+    if (!clients.some((c) => c.id === id)) {
+      clients.push({
+        id,
+        email: "backbone-tier6@vpn-manager.local",
+        flow: "",
+      });
+    }
+  }
   const inbound: Record<string, unknown> = {
     tag: "cdn-origin",
     listen: cf.xrayCdnListenHost,
@@ -491,7 +504,7 @@ export function appendCdnFallbackExitFiles(
   const xrayConfigPath = xrayCdnConfigPath(cf.serviceName);
   const nginxConfPath = `/etc/nginx/conf.d/${cf.nginxConfName}`;
   if (!cf.skipXrayService) {
-    files[xrayConfigPath] = renderXrayCdnJson(cf, secrets, subscribers);
+    files[xrayConfigPath] = renderXrayCdnJson(cf, secrets, subscribers, { config });
     files[`${SYSTEMD}/${cf.serviceName}.service`] = renderXrayCdnService(xrayConfigPath);
   }
   if (!cf.skipNginxOrigin) {

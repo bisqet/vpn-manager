@@ -1,0 +1,194 @@
+import { describe, expect, test } from "bun:test";
+import { withDefaultRelayConfig } from "../defaults";
+import { generateRelayPairSecrets } from "../keys";
+import { ensureCdnFallbackSecrets } from "../cdnFallback/secrets";
+import { renderXrayCdnJson } from "../cdnFallback/render";
+import { renderEntryRelayFiles, renderExitRelayFiles } from "../renderRelayBundle";
+import { buildWatchdogAdrulesPayload } from "./backboneAvailability";
+import { buildWatchdogRoutingRules } from "./backboneRouting";
+import {
+  BACKBONE_UDP_HY2_LISTEN_PORT,
+  BACKBONE_UDP_TUIC_LISTEN_PORT,
+  UDP_BRIDGE_HY2_SOCKS_PORT,
+  UDP_BRIDGE_TUIC_SOCKS_PORT,
+  XRAY_BACKBONE_ACTIVE_ROUTING_PATH,
+} from "./constants";
+import { parseBackboneLadderDoc } from "./ladder";
+import { TIER5_REVERSE_BRIDGE_INBOUND_TAG } from "./constants";
+import { backboneTier6CdnVlessUuid, backboneVlessUuidFromSyncKey } from "./vlessUuid";
+import { renderXrayTieredEntryFiles } from "./renderBundle";
+
+const ENTRY_IP = "203.0.113.10";
+const EXIT_IP = "198.51.100.20";
+
+describe("xray tiered backbone regression (post PR #82)", () => {
+  test("exit tier5-reverse-tunnel: direct before local-* outbounds; catch-all to direct", async () => {
+    const config = withDefaultRelayConfig({
+      name: "lab",
+      entryAddresses: { ipv4: ENTRY_IP },
+      exitAddresses: { ipv4: EXIT_IP, tlsName: "exit.example.com" },
+    });
+    const secrets = await generateRelayPairSecrets();
+    const exit = JSON.parse(
+      renderExitRelayFiles(config, secrets).files["/etc/vpn-relay/backbone.json"]!,
+    ) as {
+      outbounds: Array<{ tag: string; protocol: string }>;
+      routing: { rules: Array<{ inboundTag?: string[]; outboundTag?: string }> };
+    };
+    const tags = exit.outbounds.map((o) => o.tag);
+    const directIdx = tags.indexOf("direct");
+    const firstLocalIdx = tags.findIndex((t) => t.startsWith("local-"));
+    expect(directIdx).toBeGreaterThanOrEqual(0);
+    expect(firstLocalIdx).toBeGreaterThan(directIdx);
+
+    const catchDirect = exit.routing.rules.find(
+      (r) =>
+        r.inboundTag?.[0] === TIER5_REVERSE_BRIDGE_INBOUND_TAG &&
+        r.outboundTag === "direct" &&
+        !("port" in r),
+    );
+    expect(catchDirect).toBeDefined();
+
+    const hy2Forward = exit.routing.rules.find(
+      (r) =>
+        r.inboundTag?.[0] === TIER5_REVERSE_BRIDGE_INBOUND_TAG &&
+        r.outboundTag === "local-hy2",
+    );
+    expect(hy2Forward).toBeDefined();
+  });
+
+  test("tier1-reality outbound has no flow field", async () => {
+    const config = withDefaultRelayConfig({
+      name: "lab",
+      entryAddresses: { ipv4: ENTRY_IP },
+      exitAddresses: { ipv4: EXIT_IP },
+    });
+    const secrets = await generateRelayPairSecrets();
+    const entry = JSON.parse(
+      renderEntryRelayFiles(config, secrets).files["/etc/vpn-relay/backbone.json"]!,
+    );
+    const t1 = entry.outbounds.find((o: { tag: string }) => o.tag === "tier1-reality");
+    expect(t1.settings.flow).toBeUndefined();
+    const tin = JSON.parse(renderExitRelayFiles(config, secrets).files["/etc/vpn-relay/backbone.json"]!)
+      .inbounds.find((i: { tag: string }) => i.tag === "tier1-reality-in");
+    expect(tin.settings.clients[0].flow).toBeUndefined();
+  });
+
+  test("tier2-xhttp-tls outbound has no mux", async () => {
+    const config = withDefaultRelayConfig({
+      name: "lab",
+      entryAddresses: { ipv4: ENTRY_IP },
+      exitAddresses: { ipv4: EXIT_IP },
+    });
+    const secrets = await generateRelayPairSecrets();
+    const entry = JSON.parse(
+      renderEntryRelayFiles(config, secrets).files["/etc/vpn-relay/backbone.json"]!,
+    );
+    const t2 = entry.outbounds.find((o: { tag: string }) => o.tag === "tier2-xhttp-tls");
+    expect(t2.mux).toBeUndefined();
+  });
+
+  test("tier3/tier4 use distinct bridge SOCKS ports and backbone UDP exit listeners", async () => {
+    const config = withDefaultRelayConfig({
+      name: "lab",
+      entryAddresses: { ipv4: ENTRY_IP },
+      exitAddresses: { ipv4: EXIT_IP, tlsName: "exit.example.com" },
+    });
+    const secrets = await generateRelayPairSecrets();
+    const entry = JSON.parse(
+      renderEntryRelayFiles(config, secrets).files["/etc/vpn-relay/backbone.json"]!,
+    );
+    const hy2Ob = entry.outbounds.find((o: { tag: string }) => o.tag === "tier3-hy2");
+    const tuicOb = entry.outbounds.find((o: { tag: string }) => o.tag === "tier4-tuic");
+    expect(hy2Ob.settings.port).toBe(UDP_BRIDGE_HY2_SOCKS_PORT);
+    expect(tuicOb.settings.port).toBe(UDP_BRIDGE_TUIC_SOCKS_PORT);
+    expect(UDP_BRIDGE_HY2_SOCKS_PORT).not.toBe(UDP_BRIDGE_TUIC_SOCKS_PORT);
+
+    const bridge = JSON.parse(
+      renderEntryRelayFiles(config, secrets).files["/etc/vpn-relay/backbone-udp-bridge.json"]!,
+    );
+    expect(bridge.inbounds.map((i: { listen_port: number }) => i.listen_port).sort()).toEqual(
+      [UDP_BRIDGE_HY2_SOCKS_PORT, UDP_BRIDGE_TUIC_SOCKS_PORT].sort(),
+    );
+    const hy2Out = bridge.outbounds.find((o: { tag: string }) => o.tag === "hy2-out");
+    const tuicOut = bridge.outbounds.find((o: { tag: string }) => o.tag === "tuic-out");
+    expect(hy2Out.server_port).toBe(BACKBONE_UDP_HY2_LISTEN_PORT);
+    expect(tuicOut.server_port).toBe(BACKBONE_UDP_TUIC_LISTEN_PORT);
+    expect(hy2Out.server_port).not.toBe(15831);
+    expect(tuicOut.tls.insecure).toBe(true);
+    expect(tuicOut.tls.server_name).toBe("exit.example.com");
+
+    const udpExit = JSON.parse(
+      renderExitRelayFiles(config, secrets).files["/etc/vpn-relay/backbone-udp-exit.json"]!,
+    );
+    expect(udpExit.inbounds.some((i: { listen_port: number }) => i.listen_port === BACKBONE_UDP_HY2_LISTEN_PORT)).toBe(
+      true,
+    );
+    expect(udpExit.inbounds.some((i: { listen_port: number }) => i.listen_port === BACKBONE_UDP_TUIC_LISTEN_PORT)).toBe(
+      true,
+    );
+  });
+
+  test("tier6 CDN uuid matches between entry outbound and exit xray-cdn client", async () => {
+    const config = withDefaultRelayConfig({
+      name: "lab",
+      entryAddresses: { ipv4: ENTRY_IP },
+      exitAddresses: { ipv4: EXIT_IP },
+      cdnFallback: {
+        enabled: true,
+        provider: "custom",
+        deliveryDomain: "edge.example.com",
+        xrayCdnListenHost: "127.0.0.1",
+        xrayCdnListenPort: 20443,
+      },
+    });
+    const secrets = ensureCdnFallbackSecrets(await generateRelayPairSecrets()).secrets;
+    const expected = backboneTier6CdnVlessUuid(secrets);
+    expect(expected).not.toBe(backboneVlessUuidFromSyncKey(secrets.subscriptionSyncKey));
+
+    const entry = JSON.parse(
+      renderEntryRelayFiles(config, secrets).files["/etc/vpn-relay/backbone.json"]!,
+    );
+    const t6 = entry.outbounds.find((o: { tag: string }) => o.tag === "tier6-cdn");
+    expect(t6.settings.id).toBe(expected);
+
+    const cdnJson = renderXrayCdnJson(config.cdnFallback!, secrets, [], { config });
+    const cdn = JSON.parse(cdnJson);
+    const backboneClient = cdn.inbounds[0].settings.clients.find(
+      (c: { email: string }) => c.email === "backbone-tier6@vpn-manager.local",
+    );
+    expect(backboneClient?.id).toBe(expected);
+  });
+
+  test("watchdog routing uses probe-tierN-in and persists active tier in routing fragment", async () => {
+    const ladderDoc = parseBackboneLadderDoc(
+      JSON.stringify({
+        tiers: ["tier5-reverse", "tier3-hy2", "tier1-reality"],
+        forwardInboundTags: ["fwd-subs", "fwd-vision"],
+      }),
+    );
+    const rules = buildWatchdogRoutingRules("tier6-cdn", ladderDoc);
+    const probe1 = rules.find((r) => r.ruleTag === "probe-tier1") as { inboundTag: string[] };
+    expect(probe1.inboundTag).toEqual(["probe-tier1-in"]);
+    const active = rules.find((r) => r.ruleTag === "active-backbone") as { inboundTag: string[] };
+    expect(active.inboundTag).toEqual(["fwd-subs", "fwd-vision"]);
+
+    const payload = buildWatchdogAdrulesPayload("tier2-xhttp-tls", ladderDoc);
+    expect(payload.routing.rules.find((r) => r.ruleTag === "active-probe-route")?.outboundTag).toBe(
+      "tier2-xhttp-tls",
+    );
+
+    const config = withDefaultRelayConfig({
+      name: "lab",
+      entryAddresses: { ipv4: ENTRY_IP },
+      exitAddresses: { ipv4: EXIT_IP },
+    });
+    const secrets = await generateRelayPairSecrets();
+    const files = renderXrayTieredEntryFiles(config, secrets, {
+      persistedActiveTier: "tier2-xhttp-tls",
+    });
+    expect(files[XRAY_BACKBONE_ACTIVE_ROUTING_PATH]).toContain('"outboundTag": "tier2-xhttp-tls"');
+    const entryJson = JSON.parse(files["/etc/vpn-relay/backbone.json"]!);
+    expect(entryJson.routing.rules.some((r: { ruleTag?: string }) => r.ruleTag === "active-backbone")).toBe(false);
+  });
+});

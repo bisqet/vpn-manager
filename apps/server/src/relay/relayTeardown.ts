@@ -20,6 +20,7 @@ export const ENTRY_MANAGED_UNITS = [
   "vpn-relay.service",
   "vpn-backbone.service",
   "vpn-backbone-udp-bridge.service",
+  "vpn-backbone-udp-exit.service",
   "vpn-backbone-watchdog.service",
   "vpn-fast.service",
   "vpn-relay-fw.service",

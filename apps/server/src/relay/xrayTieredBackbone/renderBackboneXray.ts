@@ -16,7 +16,8 @@ import {
   TIER2_XHTTP_INTERNAL_PORT,
   TIER2_XHTTP_TLS_PORT,
   RU_HUB_SOCKS_PORT,
-  UDP_BRIDGE_SOCKS_PORT,
+  UDP_BRIDGE_HY2_SOCKS_PORT,
+  UDP_BRIDGE_TUIC_SOCKS_PORT,
 } from "./constants";
 import { buildDefaultBackboneLadder, serializeBackboneLadder } from "./ladder";
 import { entryForwardInboundTags, entryForwardInbounds, exitForwardDispatcherInbound } from "./renderForwards";
@@ -24,15 +25,11 @@ import type { Tier2TlsPlan } from "./tier2Domain";
 import type { BackboneTierId } from "./tiers";
 import { probeInboundTag, probeRuleTag, probeableBackboneTiers, tierProbeNumber } from "./tiers";
 import { tier5ReverseTcpSockopt, withTcpSockopt, withTier5ReverseTcpSockopt } from "./tcpSockopt";
-import { backboneVlessUuidFromSyncKey } from "./vlessUuid";
+import { backboneTier6CdnVlessUuid, backboneVlessUuidFromSyncKey } from "./vlessUuid";
 
 type Json = Record<string, unknown>;
 
 const REALITY_BACKBONE_TAG = "relay-backbone-reality";
-
-function muxSettings(): Record<string, unknown> {
-  return { enabled: true, concurrency: 8, xudpConcurrency: 16, xudpProxyUDP443: "reject" };
-}
 
 function freedomAllowAll(tag: string, extra?: Record<string, unknown>): Json {
   return {
@@ -84,7 +81,6 @@ function tier1Outbound(
     address: exitIp,
     port,
     id: uuid,
-    flow: "xtls-rprx-vision",
     streamSettings: withTcpSockopt({
       network: "tcp",
       security: "reality",
@@ -119,7 +115,6 @@ function tier2Outbound(exitIp: string, domain: string, port: number, uuid: strin
         },
       },
     }),
-    mux: muxSettings(),
   });
 }
 
@@ -158,11 +153,11 @@ function tier6CdnOutbound(cf: CdnFallbackEndpoint, uuid: string, secrets: RelayP
 }
 
 /** SOCKS to sing-box UDP bridge ({@link renderBackboneUdpBridgeJson}); hy2/tuic terminate in sing-box, not Xray. */
-function udpBridgeSocksOutbound(tag: string): Json {
+function udpBridgeSocksOutbound(tag: string, port: number): Json {
   return {
     tag,
     protocol: "socks",
-    settings: { address: "127.0.0.1", port: UDP_BRIDGE_SOCKS_PORT },
+    settings: { address: "127.0.0.1", port },
   };
 }
 
@@ -181,9 +176,6 @@ export function renderEntryBackboneXray(
   const ladder = buildDefaultBackboneLadder(config, {
     tier2Enabled: Boolean(opts.tier2),
   });
-  const active = opts.activeTier ?? ladder[0] ?? "tier5-reverse";
-  const forwardTags = entryForwardInboundTags(services);
-
   const outbounds: Json[] = [
     tier1Outbound(exitIp, TIER1_REALITY_PORT, uuid, {
       publicKey: reality.publicKeyB64,
@@ -192,8 +184,8 @@ export function renderEntryBackboneXray(
     }),
     freedomAllowAll("direct"),
     { tag: "block", protocol: "blackhole", settings: {} },
-    udpBridgeSocksOutbound("tier3-hy2"),
-    udpBridgeSocksOutbound("tier4-tuic"),
+    udpBridgeSocksOutbound("tier3-hy2", UDP_BRIDGE_HY2_SOCKS_PORT),
+    udpBridgeSocksOutbound("tier4-tuic", UDP_BRIDGE_TUIC_SOCKS_PORT),
   ];
 
   if (opts.tier2) {
@@ -202,7 +194,7 @@ export function renderEntryBackboneXray(
 
   const cdnCf = activeCdnFallback(config);
   if (ladder.includes("tier6-cdn") && cdnCf) {
-    outbounds.push(tier6CdnOutbound(cdnCf, uuid, secrets));
+    outbounds.push(tier6CdnOutbound(cdnCf, backboneTier6CdnVlessUuid(secrets), secrets));
   }
 
   const probeTiers = probeableBackboneTiers(ladder);
@@ -233,22 +225,6 @@ export function renderEntryBackboneXray(
       ruleTag,
     });
   }
-  const activeOutbound =
-    active === "tier5-reverse" && !ladder.includes("tier5-reverse")
-      ? (probeableBackboneTiers(ladder)[0] ?? "tier1-reality")
-      : active;
-  routingRules.push({
-    type: "field",
-    inboundTag: ["active-probe-in"],
-    outboundTag: activeOutbound,
-    ruleTag: "active-probe-route",
-  });
-  routingRules.push({
-    type: "field",
-    inboundTag: forwardTags.length > 0 ? forwardTags : ["fwd-subs"],
-    outboundTag: activeOutbound,
-    ruleTag: "active-backbone",
-  });
   const tier5Enabled = ladder.includes("tier5-reverse");
   if (tier5Enabled) {
     routingRules.push({
@@ -393,6 +369,7 @@ export function renderExitBackboneXray(
   }
 
   const backboneInboundTags = ["tier1-reality-in", ...(opts.tier2 ? ["tier2-xhttp-in"] : [])];
+  const tier5BridgeTag = TIER5_REVERSE_BRIDGE_INBOUND_TAG;
 
   const localOutbounds: Json[] = services.map((svc) => ({
     tag: `local-${svc.name}`,
@@ -423,36 +400,52 @@ export function renderExitBackboneXray(
       })
     : [];
 
+  const forwardPortRules = services.map((svc) => ({
+    type: "field",
+    inboundTag: backboneInboundTags,
+    port: svc.exitLocalPort,
+    outboundTag: `local-${svc.name}`,
+  }));
+  const tier5ForwardPortRules = tier5Enabled
+    ? services.map((svc) => ({
+        type: "field",
+        inboundTag: [tier5BridgeTag],
+        port: svc.exitLocalPort,
+        outboundTag: `local-${svc.name}`,
+      }))
+    : [];
+
   const routingRules: Json[] = [
     { type: "field", inboundTag: ["ru-hub"], outboundTag: "direct" },
-    ...services.map((svc) => ({
-      type: "field",
-      inboundTag: backboneInboundTags,
-      port: svc.exitLocalPort,
-      outboundTag: `local-${svc.name}`,
-    })),
+    ...(tier5Enabled
+      ? [
+          {
+            type: "field",
+            inboundTag: [tier5BridgeTag],
+            domain: [`full:${BACKBONE_TIER5_REVERSE_DOMAIN}`],
+            balancerTag: "tier5-reverse-balancer",
+          },
+        ]
+      : []),
+    ...tier5ForwardPortRules,
+    ...forwardPortRules,
+    ...(tier5Enabled
+      ? [{ type: "field", inboundTag: [tier5BridgeTag], outboundTag: "direct" }]
+      : []),
     {
       type: "field",
       inboundTag: backboneInboundTags,
       outboundTag: "direct",
     },
   ];
-  if (tier5Enabled) {
-    routingRules.splice(1, 0, {
-      type: "field",
-      inboundTag: [TIER5_REVERSE_BRIDGE_INBOUND_TAG],
-      domain: [`full:${BACKBONE_TIER5_REVERSE_DOMAIN}`],
-      balancerTag: "tier5-reverse-balancer",
-    });
-  }
 
   const doc = {
     log: { loglevel: "warning" },
     inbounds,
     outbounds: [
-      ...localOutbounds,
       ...tier5ReverseDialOutbounds,
       freedomAllowAll("direct", { domainStrategy: "UseIPv4" }),
+      ...localOutbounds,
       {
         tag: "block",
         protocol: "blackhole",

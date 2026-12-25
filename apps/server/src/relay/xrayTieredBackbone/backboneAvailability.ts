@@ -5,6 +5,7 @@ import {
   type BackboneStabilityState,
   type TierStabilityRecord,
 } from "./backboneStability";
+import { buildWatchdogRoutingRules } from "./backboneRouting";
 import type { BackboneTierId } from "./tiers";
 import { isCdnBackboneTier } from "./tiers";
 
@@ -314,37 +315,7 @@ export function buildWatchdogAdrulesPayload(
   activeTier: string,
   doc: { tiers: string[]; forwardInboundTags?: string[] },
 ): { routing: { domainStrategy: string; rules: Record<string, unknown>[] } } {
-  const forwardTags = doc.forwardInboundTags ?? [];
-  const rules: Record<string, unknown>[] = [];
-  const tierNums: Record<string, number> = {
-    "tier1-reality": 1,
-    "tier2-xhttp-tls": 2,
-    "tier3-hy2": 3,
-    "tier4-tuic": 4,
-    "tier5-reverse": 5,
+  return {
+    routing: { domainStrategy: "AsIs", rules: buildWatchdogRoutingRules(activeTier, doc) },
   };
-  for (const tier of doc.tiers) {
-    if (tier === "tier6-cdn") continue;
-    const n = tierNums[tier];
-    if (!n) continue;
-    rules.push({
-      type: "field",
-      inboundTag: [`probe-tier${n}-in`],
-      outboundTag: tier,
-      ruleTag: `probe-tier${n}`,
-    });
-  }
-  rules.push({
-    type: "field",
-    inboundTag: ["active-probe-in"],
-    outboundTag: activeTier,
-    ruleTag: "active-probe-route",
-  });
-  rules.push({
-    type: "field",
-    inboundTag: forwardTags.length > 0 ? forwardTags : ["fwd-subs"],
-    outboundTag: activeTier,
-    ruleTag: "active-backbone",
-  });
-  return { routing: { domainStrategy: "AsIs", rules } };
 }
