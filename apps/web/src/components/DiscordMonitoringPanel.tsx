@@ -4,14 +4,11 @@ import { useEffect, useState } from "react";
 import { ApiError } from "../api/client";
 import {
   fetchMonitoringDiscord,
-  fetchMonitoringStatus,
   monitoringDiscordQueryKey,
-  monitoringStatusQueryKey,
   putMonitoringDiscord,
   sendMonitoringReportNow,
   sendMonitoringTest,
   type DiscordMonitoringDto,
-  type MonitoringStatusDto,
 } from "../api/monitoring";
 
 function getErrorMessage(error: unknown) {
@@ -20,16 +17,25 @@ function getErrorMessage(error: unknown) {
   return "Something went wrong.";
 }
 
+/** Chrome ignores lone `autocomplete=off` near password fields — form + field hints below. */
+const discordSecretFieldProps = {
+  autoComplete: "new-password" as const,
+  "data-lpignore": "true",
+  "data-1p-ignore": "true",
+};
+
+const discordChannelIdFieldProps = {
+  autoComplete: "one-time-code" as const,
+  inputMode: "numeric" as const,
+  "data-lpignore": "true",
+  "data-1p-ignore": "true",
+};
+
 export default function DiscordMonitoringPanel() {
   const queryClient = useQueryClient();
   const configQuery = useQuery({
     queryKey: monitoringDiscordQueryKey,
     queryFn: fetchMonitoringDiscord,
-  });
-  const statusQuery = useQuery({
-    queryKey: monitoringStatusQueryKey,
-    queryFn: fetchMonitoringStatus,
-    refetchInterval: (q) => (q.state.data?.enabled ? 15_000 : false),
   });
 
   const [enabled, setEnabled] = useState(false);
@@ -79,7 +85,6 @@ export default function DiscordMonitoringPanel() {
       setWebhookUrl("");
       setBotToken("");
       void queryClient.invalidateQueries({ queryKey: monitoringDiscordQueryKey });
-      void queryClient.invalidateQueries({ queryKey: monitoringStatusQueryKey });
     },
     onError: (e) => setFormError(getErrorMessage(e)),
   });
@@ -110,7 +115,6 @@ export default function DiscordMonitoringPanel() {
   }
 
   const dto = configQuery.data;
-  const status = statusQuery.data as MonitoringStatusDto | undefined;
   const ev = events ?? dto.config.events;
 
   return (
@@ -123,7 +127,88 @@ export default function DiscordMonitoringPanel() {
         </p>
       </header>
 
-      <form onSubmit={handleSubmit} className="vm-card" style={cardStyle}>
+      <form onSubmit={handleSubmit} className="vm-card" style={cardStyle} autoComplete="off">
+        <details data-testid="discord-setup-guide" style={setupGuideStyle}>
+          <summary style={setupGuideSummaryStyle}>Setup guide</summary>
+          <div style={setupGuideBodyStyle}>
+            <p style={setupGuideLeadStyle}>
+              <strong>Option 1: Webhook (alerts &amp; summaries only)</strong>
+            </p>
+            <ol style={setupGuideListStyle}>
+              <li>
+                In Discord, open your target channel → <strong>Edit Channel</strong> →{" "}
+                <strong>Integrations</strong> → <strong>Webhooks</strong> → <strong>New Webhook</strong> (
+                <a
+                  href="https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Discord webhook docs
+                </a>
+                ).
+              </li>
+              <li>
+                Click <strong>Copy Webhook URL</strong> and paste it into <strong>Discord webhook URL</strong>{" "}
+                below.
+              </li>
+              <li>
+                Check <strong>Enable stability monitoring &amp; Discord notifications</strong>, click{" "}
+                <strong>Save</strong>, then click <strong>Send test message</strong> to verify.
+              </li>
+            </ol>
+
+            <p style={setupGuideLeadStyle}>
+              <strong>Option 2: Bot mode (alerts + interactive /status, /servers, /drops commands)</strong>
+            </p>
+            <ol style={setupGuideListStyle}>
+              <li>
+                Open the{" "}
+                <a
+                  href="https://discord.com/developers/applications"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Discord Developer Portal
+                </a>{" "}
+                → <strong>New Application</strong> → <strong>Bot</strong> tab → <strong>Reset Token</strong>{" "}
+                and copy the token into <strong>Bot token</strong>.
+              </li>
+              <li>
+                On the <strong>Bot</strong> tab under <strong>Privileged Gateway Intents</strong>, enable{" "}
+                <strong>Message Content Intent</strong> (required so the bot can read <code>/status</code>,{" "}
+                <code>/servers</code>, <code>/drops</code>).
+              </li>
+              <li>
+                Go to <strong>OAuth2 → URL Generator</strong>, select scope <code>bot</code> and permissions{" "}
+                <strong>View Channels</strong>, <strong>Send Messages</strong>, <strong>Embed Links</strong>,
+                and <strong>Read Message History</strong>, open the generated URL, and invite the bot to your
+                server.
+              </li>
+              <li>
+                In Discord, enable <strong>Developer Mode</strong> (
+                <a
+                  href="https://support.discord.com/hc/en-us/articles/206346498-Where-can-I-find-my-User-Server-Message-ID"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  how to find IDs
+                </a>
+                ; User Settings → Advanced → Developer Mode), then right-click your target channel →{" "}
+                <strong>Copy Channel ID</strong> and paste the numeric ID into <strong>Channel ID</strong>.
+              </li>
+              <li>
+                Click <strong>Save</strong>, then <strong>Send test message</strong>.
+              </li>
+            </ol>
+
+            <p style={setupGuideNoteStyle}>
+              If the VPN Manager host cannot reach <code>discord.com</code> directly (for example due to
+              regional blocks), you can paste a webhook relay or proxy URL in the <strong>Discord webhook URL</strong>{" "}
+              field instead of a raw Discord webhook URL.
+            </p>
+          </div>
+        </details>
+
         <label style={checkboxRowStyle}>
           <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
           <span>Enable stability monitoring & Discord notifications</span>
@@ -133,11 +218,13 @@ export default function DiscordMonitoringPanel() {
           Discord webhook URL (optional)
           <input
             type="password"
+            name="discord_webhook_url"
+            id="discord_webhook_url"
             value={webhookUrl}
             onChange={(e) => setWebhookUrl(e.target.value)}
             placeholder={dto.webhookUrlConfigured ? `Configured (${dto.webhookUrlMasked})` : "https://discord.com/api/webhooks/…"}
             style={inputStyle}
-            autoComplete="off"
+            {...discordSecretFieldProps}
           />
         </label>
 
@@ -145,11 +232,13 @@ export default function DiscordMonitoringPanel() {
           Bot token (optional)
           <input
             type="password"
+            name="discord_bot_token"
+            id="discord_bot_token"
             value={botToken}
             onChange={(e) => setBotToken(e.target.value)}
             placeholder={dto.botTokenConfigured ? "Configured (••••)" : "Bot token from Discord Developer Portal"}
             style={inputStyle}
-            autoComplete="off"
+            {...discordSecretFieldProps}
           />
         </label>
 
@@ -157,11 +246,13 @@ export default function DiscordMonitoringPanel() {
           Channel ID (required for bot mode)
           <input
             type="text"
+            name="discord_channel_id"
+            id="discord_channel_id"
             value={channelId}
             onChange={(e) => setChannelId(e.target.value)}
             placeholder={dto.channelIdMasked || "Channel snowflake ID"}
             style={inputStyle}
-            autoComplete="off"
+            {...discordChannelIdFieldProps}
           />
         </label>
 
@@ -271,51 +362,6 @@ export default function DiscordMonitoringPanel() {
         </div>
         {actionMsg ? <p style={mutedStyle}>{actionMsg}</p> : null}
       </form>
-
-      {status ? (
-        <section className="vm-card" style={cardStyle}>
-          <h3 style={subheadingStyle}>Live status</h3>
-          <p style={mutedStyle}>
-            Monitoring {status.enabled ? "on" : "off"} · probe every {status.probeIntervalSec}s
-            {status.lastTickAt ? ` · last tick ${status.lastTickAt}` : ""}
-          </p>
-          <div className="vm-table-scroll" style={tableWrapStyle}>
-            <table style={tableStyle}>
-              <thead>
-                <tr>
-                  <th style={thStyle}>Target</th>
-                  <th style={thStyle}>Uptime</th>
-                  <th style={thStyle}>Latency</th>
-                  <th style={thStyle}>Drops</th>
-                  <th style={thStyle}>State</th>
-                </tr>
-              </thead>
-              <tbody>
-                {status.targets.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} style={tdStyle}>
-                      No servers yet — add VPN profiles or relay pairs to monitor.
-                    </td>
-                  </tr>
-                ) : (
-                  status.targets.map((t) => (
-                    <tr key={`${t.target.kind}-${t.target.id}`}>
-                      <td style={tdStyle}>{t.label}</td>
-                      <td style={tdStyle}>{t.uptimePercent}%</td>
-                      <td style={tdStyle}>
-                        {t.avgLatencyMs != null ? `${t.avgLatencyMs} ms` : "—"}
-                        {t.p95LatencyMs != null ? ` (p95 ${t.p95LatencyMs})` : ""}
-                      </td>
-                      <td style={tdStyle}>{t.dropCount}</td>
-                      <td style={tdStyle}>{t.alertState}</td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      ) : null}
     </div>
   );
 }
@@ -323,7 +369,6 @@ export default function DiscordMonitoringPanel() {
 const wrapStyle: CSSProperties = { display: "grid", gap: "20px", marginTop: "32px" };
 const headerStyle: CSSProperties = { marginBottom: "4px" };
 const sectionTitleStyle: CSSProperties = { margin: "0 0 8px", fontSize: "1.25rem", color: "#111827" };
-const subheadingStyle: CSSProperties = { margin: "0 0 12px", fontSize: "1.1rem" };
 const mutedStyle: CSSProperties = { margin: 0, color: "#6b7280", fontSize: "0.9rem", lineHeight: 1.5 };
 const errorStyle: CSSProperties = { margin: 0, color: "#b91c1c", fontSize: "0.9rem" };
 const cardStyle: CSSProperties = {
@@ -333,6 +378,29 @@ const cardStyle: CSSProperties = {
   borderRadius: "16px",
   background: "#ffffff",
   boxShadow: "0 16px 40px rgba(15, 23, 42, 0.08)",
+};
+const setupGuideStyle: CSSProperties = {
+  fontSize: "13px",
+  color: "#374151",
+  background: "#f9fafb",
+  border: "1px solid #e5e7eb",
+  borderRadius: "10px",
+  padding: "10px 12px",
+};
+const setupGuideSummaryStyle: CSSProperties = { cursor: "pointer", fontWeight: 600 };
+const setupGuideBodyStyle: CSSProperties = { marginTop: "10px", display: "grid", gap: "10px" };
+const setupGuideLeadStyle: CSSProperties = { margin: 0, fontSize: "13px" };
+const setupGuideListStyle: CSSProperties = {
+  margin: 0,
+  paddingLeft: "20px",
+  display: "grid",
+  gap: "6px",
+};
+const setupGuideNoteStyle: CSSProperties = {
+  margin: 0,
+  fontSize: "12px",
+  color: "#6b7280",
+  lineHeight: 1.5,
 };
 const labelStyle: CSSProperties = {
   display: "grid",
@@ -375,12 +443,3 @@ const secondaryBtnStyle: CSSProperties = {
   color: "#111827",
   border: "1px solid #d1d5db",
 };
-const tableWrapStyle: CSSProperties = { overflowX: "auto" };
-const tableStyle: CSSProperties = { width: "100%", borderCollapse: "collapse", fontSize: "0.875rem" };
-const thStyle: CSSProperties = {
-  textAlign: "left",
-  padding: "8px",
-  borderBottom: "1px solid #e5e7eb",
-  color: "#6b7280",
-};
-const tdStyle: CSSProperties = { padding: "8px", borderBottom: "1px solid #f3f4f6" };
