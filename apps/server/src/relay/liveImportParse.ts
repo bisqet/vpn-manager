@@ -1,6 +1,6 @@
 import type { DockerProbeResult } from "./liveImportDockerProbe";
 import type { ParsedSubsUser } from "./liveImportMerge";
-import type { EntryRoutingLists } from "./singboxFast";
+import type { EntryRoutingLists } from "./liveImportMerge";
 import type { RelayAdoptionState, RelayPairSecrets } from "./types";
 import { encodeSubTxtBody } from "./subscriptionBuild";
 import { randomToken } from "./keys";

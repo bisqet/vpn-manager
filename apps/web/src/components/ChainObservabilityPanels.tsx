@@ -90,7 +90,15 @@ function availabilityBlock(a: DistributedProfileMetrics["availability"]): React.
   );
 }
 
-export function DistributedProfileStatsPanel({ relayPairId }: { relayPairId: number }) {
+export function DistributedProfileStatsPanel({
+  relayPairId,
+  chainId,
+  hopCount = 0,
+}: {
+  relayPairId: number;
+  chainId?: number;
+  hopCount?: number;
+}) {
   const [expanded, setExpanded] = useState(false);
   const query = useQuery({
     queryKey: ["distributed-profiles", relayPairId],
@@ -128,7 +136,7 @@ export function DistributedProfileStatsPanel({ relayPairId }: { relayPairId: num
           style={{ ...collapseToggleStyle, flex: 1 }}
         >
           <span>
-            {expanded ? "▾" : "▸"} Distributed subscription profiles
+            {expanded ? "▾" : "▸"} Profiles health
           </span>
           <span style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: "2px" }}>
             <span style={{ fontSize: "12px", color: "#6b7280", fontWeight: 500 }}>
@@ -185,6 +193,11 @@ export function DistributedProfileStatsPanel({ relayPairId }: { relayPairId: num
               ))}
             </tbody>
           </table>
+          {chainId != null && hopCount >= 2 ? (
+            <div data-testid="chain-segment-health-in-profiles" style={{ marginTop: "16px" }}>
+              <ChainSegmentTunnelPanel chainId={chainId} hopCount={hopCount} embedded />
+            </div>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -205,7 +218,16 @@ function segmentRow(seg: ChainSegmentTunnelMetrics): React.ReactNode {
   );
 }
 
-export function ChainSegmentTunnelPanel({ chainId, hopCount }: { chainId: number; hopCount: number }) {
+export function ChainSegmentTunnelPanel({
+  chainId,
+  hopCount,
+  embedded = false,
+}: {
+  chainId: number;
+  hopCount: number;
+  /** When true, omit outer card chrome (used inside Profiles health). */
+  embedded?: boolean;
+}) {
   const queryClient = useQueryClient();
   const query = useQuery({
     queryKey: ["chain-segment-tunnels", chainId],
@@ -224,26 +246,32 @@ export function ChainSegmentTunnelPanel({ chainId, hopCount }: { chainId: number
   if (hopCount < 2) return null;
 
   if (query.isPending) {
-    return <div style={{ fontSize: "12px", color: "#6b7280", marginTop: "12px" }}>Inter-hop tunnel stats: loading…</div>;
+    const pending = (
+      <div style={{ fontSize: "12px", color: "#6b7280", marginTop: embedded ? "4px" : "12px" }}>
+        Chain segment health: loading…
+      </div>
+    );
+    return embedded ? pending : pending;
   }
 
   if (query.isError) {
     const msg = query.error instanceof ApiError ? query.error.message : "Failed to load segment stats";
-    return (
-      <div style={{ fontSize: "12px", color: "#b91c1c", marginTop: "12px" }}>
-        Inter-hop tunnel stats unavailable: {msg}
+    const err = (
+      <div style={{ fontSize: "12px", color: "#b91c1c", marginTop: embedded ? "4px" : "12px" }}>
+        Chain segment health unavailable: {msg}
       </div>
     );
+    return err;
   }
 
   const segments = query.data?.segments ?? [];
   const rollup = query.data?.rollup ?? { pct24h: null, segmentCount: 0, unhealthySegments: 0 };
   if (segments.length === 0) return null;
 
-  return (
-    <div style={{ marginTop: "16px", padding: "12px", border: "1px solid #e5e7eb", borderRadius: "8px" }}>
+  const inner = (
+    <>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-        <strong style={{ fontSize: "13px" }}>Chain segment tunnel health</strong>
+        <strong style={{ fontSize: "13px" }}>Chain segment health</strong>
         <button
           type="button"
           style={{ fontSize: "12px" }}
@@ -274,6 +302,16 @@ export function ChainSegmentTunnelPanel({ chainId, hopCount }: { chainId: number
           <div style={{ fontSize: "11px", color: "#9ca3af" }}>Timeline shown for first segment.</div>
         </div>
       ) : null}
+    </>
+  );
+
+  if (embedded) {
+    return <div data-testid="chain-segment-tunnel-panel-embedded">{inner}</div>;
+  }
+
+  return (
+    <div style={{ marginTop: "16px", padding: "12px", border: "1px solid #e5e7eb", borderRadius: "8px" }}>
+      {inner}
     </div>
   );
 }

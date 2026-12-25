@@ -35,7 +35,6 @@ import { renderUnifiedUserSubscription } from "../users/unifiedSubscription";
 import { usersRoutes } from "../routes/users";
 import { generateRelayPairSecrets } from "./keys";
 import { buildEntryRelayApplyPhases } from "./applyPhases";
-import { renderEntryFastJson } from "./singboxFast";
 import { relayPairConfigSchema } from "./types";
 
 const TEST_RELAY_PAIR_CONFIG_MINIMAL = relayPairConfigSchema.parse({
@@ -536,8 +535,7 @@ describe("sing-box v2ray_api cumulative stats", () => {
     expect(exitScript).toContain(`127.0.0.1:${RELAY_STATS_PORTS.singboxVisionV2ray}/v2ray.core.app.stats.command.StatsService/QueryStats`);
 
     const entryScript = buildEntryStatsProbeScript({ statsSecret: "sec" });
-    expect(entryScript).toContain("===SECTION:sb_entry_fast_v2ray===");
-    expect(entryScript).toContain(`127.0.0.1:${RELAY_STATS_PORTS.singboxEntryFastV2ray}/v2ray.core.app.stats.command.StatsService/QueryStats`);
+    expect(entryScript).not.toContain("sb_entry_fast");
   });
 
   test("sing-box configs emit experimental.v2ray_api with matching user names", () => {
@@ -580,33 +578,6 @@ describe("sing-box v2ray_api cumulative stats", () => {
       stats: { enabled: true, users: ["11111111-2222-4333-8444-555555555555"] },
     });
 
-    const fastConfig = relayPairConfigSchema.parse({
-      name: "pair-fast",
-      entryAddresses: { ipv4: "192.0.2.10" },
-      exitAddresses: { ipv4: "192.0.2.20", tlsName: "sub.example.test" },
-      sidecarTls: {
-        domain: "sub.example.test",
-        verified: true,
-        entryCertPath: "/etc/letsencrypt/live/sub.example.test/fullchain.pem",
-        entryKeyPath: "/etc/letsencrypt/live/sub.example.test/privkey.pem",
-      },
-    });
-    const backbone = {
-      ratholePort: 2333,
-      wireguardPort: 51820,
-      entryWgAddress: "10.200.1.1/24",
-      exitWgAddress: "10.200.1.2/24",
-      ssRuexitPort: 10880,
-      ruExitListen: "10.200.1.1",
-      mtu: 1380,
-    };
-    const fastJson = JSON.parse(
-      renderEntryFastJson(fastConfig, { ...TEST_RELAY_PAIR_SECRETS_MINIMAL, hy2ObfsPassword: "test-obfs-password" }, backbone, undefined, subs),
-    ) as { experimental?: { v2ray_api?: { listen: string; stats: { enabled: boolean; users: string[] } } } };
-    expect(fastJson.experimental?.v2ray_api).toEqual({
-      listen: `127.0.0.1:${RELAY_STATS_PORTS.singboxEntryFastV2ray}`,
-      stats: { enabled: true, users: ["11111111-2222-4333-8444-555555555555"] },
-    });
   });
 
   test("install_bins checks with_v2ray_api tag and atomically upgrades sing-box", () => {

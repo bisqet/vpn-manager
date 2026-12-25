@@ -4,7 +4,6 @@ import {
   buildXrayLeastLoadBalancer,
   HY2_PORT,
   HY2B_PORT,
-  isFastRuProfileActive,
   TCP_REALITY_PORT,
   TUIC_PORT,
   VISION_PORT,
@@ -15,7 +14,6 @@ import {
 import { buildUserSubscriptionBundle, encodeSubTxtBody } from "./subscriptionBuild";
 import { applyCdnFallbackToSubscriberArtifacts } from "./cdnFallback/subscription";
 import { DEFAULT_TCP_REALITY_SNI, DEFAULT_XHTTP_REALITY_SNI } from "./relaySidecarAuth";
-import { ENTRY_HY2_FAST_PORT } from "./singboxFast";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { buildRelayClashConfig, relayProfileName, resolveSidecarTls, shareLinkFragment } from "./relayProfileNames";
 
@@ -119,7 +117,6 @@ export function enrichRelaySubscriberArtifacts(
   const hy2InsecureQuery = sidecarTls.verified ? "" : "&insecure=1";
   const tuicInsecureQuery = sidecarTls.verified ? "" : "&allow_insecure=1";
   const hy2Auth = `${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}`;
-  const fastActive = isFastRuProfileActive(config, secrets);
   const vlessenc = secrets.exitXrayVlessencEncryption?.trim() || undefined;
   const exitXrayEnabled = !config.adoption && process.env.RELAY_E2E_LOCAL_XRAY !== "1" && config.relayE2eDockerMode !== true;
   const selfstealSni = sidecarTls.verified ? sidecarTls.hy2Sni : (config.exitAddresses.tlsName ?? "relay.example");
@@ -127,11 +124,6 @@ export function enrichRelaySubscriberArtifacts(
     config.ratholeServices?.find((s) => s.name === "xreality")?.entryBindPort ?? XHTTP_REALITY_PORT;
 
   const lines: string[] = [];
-  if (fastActive) {
-    lines.push(
-      `hysteria2://${hy2Auth}@${host}:${ENTRY_HY2_FAST_PORT}/?obfs=salamander&obfs-password=${encodeURIComponent(obfs)}&sni=${encodeURIComponent(sidecarTls.hy2Sni)}${hy2InsecureQuery}${shareLinkFragment(relayProfileName(config, input.displayName, "fast"))}`,
-    );
-  }
   if (obfsB) {
     lines.push(
       `hysteria2://${hy2Auth}@${host}:${HY2B_PORT}/?obfs=salamander&obfs-password=${encodeURIComponent(obfsB)}&sni=${encodeURIComponent(sidecarTls.hy2Sni)}${hy2InsecureQuery}${shareLinkFragment(relayProfileName(config, input.displayName, "hysteria2b"))}`,
@@ -241,7 +233,6 @@ export function enrichRelaySubscriberArtifacts(
     displayName: input.displayName,
     token: input.token,
     host,
-    hy2FastPort: fastActive ? ENTRY_HY2_FAST_PORT : undefined,
     hy2bPort: obfsB ? HY2B_PORT : undefined,
     hy2bObfsPassword: obfsB,
     hy2Port: HY2_PORT,

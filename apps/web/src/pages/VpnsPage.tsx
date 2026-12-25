@@ -1128,7 +1128,7 @@ export default function VpnsPage() {
             </p>
             <ul style={clearArtifactListStyle}>
               <li>
-                <strong>Systemd services &amp; timers:</strong> <code>vpn-relay</code>, <code>vpn-fast</code>,{" "}
+                <strong>Systemd services &amp; timers:</strong> <code>vpn-relay</code>,{" "}
                 <code>vpn-relay-fw</code>, <code>vpn-ruexit-fw</code>, <code>vpn-backbone-watch</code>,{" "}
                 <code>vpn-subs-*</code>, <code>test-hy2*</code>, <code>test-tuic</code>,{" "}
                 <code>test-vless-vision</code>, <code>test-xray-exit</code>, <code>test-selfsteal</code>, and{" "}

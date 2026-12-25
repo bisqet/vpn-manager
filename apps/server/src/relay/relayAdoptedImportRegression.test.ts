@@ -129,7 +129,6 @@ ExecStart=/usr/local/bin/hysteria server -c /root/test-hy2/config.yaml
       ...renderedExit,
       ...liveExit,
       "/etc/vpn-relay/backbone.active": "v6\n",
-      "/etc/vpn-relay/fast.json": renderedExit["/etc/vpn-relay/fast.v6.json"]!,
       "/etc/vpn-relay/rathole-client.toml": renderedExit["/etc/vpn-relay/rathole-client.v6.toml"]!,
     };
     remoteFiles = { ...entryHostFiles, ...exitHostFiles };

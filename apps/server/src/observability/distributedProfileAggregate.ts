@@ -1,5 +1,4 @@
 import { activeCdnFallback } from "../relay/cdnFallback/schema";
-import { isFastRuProfileActive } from "../relay/relayExitSubscriptionBuild";
 import type { RelayProfileKind } from "../relay/relayProfileNames";
 import {
   parseHy2TrafficJson,
@@ -18,7 +17,6 @@ import {
 } from "./xrayInboundStats";
 
 export const DISTRIBUTED_PROFILE_KINDS = [
-  "fast",
   "hysteria2b",
   "hysteria2",
   "tuic",
@@ -126,9 +124,6 @@ export function resolveEnabledDistributedProfileKinds(
   if (secrets.hy2ObfsPasswordB?.trim()) {
     enabled.add("hysteria2b");
   }
-  if (isFastRuProfileActive(config, secrets)) {
-    enabled.add("fast");
-  }
   const vlessenc = secrets.exitXrayVlessencDecryption?.trim();
   const includeXhttpH3 =
     Boolean(vlessenc) &&
@@ -179,19 +174,6 @@ export function aggregateDistributedProfileTrafficFromProbeSections(opts: {
     const parsed = parseSingboxClashConnections(sections.sb_tuic ?? "", opts.singboxConnSnapshot.get(key) ?? new Map());
     nextSnapshots.set(key, parsed.nextByConnId);
     mergeDelta(traffic, "tuic", sumTokenTrafficMap(parsed.deltas, knownTokens));
-  }
-
-  const fastV2ray = parseV2rayStatsGrpcBase64(sections.sb_entry_fast_v2ray ?? "");
-  if (fastV2ray) {
-    mergeDelta(traffic, "fast", sumTokenTrafficMap(fastV2ray, knownTokens));
-  } else {
-    const key = "entry_fast";
-    const parsed = parseSingboxClashConnections(
-      sections.sb_entry_fast ?? "",
-      opts.singboxConnSnapshot.get(key) ?? new Map(),
-    );
-    nextSnapshots.set(key, parsed.nextByConnId);
-    mergeDelta(traffic, "fast", sumTokenTrafficMap(parsed.deltas, knownTokens));
   }
 
   const visionV2ray = parseV2rayStatsGrpcBase64(sections.sb_vision_v2ray ?? "");
@@ -273,7 +255,6 @@ export function probeDistributedProfileAvailability(opts: {
   checkSection("hysteria2", "hy2_traffic", () => true);
   checkSection("hysteria2b", "hy2b_traffic", () => true);
   checkSection("tuic", "sb_tuic_v2ray", (s) => parseV2rayStatsGrpcBase64(s) !== null);
-  checkSection("fast", "sb_entry_fast_v2ray", (s) => parseV2rayStatsGrpcBase64(s) !== null);
   checkSection("vision", "sb_vision_v2ray", (s) => parseV2rayStatsGrpcBase64(s) !== null);
   checkSection("xhttpH3", "xray_inbound", (s) => listXrayInboundTagsFromStatsOutput(s).has("xhttp-h3-in"));
   checkSection("xhttpSelfsteal", "xray_inbound", (s) =>

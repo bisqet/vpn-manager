@@ -113,24 +113,6 @@ export function collectRotateCredentialPairs(opts: {
   }
 
   const files = opts.onHostFiles ?? {};
-  const fastRaw =
-    files["/etc/vpn-relay/fast.json"] ?? opts.secrets.entryFastJsonSnapshot ?? "";
-  if (fastRaw.trim()) {
-    const users = readHy2UsersFromSnapshot(fastRaw);
-    const entry = users?.find((u) => u.hy2UserName === hy2Name);
-    if (entry?.password) pushHy2Password(pushPlain, entry.password, hy2Name, opts.newToken);
-  }
-
-  const inboundUsers = (
-    opts.secrets.entryHy2FastInbound as { users?: { name?: string; password?: string }[] } | undefined
-  )?.users;
-  if (Array.isArray(inboundUsers)) {
-    for (const u of inboundUsers) {
-      if (u.name === hy2Name && u.password) {
-        pushHy2Password(pushPlain, u.password, hy2Name, opts.newToken);
-      }
-    }
-  }
 
   for (const slot of ["hy2", "hy2b"] as const) {
     const path = sidecarPath(opts.config, slot);

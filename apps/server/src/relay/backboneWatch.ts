@@ -116,9 +116,8 @@ probe() {
 
 activate() {
   cp -f $D/rathole-client.$1.toml $D/rathole-client.toml
-  cp -f $D/fast.$1.json $D/fast.json
   echo "$1" > $STATE
-  systemctl restart vpn-relay vpn-fast
+  systemctl restart vpn-relay
   logger -t vpn-backbone-watch "switched backbone to $1"
 }
 
@@ -127,7 +126,7 @@ if [ "$cur" != v4 ] && [ "$cur" != v6 ]; then
   if probe v6; then activate v6; elif probe v4; then activate v4; else activate v6; fi
   cur=$(cat $STATE)
 fi
-cmp -s $D/rathole-client.toml $D/rathole-client.$cur.toml && cmp -s $D/fast.json $D/fast.$cur.json || activate $cur
+cmp -s $D/rathole-client.toml $D/rathole-client.$cur.toml || activate $cur
 
 bad=0; good6=0
 while true; do

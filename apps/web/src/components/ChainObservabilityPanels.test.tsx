@@ -48,7 +48,7 @@ const mockProfilesResponse = {
   profiles: [
     makeProfile({
       profileKind: "hysteria2",
-      label: "Hysteria2 Fast",
+      label: "Hysteria2",
       traffic: {
         upload24h: 34 * 1024 * 1024,
         download24h: 1024 * 1024 * 1024,
@@ -141,6 +141,7 @@ describe("DistributedProfileStatsPanel", () => {
       expect(container.textContent).not.toContain("Per-protocol traffic");
       const toggle = container.querySelector('[data-testid="distributed-profile-stats-toggle"]');
       expect(toggle?.textContent).toContain("▸");
+      expect(toggle?.textContent).toContain("Profiles health");
       expect(toggle?.textContent).toContain("2 profiles");
       expect(toggle?.textContent).toContain("61.5% worst uptime");
       expect(container.querySelector('[data-testid="distributed-profile-stats-refresh"]')).toBeTruthy();
@@ -157,7 +158,8 @@ describe("DistributedProfileStatsPanel", () => {
         toggle.click();
       });
       expect(container.querySelector('[data-testid="distributed-profile-stats-body"]')).toBeTruthy();
-      expect(container.textContent).toContain("Hysteria2 Fast");
+      expect(container.textContent).toContain("Profiles health");
+      expect(container.textContent).toContain("Hysteria2");
       expect(container.textContent).toContain("VLESS XHTTP H3");
       expect(toggle.textContent).toContain("▾");
 

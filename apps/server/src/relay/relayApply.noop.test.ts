@@ -60,7 +60,6 @@ describe("applyRelayPair idempotent", () => {
     exitFiles = {
       ...renderedExit,
       "/etc/vpn-relay/backbone.active": "v6\n",
-      "/etc/vpn-relay/fast.json": renderedExit["/etc/vpn-relay/fast.v6.json"]!,
       "/etc/vpn-relay/rathole-client.toml": renderedExit["/etc/vpn-relay/rathole-client.v6.toml"]!,
     };
     sshExec = makeMockSshExec(entryFiles, exitFiles);
@@ -70,7 +69,7 @@ describe("applyRelayPair idempotent", () => {
     uploadCount = 0;
     const staleEntry = {
       ...entryFiles,
-      "/etc/vpn-relay/fast.json": '{"stale-on-host":true}',
+      "/etc/vpn-relay/rathole-server.toml": "# stale-on-host\n",
     };
     const failExec: SshExecFn = async ({ remoteScript, host }) => {
       if (host === "exit.test" && remoteScript.includes("command -v rathole")) {
@@ -102,13 +101,12 @@ describe("applyRelayPair idempotent", () => {
     expect(phaseScripts.some((s) => s.includes("systemctl restart"))).toBe(false);
   });
 
-  test("syncs stale exit active fast.json and rathole-client.toml from active variant and restarts vpn-fast + vpn-relay", async () => {
+  test("syncs stale exit active rathole-client.toml and retires legacy vpn-fast", async () => {
     uploadCount = 0;
     phaseScripts = [];
     const staleActiveExit = {
       ...exitFiles,
       "/etc/vpn-relay/backbone.active": "v4\n",
-      "/etc/vpn-relay/fast.json": '{"inbounds":[]}',
       "/etc/vpn-relay/rathole-client.toml": "[client]\n",
     };
     const result = await applyRelayPair({
@@ -120,12 +118,13 @@ describe("applyRelayPair idempotent", () => {
     expect(result.noop).toBeUndefined();
     expect(result.backupStamp).toBeTruthy();
     expect(uploadCount).toBe(0);
-    expect(phaseScripts.some((s) => s.includes("copy_if_diff /etc/vpn-relay/fast.$cur.json /etc/vpn-relay/fast.json"))).toBe(true);
+    expect(phaseScripts.some((s) => s.includes("copy_if_diff /etc/vpn-relay/rathole-client.$cur.toml /etc/vpn-relay/rathole-client.toml"))).toBe(true);
     expect(phaseScripts.some((s) => s.includes("systemctl restart 'vpn-relay.service'"))).toBe(true);
-    expect(phaseScripts.some((s) => s.includes("systemctl restart 'vpn-fast.service'"))).toBe(true);
+    expect(phaseScripts.some((s) => s.includes("systemctl stop 'vpn-fast.service'"))).toBe(true);
+    expect(phaseScripts.some((s) => s.includes("rm -f '/etc/vpn-relay/fast.json'"))).toBe(true);
   });
 
-  test("force: true syncs active exit stack and restarts vpn-fast + vpn-relay even when all files match", async () => {
+  test("force: true syncs active exit stack even when all files match", async () => {
     uploadCount = 0;
     phaseScripts = [];
     const result = await applyRelayPair({
@@ -138,8 +137,7 @@ describe("applyRelayPair idempotent", () => {
     expect(result.noop).toBeUndefined();
     expect(result.backupStamp).toBeTruthy();
     expect(uploadCount).toBe(0);
-    expect(phaseScripts.some((s) => s.includes("copy_if_diff /etc/vpn-relay/fast.$cur.json /etc/vpn-relay/fast.json"))).toBe(true);
     expect(phaseScripts.some((s) => s.includes("systemctl restart 'vpn-relay.service'"))).toBe(true);
-    expect(phaseScripts.some((s) => s.includes("systemctl restart 'vpn-fast.service'"))).toBe(true);
+    expect(phaseScripts.some((s) => s.includes("systemctl stop 'vpn-fast.service'"))).toBe(true);
   });
 });

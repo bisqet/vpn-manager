@@ -3,7 +3,7 @@ import type { CSSProperties, FormEvent } from "react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { ApiError, apiFetch } from "../api/client";
-import { ChainSegmentTunnelPanel, DistributedProfileStatsPanel } from "./ChainObservabilityPanels";
+import { DistributedProfileStatsPanel } from "./ChainObservabilityPanels";
 import {
   createVpnUser,
   fetchVpnUsers,
@@ -716,9 +716,8 @@ export function ChainRelayPanel({
             ) : null
           ) : null}
           {relayPairId !== null && relay?.applyStatus === "applied" ? (
-            <DistributedProfileStatsPanel relayPairId={relayPairId} />
+            <DistributedProfileStatsPanel relayPairId={relayPairId} chainId={chainId} hopCount={hopCount} />
           ) : null}
-          <ChainSegmentTunnelPanel chainId={chainId} hopCount={hopCount} />
         </div>
 
         <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
@@ -921,7 +920,7 @@ export function ChainRelayPanel({
                 checked={tlsVerified}
                 onChange={(e) => setTlsVerified(e.target.checked)}
               />
-              Use verified CA-signed TLS (removes Not secure &amp; enables Hysteria2 Fast :24443)
+              Use verified CA-signed TLS (removes Not secure warning for Hysteria2 / TUIC)
             </label>
 
             <p style={{ margin: 0, fontSize: "13px", color: "#6b7280" }}>

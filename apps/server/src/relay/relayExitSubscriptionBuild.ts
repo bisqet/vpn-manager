@@ -3,7 +3,6 @@ import { pickSubscriptionFormat } from "./subscriptionUa";
 import { buildUserSubscriptionBundle, encodeSubTxtBody } from "./subscriptionBuild";
 import { patchSingboxRuDirect, patchXrayRuDirect } from "./routingPatch";
 import { applyCdnFallbackToSubscriberArtifacts } from "./cdnFallback/subscription";
-import { ENTRY_HY2_FAST_PORT } from "./singboxFast";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { buildRelayClashConfig, relayProfileName, resolveSidecarTls, shareLinkFragment } from "./relayProfileNames";
 
@@ -83,7 +82,7 @@ export function buildXrayHy2Outbound(input: {
 }
 
 export function buildXrayLeastLoadBalancer(proxyTags: string[]): Record<string, unknown> {
-  const fallbackTag = proxyTags.find((t) => t.endsWith("hy2-fast")) ?? proxyTags[0] ?? "hy2";
+  const fallbackTag = proxyTags[0] ?? "hy2";
   return {
     tag: "auto",
     selector: proxyTags,
@@ -94,22 +93,16 @@ export function buildXrayLeastLoadBalancer(proxyTags: string[]): Record<string, 
         maxRTT: "6s",
         tolerance: 0.3,
         baselines: ["2s"],
-        costs: [
-          { regexp: true, match: "hy2-fast$", value: 0 },
-          { regexp: true, match: ".*", value: 5 },
-        ],
+        costs: [{ regexp: true, match: ".*", value: 1 }],
       },
     },
     fallbackTag,
   };
 }
 
-export function isFastRuProfileActive(config: RelayPairConfig, secrets: RelayPairSecrets): boolean {
-  if (secrets.entryHy2FastInbound) return true;
-  if (config.adoption || process.env.RELAY_E2E_LOCAL_XRAY === "1" || config.relayE2eDockerMode === true) {
-    return false;
-  }
-  return resolveSidecarTls(config).fastRuEnabled;
+/** Legacy Hysteria2 Fast profile — permanently disabled. */
+export function isFastRuProfileActive(_config: RelayPairConfig, _secrets: RelayPairSecrets): boolean {
+  return false;
 }
 
 export function buildXhttpH3ShareLink(input: {
@@ -193,16 +186,10 @@ export function buildRelaySubscriberArtifacts(
   const tuicInsecureQuery = sidecarTls.verified ? "" : "&allow_insecure=1";
   const hy2Pass = `${input.token}:${input.token}`;
   const hy2Auth = `${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}`;
-  const fastActive = isFastRuProfileActive(config, _secrets);
   const vlessenc = _secrets.exitXrayVlessencEncryption?.trim() || undefined;
   const includeXhttpH3 = Boolean(vlessenc && !config.adoption && process.env.RELAY_E2E_LOCAL_XRAY !== "1" && config.relayE2eDockerMode !== true);
 
   const shareLines: string[] = [];
-  if (fastActive) {
-    shareLines.push(
-      `hysteria2://${hy2Auth}@${host}:${ENTRY_HY2_FAST_PORT}/?obfs=salamander&obfs-password=${encodeURIComponent(obfs)}&sni=${encodeURIComponent(hy2Sni)}${hy2InsecureQuery}${shareLinkFragment(relayProfileName(config, input.displayName, "fast"))}`,
-    );
-  }
   if (obfsB) {
     shareLines.push(
       `hysteria2://${hy2Auth}@${host}:${HY2B_PORT}/?obfs=salamander&obfs-password=${encodeURIComponent(obfsB)}&sni=${encodeURIComponent(hy2Sni)}${hy2InsecureQuery}${shareLinkFragment(relayProfileName(config, input.displayName, "hysteria2b"))}`,
@@ -228,19 +215,6 @@ export function buildRelaySubscriberArtifacts(
   const linksB64Lines = encodeSubTxtBody(shareLines.join("\n"));
 
   const xrayProxyOutbounds: Record<string, unknown>[] = [];
-  if (fastActive) {
-    xrayProxyOutbounds.push(
-      buildXrayHy2Outbound({
-        tag: "hy2-fast",
-        host,
-        port: ENTRY_HY2_FAST_PORT,
-        auth: hy2Pass,
-        obfsPassword: obfs,
-        sni: hy2Sni,
-        allowInsecure: !sidecarTls.verified,
-      }),
-    );
-  }
   if (obfsB) {
     xrayProxyOutbounds.push(
       buildXrayHy2Outbound({
@@ -309,17 +283,6 @@ export function buildRelaySubscriberArtifacts(
   };
 
   const singboxProxyOutbounds: Record<string, unknown>[] = [];
-  if (fastActive) {
-    singboxProxyOutbounds.push({
-      type: "hysteria2",
-      tag: "hy2-fast",
-      server: host,
-      server_port: ENTRY_HY2_FAST_PORT,
-      password: hy2Pass,
-      obfs: { type: "salamander", password: obfs },
-      tls: { enabled: true, server_name: hy2Sni, insecure: !sidecarTls.verified },
-    });
-  }
   if (obfsB) {
     singboxProxyOutbounds.push({
       type: "hysteria2",
@@ -391,7 +354,6 @@ export function buildRelaySubscriberArtifacts(
     displayName: input.displayName,
     token: input.token,
     host,
-    hy2FastPort: fastActive ? ENTRY_HY2_FAST_PORT : undefined,
     hy2bPort: obfsB ? HY2B_PORT : undefined,
     hy2bObfsPassword: obfsB,
     hy2Port: HY2_PORT,

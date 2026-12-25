@@ -2,17 +2,17 @@ import { describe, expect, test } from "bun:test";
 import { entryRestartUnitsForChangedPaths } from "./relayApplyPaths";
 
 describe("entryRestartUnitsForChangedPaths", () => {
-  test("fast.json-only change restarts vpn-fast.service only", () => {
-    const units = entryRestartUnitsForChangedPaths(new Set(["/etc/vpn-relay/fast.json"]));
-    expect(units).toEqual(["vpn-fast.service"]);
+  test("rathole-server.toml change restarts vpn-relay only", () => {
+    const units = entryRestartUnitsForChangedPaths(new Set(["/etc/vpn-relay/rathole-server.toml"]));
+    expect(units).toEqual(["vpn-relay.service"]);
   });
 
-  test("fast.json plus rathole restarts both relay units", () => {
-    const units = entryRestartUnitsForChangedPaths(
-      new Set(["/etc/vpn-relay/fast.json", "/etc/vpn-relay/rathole-server.toml"]),
-    );
-    expect(units.sort()).toEqual(["vpn-fast.service", "vpn-relay.service"].sort());
+  test("legacy fast.json path change does not restart vpn-fast", () => {
+    const units = entryRestartUnitsForChangedPaths(new Set(["/etc/vpn-relay/fast.json"]));
+    expect(units).toEqual(["vpn-relay.service"]);
+    expect(units).not.toContain("vpn-fast.service");
   });
+
   test("skips restarting or enabling timer-paired oneshot service when its timer is in changed", () => {
     const changed = new Set([
       "/etc/systemd/system/vpn-subs-sync.service",
@@ -25,10 +25,5 @@ describe("entryRestartUnitsForChangedPaths", () => {
     expect(entryUnits).not.toContain("vpn-subs-sync.service");
     expect(entryUnits).toContain("cdn-quota-guard.timer");
     expect(entryUnits).not.toContain("cdn-quota-guard.service");
-  });
-
-  test("vpn-fast-check.sh change restarts vpn-fast.service", () => {
-    const units = entryRestartUnitsForChangedPaths(new Set(["/usr/local/sbin/vpn-fast-check.sh"]));
-    expect(units).toEqual(["vpn-fast.service"]);
   });
 });

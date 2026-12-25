@@ -209,9 +209,6 @@ export async function applyRelayPair(opts: {
   const exitActiveDrift = exitActiveStackDriftPaths(exitDesired, exitActual, backboneActive);
   for (const p of exitActiveDrift) exitChangedSet.add(p);
   if (opts.force) {
-    if (exitDesired[`${RELAY_ETC_DIR}/fast.${backboneActive}.json`] !== undefined) {
-      exitChangedSet.add(`${RELAY_ETC_DIR}/fast.json`);
-    }
     if (exitDesired[`${RELAY_ETC_DIR}/rathole-client.${backboneActive}.toml`] !== undefined) {
       exitChangedSet.add(`${RELAY_ETC_DIR}/rathole-client.toml`);
     }

@@ -2,10 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { buildRelayApplyHealthGateScript } from "./healthProbe";
 
 describe("buildRelayApplyHealthGateScript", () => {
-  test("entry gate requires relay and fast bits", () => {
+  test("entry gate requires relay only", () => {
     const s = buildRelayApplyHealthGateScript("entry");
     expect(s).toContain("entry_relay:1");
-    expect(s).toContain("entry_fast:1");
+    expect(s).not.toContain("entry_fast");
     expect(s).toContain("exit 1");
   });
 
