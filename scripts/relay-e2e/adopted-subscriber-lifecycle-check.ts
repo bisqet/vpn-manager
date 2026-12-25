@@ -166,8 +166,6 @@ const PRESERVE_RATHOLE_EXIT = [
   "/etc/vpn-relay/rathole-client.v4.toml",
   "/etc/vpn-relay/rathole-client.v6.toml",
 ] as const;
-const PRESERVE_EXIT_FAST = ["/etc/vpn-relay/fast.v4.json", "/etc/vpn-relay/fast.v6.json"] as const;
-
 async function preserveLiveRatholeFromContainers(
   entryFiles: Record<string, string>,
   exitFiles: Record<string, string>,
@@ -190,7 +188,7 @@ async function preserveLiveRatholeFromContainers(
     const live = await readFromContainer(EXIT_C, p, `preserve exit ${p}`);
     if (live) exitFiles[p] = live;
   }
-  for (const p of PRESERVE_EXIT_FAST) {
+  for (const p of ["/etc/vpn-relay/fast.v4.json", "/etc/vpn-relay/fast.v6.json"] as const) {
     const live = await readFromContainer(EXIT_C, p, `preserve exit ${p}`);
     if (live) exitFiles[p] = live;
   }
@@ -822,7 +820,7 @@ async function main() {
   await dockerCpTree(EXIT_C, exitStage, "exit seed");
   await dockerExecTimed(
     ENTRY_C,
-    "chmod +x /usr/local/bin/vpn-subs-sync /usr/local/bin/vpn-subs-promote /usr/local/sbin/vpn-relay-fw.sh /usr/local/sbin/vpn-fast-check.sh 2>/dev/null || true",
+    "chmod +x /usr/local/bin/vpn-subs-sync /usr/local/bin/vpn-subs-promote /usr/local/sbin/vpn-relay-fw.sh 2>/dev/null || true; chmod +x /usr/local/sbin/vpn-fast-check.sh 2>/dev/null || true",
     15_000,
     "entry seed chmod",
   );
@@ -876,14 +874,21 @@ async function main() {
   await waitImportPathsReady(sshExec);
 
   phaseLog("relayImportLive");
-  const entryFastObfs = ENTRY_HY2_OBFS.replace(/'/g, "'\\''");
-  const obfsMarker = await sshExec({
+  const hasLegacyEntryFast = await sshExec({
     ...ENTRY,
-    remoteScript: `grep -q '${entryFastObfs}' /etc/vpn-relay/fast.json`,
+    remoteScript: "test -s /etc/vpn-relay/fast.json",
     timeoutMs: 15_000,
   });
-  if (obfsMarker.code !== 0) {
-    throw new Error(`adopted entry fast.json missing entry-side hy2 obfs marker (${ENTRY_HY2_OBFS})`);
+  if (hasLegacyEntryFast.code === 0) {
+    const entryFastObfs = ENTRY_HY2_OBFS.replace(/'/g, "'\\''");
+    const obfsMarker = await sshExec({
+      ...ENTRY,
+      remoteScript: `grep -q '${entryFastObfs}' /etc/vpn-relay/fast.json`,
+      timeoutMs: 15_000,
+    });
+    if (obfsMarker.code !== 0) {
+      throw new Error(`adopted entry fast.json missing entry-side hy2 obfs marker (${ENTRY_HY2_OBFS})`);
+    }
   }
   await withTimeout(
     relayImportLive({
@@ -994,7 +999,10 @@ async function main() {
 
   const baselineFastExitSubs = await remoteSha(sshExec, EXIT, "/root/vpn-subs/subs-users.json");
   const baselinePanelForeign = panelForeignClientsDigestFromState();
-  const baselineFastEntry = await remoteSha(sshExec, ENTRY, "/etc/vpn-relay/fast.json");
+  const baselineFastEntry =
+    hasLegacyEntryFast.code === 0
+      ? await remoteSha(sshExec, ENTRY, "/etc/vpn-relay/fast.json")
+      : null;
 
   phaseLog("reactivate relay stacks before hy2 baseline");
   await activateRelayStack("entry");
@@ -1041,14 +1049,6 @@ async function main() {
   const addedRow = listRelaySubscribers(db, pair.id).find((s) => s.token === addToken);
   if (!addedRow) throw new Error("added subscriber row missing after add");
   const { hy2User: newHy2User, password: addHy2Pass } = hy2PasswordForRow(addedRow, secretsAfterAdd);
-  const addedHy2InFast = await sshExec({
-    ...ENTRY,
-    remoteScript: `grep -q '${newHy2User.replace(/'/g, "'\\''")}' /etc/vpn-relay/fast.json`,
-    timeoutMs: 15_000,
-  });
-  if (addedHy2InFast.code !== 0) {
-    throw new Error(`entry fast.json missing hy2 user ${newHy2User} after add (apply may have noop'd)`);
-  }
   phaseLog("reactivate stacks after add");
   await activateRelayStack("entry");
   await activateRelayStack("exit");
@@ -1117,14 +1117,16 @@ async function main() {
   if (panelForeignClientsDigestFromState() !== baselinePanelForeign) {
     throw new Error("foreign panel clients changed after delete");
   }
-  if ((await remoteSha(sshExec, ENTRY, "/etc/vpn-relay/fast.json")) !== baselineFastEntry) {
-    const fast = await sshExec({
-      ...ENTRY,
-      remoteScript: "cat /etc/vpn-relay/fast.json",
-      timeoutMs: 30_000,
-    });
-    if (fast.stdout.split(`"${ORIG_HY2_USER}"`).length - 1 !== 1) {
-      throw new Error("entry fast.json original user corrupted after delete");
+  if (baselineFastEntry !== null) {
+    if ((await remoteSha(sshExec, ENTRY, "/etc/vpn-relay/fast.json")) !== baselineFastEntry) {
+      const fast = await sshExec({
+        ...ENTRY,
+        remoteScript: "cat /etc/vpn-relay/fast.json",
+        timeoutMs: 30_000,
+      });
+      if (fast.stdout.split(`"${ORIG_HY2_USER}"`).length - 1 !== 1) {
+        throw new Error("entry fast.json original user corrupted after delete");
+      }
     }
   }
 

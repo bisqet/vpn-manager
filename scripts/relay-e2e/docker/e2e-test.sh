@@ -4,9 +4,21 @@ D="${DOCKER:-docker}"
 ENTRY=relay-e2e-entry-1
 EXIT=relay-e2e-exit-1
 
+entry_marker_url() {
+  if $D exec "$ENTRY" test -f /etc/vpn-relay/fast.json 2>/dev/null; then
+    echo "http://10.67.67.1:18880/"
+  else
+    echo "http://172.30.0.10:18880/"
+  fi
+}
+
 wait_stack() {
+  local url
+  url="$(entry_marker_url)"
   for _ in $(seq 1 120); do
-    if $D exec "$EXIT" ping -c1 -W1 10.67.67.1 >/dev/null 2>&1; then return 0; fi
+    if $D exec "$EXIT" ping -c1 -W1 172.30.0.10 >/dev/null 2>&1; then
+      if $D exec "$EXIT" curl -fsS --max-time 2 "$url" >/dev/null 2>&1; then return 0; fi
+    fi
     sleep 1
   done
   echo "WG mesh timeout"
@@ -21,20 +33,25 @@ read_active() {
   $D exec "$EXIT" cat /etc/vpn-relay/backbone.active 2>/dev/null | tr -d '[:space:]'
 }
 
-echo "== sing-box config check =="
-$D exec "$ENTRY" sing-box check -c /etc/vpn-relay/fast.json
-$D exec "$EXIT" sing-box check -c /etc/vpn-relay/fast.json
+if $D exec "$ENTRY" test -f /etc/vpn-relay/fast.json 2>/dev/null; then
+  echo "== sing-box config check (legacy fast.json) =="
+  $D exec "$ENTRY" sing-box check -c /etc/vpn-relay/fast.json
+  if $D exec "$EXIT" test -f /etc/vpn-relay/fast.json 2>/dev/null; then
+    $D exec "$EXIT" sing-box check -c /etc/vpn-relay/fast.json
+  fi
+fi
 
-echo "== wait WG mesh =="
+ENTRY_URL="$(entry_marker_url)"
+echo "== wait entry reachability =="
 wait_stack
-$D exec "$EXIT" ping -c2 10.67.67.1
+$D exec "$EXIT" ping -c2 172.30.0.10
 
-echo "== RU-classified HTTP via entry WG (from exit) =="
+echo "== RU entry marker HTTP (from exit) =="
 for _ in $(seq 1 30); do
-  $D exec "$EXIT" curl -fsS --max-time 3 http://10.67.67.1:18880/ >/dev/null 2>&1 && break
+  $D exec "$EXIT" curl -fsS --max-time 3 "$ENTRY_URL" >/dev/null 2>&1 && break
   sleep 1
 done
-ru_body=$($D exec "$EXIT" curl -fsS --max-time 8 http://10.67.67.1:18880/ | head -c 40)
+ru_body=$($D exec "$EXIT" curl -fsS --max-time 8 "$ENTRY_URL" | head -c 40)
 echo "ru_body=$ru_body"
 echo "$ru_body" | grep -qE '.'
 
@@ -136,7 +153,7 @@ else
 fi
 
 wait_stack
-$D exec "$EXIT" curl -fsS --max-time 8 http://10.67.67.1:18880/ | head -c 20
+$D exec "$EXIT" curl -fsS --max-time 8 "$ENTRY_URL" | head -c 20
 echo
 
 echo "== stabilize exit relay stack before vision handshake check =="

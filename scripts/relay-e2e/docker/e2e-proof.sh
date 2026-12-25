@@ -13,15 +13,17 @@ ENTRY_HTTPS="https://172.30.0.10:8443"
 
 mark_stub_http() {
   echo "e2e-proof: waiting for RU/foreign HTTP stubs from start-relay.sh"
+  entry_url=http://172.30.0.10:18880/
+  if $D exec "$ENTRY" test -f /etc/vpn-relay/fast.json 2>/dev/null; then
+    entry_url=http://10.67.67.1:18880/
+  fi
   for _ in $(seq 1 90); do
-    ip_ok=false
-    if $D exec "$ENTRY" sh -c 'ip -4 addr show dev fast0 2>/dev/null | grep -q 10.67.67.1'; then ip_ok=true; fi
-    if [ "$ip_ok" = true ] && $D exec "$ENTRY" curl -fsS --max-time 2 http://10.67.67.1:18880/ 2>/dev/null | grep -q RU_ENTRY_MARKER; then
+    if $D exec "$EXIT" curl -fsS --max-time 2 "$entry_url" 2>/dev/null | grep -q RU_ENTRY_MARKER; then
       break
     fi
     sleep 1
   done
-  $D exec "$ENTRY" curl -fsS --max-time 3 http://10.67.67.1:18880/ | grep -q RU_ENTRY_MARKER
+  $D exec "$EXIT" curl -fsS --max-time 3 "$entry_url" | grep -q RU_ENTRY_MARKER
   for _ in $(seq 1 30); do
     if $D exec "$EXIT" curl -fsS --max-time 2 http://127.0.0.1:18881/ 2>/dev/null | grep -q EXIT_FOREIGN_MARKER; then
       return 0

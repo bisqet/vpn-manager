@@ -33,13 +33,16 @@ if [ "$ROLE" = entry ]; then
   /usr/sbin/sshd
   /usr/local/sbin/vpn-relay-fw.sh || true
   rathole -s /etc/vpn-relay/rathole-server.toml &
-  sing-box run -c /etc/vpn-relay/fast.json &
-  for _ in $(seq 1 60); do
-    pgrep -x sing-box >/dev/null || { sleep 1; continue; }
-    if ip -4 addr show dev fast0 2>/dev/null | grep -q 10.67.67.1; then break; fi
-    sleep 1
-  done
-  python3 /docker/stub-marker-http.py RU_ENTRY_MARKER 18880 10.67.67.1 &
+  entry_stub_ip=172.30.0.10
+  if [ -f /etc/vpn-relay/fast.json ]; then
+    sing-box run -c /etc/vpn-relay/fast.json &
+    for _ in $(seq 1 60); do
+      pgrep -x sing-box >/dev/null || { sleep 1; continue; }
+      if ip -4 addr show dev fast0 2>/dev/null | grep -q 10.67.67.1; then entry_stub_ip=10.67.67.1; break; fi
+      sleep 1
+    done
+  fi
+  python3 /docker/stub-marker-http.py RU_ENTRY_MARKER 18880 "$entry_stub_ip" &
 else
   install_all_fixtures
   if [ ! -f /etc/vpn-relay/rathole-client.v4.toml ]; then
@@ -69,7 +72,9 @@ else
   /usr/local/bin/hysteria server -c /opt/vpn-manager/test-hy2/config.yaml >/tmp/hy2.log 2>&1 &
   sleep 2
   python3 /docker/stub-marker-http.py EXIT_FOREIGN_MARKER 18881 0.0.0.0 &
-  /usr/local/sbin/vpn-fast-nat.sh || true
+  if [ -x /usr/local/sbin/vpn-fast-nat.sh ]; then
+    /usr/local/sbin/vpn-fast-nat.sh || true
+  fi
 fi
 sleep 8
 exec sleep infinity

@@ -204,7 +204,6 @@ async function main() {
   }
 
   const watchPaths = [
-    "/etc/vpn-relay/fast.json",
     "/etc/vpn-relay/rathole-client.toml",
     "/etc/vpn-relay/backbone.active",
     "/etc/vpn-relay/rathole-client.v4.toml",
@@ -215,9 +214,9 @@ async function main() {
     pair.id,
   )!;
   const cfg = JSON.parse(row.config_json) as RelayPairConfig;
-  // Adopted exit stacks use live snapshots — tlsName alone does not diff render; touch v4 fast JSON.
-  if (cfg.adoption?.exitFastV4JsonSnapshot?.trim()) {
-    cfg.adoption.exitFastV4JsonSnapshot = `${cfg.adoption.exitFastV4JsonSnapshot.trimEnd()}\n// seventh-pass rollback probe\n`;
+  // Adopted exit stacks use live snapshots — tlsName alone does not diff render; touch v4 rathole client.
+  if (cfg.adoption?.exitRatholeClientV4TomlSnapshot?.trim()) {
+    cfg.adoption.exitRatholeClientV4TomlSnapshot = `${cfg.adoption.exitRatholeClientV4TomlSnapshot.trimEnd()}\n# seventh-pass rollback probe\n`;
   }
   cfg.adoption = {
     ...(cfg.adoption ?? {}),
