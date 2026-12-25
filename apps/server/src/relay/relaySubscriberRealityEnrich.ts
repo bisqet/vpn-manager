@@ -15,7 +15,14 @@ import { buildUserSubscriptionBundle, encodeSubTxtBody } from "./subscriptionBui
 import { applyCdnFallbackToSubscriberArtifacts } from "./cdnFallback/subscription";
 import { DEFAULT_TCP_REALITY_SNI, DEFAULT_XHTTP_REALITY_SNI } from "./relaySidecarAuth";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
-import { buildRelayClashConfig, relayProfileName, resolveSidecarTls, shareLinkFragment } from "./relayProfileNames";
+import { includeRelayProfileKind } from "./chainEnabledRelayProfiles";
+import {
+  buildRelayClashConfig,
+  relayProfileName,
+  resolveSidecarTls,
+  shareLinkFragment,
+  type RelayProfileKind,
+} from "./relayProfileNames";
 
 export const E2E_STUB_RU_DOMAIN = "stub-ru.e2e";
 export const E2E_STUB_FOREIGN_DOMAIN = "stub-foreign.e2e";
@@ -93,9 +100,10 @@ function appendE2eRuSingboxRule(singbox: Record<string, unknown>): void {
 export function enrichRelaySubscriberArtifacts(
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
-  input: { displayName: string; token: string },
+  input: { displayName: string; token: string; profileKindFilter?: ReadonlySet<RelayProfileKind> },
   built: RelaySubscriberArtifacts,
 ): RelaySubscriberArtifacts {
+  const filter = input.profileKindFilter;
   const host = config.entryAddresses.ipv4;
   const materials = secrets.panelRealityByTag;
   if (!materials) return built;
@@ -124,12 +132,12 @@ export function enrichRelaySubscriberArtifacts(
     config.ratholeServices?.find((s) => s.name === "xreality")?.entryBindPort ?? XHTTP_REALITY_PORT;
 
   const lines: string[] = [];
-  if (obfsB) {
+  if (obfsB && includeRelayProfileKind(filter, "hysteria2b")) {
     lines.push(
       `hysteria2://${hy2Auth}@${host}:${HY2B_PORT}/?obfs=salamander&obfs-password=${encodeURIComponent(obfsB)}&sni=${encodeURIComponent(sidecarTls.hy2Sni)}${hy2InsecureQuery}${shareLinkFragment(relayProfileName(config, input.displayName, "hysteria2b"))}`,
     );
   }
-  if (exitXrayEnabled && vlessenc) {
+  if (exitXrayEnabled && vlessenc && includeRelayProfileKind(filter, "xhttpH3")) {
     lines.push(
       buildXhttpH3ShareLink({
         uuid,
@@ -141,11 +149,17 @@ export function enrichRelaySubscriberArtifacts(
       }),
     );
   }
-  lines.push(
-    `hysteria2://${hy2Auth}@${host}:${HY2_PORT}/?obfs=salamander&obfs-password=${encodeURIComponent(obfs)}&sni=${encodeURIComponent(sidecarTls.hy2Sni)}${hy2InsecureQuery}${shareLinkFragment(relayProfileName(config, input.displayName, "hysteria2"))}`,
-    `tuic://${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}@${host}:${TUIC_PORT}/?sni=${encodeURIComponent(sidecarTls.tuicSni)}&alpn=h3&congestion_control=bbr&udp_relay_mode=native${tuicInsecureQuery}${shareLinkFragment(relayProfileName(config, input.displayName, "tuic"))}`,
-  );
-  if (exitXrayEnabled && selfsteal && vlessenc) {
+  if (includeRelayProfileKind(filter, "hysteria2")) {
+    lines.push(
+      `hysteria2://${hy2Auth}@${host}:${HY2_PORT}/?obfs=salamander&obfs-password=${encodeURIComponent(obfs)}&sni=${encodeURIComponent(sidecarTls.hy2Sni)}${hy2InsecureQuery}${shareLinkFragment(relayProfileName(config, input.displayName, "hysteria2"))}`,
+    );
+  }
+  if (includeRelayProfileKind(filter, "tuic")) {
+    lines.push(
+      `tuic://${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}@${host}:${TUIC_PORT}/?sni=${encodeURIComponent(sidecarTls.tuicSni)}&alpn=h3&congestion_control=bbr&udp_relay_mode=native${tuicInsecureQuery}${shareLinkFragment(relayProfileName(config, input.displayName, "tuic"))}`,
+    );
+  }
+  if (exitXrayEnabled && selfsteal && vlessenc && includeRelayProfileKind(filter, "xhttpSelfsteal")) {
     lines.push(
       vlessRealityLink({
         uuid,
@@ -165,7 +179,7 @@ export function enrichRelaySubscriberArtifacts(
       }),
     );
   }
-  if (exitXrayEnabled && xhttpRel) {
+  if (exitXrayEnabled && xhttpRel && includeRelayProfileKind(filter, "xhttpReality")) {
     lines.push(
       vlessRealityLink({
         uuid,
@@ -182,7 +196,7 @@ export function enrichRelaySubscriberArtifacts(
       }),
     );
   }
-  if (vision) {
+  if (vision && includeRelayProfileKind(filter, "vision")) {
     lines.push(
       vlessRealityLink({
         uuid,
@@ -197,7 +211,7 @@ export function enrichRelaySubscriberArtifacts(
       }),
     );
   }
-  if (exitXrayEnabled && tcpRel) {
+  if (exitXrayEnabled && tcpRel && includeRelayProfileKind(filter, "tcpReality")) {
     lines.push(
       vlessRealityLink({
         uuid,
@@ -212,7 +226,7 @@ export function enrichRelaySubscriberArtifacts(
       }),
     );
   }
-  if (panelXhttp) {
+  if (panelXhttp && includeRelayProfileKind(filter, "xhttp")) {
     lines.push(
       vlessRealityLink({
         uuid,
@@ -241,7 +255,10 @@ export function enrichRelaySubscriberArtifacts(
     tcpRealityPort: exitXrayEnabled && tcpRel ? TCP_REALITY_PORT : undefined,
     obfsPassword: obfs,
     vlessUuid: uuid,
-    includeVision: Boolean(vision),
+    includeVision: Boolean(vision) && includeRelayProfileKind(filter, "vision"),
+    includeHysteria2: includeRelayProfileKind(filter, "hysteria2"),
+    includeTuic: includeRelayProfileKind(filter, "tuic"),
+    includeTcpReality: includeRelayProfileKind(filter, "tcpReality"),
     visionReality: vision
       ? { publicKeyB64: vision.publicKeyB64, shortId: vision.shortIds[0] ?? "", sni: visionSni }
       : undefined,
@@ -484,5 +501,5 @@ export function enrichRelaySubscriberArtifacts(
     clash,
     bundle,
   };
-  return applyCdnFallbackToSubscriberArtifacts(config, secrets, input, enriched);
+  return applyCdnFallbackToSubscriberArtifacts(config, secrets, input, enriched, filter);
 }

@@ -12,6 +12,7 @@ import {
 } from "../api/client";
 import { vpnUsersQueryKey } from "../api/users";
 import DiscordMonitoringPanel from "../components/DiscordMonitoringPanel";
+import ImportExportSettingsSection from "../components/ImportExportSettingsSection";
 import SecuritySettingsPanel from "../components/SecuritySettingsPanel";
 
 function getErrorMessage(error: unknown) {
@@ -247,6 +248,8 @@ export default function SettingsPage() {
       <SecuritySettingsPanel settings={dto} currentUsername={sessionQuery.data?.user?.username ?? ""} />
 
       <DiscordMonitoringPanel />
+
+      <ImportExportSettingsSection />
     </div>
   );
 }

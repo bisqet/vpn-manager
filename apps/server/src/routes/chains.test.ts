@@ -138,6 +138,7 @@ describe("chainsRoutes", () => {
       id: 1,
       name: "Primary chain",
       vpnProfileIds: [firstProfileId, secondProfileId],
+      enabledRelayProfileKinds: null,
       hops: hopsDtoForChain(db, 1),
     });
 
@@ -177,6 +178,7 @@ describe("chainsRoutes", () => {
         id: 1,
         name: "Primary chain",
         vpnProfileIds: [firstProfileId, secondProfileId],
+        enabledRelayProfileKinds: null,
         hops: hopsDtoForChain(db, 1),
       },
     ]);
@@ -198,6 +200,7 @@ describe("chainsRoutes", () => {
       id: 1,
       name: "Updated chain",
       vpnProfileIds: [thirdProfileId, firstProfileId],
+      enabledRelayProfileKinds: null,
       hops: hopsDtoForChain(db, 1),
     });
 
@@ -1027,5 +1030,43 @@ describe("chainsRoutes", () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+
+  test("PATCH /api/chains/:id stores per-chain enabled relay protocol profiles", async () => {
+    const app = createApp(db, env);
+    const entry = seedVpnProfile("entry");
+    const exit = seedVpnProfile("exit");
+    const createRes = await app.request("/api/chains", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: `${SESSION_COOKIE}=session-token`,
+      },
+      body: JSON.stringify({ name: "Relay chain", vpnProfileIds: [entry, exit] }),
+    });
+    expect(createRes.status).toBe(201);
+
+    const patchRes = await app.request("/api/chains/1", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: `${SESSION_COOKIE}=session-token`,
+      },
+      body: JSON.stringify({ enabledRelayProfileKinds: ["hysteria2", "tuic"] }),
+    });
+    expect(patchRes.status).toBe(200);
+    const patched = (await patchRes.json()) as { enabledRelayProfileKinds: string[] };
+    expect(patched.enabledRelayProfileKinds).toEqual(["hysteria2", "tuic"]);
+
+    const nullDefault = db
+      .query<{ enabled_relay_profile_kinds: string | null }, [number]>(
+        "SELECT enabled_relay_profile_kinds FROM chains WHERE id = 2",
+      )
+      .get(
+        Number(
+          db.query("INSERT INTO chains (name) VALUES ('other')").run().lastInsertRowid,
+        ),
+      );
+    expect(nullDefault?.enabled_relay_profile_kinds).toBeNull();
   });
 });

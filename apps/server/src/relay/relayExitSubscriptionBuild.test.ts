@@ -297,4 +297,22 @@ describe("relayExitSubscriptionBuild", () => {
     expect(subTxt).toContain("%20whitelist%20bypass");
     expect(subTxt).not.toMatch(/#[^\n]*cdn/i);
   });
+
+  test("profileKindFilter limits generated share links", async () => {
+    const config = withDefaultRelayConfig({
+      name: "t",
+      entryAddresses: { ipv4: "203.0.113.1" },
+      exitAddresses: { ipv4: "203.0.113.2", tlsName: "exit.test" },
+    });
+    const secrets = await generateRelayPairSecrets();
+    const art = buildRelaySubscriberArtifacts(config, secrets, {
+      displayName: "alice",
+      token: "b".repeat(32),
+      profileKindFilter: new Set(["tuic"]),
+    });
+    const plain = Buffer.from(art.linksB64Lines, "base64").toString("utf8");
+    expect(plain).toContain("tuic://");
+    expect(plain).not.toContain("hysteria2://");
+    expect(plain).not.toContain("vless://");
+  });
 });

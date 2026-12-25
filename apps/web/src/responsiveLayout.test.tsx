@@ -54,8 +54,9 @@ describe("mobile responsive layout & navigation", () => {
 
     const mobileNav = container.querySelector('nav[aria-label="Mobile navigation"]');
     expect(mobileNav).not.toBeNull();
-    expect(mobileNav?.textContent).toContain("VPNs");
+    expect(mobileNav?.textContent).toContain("Servers");
     expect(mobileNav?.textContent).toContain("Chains");
+    expect(mobileNav?.textContent).toContain("Profiles");
     expect(mobileNav?.textContent).toContain("Users");
     expect(mobileNav?.textContent).toContain("Settings");
     expect(mobileNav?.textContent).toContain("More");
@@ -72,8 +73,6 @@ describe("mobile responsive layout & navigation", () => {
     const drawer = container.querySelector("#mobile-more-menu");
     expect(drawer).not.toBeNull();
     expect(drawer?.textContent).toContain("Routing");
-    expect(drawer?.textContent).toContain("Import");
-    expect(drawer?.textContent).toContain("Export");
   });
 
   it("responsive.css enforces safe-area padding, 44px touch targets, and 16px mobile inputs", () => {

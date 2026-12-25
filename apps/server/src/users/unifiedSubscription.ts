@@ -9,6 +9,10 @@ import {
   SUBSCRIPTION_FORMAT_FILES,
   type SubscriptionFormat,
 } from "../relay/subscriptionUa";
+import {
+  loadChainEnabledRelayProfileKinds,
+  resolveEffectiveRelayProfileKinds,
+} from "../relay/chainEnabledRelayProfiles";
 import { relayPairConfigSchema, type RelayPairConfig } from "../relay/types";
 
 export type UnifiedSubscriptionFormat = SubscriptionFormat | "raw";
@@ -209,14 +213,22 @@ export async function renderUnifiedUserSubscription(input: {
         profileNamePrefix: chainPrefix,
       };
 
+      const storedKinds = loadChainEnabledRelayProfileKinds(db, row.chain_id);
+      const profileKindFilter = resolveEffectiveRelayProfileKinds({
+        stored: storedKinds,
+        config: configWithPrefix,
+        secrets,
+      });
+      const subscriberInput = {
+        displayName: user.name,
+        token: row.sub_token,
+        profileKindFilter,
+      };
       const built = enrichRelaySubscriberArtifacts(
         configWithPrefix,
         secrets,
-        { displayName: user.name, token: row.sub_token },
-        buildRelaySubscriberArtifacts(configWithPrefix, secrets, {
-          displayName: user.name,
-          token: row.sub_token,
-        }),
+        subscriberInput,
+        buildRelaySubscriberArtifacts(configWithPrefix, secrets, subscriberInput),
       );
 
       const lines = decodePlainShareLines(built.linksB64Lines);

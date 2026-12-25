@@ -3,9 +3,8 @@ import { useEffect, useState, type CSSProperties } from "react";
 import { Navigate, NavLink, Outlet, Route, Routes, useLocation } from "react-router-dom";
 import { authQueryKey, fetchCurrentUser } from "./api/client";
 import ChainsPage from "./pages/ChainsPage";
-import ExportPage from "./pages/ExportPage";
-import ImportPage from "./pages/ImportPage";
 import LoginPage from "./pages/LoginPage";
+import ProtocolProfilesPage from "./pages/ProtocolProfilesPage";
 import RoutingPage from "./pages/RoutingPage";
 import RelayPairsPage from "./pages/RelayPairsPage";
 import SettingsPage from "./pages/SettingsPage";
@@ -13,29 +12,28 @@ import UsersPage from "./pages/UsersPage";
 import VpnsPage from "./pages/VpnsPage";
 
 const navItems = [
-  { path: "/vpns", label: "VPNs" },
+  { path: "/vpns", label: "Servers" },
   { path: "/chains", label: "Chains" },
+  { path: "/profiles", label: "Profiles" },
   { path: "/users", label: "Users" },
-  { path: "/routing", label: "Routing" },
-  { path: "/import", label: "Import" },
-  { path: "/export", label: "Export" },
   { path: "/settings", label: "Settings" },
 ] as const;
 
 const mobilePrimaryNav = [
-  { path: "/vpns", label: "VPNs", icon: "server" },
+  { path: "/vpns", label: "Servers", icon: "server" },
   { path: "/chains", label: "Chains", icon: "chain" },
+  { path: "/profiles", label: "Profiles", icon: "profiles" },
   { path: "/users", label: "Users", icon: "users" },
   { path: "/settings", label: "Settings", icon: "settings" },
 ] as const;
 
-const mobileMoreNav = [
-  { path: "/routing", label: "Routing" },
-  { path: "/import", label: "Import" },
-  { path: "/export", label: "Export" },
-] as const;
+const mobileMoreNav = [{ path: "/routing", label: "Routing" }] as const;
 
-function NavIcon({ name }: { name: "server" | "chain" | "users" | "settings" | "more" }) {
+function NavIcon({
+  name,
+}: {
+  name: "server" | "chain" | "users" | "settings" | "more" | "profiles";
+}) {
   const common = {
     width: 20,
     height: 20,
@@ -81,6 +79,13 @@ function NavIcon({ name }: { name: "server" | "chain" | "users" | "settings" | "
           <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
         </svg>
       );
+    case "profiles":
+      return (
+        <svg {...common}>
+          <path d="M4 6h16M4 12h10M4 18h14" />
+          <circle cx="19" cy="12" r="2" fill="currentColor" stroke="none" />
+        </svg>
+      );
     case "more":
       return (
         <svg {...common}>
@@ -102,9 +107,11 @@ export default function App() {
         <Route path="/relays" element={<RelayPairsPage />} />
         <Route path="/chains" element={<ChainsPage />} />
         <Route path="/users" element={<UsersPage />} />
+        <Route path="/profiles" element={<ProtocolProfilesPage />} />
         <Route path="/routing" element={<RoutingPage />} />
-        <Route path="/import" element={<ImportPage />} />
-        <Route path="/export" element={<ExportPage />} />
+        <Route path="/import" element={<Navigate to="/settings" replace />} />
+        <Route path="/export" element={<Navigate to="/settings" replace />} />
+        <Route path="/import-export" element={<Navigate to="/settings" replace />} />
         <Route path="/settings" element={<SettingsPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/vpns" replace />} />

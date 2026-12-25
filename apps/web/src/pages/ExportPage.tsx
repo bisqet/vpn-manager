@@ -80,7 +80,7 @@ async function downloadExport(chainId: number) {
   }
 }
 
-export default function ExportPage() {
+export default function ExportPage({ compact = false }: { compact?: boolean }) {
   const chainsQuery = useQuery({
     queryKey: ["chains"],
     queryFn: fetchChains,
@@ -164,15 +164,21 @@ export default function ExportPage() {
   }
 
   return (
-    <section className="vm-card" style={cardStyle}>
+    <section className={compact ? undefined : "vm-card"} style={cardStyle}>
       <div className="vm-page-header" style={headerRowStyle}>
         <div>
-          <div style={eyebrowStyle}>Export</div>
-          <h2 style={pageTitleStyle}>Chain export</h2>
-          <p style={helperTextStyle}>
-            Select a chain, preview its production export payload, and download the JSON file
-            used by downstream routing consumers.
-          </p>
+          {!compact ? (
+            <>
+              <div style={eyebrowStyle}>Export</div>
+              <h2 style={pageTitleStyle}>Chain export</h2>
+              <p style={helperTextStyle}>
+                Select a chain, preview its production export payload, and download the JSON file
+                used by downstream routing consumers.
+              </p>
+            </>
+          ) : (
+            <h3 style={pageTitleStyle}>Export</h3>
+          )}
         </div>
         <button
           disabled={!selectedChain || isDownloading || chainsQuery.isPending}

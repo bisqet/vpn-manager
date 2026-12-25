@@ -15,6 +15,11 @@ import {
 import type { ChainHopInput, RoutingProfileInput } from "../chainTrafficGraph";
 import { chainRailStyle, chainsPageRootStackStyle } from "../chainsPageLayout";
 import { trafficDiagramKey } from "../trafficDiagramKey";
+import {
+  fetchProtocolProfilesCatalog,
+  protocolProfilesQueryKey,
+} from "../api/protocolProfiles";
+import { ChainRelayProfileChecklist } from "../components/ChainRelayProfileChecklist";
 
 const chainsQueryKey = ["chains"] as const;
 const profilesQueryKey = ["profiles"] as const;
@@ -31,6 +36,7 @@ type Chain = {
   name: string;
   vpnProfileIds: number[];
   hops: ChainHop[];
+  enabledRelayProfileKinds: string[] | null;
   relay?: ChainRelaySummary;
 };
 
@@ -68,7 +74,22 @@ type VpnProfile = {
 type ChainPayload = {
   name: string;
   vpnProfileIds: number[];
+  enabledRelayProfileKinds?: string[] | null;
 };
+
+function allCatalogKindsSelected(catalogKinds: string[], selected: Set<string>): boolean {
+  return catalogKinds.length > 0 && catalogKinds.every((kind) => selected.has(kind));
+}
+
+function enabledKindsForSave(catalogKinds: string[], selected: Set<string>): string[] | null {
+  if (selected.size === 0) {
+    return null;
+  }
+  if (allCatalogKindsSelected(catalogKinds, selected)) {
+    return null;
+  }
+  return [...selected].sort();
+}
 
 type ClientAccessPayload = {
   vlessShareLink: string;
@@ -252,6 +273,19 @@ export default function ChainsPage() {
     queryKey: profilesQueryKey,
     queryFn: fetchProfiles,
   });
+
+  const protocolCatalogQuery = useQuery({
+    queryKey: protocolProfilesQueryKey,
+    queryFn: fetchProtocolProfilesCatalog,
+  });
+
+  const protocolCatalog = protocolCatalogQuery.data?.profiles ?? [];
+  const catalogKindIds = useMemo(
+    () => protocolCatalog.map((entry) => entry.kind),
+    [protocolCatalog],
+  );
+
+  const [draftEnabledKinds, setDraftEnabledKinds] = useState<Set<string>>(() => new Set());
 
   const [editorState, setEditorState] = useState<EditorState>({ mode: "create" });
   const [chainName, setChainName] = useState("");
@@ -542,10 +576,37 @@ export default function ChainsPage() {
     };
   }
 
+  function applyDraftEnabledKindsForChain(chain: Chain) {
+    if (chain.enabledRelayProfileKinds && chain.enabledRelayProfileKinds.length > 0) {
+      setDraftEnabledKinds(new Set(chain.enabledRelayProfileKinds));
+      return;
+    }
+    if (catalogKindIds.length > 0) {
+      setDraftEnabledKinds(new Set(catalogKindIds));
+    }
+  }
+
   function loadChainIntoEditor(chain: Chain) {
     setEditorState({ mode: "edit", chainId: chain.id });
     setChainName(chain.name);
     setHopRows(chainHopRowsFromChain(chain));
+    applyDraftEnabledKindsForChain(chain);
+    setFormError(null);
+  }
+
+  function handleToggleDraftProfileKind(kind: string) {
+    setDraftEnabledKinds((current) => {
+      const next = new Set(current);
+      if (next.has(kind)) {
+        if (next.size <= 1) {
+          return current;
+        }
+        next.delete(kind);
+      } else {
+        next.add(kind);
+      }
+      return next;
+    });
     setFormError(null);
   }
 
@@ -555,6 +616,9 @@ export default function ChainsPage() {
     setCreateCdnEnabled(false);
     setCreateCdnDomain("");
     setCreateCdnPath("/assets/v2/feed");
+    if (catalogKindIds.length > 0) {
+      setDraftEnabledKinds(new Set(catalogKindIds));
+    }
     if (profiles.length >= 2) {
       setHopRows([
         { key: nextHopKeyRef.current++, vpnProfileId: String(profiles[0].id) },
@@ -606,12 +670,26 @@ export default function ChainsPage() {
       return;
     }
 
+    const relayKindPayload =
+      hopRows.length === 2 && catalogKindIds.length > 0
+        ? enabledKindsForSave(catalogKindIds, draftEnabledKinds)
+        : undefined;
+    if (hopRows.length === 2 && draftEnabledKinds.size === 0) {
+      setFormError("Enable at least one protocol profile for this chain.");
+      return;
+    }
+
+    const savePayload: ChainPayload = {
+      ...result.payload,
+      ...(relayKindPayload !== undefined ? { enabledRelayProfileKinds: relayKindPayload } : {}),
+    };
+
     if (editorState.mode === "create") {
       if (result.payload.vpnProfileIds.length === 2 && createCdnEnabled && !createCdnDomain.trim()) {
         setFormError("Delivery domain is required when Whitelist / CDN bypass is enabled.");
         return;
       }
-      const created = await createMutation.mutateAsync(result.payload);
+      const created = await createMutation.mutateAsync(savePayload);
       let nextChain = created;
       if (result.payload.vpnProfileIds.length === 2) {
         const ensured = await ensureChainRelay(
@@ -637,7 +715,7 @@ export default function ChainsPage() {
 
     const updated = await updateMutation.mutateAsync({
       id: editorState.chainId,
-      payload: result.payload,
+      payload: savePayload,
     });
     loadChainIntoEditor(updated);
   }
@@ -1076,6 +1154,30 @@ export default function ChainsPage() {
                   </label>
                 </div>
               ) : null}
+            </div>
+          ) : null}
+
+          {hopRows.length === 2 ? (
+            <div style={{ display: "grid", gap: "12px" }}>
+              <div>
+                <h3 style={sectionTitleStyle}>Protocol profiles</h3>
+                <p style={helperTextStyle}>
+                  Choose which client protocol profiles this chain exposes. Changes apply when you
+                  save the chain (not on each checkbox).
+                </p>
+              </div>
+              {protocolCatalogQuery.isPending ? (
+                <div style={emptyStateStyle}>Loading protocol catalog…</div>
+              ) : protocolCatalogQuery.isError ? (
+                <div style={errorStyle}>Could not load protocol catalog.</div>
+              ) : (
+                <ChainRelayProfileChecklist
+                  catalog={protocolCatalog}
+                  disabled={isSaving}
+                  enabledKinds={draftEnabledKinds}
+                  onToggle={handleToggleDraftProfileKind}
+                />
+              )}
             </div>
           ) : null}
 

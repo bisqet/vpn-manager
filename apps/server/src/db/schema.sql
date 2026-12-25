@@ -42,7 +42,8 @@ CREATE TABLE IF NOT EXISTS vpn_profiles (
 
 CREATE TABLE IF NOT EXISTS chains (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  name TEXT NOT NULL
+  name TEXT NOT NULL,
+  enabled_relay_profile_kinds TEXT
 );
 
 CREATE TABLE IF NOT EXISTS chain_hops (

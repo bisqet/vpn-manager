@@ -53,7 +53,7 @@ function tryParseJson(text: string): { ok: true; value: unknown } | { ok: false;
   }
 }
 
-export default function ImportPage() {
+export default function ImportPage({ compact = false }: { compact?: boolean }) {
   const [textareaRaw, setTextareaRaw] = useState("");
   const [clipboardRoot, setClipboardRoot] = useState<{ value: unknown; raw: string } | null>(null);
   const [clipboardError, setClipboardError] = useState<string | null>(null);
@@ -278,15 +278,21 @@ export default function ImportPage() {
     textareaRaw.trim() !== "" || clipboardRoot !== null || fileEntries.length > 0;
 
   return (
-    <section className="vm-card" style={cardStyle}>
+    <section className={compact ? undefined : "vm-card"} style={cardStyle}>
       <div className="vm-page-header" style={headerRowStyle}>
         <div>
-          <div style={eyebrowStyle}>Import</div>
-          <h2 style={pageTitleStyle}>Import configuration</h2>
-          <p style={helperTextStyle}>
-            Paste JSON, upload files, or use clipboard to import VPN chains and profiles into the
-            manager.
-          </p>
+          {!compact ? (
+            <>
+              <div style={eyebrowStyle}>Import</div>
+              <h2 style={pageTitleStyle}>Import configuration</h2>
+              <p style={helperTextStyle}>
+                Paste JSON, upload files, or use clipboard to import VPN chains and profiles into the
+                manager.
+              </p>
+            </>
+          ) : (
+            <h3 style={pageTitleStyle}>Import</h3>
+          )}
         </div>
         <div style={headerButtonGroupStyle}>
           <button
