@@ -14,7 +14,7 @@ export type RelayProfileKind =
   | "xhttp"
   | "cdn";
 
-const PROFILE_LABELS: Record<RelayProfileKind, string> = {
+export const PROFILE_LABELS: Record<RelayProfileKind, string> = {
   fast: "Hysteria2 Fast",
   hysteria2: "Hysteria2",
   hysteria2b: "Hysteria2 Backup",

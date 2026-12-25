@@ -138,6 +138,24 @@ describe("ChainRelayPanel", () => {
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
+      if (url.includes("/api/observability/relay-pairs/")) {
+        return new Response(
+          JSON.stringify({ relayPairId: 42, profiles: [], collectedAt: new Date().toISOString() }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/observability/chains/")) {
+        return new Response(
+          JSON.stringify({
+            chainId: 1,
+            hopCount: 2,
+            segments: [],
+            rollup: { pct24h: null, segmentCount: 0, unhealthySegments: 0 },
+            collectedAt: new Date().toISOString(),
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
       return new Response(JSON.stringify({ ok: true }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
@@ -154,7 +172,7 @@ describe("ChainRelayPanel", () => {
         root.render(
           <QueryClientProvider client={queryClient}>
             <MemoryRouter>
-              <ChainRelayPanel
+              <ChainRelayPanel hopCount={2}
                 chainId={1}
                 chainName="ru-to-eu"
                 entryLabel="ru-node"
@@ -262,7 +280,7 @@ describe("ChainRelayPanel", () => {
         root.render(
           <QueryClientProvider client={queryClient}>
             <MemoryRouter>
-              <ChainRelayPanel
+              <ChainRelayPanel hopCount={2}
                 chainId={1}
                 chainName="ru-to-eu"
                 entryLabel="ru-node"
@@ -313,7 +331,7 @@ describe("ChainRelayPanel", () => {
       root.render(
         <QueryClientProvider client={queryClient}>
           <MemoryRouter>
-            <ChainRelayPanel chainId={1} chainName="ru-to-eu" entryLabel="ru-node" exitLabel="eu-node" relay={relay} onChainUpdated={() => {}} />
+            <ChainRelayPanel hopCount={2} chainId={1} chainName="ru-to-eu" entryLabel="ru-node" exitLabel="eu-node" relay={relay} onChainUpdated={() => {}} />
           </MemoryRouter>
         </QueryClientProvider>,
       );

@@ -3,6 +3,7 @@ import type { CSSProperties, FormEvent } from "react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { ApiError, apiFetch } from "../api/client";
+import { ChainSegmentTunnelPanel, DistributedProfileStatsPanel } from "./ChainObservabilityPanels";
 import {
   createVpnUser,
   fetchVpnUsers,
@@ -86,7 +87,7 @@ export function formatBackboneTimelineBucketLabel(b: BackboneTimelineBucket): st
   return range + "No data";
 }
 
-function BackboneTimelineBar({ buckets }: { buckets: BackboneTimelineBucket[] }) {
+export function BackboneTimelineBar({ buckets }: { buckets: BackboneTimelineBucket[] }) {
   const [selected, setSelected] = useState<number | null>(null);
   const [hovered, setHovered] = useState<number | null>(null);
   const idx = selected ?? hovered;
@@ -177,6 +178,7 @@ export type ChainRelaySummary = {
 type ChainRelayPanelProps = {
   chainId: number;
   chainName: string;
+  hopCount: number;
   entryLabel: string;
   exitLabel: string;
   relay?: ChainRelaySummary;
@@ -235,6 +237,7 @@ export function hasCustomTlsPaths(domain: string, paths: TlsCertPaths): boolean 
 export function ChainRelayPanel({
   chainId,
   chainName,
+  hopCount,
   entryLabel,
   exitLabel,
   relay,
@@ -712,6 +715,10 @@ export function ChainRelayPanel({
               </div>
             ) : null
           ) : null}
+          {relayPairId !== null && relay?.applyStatus === "applied" ? (
+            <DistributedProfileStatsPanel relayPairId={relayPairId} />
+          ) : null}
+          <ChainSegmentTunnelPanel chainId={chainId} hopCount={hopCount} />
         </div>
 
         <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>

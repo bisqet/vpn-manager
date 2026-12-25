@@ -7,6 +7,7 @@ import {
   type ChainRelaySummary,
   statusBadgeInfo,
 } from "../components/ChainRelayPanel";
+import { ChainSegmentTunnelPanel } from "../components/ChainObservabilityPanels";
 import {
   ChainTrafficDiagram,
   type ChainTrafficDiagramHandle,
@@ -868,6 +869,7 @@ export default function ChainsPage() {
         <ChainRelayPanel
           chainId={selectedChain.id}
           chainName={selectedChain.name}
+          hopCount={selectedChain.hops.length}
           entryLabel={sortedHopsForDiagram[0]?.label ?? "Entry"}
           exitLabel={sortedHopsForDiagram[1]?.label ?? "Exit"}
           relay={selectedChain.relay}
@@ -875,6 +877,12 @@ export default function ChainsPage() {
             await queryClient.invalidateQueries({ queryKey: chainsQueryKey });
           }}
         />
+      ) : null}
+
+      {!isCreateMode && selectedChain && selectedChain.hops.length > 2 ? (
+        <section className="vm-card" style={cardStyle}>
+          <ChainSegmentTunnelPanel chainId={selectedChain.id} hopCount={selectedChain.hops.length} />
+        </section>
       ) : null}
 
       <section className="vm-card" style={cardStyle}>
