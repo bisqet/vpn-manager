@@ -6,8 +6,11 @@ import {
   RU_HUB_SOCKS_PORT,
   WATCHDOG_SCRIPT_PATH,
   XRAY_BACKBONE_CONFIG_PATH,
+  XRAY_BACKBONE_ACTIVE_ROUTING_PATH,
   XRAY_BACKBONE_EXIT_SYSTEMD_UNIT,
   XRAY_BACKBONE_UDP_BRIDGE_PATH,
+  XRAY_BACKBONE_UDP_EXIT_CONFIG_PATH,
+  XRAY_BACKBONE_UDP_EXIT_SYSTEMD_UNIT,
 } from "./xrayTieredBackbone/constants";
 import { relayApplyContentEqual } from "./fileDiff";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
@@ -90,7 +93,7 @@ export function rollbackStackRestartUnits(
       : ["vpn-relay.service", "vpn-fast.service"];
   }
   return xrayTiered
-    ? [XRAY_BACKBONE_EXIT_SYSTEMD_UNIT, "vpn-ruexit-fw.service"]
+    ? [XRAY_BACKBONE_EXIT_SYSTEMD_UNIT, XRAY_BACKBONE_UDP_EXIT_SYSTEMD_UNIT, "vpn-ruexit-fw.service"]
     : ["vpn-relay.service", "vpn-fast.service", "vpn-backbone-watch.service"];
 }
 
@@ -293,7 +296,9 @@ export function filterChangedFiles(
 function changedUsesXrayBackbone(changed: Set<string>): boolean {
   return (
     changed.has(XRAY_BACKBONE_CONFIG_PATH) ||
+    changed.has(XRAY_BACKBONE_ACTIVE_ROUTING_PATH) ||
     changed.has(XRAY_BACKBONE_UDP_BRIDGE_PATH) ||
+    changed.has(XRAY_BACKBONE_UDP_EXIT_CONFIG_PATH) ||
     changed.has(`${RELAY_ETC_DIR}/backbone-ladder.json`)
   );
 }
@@ -316,6 +321,7 @@ export function exitRelayUnitNames(): string[] {
   return [
     "vpn-relay.service",
     XRAY_BACKBONE_EXIT_SYSTEMD_UNIT,
+    XRAY_BACKBONE_UDP_EXIT_SYSTEMD_UNIT,
     "vpn-fast.service",
     "vpn-backbone-watch.service",
     "test-hy2.service",
@@ -342,6 +348,9 @@ export function entryRestartUnitsForChangedPaths(changed: Set<string>): string[]
         add("vpn-backbone.service");
         add("vpn-backbone-udp-bridge.service");
         add("vpn-fast.service");
+        if (changed.has(XRAY_BACKBONE_ACTIVE_ROUTING_PATH)) {
+          add("vpn-backbone.service");
+        }
         if (changed.has(BACKBONE_LADDER_PATH)) {
           add("vpn-backbone-watchdog.service");
         }
@@ -389,6 +398,9 @@ export function exitRestartUnitsForChangedPaths(
     if (relayEtc || EXIT_DEPLOY_ACTIVE_PATHS.some((ap) => ap === p)) {
       if (changedUsesXrayBackbone(changed) || p === XRAY_BACKBONE_CONFIG_PATH) {
         units.add(XRAY_BACKBONE_EXIT_SYSTEMD_UNIT);
+        if (changed.has(XRAY_BACKBONE_UDP_EXIT_CONFIG_PATH)) {
+          units.add(XRAY_BACKBONE_UDP_EXIT_SYSTEMD_UNIT);
+        }
       } else {
         units.add("vpn-relay.service");
         if (!skipVpnFast()) units.add("vpn-fast.service");

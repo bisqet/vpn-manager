@@ -396,17 +396,18 @@ describe("xray tiered backbone", () => {
     expect(
       (acceptIn.settings as { clients: Array<{ reverse: { tag: string } }> }).clients[0]?.reverse?.tag,
     ).toBe(TIER5_REVERSE_PORTAL_OUTBOUND_TAG);
-    const activeRule = entry.routing.rules.find((r: { ruleTag?: string }) => r.ruleTag === "active-backbone") as {
-      outboundTag: string;
-    };
-    expect(activeRule.outboundTag).toBe(TIER5_REVERSE_PORTAL_OUTBOUND_TAG);
+    const activeRules = JSON.parse(
+      renderEntryRelayFiles(config, secrets).files["/etc/vpn-relay/backbone-active-routing.json"]!,
+    ) as { routing: { rules: Array<{ ruleTag?: string; outboundTag?: string }> } };
+    const activeRule = activeRules.routing.rules.find((r) => r.ruleTag === "active-backbone");
+    expect(activeRule?.outboundTag).toBe(TIER5_REVERSE_PORTAL_OUTBOUND_TAG);
     const portalRoute = entry.routing.rules.find(
       (r: { ruleTag?: string }) => r.ruleTag === "tier5-portal-route",
     ) as { outboundTag: string };
     expect(portalRoute.outboundTag).toBe(TIER5_REVERSE_PORTAL_OUTBOUND_TAG);
     const rules = entry.routing.rules.map((r: { ruleTag?: string }) => r.ruleTag).filter(Boolean);
     expect(rules).toContain("probe-tier1");
-    expect(rules).toContain("active-backbone");
+    expect(rules).not.toContain("active-backbone");
     const probeIn = entry.inbounds.find((i: { tag: string }) => i.tag === "probe-tier1-in");
     expect(probeIn.protocol).toBe("socks");
     const bridge = JSON.parse(

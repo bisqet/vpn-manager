@@ -23,6 +23,7 @@ ACTIVE_PATH = os.path.join(ETC, "backbone.active-tier")
 STATE_PATH = os.path.join(STATE_DIR, "state.json")
 EVENTS_PATH = os.path.join(STATE_DIR, "events.jsonl")
 XRAY_CONFIG = os.path.join(ETC, "backbone.json")
+ACTIVE_ROUTING_CONFIG = os.path.join(ETC, "backbone-active-routing.json")
 XRAY_BIN = os.environ.get("XRAY_BIN", "/usr/local/bin/xray")
 API_SERVER = os.environ.get("XRAY_API_SERVER", "127.0.0.1:10085")
 
@@ -384,6 +385,16 @@ def build_routing_rules(active_tier: str, doc: dict[str, Any]) -> list[dict[str,
     return rules
 
 
+def write_active_routing_file(active_tier: str, doc: dict[str, Any]) -> None:
+    payload = {"routing": {"domainStrategy": "AsIs", "rules": build_routing_rules(active_tier, doc)}}
+    tmp = os.path.join(ETC, ".backbone-active-routing.json.tmp")
+    os.makedirs(ETC, exist_ok=True)
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, ACTIVE_ROUTING_CONFIG)
+
+
 def xray_lsrules_map() -> dict[str, str]:
     proc = subprocess.run(
         [XRAY_BIN, "api", "lsrules", f"--server={API_SERVER}"],
@@ -443,6 +454,7 @@ def hot_swap_tier(active_tier: str, doc: dict[str, Any], reason: str) -> str:
         timeout=20,
         check=False,
     )
+    write_active_routing_file(active_tier, doc)
     method = "xray-api-hotswap"
     if proc.returncode != 0 or not verify_live_rules(active_tier, doc):
         subprocess.run(["systemctl", "restart", "vpn-backbone.service"], check=False, timeout=60)

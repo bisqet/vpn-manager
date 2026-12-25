@@ -1,9 +1,12 @@
 import { RELAY_ETC_DIR } from "../defaults";
 import {
   WATCHDOG_SCRIPT_PATH,
+  XRAY_BACKBONE_ACTIVE_ROUTING_PATH,
   XRAY_BACKBONE_CONFIG_PATH,
   XRAY_BACKBONE_EXIT_SYSTEMD_UNIT,
   XRAY_BACKBONE_UDP_BRIDGE_PATH,
+  XRAY_BACKBONE_UDP_EXIT_CONFIG_PATH,
+  XRAY_BACKBONE_UDP_EXIT_SYSTEMD_UNIT,
 } from "./constants";
 
 const SYSTEMD = "/etc/systemd/system";
@@ -32,6 +35,18 @@ AmbientCapabilities=CAP_NET_BIND_SERVICE
 WantedBy=multi-user.target
 `,
     ),
+    [`${SYSTEMD}/${XRAY_BACKBONE_UDP_EXIT_SYSTEMD_UNIT}`]: unitAfterNetwork(
+      "vpn-manager sing-box backbone UDP exit (tiers 3/4)",
+      `[Service]
+Type=simple
+ExecStart=/usr/local/bin/sing-box run -c ${XRAY_BACKBONE_UDP_EXIT_CONFIG_PATH}
+Restart=on-failure
+RestartSec=3
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+[Install]
+WantedBy=multi-user.target
+`,
+    ),
   };
 }
 
@@ -41,7 +56,7 @@ export function renderXrayTieredSystemdUnits(): Record<string, string> {
       "vpn-manager Xray multiplex backbone",
       `[Service]
 Type=simple
-ExecStart=/usr/local/bin/xray run -c ${XRAY_BACKBONE_CONFIG_PATH}
+ExecStart=/usr/local/bin/xray run -c ${XRAY_BACKBONE_CONFIG_PATH} -c ${XRAY_BACKBONE_ACTIVE_ROUTING_PATH}
 Restart=on-failure
 RestartSec=3
 AmbientCapabilities=CAP_NET_BIND_SERVICE

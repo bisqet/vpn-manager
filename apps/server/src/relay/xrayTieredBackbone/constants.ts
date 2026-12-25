@@ -19,7 +19,20 @@ export const TIER2_XHTTP_INTERNAL_PORT = 12083;
 export const BACKBONE_API_PORT = 10085;
 export const BACKBONE_ACTIVE_PROBE_PORT = 18081;
 export const BACKBONE_TIER_PROBE_BASE_PORT = 18082;
-export const UDP_BRIDGE_SOCKS_PORT = 10885;
+/** Entry SOCKS → sing-box: tier3 (Hy2) only. */
+export const UDP_BRIDGE_HY2_SOCKS_PORT = 10885;
+/** Entry SOCKS → sing-box: tier4 (TUIC) only. */
+export const UDP_BRIDGE_TUIC_SOCKS_PORT = 10886;
+/** @deprecated Use {@link UDP_BRIDGE_HY2_SOCKS_PORT} — kept for older references. */
+export const UDP_BRIDGE_SOCKS_PORT = UDP_BRIDGE_HY2_SOCKS_PORT;
+
+/** Exit public listeners for backbone Hy2 / TUIC (not subscriber sidecars on 443/15831). */
+export const BACKBONE_UDP_HY2_LISTEN_PORT = 24790;
+export const BACKBONE_UDP_TUIC_LISTEN_PORT = 24791;
+
+export const XRAY_BACKBONE_UDP_EXIT_CONFIG_PATH = `${RELAY_ETC_DIR}/backbone-udp-exit.json`;
+export const XRAY_BACKBONE_ACTIVE_ROUTING_PATH = `${RELAY_ETC_DIR}/backbone-active-routing.json`;
+export const XRAY_BACKBONE_UDP_EXIT_SYSTEMD_UNIT = "vpn-backbone-udp-exit.service";
 /** Local SOCKS inbound (`ru-hub`) for exit sidecars (Hysteria2 ruexit outbound). */
 export const RU_HUB_SOCKS_PORT = 10881;
 

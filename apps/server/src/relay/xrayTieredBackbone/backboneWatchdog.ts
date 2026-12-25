@@ -292,7 +292,7 @@ hot_swap() {
     -H 'Content-Type: application/json' -d "{\\"ruleTag\\":\\"\${RULE_TAG}\\"}" >/dev/null || true
   curl -fsS -X POST "http://127.0.0.1:\${API_PORT}/RoutingService/AddRules" \\
     -H 'Content-Type: application/json' \\
-    -d "{\\"rules\\":[{\\"type\\":\\"field\\",\\"inboundTag\\":[\\"relay-forward\\"],\\"outboundTag\\":\\"\${tier}\\",\\"ruleTag\\":\\"\${RULE_TAG}\\"}]}" >/dev/null
+    -d "{\\"rules\\":[{\\"type\\":\\"field\\",\\"inboundTag\\":[\\"fwd-subs\\"],\\"outboundTag\\":\\"\${tier}\\",\\"ruleTag\\":\\"\${RULE_TAG}\\"}]}" >/dev/null
   curl -fsS -X POST "http://127.0.0.1:\${API_PORT}/RoutingService/ApplyRules" >/dev/null
   logger -t vpn-backbone-watchdog "switched active backbone to $tier"
 }
