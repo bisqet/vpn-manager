@@ -5,6 +5,8 @@ describe("isSpaFallbackPath", () => {
   test("allows app routes and rejects traversal-like paths", () => {
     expect(isSpaFallbackPath("vpns")).toBe(true);
     expect(isSpaFallbackPath("settings/security")).toBe(true);
+    expect(isSpaFallbackPath("profiles")).toBe(true);
+    expect(isSpaFallbackPath("profiles/some-id")).toBe(true);
     expect(isSpaFallbackPath("etc/passwd")).toBe(false);
     expect(isSpaFallbackPath("assets/app.js")).toBe(false);
   });
