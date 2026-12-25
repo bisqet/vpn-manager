@@ -86,16 +86,5 @@ RestartSec=5
 WantedBy=multi-user.target
 `,
     ),
-    [`${SYSTEMD}/vpn-fast.service`]: unitAfterNetwork(
-      "vpn-manager entry/exit sing-box fast path",
-      `[Service]
-Type=simple
-ExecStart=/usr/local/bin/sing-box run -c ${RELAY_ETC_DIR}/fast.json
-Restart=on-failure
-RestartSec=3
-[Install]
-WantedBy=multi-user.target
-`,
-    ),
   };
 }

@@ -19,42 +19,21 @@ describe("renderRelayBundle idempotency", () => {
     expect(exitA.files).toEqual(exitB.files);
   });
 
-  test("entry fast.json routes ss-ruexit via direct-lo", async () => {
+  test("classic stack does not render Hysteria2 Fast sing-box configs", async () => {
     const config = withDefaultRelayConfig({
       name: "lab",
+      backboneTransport: "rathole",
       entryAddresses: { ipv4: "203.0.113.10" },
       exitAddresses: { ipv4: "203.0.113.20" },
     });
     const secrets = await generateRelayPairSecrets();
-    const fast = JSON.parse(renderEntryRelayFiles(config, secrets).files["/etc/vpn-relay/fast.json"]!);
-    const loRules = fast.route.rules.filter((r: { outbound?: string }) => r.outbound === "direct-lo");
-    expect(loRules.length).toBeGreaterThanOrEqual(1);
-    const ssRule = loRules.find((r: { port?: number[] }) => r.port?.includes(10880));
-    expect(ssRule).toBeDefined();
-    const wgHostRule = fast.route.rules.find(
-      (r: { ip_cidr?: string[]; outbound?: string }) =>
-        r.ip_cidr?.includes("10.67.67.1/32") && r.outbound === "direct-local",
-    );
-    expect(wgHostRule).toBeDefined();
-    const localDns = fast.dns.servers.find((s: { tag?: string }) => s.tag === "local");
-    const yandexDns = fast.dns.servers.find((s: { tag?: string }) => s.tag === "yandex");
-    expect(localDns).toEqual({ tag: "local", address: "udp://1.1.1.1", detour: "wg-fra" });
-    expect(yandexDns).toEqual({ tag: "yandex", address: "udp://77.88.8.8" });
-  });
-
-  test("vpn-fast-nat.sh and vpn-fast-check.sh revert systemd-resolved fast0 DNS hijack", async () => {
-    const config = withDefaultRelayConfig({
-      name: "lab",
-      entryAddresses: { ipv4: "203.0.113.10" },
-      exitAddresses: { ipv4: "203.0.113.20" },
-    });
-    const secrets = await generateRelayPairSecrets();
-    const exitNat = renderExitRelayFiles(config, secrets).files["/usr/local/sbin/vpn-fast-nat.sh"]!;
-    const entryCheck = renderEntryRelayFiles(config, secrets).files["/usr/local/sbin/vpn-fast-check.sh"]!;
-    for (const script of [exitNat, entryCheck]) {
-      expect(script).toContain("command -v resolvectl");
-      expect(script).toContain("resolvectl status fast0");
-      expect(script).toContain("resolvectl revert fast0");
-    }
+    const entry = renderEntryRelayFiles(config, secrets).files;
+    const exit = renderExitRelayFiles(config, secrets).files;
+    expect(entry["/etc/vpn-relay/fast.json"]).toBeUndefined();
+    expect(entry["/usr/local/sbin/vpn-fast-check.sh"]).toBeUndefined();
+    expect(exit["/etc/vpn-relay/fast.v4.json"]).toBeUndefined();
+    expect(exit["/usr/local/sbin/vpn-fast-nat.sh"]).toBeUndefined();
+    expect(entry["/etc/vpn-relay/rathole-server.toml"]).toBeDefined();
+    expect(exit["/etc/vpn-relay/rathole-client.v4.toml"]).toBeDefined();
   });
 });

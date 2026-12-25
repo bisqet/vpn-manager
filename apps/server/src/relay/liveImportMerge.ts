@@ -1,7 +1,17 @@
 import { DEFAULT_RATHOLE_SERVICES } from "./defaults";
 import { parseRatholeServiceNamesFromToml, reorderRatholeServices } from "./ratholeToml";
-import type { EntryRoutingLists } from "./singboxFast";
 import type { DockerProbeResult } from "./liveImportDockerProbe";
+
+export type EntryRoutingLists = {
+  domainSuffixes: string[];
+  geoipCidrs: string[];
+};
+
+/** Minimal lists for tests; production refresh merges MetaCubeX exports into these files. */
+export const MINIMAL_ENTRY_ROUTING_LISTS: EntryRoutingLists = {
+  domainSuffixes: ["ru", "su", "xn--p1ai", "yandex.net", "vk.com"],
+  geoipCidrs: ["77.75.153.0/24"],
+};
 import type { RelayAdoptionState, RelayPairConfig, RatholeServiceDef } from "./types";
 
 const SIDECAR_SLOT_PORTS: Record<string, number> = {

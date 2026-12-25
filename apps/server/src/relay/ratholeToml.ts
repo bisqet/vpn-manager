@@ -1,21 +1,4 @@
-import { FAST_EXIT_SS_PORT, usesRatholeFastExit } from "./singboxFast";
 import type { BackboneStack, RatholeServiceDef, RelayBackboneParams, RelayPairConfig, RelayPairSecrets } from "./types";
-
-function withFastExitService(config: RelayPairConfig, services: RatholeServiceDef[]): RatholeServiceDef[] {
-  if (!usesRatholeFastExit(config)) return services;
-  if (services.some((s) => s.name === "fast_exit")) return services;
-  return [
-    ...services,
-    {
-      name: "fast_exit",
-      protocol: "tcp",
-      exitLocalHost: "127.0.0.1",
-      exitLocalPort: FAST_EXIT_SS_PORT,
-      entryBindHost: "127.0.0.1",
-      entryBindPort: FAST_EXIT_SS_PORT,
-    },
-  ];
-}
 
 function formatRemoteAddr(stack: BackboneStack, entry: RelayPairConfig["entryAddresses"], port: number): string {
   const host = stack === "v6" ? entry.ipv6 : entry.ipv4;
@@ -84,7 +67,7 @@ export function renderRatholeServerToml(
   secrets: RelayPairSecrets,
   backbone: RelayBackboneParams,
 ): string {
-  const base = withFastExitService(config, config.ratholeServices ?? []);
+  const base = config.ratholeServices ?? [];
   const order = config.adoption?.ratholeServiceNames;
   const services = order?.length ? reorderRatholeServices(base, order) : base;
   const controlBind =
@@ -117,7 +100,7 @@ export function renderRatholeClientToml(
   backbone: RelayBackboneParams,
   stack: BackboneStack,
 ): string {
-  const base = withFastExitService(config, config.ratholeServices ?? []);
+  const base = config.ratholeServices ?? [];
   const order = config.adoption?.ratholeServiceNames;
   const services = order?.length ? reorderRatholeServices(base, order) : base;
   const remote = formatRemoteAddr(stack, config.entryAddresses, backbone.ratholeControlPort);

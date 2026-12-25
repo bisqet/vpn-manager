@@ -14,7 +14,6 @@ import {
   RELAY_STATS_PORTS,
   xrayCdnStatsPort,
 } from "./relayStatsConfig";
-import { resolveSidecarTls } from "./relayProfileNames";
 import { relayPairConfigSchema, type RelayPairConfig } from "./types";
 import {
   aggregateDistributedProfileTrafficFromProbeSections,
@@ -397,18 +396,9 @@ export function buildExitStatsProbeScript(opts: {
   return lines.join("\n") + "\n";
 }
 
-export function buildEntryStatsProbeScript(opts: { statsSecret: string }): string {
-  const sec = shSingleQuote(opts.statsSecret);
-  return [
-    "#!/bin/bash",
-    "set +e",
-    `echo "===SECTION:sb_entry_fast_v2ray==="`,
-    buildSingboxV2rayStatsQueryCmd(RELAY_STATS_PORTS.singboxEntryFastV2ray),
-    "echo",
-    `echo "===SECTION:sb_entry_fast==="`,
-    `curl -sS -m 3 -H "Authorization: Bearer "${sec} "http://127.0.0.1:${RELAY_STATS_PORTS.singboxEntryFast}/connections" 2>/dev/null || true`,
-    "echo",
-  ].join("\n") + "\n";
+/** @deprecated Hysteria2 Fast entry stats removed; kept for callers that still invoke the helper. */
+export function buildEntryStatsProbeScript(_opts: { statsSecret: string }): string {
+  return "#!/bin/bash\nset +e\n";
 }
 
 export function buildEntryMetaJsonUpdateScript(
@@ -730,47 +720,29 @@ export async function syncRelayPairTrafficStats(opts: {
     };
   }
 
-  // Probe entry sing-box hy2-fast if enabled
-  const entryConn = await loadProfileSshConn(db, masterKey, pair.entry_profile_id);
-  const tls = resolveSidecarTls(config);
-  if (entryConn && tls.fastRuEnabled) {
+  const entryConnForOnChain = await loadProfileSshConn(db, masterKey, pair.entry_profile_id);
+  if (entryConnForOnChain) {
     try {
-      const entryRes = await execSshWithMgmtTunnelFallback(sshExec, entryConn, {
-        remoteScript:
-          buildEntryStatsProbeScript({ statsSecret }) +
-          "\n" +
-          buildRelayEntryOnChainLogProbeSnippet(db, relayPairId),
+      const entryOnChainRes = await execSshWithMgmtTunnelFallback(sshExec, entryConnForOnChain, {
+        remoteScript: buildRelayEntryOnChainLogProbeSnippet(db, relayPairId),
         timeoutMs: 15_000,
       });
       ingestRelayOnChainFromProbeStdout({
         db,
         relayPairId,
-        stdout: entryRes.stdout,
+        stdout: entryOnChainRes.stdout,
         nowMs: Date.now(),
       });
-      const entrySections = parseDelimitedProbeOutput(entryRes.stdout);
-      Object.assign(probeSections, entrySections);
-      const fastKey = `${relayPairId}:entry_fast`;
-      const fastV2ray = parseV2rayStatsGrpcBase64(entrySections.sb_entry_fast_v2ray ?? "");
-      const fastParsed = parseSingboxClashConnections(
-        entrySections.sb_entry_fast ?? "",
-        cache.get(fastKey) ?? new Map(),
-      );
-      cache.set(fastKey, fastParsed.nextByConnId);
-      mergeTrafficMaps(deltasByToken, fastV2ray ?? fastParsed.deltas, knownTokens);
-      mergeOnlineMaps(onlineByToken, fastParsed.online, knownTokens);
     } catch {
       // Non-fatal: exit stats are still valid
     }
   }
-
   const probedAt = new Date().toISOString();
   const nowMs = Date.now();
   try {
     const obsSnapshots = new Map<string, Map<string, TrafficDelta>>();
     obsSnapshots.set("tuic", cache.get(`${relayPairId}:tuic`) ?? new Map());
     obsSnapshots.set("vision", cache.get(`${relayPairId}:vision`) ?? new Map());
-    obsSnapshots.set("entry_fast", cache.get(`${relayPairId}:entry_fast`) ?? new Map());
     const { traffic, nextSnapshots } = aggregateDistributedProfileTrafficFromProbeSections({
       sections: probeSections,
       knownTokens,
@@ -780,11 +752,7 @@ export async function syncRelayPairTrafficStats(opts: {
     });
     for (const [key, snap] of nextSnapshots) {
       const cacheKey =
-        key === "tuic"
-          ? `${relayPairId}:tuic`
-          : key === "vision"
-            ? `${relayPairId}:vision`
-            : `${relayPairId}:entry_fast`;
+        key === "tuic" ? `${relayPairId}:tuic` : key === "vision" ? `${relayPairId}:vision` : `${relayPairId}:${key}`;
       cache.set(cacheKey, snap);
     }
     const enabledKinds = resolveEnabledDistributedProfileKinds(config, pairSecrets);
@@ -813,6 +781,8 @@ export async function syncRelayPairTrafficStats(opts: {
     deltasByToken,
     onlineByToken,
   });
+
+  const entryConn = await loadProfileSshConn(db, masterKey, pair.entry_profile_id);
 
   // Best-effort refresh of entry /var/lib/vpn-subs/users/<token>/meta.json when counters changed
   if (entryConn && applied.updatedSubscribers > 0) {

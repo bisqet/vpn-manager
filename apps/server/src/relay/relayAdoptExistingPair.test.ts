@@ -20,16 +20,30 @@ import {
 import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
 import { mergeConfigAdoption } from "./liveImportMerge";
 
+function stripLegacyFastHostFiles(files: Record<string, string>): Record<string, string> {
+  const out = { ...files };
+  for (const p of [
+    "/etc/vpn-relay/fast.json",
+    "/etc/vpn-relay/fast.v4.json",
+    "/etc/vpn-relay/fast.v6.json",
+    "/usr/local/sbin/vpn-fast-check.sh",
+    "/usr/local/sbin/vpn-fast-nat.sh",
+  ]) {
+    delete out[p];
+  }
+  return out;
+}
+
 describe("adopt existing pair", () => {
   test("import round-trip yields no-op diff and preserves secrets", async () => {
-    const { config, secrets } = buildAdoptExistingPairFixture();
-    const liveEntry = renderEntryRelayFiles(config, secrets).files;
-    const liveExit = renderExitRelayFiles(config, secrets).files;
+    const { config, secrets, entryFiles, exitFiles } = buildAdoptExistingPairFixture();
+    const liveEntry = stripLegacyFastHostFiles(entryFiles);
+    const liveExit = stripLegacyFastHostFiles(exitFiles);
     const { dockerProbeStdout } = buildAdoptExistingPairFixture();
     const probe = parseDockerProbeJson(dockerProbeStdout);
     const importedSecrets = mergeImportedSecrets(
-      parseSecretsFromEntryFiles(liveEntry),
-      parseSecretsFromExitFiles(liveExit),
+      parseSecretsFromEntryFiles(entryFiles),
+      parseSecretsFromExitFiles(exitFiles),
       secretsFromDockerProbe(probe),
     );
     expect(importedSecrets.wgPresharedKeyB64).toBe(secrets.wgPresharedKeyB64);
@@ -43,8 +57,8 @@ describe("adopt existing pair", () => {
       liveEntry["/etc/vpn-relay/rathole-server.toml"] ?? "",
     );
 
-    const reEntry = renderEntryRelayFiles(importedConfig, importedSecrets).files;
-    const reExit = renderExitRelayFiles(importedConfig, importedSecrets).files;
+    const reEntry = { ...renderEntryRelayFiles(importedConfig, importedSecrets).files };
+    const reExit = { ...renderExitRelayFiles(importedConfig, importedSecrets).files };
     const entryDiff = diffFileMaps(reEntry, liveEntry, { includePreview: true });
     const exitDiff = diffFileMaps(reExit, liveExit, { includePreview: true });
     expect(diffHasFunctionalChanges(entryDiff)).toBe(false);

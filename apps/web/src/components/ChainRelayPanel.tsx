@@ -921,7 +921,7 @@ export function ChainRelayPanel({
                 checked={tlsVerified}
                 onChange={(e) => setTlsVerified(e.target.checked)}
               />
-              Use verified CA-signed TLS (removes Not secure &amp; enables Hysteria2 Fast :24443)
+              Use verified CA-signed TLS (removes Not secure warning for Hysteria2 / TUIC)
             </label>
 
             <p style={{ margin: 0, fontSize: "13px", color: "#6b7280" }}>

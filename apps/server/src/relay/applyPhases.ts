@@ -7,6 +7,8 @@ import {
   entryRelayUnitNames,
   entryRestartUnitsForChangedPaths,
   exitRelayUnitNames,
+  buildRemoveLegacyFastConfigShell,
+  buildStopAndDisableLegacyVpnFastShell,
   buildStopLegacyExitVpnFastBeforeXrayShell,
   exitRestartUnitsForChangedPaths,
   systemdEnableNowShell,
@@ -111,7 +113,7 @@ if [ "$need_sb" = "1" ]; then
   mv -f /usr/local/bin/sing-box.new /usr/local/bin/sing-box
   rm -rf "$tmp" "/tmp/sing-box-1.11.5-linux-\${sb_arch}"
   if command -v systemctl >/dev/null 2>&1; then
-    for u in vpn-fast.service test-tuic.service test-vless-vision.service; do
+    for u in test-tuic.service test-vless-vision.service; do
       if systemctl is-active --quiet "$u" 2>/dev/null; then
         systemctl restart "$u" || true
       fi
@@ -187,11 +189,13 @@ export function buildEntryRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayAppl
 test -f ${RELAY_ETC_DIR}/backbone.json
 test -f ${BACKBONE_LADDER_PATH}
 test -f ${RELAY_ETC_DIR}/backbone-udp-bridge.json
-test -f ${RELAY_ETC_DIR}/fast.json
+${buildStopAndDisableLegacyVpnFastShell()}
+${buildRemoveLegacyFastConfigShell()}
 `
         : `set -euo pipefail
 test -f ${RELAY_ETC_DIR}/rathole-server.toml
-test -f ${RELAY_ETC_DIR}/fast.json
+${buildStopAndDisableLegacyVpnFastShell()}
+${buildRemoveLegacyFastConfigShell()}
 `,
     });
   }
@@ -209,7 +213,6 @@ chmod +x /usr/local/sbin/vpn-relay-fw.sh
   const entryRestartUnits = entryRestartUnitsForChangedPaths(entryChanged);
   const entryEnable = systemdEnableNowShell(entryChanged);
   const entryChmodLines = [
-    entryChanged.has("/usr/local/sbin/vpn-fast-check.sh") ? "chmod +x /usr/local/sbin/vpn-fast-check.sh" : "",
     entryChanged.has("/usr/local/lib/vpn-backbone/watchdog.py")
       ? "chmod +x /usr/local/lib/vpn-backbone/watchdog.py"
       : "",
@@ -236,6 +239,8 @@ if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh entry; fi
       title: "Reload systemd and restart affected entry units",
       script: `set -euo pipefail
 ${entryChmodLines}
+${buildStopAndDisableLegacyVpnFastShell()}
+${buildRemoveLegacyFastConfigShell()}
 systemctl daemon-reload
 ${entryEnable}
 ${buildRestartUnitsShell(entryRestartUnits, {
@@ -325,6 +330,8 @@ chmod +x /usr/local/bin/vpn-subs-build-exit 2>/dev/null || true
       script: opts.xrayTieredBackbone
         ? `set -euo pipefail
 test -f ${RELAY_ETC_DIR}/backbone.json
+${buildStopAndDisableLegacyVpnFastShell()}
+${buildRemoveLegacyFastConfigShell()}
 `
         : `set -euo pipefail
 cur=${opts.backboneActive ?? "v6"}
@@ -332,15 +339,15 @@ if [ -f /docker/e2e-mode ]; then cur=v4; fi
 if [ -f ${RELAY_ETC_DIR}/backbone.active ]; then cur=$(cat ${RELAY_ETC_DIR}/backbone.active); fi
 if [ -f /docker/e2e-mode ]; then cur=v4; fi
 if [ "$cur" != v4 ] && [ "$cur" != v6 ]; then cur=${opts.backboneActive ?? "v6"}; fi
-if [ ! -f ${RELAY_ETC_DIR}/fast.$cur.json ] && [ -f ${RELAY_ETC_DIR}/fast.v4.json ]; then cur=v4; fi
 if [ -f /docker/e2e-mode ]; then cur=v4; fi
+${buildStopAndDisableLegacyVpnFastShell()}
+${buildRemoveLegacyFastConfigShell()}
 copy_if_diff() {
   src="$1" dst="$2"
   [ -f "$src" ] || return 0
   if [ ! -f "$dst" ] || ! cmp -s "$src" "$dst"; then cp -f "$src" "$dst"; fi
 }
 copy_if_diff ${RELAY_ETC_DIR}/rathole-client.$cur.toml ${RELAY_ETC_DIR}/rathole-client.toml
-copy_if_diff ${RELAY_ETC_DIR}/fast.$cur.json ${RELAY_ETC_DIR}/fast.json
 if [ -f ${RELAY_ETC_DIR}/backbone.active ]; then
   active=$(cat ${RELAY_ETC_DIR}/backbone.active)
   if [ "$active" != "$cur" ]; then echo "$cur" > ${RELAY_ETC_DIR}/backbone.active; fi
@@ -355,13 +362,9 @@ fi
     backboneActive: opts.backboneActive,
     xrayTieredBackbone: opts.xrayTieredBackbone,
   });
-  const stopLegacyExitVpnFast =
-    opts.xrayTieredBackbone && exitRestartUnits.includes(XRAY_BACKBONE_EXIT_SYSTEMD_UNIT)
-      ? buildStopLegacyExitVpnFastBeforeXrayShell()
-      : "";
+  const stopLegacyExitVpnFast = buildStopLegacyExitVpnFastBeforeXrayShell();
   const exitEnable = systemdEnableNowShell(exitChanged);
   const exitChmodLines = [
-    exitChanged.has("/usr/local/sbin/vpn-fast-nat.sh") ? "chmod +x /usr/local/sbin/vpn-fast-nat.sh" : "",
     exitChanged.has("/usr/local/sbin/vpn-backbone-watch.sh")
       ? "chmod +x /usr/local/sbin/vpn-backbone-watch.sh"
       : "",
@@ -388,9 +391,11 @@ fi
       title: "Reload systemd and restart affected exit units",
       script: `set -euo pipefail
 ${exitChmodLines}
+${stopLegacyExitVpnFast}
+${buildRemoveLegacyFastConfigShell()}
 systemctl daemon-reload
 ${exitEnable}
-${stopLegacyExitVpnFast}${buildRestartUnitsShell(exitRestartUnits, { daemonReload: false })}`,
+${buildRestartUnitsShell(exitRestartUnits, { daemonReload: false })}`,
     });
     if (!opts.dockerE2e && opts.healthProbe) {
       phases.push({
@@ -439,7 +444,7 @@ export function buildEntryPreflightPhases(opts: Pick<RelayApplyPhaseOpts, "skipS
     backupStamp: "preflight",
     backupPaths: [],
     dockerE2e: opts.dockerE2e,
-    changedPaths: new Set(["/etc/vpn-relay/fast.json"]),
+    changedPaths: new Set(["/etc/vpn-relay/rathole-server.toml"]),
   }).filter((p) => p.id === "install_bins");
 }
 
@@ -455,7 +460,7 @@ export function buildExitPreflightPhases(
     skipExitSubsPipeline: opts.skipExitSubsPipeline,
     dockerE2e: opts.dockerE2e,
     cdnPrereqs: opts.cdnPrereqs,
-    changedPaths: new Set(["/etc/vpn-relay/fast.v6.json"]),
+    changedPaths: new Set(["/etc/vpn-relay/rathole-client.v6.toml"]),
   }).filter((p) => p.id === "install_bins");
 }
 
@@ -467,11 +472,11 @@ export function buildRelayTeardownScript(
   const units =
     side === "entry"
       ? xrayTiered
-        ? "vpn-backbone.service vpn-backbone-udp-bridge.service vpn-backbone-watchdog.service vpn-fast.service vpn-relay-fw.service vpn-subs-http.service"
-        : "vpn-relay.service vpn-fast.service vpn-relay-fw.service vpn-subs-http.service"
+        ? "vpn-backbone.service vpn-backbone-udp-bridge.service vpn-backbone-watchdog.service vpn-relay-fw.service vpn-subs-http.service"
+        : "vpn-relay.service vpn-relay-fw.service vpn-subs-http.service"
       : xrayTiered
         ? "vpn-backbone-xray-exit.service vpn-ruexit-fw.service"
-        : "vpn-relay.service vpn-fast.service vpn-backbone-watch.service vpn-ruexit-fw.service";
+        : "vpn-relay.service vpn-backbone-watch.service vpn-ruexit-fw.service";
   return `set -euo pipefail
 systemctl stop ${units} 2>/dev/null || true
 systemctl disable ${units} 2>/dev/null || true

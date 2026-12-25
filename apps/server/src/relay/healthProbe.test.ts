@@ -47,9 +47,9 @@ describe("buildExitHealthProbeScript", () => {
     expect(script).toContain(XRAY_BACKBONE_EXIT_SYSTEMD_UNIT);
   });
 
-  test("skips vpn-fast requirement when unit file is absent", () => {
+  test("classic exit does not require vpn-fast.service", () => {
     const script = buildExitHealthProbeScript({ entryIpv4: "203.0.113.10", controlPort: 24680 });
-    expect(script).toContain("list-unit-files vpn-fast.service");
+    expect(script).not.toContain("vpn-fast.service");
     expect(script).toContain("fast_ok=1");
   });
 

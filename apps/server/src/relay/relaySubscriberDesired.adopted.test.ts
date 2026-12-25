@@ -19,8 +19,8 @@ const FAST_SNAP = `{
 }
 `;
 
-describe("buildAdoptedSubscriberApplyPatches imported fast.json", () => {
-  test("rotate/delete touch hy2-fast username from snapshot, not display name", () => {
+describe("buildAdoptedSubscriberApplyPatches legacy fast.json", () => {
+  test("does not emit fast.json patches when legacy snapshots are present", () => {
     const db = new Database(":memory:");
     migrate(db);
     db.query(
@@ -58,51 +58,15 @@ describe("buildAdoptedSubscriberApplyPatches imported fast.json", () => {
 
     expect(hy2UserNameForRow(row, secrets)).toBe("target-user");
 
-    db.query(`UPDATE relay_subscribers SET token = ? WHERE id = 1`).run("new-rotated-token-value");
-    const rowAfter = db
-      .query<{ display_name: string; token: string }, [number]>(
-        `SELECT display_name, token FROM relay_subscribers WHERE id = 1`,
-      )
-      .get()!;
-    expect(rowAfter.token).toBe("new-rotated-token-value");
-    expect(hy2UserNameForRow(rowAfter, secrets, { previousToken: row.token })).toBe("target-user");
-
     const rotated = buildAdoptedSubscriberApplyPatches({
       db,
       relayPairId: 1,
       config,
-      secrets: {
-        ...secrets,
-        hy2EntryUserPasswords: {
-          ...secrets.hy2EntryUserPasswords,
-          "target-user": "new-rotated-token-value",
-        },
-      },
+      secrets,
       onHostFiles: { "/etc/vpn-relay/fast.json": FAST_SNAP },
       mutation: { kind: "rotate", subId: 1, previousToken: row.token },
     });
-    const nextFast = rotated.entry["/etc/vpn-relay/fast.json"];
-    expect(nextFast).toBeDefined();
-    expect(nextFast).toContain("imported-hy2-user");
-    expect(nextFast).toContain("new-rotated-token-value");
-    expect(nextFast).not.toContain("00000000-0000-4000-8000-000000000099");
-
-    const fastAfterRotate = nextFast!;
-    const removed = buildAdoptedSubscriberApplyPatches({
-      db,
-      relayPairId: 1,
-      config,
-      secrets: rotated.secrets,
-      onHostFiles: { "/etc/vpn-relay/fast.json": fastAfterRotate },
-      mutation: {
-        kind: "remove",
-        subId: 1,
-        token: "new-rotated-token-value",
-        displayName: row.display_name,
-      },
-    });
-    const afterDel = removed.entry["/etc/vpn-relay/fast.json"]!;
-    expect(afterDel).toContain("imported-hy2-user");
-    expect(afterDel).not.toContain("target-user");
+    expect(rotated.entry["/etc/vpn-relay/fast.json"]).toBeUndefined();
+    expect(secrets.entryFastJsonSnapshot).toBe(FAST_SNAP);
   });
 });

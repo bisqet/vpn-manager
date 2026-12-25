@@ -119,11 +119,7 @@ if [ "$tiered_exit" = 1 ]; then
   fast_ok=1
 else
   systemctl is-active --quiet vpn-relay.service && relay_ok=1 || true
-  if systemctl list-unit-files vpn-fast.service 2>/dev/null | grep -qE '^[^[:space:]]+'; then
-    systemctl is-active --quiet vpn-fast.service && fast_ok=1 || true
-  else
-    fast_ok=1
-  fi
+  fast_ok=1
 fi
 echo BACKBONE=$cur
 echo V6_OK=\${v6_ok:-}
@@ -141,10 +137,10 @@ export function assertRelayApplyHealthOrThrow(
 ): void {
   if (process.env.RELAY_E2E_LOCAL_XRAY === "1") return;
   const detail = snapshot.detail ?? "";
-  if (/entry_relay:0/.test(detail) || /entry_fast:0/.test(detail)) {
+  if (/entry_relay:0/.test(detail)) {
     throw new Error("post-apply health probe failed (entry)");
   }
-  if (/(?:^|; )relay:0/.test(detail) || / fast:0/.test(detail)) {
+  if (/(?:^|; )relay:0/.test(detail)) {
     throw new Error("post-apply health probe failed (exit)");
   }
   const tiered =
@@ -162,14 +158,12 @@ export function assertRelayApplyHealthOrThrow(
 export function buildEntryHealthProbeScript(): string {
   return `set -euo pipefail
 relay_ok=0
-fast_ok=0
 if [ -f ${XRAY_BACKBONE_CONFIG_PATH} ]; then
   systemctl is-active --quiet vpn-backbone.service && relay_ok=1 || true
 else
   systemctl is-active --quiet vpn-relay.service && relay_ok=1 || true
 fi
-systemctl is-active --quiet vpn-fast.service && fast_ok=1 || true
-echo DETAIL=entry_relay:$relay_ok entry_fast:$fast_ok
+echo DETAIL=entry_relay:$relay_ok
 `;
 }
 
@@ -185,7 +179,6 @@ export function buildRelayApplyHealthGateScript(
 probe=$(${buildEntryHealthProbeScript()})
 echo "$probe"
 echo "$probe" | grep -q 'entry_relay:1' || { echo "entry relay unhealthy" >&2; exit 1; }
-echo "$probe" | grep -q 'entry_fast:1' || { echo "entry fast unhealthy" >&2; exit 1; }
 `;
   }
   const entryIpv4 = opts?.entryIpv4 ?? "ENTRY_IPV4";
@@ -212,7 +205,6 @@ echo "$probe"
 cur=$(echo "$probe" | awk -F= '/^BACKBONE=/{print $2; exit}')
 [ "$cur" = v4 ] || [ "$cur" = v6 ] || { echo "missing BACKBONE" >&2; exit 1; }
 echo "$probe" | grep -q 'relay:1' || { echo "exit relay unhealthy" >&2; exit 1; }
-echo "$probe" | grep -q 'fast:1' || { echo "exit fast unhealthy" >&2; exit 1; }
 if [ "$cur" = v6 ]; then
   echo "$probe" | grep -q 'V6_OK=1' || { echo "v6 backbone probe failed" >&2; exit 1; }
 else

@@ -2,7 +2,6 @@ import { patchClashRuDirect } from "./routingPatch";
 import type { RelayPairConfig } from "./types";
 
 export type RelayProfileKind =
-  | "fast"
   | "hysteria2"
   | "hysteria2b"
   | "tuic"
@@ -15,7 +14,6 @@ export type RelayProfileKind =
   | "cdn";
 
 export const PROFILE_LABELS: Record<RelayProfileKind, string> = {
-  fast: "Hysteria2 Fast",
   hysteria2: "Hysteria2",
   hysteria2b: "Hysteria2 Backup",
   tuic: "TUIC",
@@ -53,7 +51,10 @@ export type ResolvedSidecarTls = {
   keyPath?: string;
   entryCertPath?: string;
   entryKeyPath?: string;
-  /** True when entry sing-box fast-ru Hysteria2 (:24443) has valid verified TLS paths. */
+  /**
+   * Legacy field: was true when entry Hysteria2 Fast (:24443) was enabled.
+   * Always false — profile removed; kept for stored config deserialization.
+   */
   fastRuEnabled: boolean;
 };
 
@@ -75,7 +76,7 @@ export function resolveSidecarTls(
     keyPath,
     entryCertPath,
     entryKeyPath,
-    fastRuEnabled: verified && Boolean(entryCertPath && entryKeyPath),
+    fastRuEnabled: false,
   };
 }
 
@@ -85,7 +86,6 @@ export function buildRelayClashConfig(input: {
   displayName: string;
   token: string;
   host: string;
-  hy2FastPort?: number;
   hy2bPort?: number;
   hy2bObfsPassword?: string;
   hy2Port: number;
@@ -104,20 +104,6 @@ export function buildRelayClashConfig(input: {
   const skipCertVerify = !sidecarTls.verified;
   const proxies: Record<string, unknown>[] = [];
 
-  if (input.hy2FastPort) {
-    proxies.push({
-      name: relayProfileName(config, displayName, "fast"),
-      type: "hysteria2",
-      server: host,
-      port: input.hy2FastPort,
-      password: `${token}:${token}`,
-      obfs: "salamander",
-      "obfs-password": input.obfsPassword,
-      sni: sidecarTls.hy2Sni,
-      alpn: ["h3"],
-      "skip-cert-verify": skipCertVerify,
-    });
-  }
   if (input.hy2bPort && input.hy2bObfsPassword) {
     proxies.push({
       name: relayProfileName(config, displayName, "hysteria2b"),

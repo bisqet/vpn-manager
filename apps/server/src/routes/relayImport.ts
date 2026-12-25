@@ -142,7 +142,6 @@ export async function relayImportLive(opts: {
   const dockerImportRequirePaths = dockerE2e
     ? ([
         "/etc/vpn-relay/rathole-server.toml",
-        "/etc/vpn-relay/fast.json",
         "/etc/vpn-relay/rathole-client.v4.toml",
         "/opt/vpn-manager/test-hy2/config.yaml",
       ] as const)

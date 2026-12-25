@@ -171,10 +171,9 @@ describe("relayExitSubscriptionBuild", () => {
       .toString("utf8")
       .split("\n")
       .filter(Boolean);
-    expect(decodedLinks).toHaveLength(9);
+    expect(decodedLinks).toHaveLength(8);
     const fragments = decodedLinks.map((l) => decodeURIComponent(l.slice(l.indexOf("#") + 1)));
     expect(fragments).toEqual([
-      "De-frankfurt Hysteria2 Fast",
       "De-frankfurt Hysteria2 Backup",
       "De-frankfurt VLESS XHTTP H3",
       "De-frankfurt Hysteria2",
@@ -199,27 +198,26 @@ describe("relayExitSubscriptionBuild", () => {
     const sbAuto = sb.outbounds.find((o) => o.tag === "auto");
     expect(sbSelect?.type).toBe("selector");
     expect(sbAuto?.type).toBe("urltest");
-    expect(sbAuto?.outbounds).toEqual(["hy2-fast", "hy2-b", "hy2", "tuic", "vision", "tcp-reality"]);
-    expect(sbSelect?.outbounds).toEqual(["auto", "hy2-fast", "hy2-b", "hy2", "tuic", "vision", "tcp-reality"]);
+    expect(sbAuto?.outbounds).toEqual(["hy2-b", "hy2", "tuic", "vision", "tcp-reality"]);
+    expect(sbSelect?.outbounds).toEqual(["auto", "hy2-b", "hy2", "tuic", "vision", "tcp-reality"]);
 
     // Clash has 6 compatible proxies + select + auto, all verified TLS
     const clash = enriched.clash as {
       proxies: { name: string; type: string; "skip-cert-verify"?: boolean }[];
       "proxy-groups": { name: string; type: string; proxies: string[] }[];
     };
-    expect(clash.proxies).toHaveLength(6);
+    expect(clash.proxies).toHaveLength(5);
     expect(clash["proxy-groups"].map((g) => g.name)).toEqual(["select", "auto"]);
     expect(clash.proxies.filter((p) => p.type === "hysteria2" || p.type === "tuic").every((p) => p["skip-cert-verify"] === false)).toBe(true);
 
-    // Xray has weighted leastLoad balancer prioritizing hy2-fast
     const xr = enriched.xray as {
       outbounds: { tag: string }[];
-      routing: { balancers: { tag: string; strategy: { type: string; settings: { costs: { match: string; value: number }[] } }; fallbackTag: string }[] };
+      routing: { balancers: { tag: string; strategy: { type: string }; fallbackTag: string }[] };
     };
     const balancer = xr.routing.balancers[0]!;
     expect(balancer.strategy.type).toBe("leastLoad");
-    expect(balancer.fallbackTag).toBe("hy2-fast");
-    expect(balancer.strategy.settings.costs[0]).toEqual({ regexp: true, match: "hy2-fast$", value: 0 });
+    expect(balancer.fallbackTag).toBe("hy2-b");
+    expect(decodedLinks.some((l) => l.includes(":24443"))).toBe(false);
     expect(xr.outbounds.map((o) => o.tag)).toContain("xhttp-h3");
     expect(xr.outbounds.map((o) => o.tag)).toContain("xhttp-selfsteal");
     expect(xr.outbounds.map((o) => o.tag)).toContain("xhttp-reality");

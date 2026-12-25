@@ -10,7 +10,6 @@ export const SINGBOX_INBOUND_TAG_TO_PROFILE: Record<string, DistributedProfileKi
   "tuic-in": "tuic",
   "vless-vision-in": "vision",
   "tcp-reality-in": "tcpReality",
-  "hy2-fast-in": "fast",
   "hy2-in": "hysteria2",
   "hy2b-in": "hysteria2b",
 };

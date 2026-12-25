@@ -35,11 +35,13 @@ if [ "$ROLE" = entry ]; then
     cat "${RELAY_ETC}/rathole-server.toml" >&2 || true
     exit 1
   fi
-  start_bg sing-box sing-box run -c "${RELAY_ETC}/fast.json"
-  for _ in $(seq 1 60); do
-    ip -4 addr show dev fast0 2>/dev/null | grep -q 10.67.67.1 && break
-    sleep 1
-  done
+  if [ -f "${RELAY_ETC}/fast.json" ]; then
+    start_bg sing-box sing-box run -c "${RELAY_ETC}/fast.json"
+    for _ in $(seq 1 60); do
+      ip -4 addr show dev fast0 2>/dev/null | grep -q 10.67.67.1 && break
+      sleep 1
+    done
+  fi
   ENTRY_IP=$(hostname -I | awk '{print $1}')
   mkdir -p "/etc/letsencrypt/live/${ENTRY_IP}"
   if [ ! -f "/etc/letsencrypt/live/${ENTRY_IP}/fullchain.pem" ]; then
@@ -70,9 +72,12 @@ if [ "$ROLE" = exit ]; then
   fi
   echo "$cur" > "${RELAY_ETC}/backbone.active"
   cp -f "${RELAY_ETC}/rathole-client.${cur}.toml" "${RELAY_ETC}/rathole-client.toml"
-  cp -f "${RELAY_ETC}/fast.${cur}.json" "${RELAY_ETC}/fast.json"
+  if [ -f "${RELAY_ETC}/fast.${cur}.json" ]; then
+    cp -f "${RELAY_ETC}/fast.${cur}.json" "${RELAY_ETC}/fast.json"
+  fi
   sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
-  chmod +x /usr/local/sbin/vpn-fast-nat.sh /usr/local/sbin/vpn-backbone-watch.sh 2>/dev/null || true
+  chmod +x /usr/local/sbin/vpn-backbone-watch.sh 2>/dev/null || true
+  chmod +x /usr/local/sbin/vpn-fast-nat.sh 2>/dev/null || true
   if [ -f /opt/vpn-manager/test-hy2/config.yaml ]; then
     if [ ! -f /opt/vpn-manager/test-hy2/tls.crt ]; then
       openssl req -x509 -nodes -newkey rsa:2048 \
@@ -94,7 +99,9 @@ if [ "$ROLE" = exit ]; then
   fi
   /usr/local/sbin/vpn-relay-reload-sidecars.sh 2>/dev/null || true
   start_bg rathole rathole -c "${RELAY_ETC}/rathole-client.toml"
-  start_bg sing-box-wg sing-box run -c "${RELAY_ETC}/fast.json"
+  if [ -f "${RELAY_ETC}/fast.json" ]; then
+    start_bg sing-box-wg sing-box run -c "${RELAY_ETC}/fast.json"
+  fi
   hysteria server -c /opt/vpn-manager/test-hy2/config.yaml >>/tmp/hy2.log 2>&1 &
   echo "started hy2 pid=$!"
   for _ in $(seq 1 45); do
@@ -113,7 +120,9 @@ if [ "$ROLE" = exit ]; then
   fi
   chmod +x /usr/local/lib/vpn-subs/exit-bundle-http.py 2>/dev/null || true
   VPN_SUBS_HTTP_BIND=0.0.0.0 start_bg subs-bundle python3 /usr/local/lib/vpn-subs/exit-bundle-http.py
-  /usr/local/sbin/vpn-fast-nat.sh || true
+  if [ -x /usr/local/sbin/vpn-fast-nat.sh ]; then
+    /usr/local/sbin/vpn-fast-nat.sh || true
+  fi
   /usr/local/bin/vpn-subs-build-exit 2>/dev/null || true
   exit 0
 fi

@@ -116,8 +116,41 @@ export function buildAdoptExistingPairFixture(): {
   );
 
   const draftEntry = renderEntryRelayFiles(config, secrets).files;
-  const fastRaw = draftEntry["/etc/vpn-relay/fast.json"]!;
-  const fastDoc = JSON.parse(fastRaw) as {
+  const fastDoc = {
+    log: { level: "info" },
+    inbounds: [
+      { type: "shadowsocks", tag: "ss-ruexit", listen: "10.67.67.1", listen_port: 10880, network: ["tcp", "udp"] },
+      hy2Inbound,
+    ],
+    endpoints: [
+      {
+        type: "wireguard",
+        tag: "wg-fra",
+        listen: "::",
+        listen_port: config.backbone!.wireguardPort,
+        private_key: secrets.wgEntryPrivateKeyB64,
+        peers: [
+          {
+            public_key: secrets.wgExitPublicKeyB64,
+            allowed_ips: ["0.0.0.0/0", "::/0"],
+            pre_shared_key: psk,
+          },
+        ],
+      },
+    ],
+    dns: {
+      servers: [
+        { tag: "local", address: "udp://1.1.1.1", detour: "wg-fra" },
+        { tag: "yandex", address: "udp://77.88.8.8" },
+      ],
+    },
+    outbounds: [{ type: "direct", tag: "direct-wan" }],
+    route: {
+      rules: [{ inbound: "ss-ruexit", outbound: "ru-exit-direct" }],
+      final: "wg-fra",
+      default_domain_resolver: "yandex",
+    },
+  } as {
     route: Record<string, unknown> & { rules: unknown[]; final: string };
     dns: Record<string, unknown>;
     outbounds: unknown[];
@@ -207,6 +240,10 @@ WantedBy=multi-user.target
     skipExitSubsPipeline: true,
   });
   const draftExit = renderExitRelayFiles(config, secrets).files;
+  const legacyExitFastNat = `#!/bin/bash
+set -euo pipefail
+exit 0
+`;
   config = mergeConfigAdoption(config, {
     entryFastRouteRules: rules as Record<string, unknown>[],
     entryFastRouteMeta: { ...routeMeta, default_domain_resolver: "yandex" },
@@ -227,7 +264,7 @@ WantedBy=multi-user.target
     entryVpnRelayFwScriptSnapshot: liveFw,
     skipExitSubsPipeline: true,
     exitVpnBackboneWatchScriptSnapshot: draftExit["/usr/local/sbin/vpn-backbone-watch.sh"]!,
-    exitVpnFastNatScriptSnapshot: draftExit["/usr/local/sbin/vpn-fast-nat.sh"]!,
+    exitVpnFastNatScriptSnapshot: legacyExitFastNat,
     exitVpnRuexitFwScriptSnapshot: draftExit["/usr/local/sbin/vpn-ruexit-fw.sh"]!,
   });
 

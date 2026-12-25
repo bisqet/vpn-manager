@@ -181,7 +181,6 @@ export function buildChainRelaySummary(
 
   const tls = resolveSidecarTls(config);
   const protocols: string[] = [];
-  if (tls.fastRuEnabled) protocols.push("Hysteria2 Fast");
   protocols.push(
     "Hysteria2",
     "Hysteria2 Backup",

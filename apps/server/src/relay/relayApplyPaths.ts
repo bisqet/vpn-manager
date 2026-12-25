@@ -3,7 +3,6 @@ import { RELAY_ETC_DIR } from "./defaults";
 import {
   BACKBONE_LADDER_PATH,
   BACKBONE_STABILITY_MODULE_PATH,
-  RU_HUB_SOCKS_PORT,
   WATCHDOG_SCRIPT_PATH,
   XRAY_BACKBONE_CONFIG_PATH,
   XRAY_BACKBONE_ACTIVE_ROUTING_PATH,
@@ -18,7 +17,6 @@ import type { RelayPairConfig, RelayPairSecrets } from "./types";
 
 /** Active stack paths written by exit {@code deploy_configs} (must be backed up / rolled back). */
 export const EXIT_DEPLOY_ACTIVE_PATHS = [
-  `${RELAY_ETC_DIR}/fast.json`,
   `${RELAY_ETC_DIR}/rathole-client.toml`,
   `${RELAY_ETC_DIR}/backbone.active`,
 ] as const;
@@ -88,13 +86,12 @@ export function rollbackStackRestartUnits(
           "vpn-backbone-udp-bridge.service",
           "vpn-backbone-watchdog.service",
           MGMT_PORTAL_SERVICE_NAME,
-          "vpn-fast.service",
         ]
-      : ["vpn-relay.service", "vpn-fast.service"];
+      : ["vpn-relay.service"];
   }
   return xrayTiered
     ? [XRAY_BACKBONE_EXIT_SYSTEMD_UNIT, XRAY_BACKBONE_UDP_EXIT_SYSTEMD_UNIT, "vpn-ruexit-fw.service"]
-    : ["vpn-relay.service", "vpn-fast.service", "vpn-backbone-watch.service"];
+    : ["vpn-relay.service", "vpn-backbone-watch.service"];
 }
 
 export function buildRollbackScript(
@@ -223,14 +220,8 @@ test -f '${WATCHDOG_SCRIPT_PATH.replace(/'/g, "'\\''")}'
 `;
 }
 
-export function buildStopLegacyExitVpnFastBeforeXrayShell(): string {
-  return `# ru-hub in backbone.json uses 127.0.0.1:${RU_HUB_SOCKS_PORT}; retire legacy sing-box ss-fast-exit on the same port.
-if systemctl list-unit-files 'vpn-fast.service' 2>/dev/null | grep -qE '^vpn-fast\\.service'; then
-  systemctl stop 'vpn-fast.service' 2>/dev/null || true
-  systemctl disable 'vpn-fast.service' 2>/dev/null || true
-fi
-`;
-}
+export { buildStopAndDisableLegacyVpnFastShell, buildRemoveLegacyFastConfigShell } from "./legacyFastCleanup";
+export { buildStopLegacyExitVpnFastBeforeXrayShell } from "./legacyFastCleanup";
 
 export function buildRestartUnitsShell(
   units: string[],
@@ -252,14 +243,15 @@ ${buildRequireUnitsActiveShell(units, opts)}`;
 }
 
 function isInactiveStackRelayPath(path: string, backboneActive: "v4" | "v6"): boolean {
+  if (path.endsWith("fast.v4.json") || path.endsWith("fast.v6.json")) return true;
   if (backboneActive === "v6") {
-    return path.endsWith("fast.v4.json") || path.endsWith("rathole-client.v4.toml");
+    return path.endsWith("rathole-client.v4.toml");
   }
-  return path.endsWith("fast.v6.json") || path.endsWith("rathole-client.v6.toml");
+  return path.endsWith("rathole-client.v6.toml");
 }
 
 /**
- * Returns active-stack paths on exit (`/etc/vpn-relay/fast.json`, `/etc/vpn-relay/rathole-client.toml`)
+ * Returns active-stack paths on exit (`/etc/vpn-relay/rathole-client.toml`)
  * whose on-host content differs from the desired variant for `backboneActive`.
  */
 export function exitActiveStackDriftPaths(
@@ -269,7 +261,6 @@ export function exitActiveStackDriftPaths(
 ): string[] {
   const drifted: string[] = [];
   const pairs: [string, string][] = [
-    [`${RELAY_ETC_DIR}/fast.${backboneActive}.json`, `${RELAY_ETC_DIR}/fast.json`],
     [`${RELAY_ETC_DIR}/rathole-client.${backboneActive}.toml`, `${RELAY_ETC_DIR}/rathole-client.toml`],
   ];
   for (const [variantPath, activePath] of pairs) {
@@ -309,7 +300,6 @@ export function entryRelayUnitNames(): string[] {
     "vpn-backbone.service",
     "vpn-backbone-udp-bridge.service",
     "vpn-backbone-watchdog.service",
-    "vpn-fast.service",
     "vpn-relay-fw.service",
     "vpn-subs-http.service",
     "vpn-subs-sync.service",
@@ -322,7 +312,6 @@ export function exitRelayUnitNames(): string[] {
     "vpn-relay.service",
     XRAY_BACKBONE_EXIT_SYSTEMD_UNIT,
     XRAY_BACKBONE_UDP_EXIT_SYSTEMD_UNIT,
-    "vpn-fast.service",
     "vpn-backbone-watch.service",
     "test-hy2.service",
     "test-hy2-b.service",
@@ -338,16 +327,11 @@ export function exitRelayUnitNames(): string[] {
 export function entryRestartUnitsForChangedPaths(changed: Set<string>): string[] {
   const units = new Set<string>();
   const add = (u: string) => units.add(u);
-  const relayEtcPaths = [...changed].filter((p) => p.startsWith("/etc/vpn-relay/"));
-  const fastJsonOnly =
-    relayEtcPaths.length === 1 && relayEtcPaths[0] === "/etc/vpn-relay/fast.json";
   for (const p of changed) {
     if (p.startsWith("/etc/vpn-relay/")) {
-      if (fastJsonOnly) add("vpn-fast.service");
-      else if (changedUsesXrayBackbone(changed) || p === XRAY_BACKBONE_CONFIG_PATH) {
+      if (changedUsesXrayBackbone(changed) || p === XRAY_BACKBONE_CONFIG_PATH) {
         add("vpn-backbone.service");
         add("vpn-backbone-udp-bridge.service");
-        add("vpn-fast.service");
         if (changed.has(XRAY_BACKBONE_ACTIVE_ROUTING_PATH)) {
           add("vpn-backbone.service");
         }
@@ -356,14 +340,12 @@ export function entryRestartUnitsForChangedPaths(changed: Set<string>): string[]
         }
       } else {
         add("vpn-relay.service");
-        add("vpn-fast.service");
       }
     }
     if (p === "/usr/local/sbin/vpn-backbone-watchdog.sh" || p === "/usr/local/lib/vpn-backbone/watchdog.py") {
       add("vpn-backbone-watchdog.service");
     }
     if (p === "/usr/local/sbin/vpn-relay-fw.sh") add("vpn-relay-fw.service");
-    if (p === "/usr/local/sbin/vpn-fast-check.sh") add("vpn-fast.service");
     if (p.includes("vpn-subs") && !(p.includes("nginx") && p.endsWith(".conf"))) {
       add("vpn-subs-http.service");
       add("vpn-subs-sync.timer");
@@ -382,9 +364,7 @@ export function exitRestartUnitsForChangedPaths(
   opts?: { backboneActive?: "v4" | "v6"; xrayTieredBackbone?: boolean },
 ): string[] {
   const backboneActive = opts?.backboneActive ?? "v6";
-  const xrayTieredBackbone = opts?.xrayTieredBackbone === true;
   const units = new Set<string>();
-  const skipVpnFast = () => xrayTieredBackbone;
   for (const p of changed) {
     const cdnCfgMatch = p.match(/^\/etc\/vpn-relay\/(xray-cdn[a-zA-Z0-9_-]*)\.json$/);
     if (cdnCfgMatch) {
@@ -403,11 +383,9 @@ export function exitRestartUnitsForChangedPaths(
         }
       } else {
         units.add("vpn-relay.service");
-        if (!skipVpnFast()) units.add("vpn-fast.service");
       }
     }
     if (p === "/usr/local/sbin/vpn-backbone-watch.sh") units.add("vpn-backbone-watch.service");
-    if (p === "/usr/local/sbin/vpn-fast-nat.sh" && !skipVpnFast()) units.add("vpn-fast.service");
     if (p === "/usr/local/sbin/vpn-ruexit-fw.sh" || p === "/etc/vpn-relay/ruexit-awg.nft") {
       units.add("vpn-ruexit-fw.service");
     }

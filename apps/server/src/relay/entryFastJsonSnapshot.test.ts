@@ -6,20 +6,12 @@ import { mergeConfigAdoption } from "./liveImportMerge";
 import type { RelayPairSecrets } from "./types";
 
 describe("entryFastJsonSnapshot", () => {
-  test("does not replace entry hy2 obfs with exit sidecar obfs password", () => {
-    const entryObfs = "entry-only-obfs-secret-val";
-    const exitObfs = "exit-sidecar-obfs-different";
-    const snap = `{
-  "inbounds": [
-    {
-      "type": "hysteria2",
-      "tag": "hy2-fast",
-      "obfs": { "type": "salamander", "password": "${entryObfs}" }
-    }
-  ],
-  "endpoints": [{ "private_key": "wg==", "peers": [{ "public_key": "pub==" }] }]
-}
-`;
+  test("snapshot helper preserves legacy fast.json verbatim", () => {
+    const snap = `{"inbounds":[{"type":"hysteria2","tag":"hy2-fast"}]}\n`;
+    expect(entryFastJsonFromSnapshot(snap)).toBe(snap);
+  });
+
+  test("rendered entry bundle omits fast.json even with legacy adoption metadata", () => {
     const secrets: RelayPairSecrets = {
       ratholeToken: "t".repeat(24),
       noisePrivateKeyB64: "n",
@@ -30,8 +22,8 @@ describe("entryFastJsonSnapshot", () => {
       wgExitPublicKeyB64: "wgExitPub==",
       ssRuexitPassword: "ss-pass",
       subscriptionSyncKey: "synckey123456789012",
-      hy2ObfsPassword: exitObfs,
-      entryFastJsonSnapshot: snap,
+      hy2ObfsPassword: "obfs",
+      entryFastJsonSnapshot: '{"legacy":true}\n',
     };
     const config = mergeConfigAdoption(
       withDefaultRelayConfig({
@@ -40,14 +32,11 @@ describe("entryFastJsonSnapshot", () => {
         exitAddresses: { ipv4: "203.0.113.20" },
       }),
       {
-      entryFastRouteRules: [{ action: "sniff" }],
-      entryFastDns: { servers: [] },
-      entryFastOutbounds: [{ type: "direct", tag: "direct" }],
+        entryFastRouteRules: [],
+        entryFastDns: { servers: [] },
+        entryFastOutbounds: [{ type: "direct", tag: "direct" }],
       },
     );
-    const out = renderEntryRelayFiles(config, secrets).files["/etc/vpn-relay/fast.json"]!;
-    expect(out).toBe(entryFastJsonFromSnapshot(snap));
-    expect(out).toContain(entryObfs);
-    expect(out).not.toContain(exitObfs);
+    expect(renderEntryRelayFiles(config, secrets).files["/etc/vpn-relay/fast.json"]).toBeUndefined();
   });
 });

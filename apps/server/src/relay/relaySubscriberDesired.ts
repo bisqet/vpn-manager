@@ -1,5 +1,4 @@
 import type { Database } from "bun:sqlite";
-import { patchEntryFastJsonHy2Users, type EntryFastHy2Subscriber } from "./entryFastJsonPatch";
 import { buildExitDeploySftpFiles } from "./relayExitSubsDeploy";
 import { buildRelaySubscriberArtifacts } from "./relayExitSubscriptionBuild";
 import { enrichRelaySubscriberArtifacts } from "./relaySubscriberRealityEnrich";
@@ -76,22 +75,6 @@ function loadSubscribers(db: Database, relayPairId: number): SubDbRow[] {
     .all(relayPairId);
 }
 
-function enabledHy2Subscribers(
-  db: Database,
-  relayPairId: number,
-  secrets: RelayPairSecrets,
-): EntryFastHy2Subscriber[] {
-  const rows = loadSubscribers(db, relayPairId);
-  const out: EntryFastHy2Subscriber[] = [];
-  for (const row of rows) {
-    if (row.disabled) continue;
-    const hy2UserName = hy2UserNameForRow(row, secrets);
-    const password = secrets.hy2EntryUserPasswords?.[hy2UserName] ?? row.token;
-    out.push({ hy2UserName, password });
-  }
-  return out;
-}
-
 function buildSubscriberLinks(
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
@@ -148,84 +131,6 @@ export function buildAdoptedSubscriberApplyPatches(input: {
   const entry: Record<string, string> = {};
   const exit: Record<string, string> = {};
 
-  const liveEntryFast = input.onHostFiles["/etc/vpn-relay/fast.json"]?.trim();
-  let snap = secrets.entryFastJsonSnapshot?.trim() ? secrets.entryFastJsonSnapshot! : liveEntryFast ?? "";
-  if (snap && input.mutation && input.mutation.kind !== "update") {
-    const rows = loadSubscribers(input.db, input.relayPairId);
-    const mutation = input.mutation;
-    const row =
-      rows.find((r) => r.id === mutation.subId) ??
-      (mutation.kind === "remove"
-        ? ({
-            id: mutation.subId,
-            display_name: mutation.displayName,
-            token: mutation.token,
-            disabled: 0,
-            traffic_upload: 0,
-            traffic_download: 0,
-            traffic_total: 0,
-            traffic_expire: 0,
-          } satisfies SubDbRow)
-        : undefined);
-    if (row) {
-      const rotatePrev =
-        input.mutation.kind === "rotate" ? input.mutation.previousToken : undefined;
-      const hy2UserName = hy2UserNameForRow(row, secrets, { previousToken: rotatePrev });
-      const password = secrets.hy2EntryUserPasswords?.[hy2UserName] ?? row.token;
-      let patch;
-      switch (input.mutation.kind) {
-        case "add":
-          patch = patchEntryFastJsonHy2Users(
-            snap,
-            { kind: "add", subscriber: { hy2UserName, password } },
-            secrets,
-          );
-          break;
-        case "remove":
-          patch = patchEntryFastJsonHy2Users(snap, { kind: "remove", hy2UserName }, secrets);
-          break;
-        case "rotate": {
-          const newPassword = row.token;
-          secrets = {
-            ...secrets,
-            hy2EntryUserPasswords: {
-              ...(secrets.hy2EntryUserPasswords ?? {}),
-              [hy2UserName]: newPassword,
-            },
-          };
-          patch = patchEntryFastJsonHy2Users(
-            snap,
-            { kind: "rotate", hy2UserName, newPassword },
-            secrets,
-          );
-          break;
-        }
-        case "disable":
-          if (input.mutation.enabled) {
-            patch = patchEntryFastJsonHy2Users(
-              snap,
-              { kind: "add", subscriber: { hy2UserName, password } },
-              secrets,
-            );
-          } else {
-            patch = patchEntryFastJsonHy2Users(snap, { kind: "remove", hy2UserName }, secrets);
-          }
-          break;
-        default:
-          patch = patchEntryFastJsonHy2Users(
-            snap,
-            { kind: "sync", subscribers: enabledHy2Subscribers(input.db, input.relayPairId, secrets) },
-            secrets,
-          );
-      }
-      secrets = patch.secrets;
-      if (patch.changed) {
-        entry["/etc/vpn-relay/fast.json"] = patch.text;
-        secrets = { ...secrets, entryFastJsonSnapshot: patch.text };
-      }
-    }
-  }
-
   const subsLive =
     input.onHostFiles["/root/vpn-subs/subs-users.json"] ??
     input.config.adoption?.subsUsersJsonSnapshot?.trim();
@@ -257,10 +162,7 @@ export function buildAdoptedSubscriberApplyPatches(input: {
               displayName: row.display_name,
               secrets,
               config: input.config,
-              onHostFiles: {
-                ...input.onHostFiles,
-                ...(liveEntryFast ? { "/etc/vpn-relay/fast.json": liveEntryFast } : {}),
-              },
+              onHostFiles: input.onHostFiles,
             })
           : [];
       const patched = patchSubsUsersForMutation(
