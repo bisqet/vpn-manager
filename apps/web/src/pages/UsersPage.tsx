@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type CSSProperties, type FormEvent } from "react";
-import { Link } from "react-router-dom";
+import { useCallback, useEffect, useState, type CSSProperties, type FormEvent } from "react";
+import { Link, useBeforeUnload, useBlocker } from "react-router-dom";
+import { UnsavedChangesDialog } from "../components/UnsavedChangesDialog";
 import { apiFetch, ApiError } from "../api/client";
 import {
   createVpnUser,
@@ -18,6 +19,11 @@ import {
   type VpnUser,
   type VpnUserStatus,
 } from "../api/users";
+import {
+  buildChainAccessPatchBody,
+  chainIdsEqual,
+  hasChainIdDiff,
+} from "./userChainAccess";
 
 type ChainRelayInfo = {
   relayPairId: number;
@@ -164,6 +170,15 @@ export default function UsersPage() {
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
+  const [chainAccessDrafts, setChainAccessDrafts] = useState<Record<string, number[]>>({});
+  const [chainAccessErrors, setChainAccessErrors] = useState<Record<string, string>>({});
+  const [unsavedPrompt, setUnsavedPrompt] = useState<{
+    message: string;
+    pendingAction: () => void;
+    resetBlocker?: () => void;
+  } | null>(null);
+  const [unsavedDialogSaving, setUnsavedDialogSaving] = useState(false);
+  const [unsavedDialogError, setUnsavedDialogError] = useState<string | null>(null);
 
   const usersQuery = useQuery({
     queryKey: vpnUsersQueryKey,
@@ -177,6 +192,45 @@ export default function UsersPage() {
 
   const chains = chainsQuery.data ?? [];
   const users = usersQuery.data?.users ?? [];
+
+  function getEffectiveChainIds(user: VpnUser): number[] {
+    return chainAccessDrafts[user.id] ?? user.chainIds;
+  }
+
+  function isUserChainAccessDirty(user: VpnUser): boolean {
+    const draft = chainAccessDrafts[user.id];
+    return draft !== undefined && hasChainIdDiff(user.chainIds, draft);
+  }
+
+  const dirtyChainUsers = users.filter(isUserChainAccessDirty);
+  const anyChainAccessDirty = dirtyChainUsers.length > 0;
+
+  const navigationBlocker = useBlocker(
+    ({ currentLocation, nextLocation }) =>
+      anyChainAccessDirty && currentLocation.pathname !== nextLocation.pathname,
+  );
+
+  useBeforeUnload(
+    useCallback(
+      (event) => {
+        if (anyChainAccessDirty) {
+          event.preventDefault();
+        }
+      },
+      [anyChainAccessDirty],
+    ),
+  );
+
+  useEffect(() => {
+    if (navigationBlocker.state !== "blocked" || unsavedPrompt !== null) return;
+    setUnsavedDialogError(null);
+    setUnsavedPrompt({
+      message:
+        "You have unsaved chain access changes. Save or discard them before leaving the Users page.",
+      pendingAction: () => navigationBlocker.proceed?.(),
+      resetBlocker: () => navigationBlocker.reset?.(),
+    });
+  }, [navigationBlocker, unsavedPrompt, anyChainAccessDirty]);
 
   const totalOnlineUsers = users.filter((u) => resolveUserStatus(u) === "online").length;
   const totalUploadAll = users.reduce((acc, u) => acc + (u.uploadBytes ?? 0), 0);
@@ -353,6 +407,130 @@ export default function UsersPage() {
     onSettled: () => setBusyUserId(null),
   });
 
+  const saveChainAccessMutation = useMutation({
+    mutationFn: async ({
+      userId,
+      baseline,
+      draft,
+    }: {
+      userId: string;
+      baseline: number[];
+      draft: number[];
+    }) => {
+      const body = buildChainAccessPatchBody(baseline, draft);
+      if (!body) return null;
+      setBusyUserId(userId);
+      return updateVpnUser(userId, body);
+    },
+    onSuccess: async (res, variables) => {
+      if (!res) return;
+      setChainAccessDrafts((prev) => {
+        const { [variables.userId]: _removed, ...rest } = prev;
+        return rest;
+      });
+      setChainAccessErrors((prev) => {
+        const { [variables.userId]: _removed, ...rest } = prev;
+        return rest;
+      });
+      setBannerError(null);
+      const syncNote = summarizeSyncResults(res.syncResults);
+      setBannerMessage(
+        syncNote
+          ? `Saved chain access for "${res.user.name}" (${syncNote}).`
+          : `Saved chain access for "${res.user.name}".`,
+      );
+      await refreshAll();
+    },
+    onError: (err, variables) => {
+      const message = getErrorMessage(err);
+      setChainAccessErrors((prev) => ({ ...prev, [variables.userId]: message }));
+    },
+    onSettled: () => setBusyUserId(null),
+  });
+
+  async function saveAllDirtyChainAccess(): Promise<{ ok: true } | { ok: false; error: string }> {
+    const toSave = users.filter((u) => {
+      const draft = chainAccessDrafts[u.id];
+      return draft !== undefined && hasChainIdDiff(u.chainIds, draft);
+    });
+    for (const user of toSave) {
+      const draft = chainAccessDrafts[user.id];
+      if (draft === undefined) continue;
+      try {
+        const res = await saveChainAccessMutation.mutateAsync({
+          userId: user.id,
+          baseline: user.chainIds,
+          draft,
+        });
+        if (res === null && hasChainIdDiff(user.chainIds, draft)) {
+          return { ok: false, error: "No changes to save." };
+        }
+      } catch (err) {
+        return { ok: false, error: getErrorMessage(err) };
+      }
+    }
+    return { ok: true };
+  }
+
+  function discardAllChainAccessDrafts() {
+    setChainAccessDrafts({});
+    setChainAccessErrors({});
+  }
+
+  function discardChainAccessDraft(userId: string) {
+    setChainAccessDrafts((prev) => {
+      const { [userId]: _removed, ...rest } = prev;
+      return rest;
+    });
+    setChainAccessErrors((prev) => {
+      const { [userId]: _removed, ...rest } = prev;
+      return rest;
+    });
+  }
+
+  function closeUnsavedPrompt() {
+    unsavedPrompt?.resetBlocker?.();
+    setUnsavedPrompt(null);
+    setUnsavedDialogError(null);
+    setUnsavedDialogSaving(false);
+  }
+
+  function requestWithUnsavedChainGuard(message: string, pendingAction: () => void) {
+    if (!anyChainAccessDirty) {
+      pendingAction();
+      return;
+    }
+    setUnsavedDialogError(null);
+    setUnsavedPrompt({ message, pendingAction });
+  }
+
+  async function handleUnsavedDialogSave() {
+    setUnsavedDialogSaving(true);
+    setUnsavedDialogError(null);
+    const result = await saveAllDirtyChainAccess();
+    setUnsavedDialogSaving(false);
+    if (!result.ok) {
+      setUnsavedDialogError(result.error);
+      return;
+    }
+    const action = unsavedPrompt?.pendingAction;
+    const resetBlocker = unsavedPrompt?.resetBlocker;
+    setUnsavedPrompt(null);
+    setUnsavedDialogError(null);
+    resetBlocker?.();
+    action?.();
+  }
+
+  function handleUnsavedDialogDiscard() {
+    const action = unsavedPrompt?.pendingAction;
+    discardAllChainAccessDrafts();
+    const resetBlocker = unsavedPrompt?.resetBlocker;
+    setUnsavedPrompt(null);
+    setUnsavedDialogError(null);
+    resetBlocker?.();
+    action?.();
+  }
+
   function toggleCreateChain(chainId: number) {
     setSelectedCreateChainIds((prev) =>
       prev.includes(chainId) ? prev.filter((id) => id !== chainId) : [...prev, chainId],
@@ -365,15 +543,34 @@ export default function UsersPage() {
     createMutation.mutate();
   }
 
-  function handleToggleUserChain(user: VpnUser, chainId: number) {
-    const hasAccess = user.chainIds.includes(chainId);
-    const nextChainIds = hasAccess
-      ? user.chainIds.filter((id) => id !== chainId)
-      : [...user.chainIds, chainId];
-    updateMutation.mutate({ userId: user.id, body: { chainIds: nextChainIds } });
+  function toggleUserChainDraft(user: VpnUser, chainId: number) {
+    setChainAccessDrafts((prev) => {
+      const current = prev[user.id] ?? [...user.chainIds];
+      const hasAccess = current.includes(chainId);
+      const next = hasAccess ? current.filter((id) => id !== chainId) : [...current, chainId];
+      if (chainIdsEqual(next, user.chainIds)) {
+        const { [user.id]: _removed, ...rest } = prev;
+        return rest;
+      }
+      return { ...prev, [user.id]: next };
+    });
+    setChainAccessErrors((prev) => {
+      const { [user.id]: _removed, ...rest } = prev;
+      return rest;
+    });
   }
 
-  function openEditUser(user: VpnUser) {
+  function saveUserChainAccess(user: VpnUser) {
+    const draft = chainAccessDrafts[user.id];
+    if (draft === undefined) return;
+    saveChainAccessMutation.mutate({
+      userId: user.id,
+      baseline: user.chainIds,
+      draft,
+    });
+  }
+
+  function applyOpenEditUser(user: VpnUser) {
     if (editingUserId === user.id) {
       setEditingUserId(null);
       return;
@@ -384,6 +581,14 @@ export default function UsersPage() {
       trafficLimitGb: (user.trafficLimitGb ?? 0) > 0 ? String(user.trafficLimitGb) : "",
       expireDate: unixSecToDateInput(user.expireAt),
     });
+  }
+
+  function openEditUser(user: VpnUser) {
+    const actionLabel = editingUserId === user.id ? "close user settings" : "edit another user";
+    requestWithUnsavedChainGuard(
+      `You have unsaved chain access changes. Save or discard them before you ${actionLabel}.`,
+      () => applyOpenEditUser(user),
+    );
   }
 
   function handleEditSubmit(e: FormEvent, userId: string) {
@@ -424,6 +629,17 @@ export default function UsersPage() {
 
   return (
     <div style={pageStyle}>
+      <UnsavedChangesDialog
+        open={unsavedPrompt !== null}
+        title="Unsaved chain access"
+        message={unsavedPrompt?.message ?? ""}
+        saving={unsavedDialogSaving || saveChainAccessMutation.isPending}
+        saveError={unsavedDialogError}
+        onSave={() => void handleUnsavedDialogSave()}
+        onDiscard={handleUnsavedDialogDiscard}
+        onCancel={closeUnsavedPrompt}
+      />
+
       <header style={headerStyle}>
         <div>
           <div style={eyebrowStyle}>Subscriptions &amp; traffic</div>
@@ -616,7 +832,8 @@ export default function UsersPage() {
                       {statusBadge.label}
                     </span>
                     <span style={countPillStyle}>
-                      {user.chainIds.length} {user.chainIds.length === 1 ? "chain" : "chains"}
+                      {getEffectiveChainIds(user).length}{" "}
+                      {getEffectiveChainIds(user).length === 1 ? "chain" : "chains"}
                     </span>
                   </div>
 
@@ -814,7 +1031,12 @@ export default function UsersPage() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => setEditingUserId(null)}
+                          onClick={() =>
+                            requestWithUnsavedChainGuard(
+                              "You have unsaved chain access changes. Save or discard them before you close user settings.",
+                              () => setEditingUserId(null),
+                            )
+                          }
                           style={secondarySmallButtonStyle}
                         >
                           Cancel
@@ -834,16 +1056,37 @@ export default function UsersPage() {
 
                 <div style={dividerStyle} />
 
-                <div>
-                  <div style={fieldLabelStyle}>Chain access</div>
+                <div
+                  style={
+                    isUserChainAccessDirty(user)
+                      ? {
+                          marginTop: "4px",
+                          padding: "12px",
+                          borderRadius: "10px",
+                          border: "1px solid #fcd34d",
+                          background: "#fffbeb",
+                        }
+                      : undefined
+                  }
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                    <div style={fieldLabelStyle}>Chain access</div>
+                    {isUserChainAccessDirty(user) ? (
+                      <span style={unsavedBadgeStyle}>Unsaved changes</span>
+                    ) : null}
+                  </div>
                   {chains.length === 0 ? (
                     <p style={helperTextStyle}>No chains available.</p>
                   ) : (
                     <div className="vm-chain-grid" style={chainCheckboxGridStyle}>
                       {chains.map((chain) => {
-                        const checked = user.chainIds.includes(chain.id);
+                        const effectiveIds = getEffectiveChainIds(user);
+                        const checked = effectiveIds.includes(chain.id);
                         const badge = chainStatusBadge(chain);
                         const protocols = chain.relay?.protocols ?? ["Hysteria2", "TUIC", "VLESS Vision"];
+                        const chainBusy =
+                          isBusy ||
+                          (saveChainAccessMutation.isPending && busyUserId === user.id);
                         return (
                           <label
                             key={chain.id}
@@ -851,14 +1094,14 @@ export default function UsersPage() {
                               ...chainChoiceStyle,
                               borderColor: checked ? "#111827" : "#e5e7eb",
                               background: checked ? "#f9fafb" : "#ffffff",
-                              opacity: isBusy ? 0.65 : 1,
+                              opacity: chainBusy ? 0.65 : 1,
                             }}
                           >
                             <input
                               type="checkbox"
                               checked={checked}
-                              disabled={isBusy}
-                              onChange={() => handleToggleUserChain(user, chain.id)}
+                              disabled={chainBusy}
+                              onChange={() => toggleUserChainDraft(user, chain.id)}
                             />
                             <div style={{ display: "grid", gap: "4px", flex: 1 }}>
                               <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
@@ -890,6 +1133,39 @@ export default function UsersPage() {
                       })}
                     </div>
                   )}
+                  {chainAccessErrors[user.id] ? (
+                    <div style={{ ...errorBoxStyle, marginTop: "10px" }}>
+                      {chainAccessErrors[user.id]}
+                    </div>
+                  ) : null}
+                  <div style={chainAccessActionsStyle}>
+                    <button
+                      type="button"
+                      disabled={
+                        !isUserChainAccessDirty(user) ||
+                        saveChainAccessMutation.isPending ||
+                        isBusy
+                      }
+                      onClick={() => saveUserChainAccess(user)}
+                      style={primarySmallButtonStyle}
+                    >
+                      {saveChainAccessMutation.isPending && busyUserId === user.id
+                        ? "Saving chain access…"
+                        : "Save chain access"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={
+                        !isUserChainAccessDirty(user) ||
+                        saveChainAccessMutation.isPending ||
+                        isBusy
+                      }
+                      onClick={() => discardChainAccessDraft(user.id)}
+                      style={secondarySmallButtonStyle}
+                    >
+                      Discard
+                    </button>
+                  </div>
                 </div>
               </article>
             );
@@ -1213,4 +1489,22 @@ const successBoxStyle: CSSProperties = {
   border: "1px solid #a7f3d0",
   color: "#065f46",
   fontSize: "13px",
+};
+
+const unsavedBadgeStyle: CSSProperties = {
+  fontSize: "11px",
+  fontWeight: 600,
+  padding: "2px 8px",
+  borderRadius: "999px",
+  background: "#fef3c7",
+  color: "#92400e",
+  border: "1px solid #fcd34d",
+  marginBottom: "8px",
+};
+
+const chainAccessActionsStyle: CSSProperties = {
+  display: "flex",
+  gap: "8px",
+  flexWrap: "wrap",
+  marginTop: "12px",
 };

@@ -2,8 +2,15 @@ import { describe, expect, test } from "bun:test";
 import { act } from "react";
 import ReactDOM from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router-dom";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import UsersPage from "./UsersPage";
+
+function renderUsersPage(queryClient: QueryClient) {
+  const router = createMemoryRouter([{ path: "/", element: <UsersPage /> }], {
+    initialEntries: ["/"],
+  });
+  return { router, tree: <RouterProvider router={router} /> };
+}
 
 describe("UsersPage", () => {
   test("renders create user form, user list, chain access checkboxes, and copy URL button", async () => {
@@ -81,16 +88,11 @@ describe("UsersPage", () => {
     document.body.appendChild(container);
     const root = ReactDOM.createRoot(container);
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { tree } = renderUsersPage(queryClient);
 
     try {
       await act(async () => {
-        root.render(
-          <QueryClientProvider client={queryClient}>
-            <MemoryRouter>
-              <UsersPage />
-            </MemoryRouter>
-          </QueryClientProvider>,
-        );
+        root.render(<QueryClientProvider client={queryClient}>{tree}</QueryClientProvider>);
       });
       await act(async () => {
         await new Promise((r) => setTimeout(r, 20));
@@ -107,6 +109,138 @@ describe("UsersPage", () => {
       expect(checkboxes.length).toBe(4);
       expect(checkboxes[2]?.checked).toBe(true);
       expect(checkboxes[3]?.checked).toBe(false);
+      expect(container.textContent).toContain("Save chain access");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  test("buffers chain access toggles until Save and sends only chainIds patch", async () => {
+    const origFetch = globalThis.fetch;
+  const patchBodies: unknown[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.endsWith("/api/users") && (!init || init.method === undefined)) {
+      return new Response(
+        JSON.stringify({
+          users: [
+            {
+              id: "u-1",
+              name: "Alice",
+              enabled: true,
+              subscriptionPath: "/sub/11111111-2222-4333-8444-555555555555",
+              subscriptionUrl: "https://example.com/sub/11111111-2222-4333-8444-555555555555",
+              chainIds: [1],
+              chains: [],
+              createdAt: "2026-12-20 00:00:00",
+              updatedAt: "2026-12-20 00:00:00",
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url.endsWith("/api/chains")) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 1,
+            name: "DE Frankfurt",
+            hops: [
+              { position: 0, vpnProfileId: 1, vpnProfileLabel: "entry-ru" },
+              { position: 1, vpnProfileId: 2, vpnProfileLabel: "exit-de" },
+            ],
+            relay: {
+              relayPairId: 10,
+              applyStatus: "applied",
+              protocols: ["Hysteria2"],
+              cdnFallbackEnabled: false,
+            },
+          },
+          {
+            id: 2,
+            name: "NL Amsterdam",
+            hops: [
+              { position: 0, vpnProfileId: 1, vpnProfileLabel: "entry-ru" },
+              { position: 1, vpnProfileId: 3, vpnProfileLabel: "exit-nl" },
+            ],
+            relay: {
+              relayPairId: 11,
+              applyStatus: "draft",
+              protocols: ["Hysteria2"],
+              cdnFallbackEnabled: false,
+            },
+          },
+        ]),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url.includes("/api/users/u-1") && init?.method === "PATCH") {
+      patchBodies.push(JSON.parse(String(init.body)));
+      return new Response(
+        JSON.stringify({
+          user: {
+            id: "u-1",
+            name: "Alice",
+            enabled: true,
+            subscriptionPath: "/sub/11111111-2222-4333-8444-555555555555",
+            subscriptionUrl: "https://example.com/sub/11111111-2222-4333-8444-555555555555",
+            chainIds: [1, 2],
+            chains: [],
+            createdAt: "2026-12-20 00:00:00",
+            updatedAt: "2026-12-21 00:00:00",
+          },
+          syncResults: [],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    return new Response("Not found", { status: 404 });
+  }) as typeof fetch;
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = ReactDOM.createRoot(container);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { tree } = renderUsersPage(queryClient);
+
+    try {
+      await act(async () => {
+        root.render(<QueryClientProvider client={queryClient}>{tree}</QueryClientProvider>);
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+      });
+
+      expect(patchBodies.length).toBe(0);
+      const checkboxes = Array.from(container.querySelectorAll('input[type="checkbox"]')) as HTMLInputElement[];
+      const nlCheckbox = checkboxes[3];
+      expect(nlCheckbox).toBeDefined();
+
+      await act(async () => {
+        nlCheckbox!.click();
+      });
+
+      expect(patchBodies.length).toBe(0);
+      expect(nlCheckbox!.checked).toBe(true);
+      expect(container.textContent).toContain("Unsaved changes");
+
+      const saveBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+        b.textContent?.includes("Save chain access"),
+      );
+      expect(saveBtn).toBeDefined();
+
+      await act(async () => {
+        saveBtn!.click();
+        await new Promise((r) => setTimeout(r, 30));
+      });
+
+      expect(patchBodies.length).toBe(1);
+      expect(patchBodies[0]).toEqual({ chainIds: [1, 2] });
     } finally {
       await act(async () => {
         root.unmount();
@@ -187,16 +321,11 @@ test("UsersPage renders per-user traffic stats, progress bar, online status, and
   document.body.appendChild(container);
   const root = ReactDOM.createRoot(container);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { tree } = renderUsersPage(queryClient);
 
   try {
     await act(async () => {
-      root.render(
-        <QueryClientProvider client={queryClient}>
-          <MemoryRouter>
-            <UsersPage />
-          </MemoryRouter>
-        </QueryClientProvider>,
-      );
+      root.render(<QueryClientProvider client={queryClient}>{tree}</QueryClientProvider>);
     });
     await act(async () => {
       await new Promise((r) => setTimeout(r, 20));
