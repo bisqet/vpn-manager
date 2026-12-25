@@ -7,6 +7,10 @@ import {
   subscriberApplyBlockedReason,
 } from "../relay/relaySubscriberApply";
 import type { RelaySubscriberMutation } from "../relay/relaySubscriberDesired";
+import {
+  loadChainEnabledRelayProfileKinds,
+  resolveEffectiveRelayProfileKinds,
+} from "../relay/chainEnabledRelayProfiles";
 import { enrichRelaySubscriberArtifacts } from "../relay/relaySubscriberRealityEnrich";
 import { relayPairConfigSchema, type RelayPairConfig } from "../relay/types";
 import type { SshExecFn } from "../vpn/sshExec";
@@ -111,11 +115,18 @@ async function buildArtifactsForPair(
       "UPDATE relay_pairs SET secrets_ciphertext = ?, secrets_nonce = ?, updated_at = datetime('now') WHERE id = ?",
     ).run(enc.ciphertext, enc.nonce, pair.pair_id);
   }
+  const storedKinds = loadChainEnabledRelayProfileKinds(db, pair.chain_id);
+  const profileKindFilter = resolveEffectiveRelayProfileKinds({
+    stored: storedKinds,
+    config: pairConfig,
+    secrets: pairSecrets,
+  });
+  const subscriberInput = { displayName, token, profileKindFilter };
   const built = enrichRelaySubscriberArtifacts(
     pairConfig,
     pairSecrets,
-    { displayName, token },
-    buildRelaySubscriberArtifacts(pairConfig, pairSecrets, { displayName, token }),
+    subscriberInput,
+    buildRelaySubscriberArtifacts(pairConfig, pairSecrets, subscriberInput),
   );
   return {
     linksB64Lines: built.linksB64Lines,

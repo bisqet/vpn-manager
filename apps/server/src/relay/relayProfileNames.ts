@@ -96,6 +96,9 @@ export function buildRelayClashConfig(input: {
   vlessUuid: string;
   /** Include the VLESS Vision proxy (default true). */
   includeVision?: boolean;
+  includeHysteria2?: boolean;
+  includeTuic?: boolean;
+  includeTcpReality?: boolean;
   visionReality?: RelayClashVisionReality;
   tcpReality?: RelayClashVisionReality;
 }): Record<string, unknown> {
@@ -118,8 +121,8 @@ export function buildRelayClashConfig(input: {
       "skip-cert-verify": skipCertVerify,
     });
   }
-  proxies.push(
-    {
+  if (input.includeHysteria2 !== false) {
+    proxies.push({
       name: relayProfileName(config, displayName, "hysteria2"),
       type: "hysteria2",
       server: host,
@@ -130,8 +133,10 @@ export function buildRelayClashConfig(input: {
       sni: sidecarTls.hy2Sni,
       alpn: ["h3"],
       "skip-cert-verify": skipCertVerify,
-    },
-    {
+    });
+  }
+  if (input.includeTuic !== false) {
+    proxies.push({
       name: relayProfileName(config, displayName, "tuic"),
       type: "tuic",
       server: host,
@@ -143,8 +148,8 @@ export function buildRelayClashConfig(input: {
       "congestion-controller": "bbr",
       "udp-relay-mode": "native",
       "skip-cert-verify": skipCertVerify,
-    },
-  );
+    });
+  }
   if (input.includeVision !== false) {
     const vision: Record<string, unknown> = {
       name: relayProfileName(config, displayName, "vision"),
@@ -167,7 +172,7 @@ export function buildRelayClashConfig(input: {
     }
     proxies.push(vision);
   }
-  if (input.tcpRealityPort && input.tcpReality) {
+  if (input.includeTcpReality !== false && input.tcpRealityPort && input.tcpReality) {
     proxies.push({
       name: relayProfileName(config, displayName, "tcpReality"),
       type: "vless",

@@ -1,6 +1,4 @@
 import type { Database } from "bun:sqlite";
-import { appendFileSync } from "node:fs";
-import { join } from "node:path";
 import type { Context } from "hono";
 import { Hono } from "hono";
 import { decryptVpnPassword } from "../crypto/vpnSecret";
@@ -34,33 +32,12 @@ import {
 } from "../xui/provisionMultihopChainClientAccess";
 import { runXuiUfwSyncWithRetries } from "../xui/runXuiUfwSync";
 
-// #region agent log
-/** Repo-root `debug-f5845d.log` (from `apps/server/src/routes/`). */
-const DEBUG_LOG_PATH = join(import.meta.dir, "../../../..", "debug-f5845d.log");
-
-function debugAgentLog(
-  hypothesisId: string,
-  location: string,
-  message: string,
-  data: Record<string, unknown>,
-): void {
-  try {
-    appendFileSync(
-      DEBUG_LOG_PATH,
-      `${JSON.stringify({
-        sessionId: "f5845d",
-        hypothesisId,
-        location,
-        message,
-        data,
-        timestamp: Date.now(),
-      })}\n`,
-    );
-  } catch {
-    /* ignore */
-  }
-}
-// #endregion
+import {
+  loadChainEnabledRelayProfileKinds,
+  serializeChainEnabledRelayProfileKinds,
+  validateStoredRelayProfileKindsInput,
+} from "../relay/chainEnabledRelayProfiles";
+import type { RelayProfileKind } from "../relay/relayProfileNames";
 
 type ChainListRow = {
   chain_id: number;
@@ -83,17 +60,21 @@ type ChainDto = {
   name: string;
   vpnProfileIds: number[];
   hops: ChainHopDto[];
+  /** Null means all catalog protocol profiles are enabled (upgrade default). */
+  enabledRelayProfileKinds: RelayProfileKind[] | null;
   relay?: ChainRelaySummary;
 };
 
 type ChainCreateBody = {
   name: string;
   vpnProfileIds: number[];
+  enabledRelayProfileKinds?: RelayProfileKind[] | null;
 };
 
 type ChainUpdateBody = {
   name?: string;
   vpnProfileIds?: number[];
+  enabledRelayProfileKinds?: RelayProfileKind[] | null;
 };
 
 function routingProfileNameForHop(chainName: string, position: number) {
@@ -168,7 +149,16 @@ function validateCreateBody(body: unknown):
     return idsValidation;
   }
 
-  return { ok: true, value: { name, vpnProfileIds } };
+  const result: ChainCreateBody = { name, vpnProfileIds };
+  if ("enabledRelayProfileKinds" in body) {
+    const kindsResult = validateStoredRelayProfileKindsInput(body.enabledRelayProfileKinds);
+    if (!kindsResult.ok) {
+      return { ok: false, error: kindsResult.error };
+    }
+    result.enabledRelayProfileKinds = kindsResult.value;
+  }
+
+  return { ok: true, value: result };
 }
 
 function validateUpdateBody(body: unknown):
@@ -200,6 +190,14 @@ function validateUpdateBody(body: unknown):
     }
 
     result.vpnProfileIds = vpnProfileIds;
+  }
+
+  if ("enabledRelayProfileKinds" in body) {
+    const kindsResult = validateStoredRelayProfileKindsInput(body.enabledRelayProfileKinds);
+    if (!kindsResult.ok) {
+      return { ok: false, error: kindsResult.error };
+    }
+    result.enabledRelayProfileKinds = kindsResult.value;
   }
 
   return { ok: true, value: result };
@@ -259,14 +257,16 @@ function chainDtoFromRows(db: Database, rows: ChainListRow[]): ChainDto | null {
     vpnProfileIds.push(row.vpn_profile_id);
   }
 
+  const chainId = rows[0].chain_id;
   const dto: ChainDto = {
-    id: rows[0].chain_id,
+    id: chainId,
     name: rows[0].chain_name,
     vpnProfileIds,
     hops,
+    enabledRelayProfileKinds: loadChainEnabledRelayProfileKinds(db, chainId),
   };
   if (hops.length === 2) {
-    const relay = buildChainRelaySummary(db, hops[0].vpnProfileId, hops[1].vpnProfileId);
+    const relay = buildChainRelaySummary(db, hops[0].vpnProfileId, hops[1].vpnProfileId, chainId);
     if (relay) {
       dto.relay = relay;
     }
@@ -366,7 +366,7 @@ export function chainsRoutes(
       return c.json({ error: parsed.error }, 400);
     }
 
-    const { name, vpnProfileIds } = parsed.value;
+    const { name, vpnProfileIds, enabledRelayProfileKinds } = parsed.value;
     if (!allVpnProfilesExist(db, vpnProfileIds)) {
       return c.json({ error: "vpnProfileIds must reference existing VPN profiles" }, 400);
     }
@@ -375,7 +375,10 @@ export function chainsRoutes(
 
     db.exec("BEGIN");
     try {
-      const chainResult = db.query("INSERT INTO chains (name) VALUES (?)").run(name);
+      const serializedKinds = serializeChainEnabledRelayProfileKinds(enabledRelayProfileKinds ?? null);
+      const chainResult = serializedKinds
+        ? db.query("INSERT INTO chains (name, enabled_relay_profile_kinds) VALUES (?, ?)").run(name, serializedKinds)
+        : db.query("INSERT INTO chains (name) VALUES (?)").run(name);
       chainId = Number(chainResult.lastInsertRowid);
 
       for (const [position, vpnProfileId] of vpnProfileIds.entries()) {
@@ -431,10 +434,6 @@ export function chainsRoutes(
     if (chain.hops.length === 0) {
       return c.json({ error: "Chain has no hops." }, 400);
     }
-
-    // #region agent log
-    debugAgentLog("H4", "chains.ts:generate-profile", "enter", { chainId: id, hopCount: chain.hops.length });
-    // #endregion
 
     const hops: HopPanelContext[] = [];
     const profileSshById = new Map<
@@ -521,10 +520,6 @@ export function chainsRoutes(
       }
     }
 
-    // #region agent log
-    debugAgentLog("H4", "chains.ts:generate-profile", "hops_built", { chainId: id, hopsLen: hops.length });
-    // #endregion
-
     try {
       const result = await provisionMultihopChainClientAccess({
         chainId: id,
@@ -538,19 +533,7 @@ export function chainsRoutes(
         subscriptionUrl: result.subscriptionUrl,
       };
 
-      // #region agent log
-      debugAgentLog("H1", "chains.ts:generate-profile", "provision_done", {
-        chainId: id,
-        ciIsArray: Array.isArray(result.createdInbounds),
-        ciLen: result.createdInbounds.length,
-        vpnSshEnabled: appSettings.vpnSshEnabled,
-      });
-      // #endregion
-
       if (!appSettings.vpnSshEnabled) {
-        // #region agent log
-        debugAgentLog("H2", "chains.ts:generate-profile", "skip_firewall_branch", { chainId: id });
-        // #endregion
         return c.json(responsePayload);
       }
 
@@ -562,13 +545,6 @@ export function chainsRoutes(
           orderedProfileIds.push(hop.vpnProfileId);
         }
       }
-
-      // #region agent log
-      debugAgentLog("H2", "chains.ts:generate-profile", "firewall_try_enter", {
-        chainId: id,
-        orderedProfileIdsLen: orderedProfileIds.length,
-      });
-      // #endregion
 
       try {
         for (const profileId of orderedProfileIds) {
@@ -596,40 +572,18 @@ export function chainsRoutes(
           });
         }
       } catch (e) {
-        // #region agent log
-        debugAgentLog("H3", "chains.ts:generate-profile", "firewall_inner_catch", {
-          err: String(e),
-          name: e instanceof Error ? e.name : "non-error",
-        });
-        // #endregion
         try {
           await compensateCreatedInbounds({
             createdInbounds: result.createdInbounds,
             fetchFn: globalThis.fetch,
           });
         } catch (comp) {
-          // #region agent log
-          debugAgentLog("H3", "chains.ts:generate-profile", "compensate_threw", {
-            err: String(comp),
-            name: comp instanceof Error ? comp.name : "non-error",
-          });
-          // #endregion
           throw comp;
         }
         return c.json({ error: "Firewall sync failed." }, 502);
       }
-
-      // #region agent log
-      debugAgentLog("H5", "chains.ts:generate-profile", "success_with_firewall", { chainId: id });
-      // #endregion
       return c.json(responsePayload);
     } catch (e) {
-      // #region agent log
-      debugAgentLog("H1", "chains.ts:generate-profile", "outer_catch", {
-        err: String(e),
-        name: e instanceof Error ? e.name : "non-error",
-      });
-      // #endregion
       // Do not forward panel or transport exception text to the client (avoid leaking internals).
       return c.json({ error: "Panel request failed." }, 502);
     }
@@ -783,6 +737,13 @@ export function chainsRoutes(
     try {
       if (parsed.value.name) {
         db.query("UPDATE chains SET name = ? WHERE id = ?").run(nextName, id);
+      }
+
+      if (parsed.value.enabledRelayProfileKinds !== undefined) {
+        db.query("UPDATE chains SET enabled_relay_profile_kinds = ? WHERE id = ?").run(
+          serializeChainEnabledRelayProfileKinds(parsed.value.enabledRelayProfileKinds),
+          id,
+        );
       }
 
       if (nextVpnProfileIds) {

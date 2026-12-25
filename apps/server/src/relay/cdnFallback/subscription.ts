@@ -1,6 +1,7 @@
 import { normalizeVlessUuid } from "../relayPanelClientMerge";
 import type { RelaySubscriberArtifacts } from "../relayExitSubscriptionBuild";
-import { relayProfileName, shareLinkFragment } from "../relayProfileNames";
+import { includeRelayProfileKind } from "../chainEnabledRelayProfiles";
+import { relayProfileName, shareLinkFragment, type RelayProfileKind } from "../relayProfileNames";
 import { buildUserSubscriptionBundle, encodeSubTxtBody } from "../subscriptionBuild";
 import type { RelayPairConfig, RelayPairSecrets } from "../types";
 import { activeCdnFallback, CDN_HEALTHCHECK_PROBE_DOMAINS } from "./schema";
@@ -53,9 +54,16 @@ export function applyCdnFallbackToSubscriberArtifacts(
   secrets: RelayPairSecrets,
   input: { displayName: string; token: string },
   built: RelaySubscriberArtifacts,
+  profileKindFilter?: ReadonlySet<RelayProfileKind>,
 ): RelaySubscriberArtifacts {
   const cf = activeCdnFallback(config);
-  if (!cf || (cf.vlessencEnabled && !secrets.cdnVlessencClientEncryption)) return built;
+  if (
+    !cf ||
+    (cf.vlessencEnabled && !secrets.cdnVlessencClientEncryption) ||
+    !includeRelayProfileKind(profileKindFilter, "cdn")
+  ) {
+    return built;
+  }
 
   const uuid = normalizeVlessUuid(input.token);
   const cdnProfileName = relayProfileName(config, input.displayName, "cdn");

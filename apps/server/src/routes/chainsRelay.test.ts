@@ -84,6 +84,7 @@ describe("chains <-> relay unified API", () => {
       "VLESS XHTTP H3",
       "VLESS XHTTP Selfsteal",
       "VLESS XHTTP REALITY",
+      "VLESS XHTTP",
     ]);
     expect(ensureBody.chain.relay?.cdnFallbackEnabled).toBe(false);
 
@@ -136,7 +137,7 @@ describe("chains <-> relay unified API", () => {
     expect(updateBody.created).toBe(false);
     expect(updateBody.chain.relay?.cdnFallbackEnabled).toBe(true);
     expect(updateBody.chain.relay?.cdnDeliveryDomain).toBe("cdn.example.test");
-    expect(updateBody.chain.relay?.protocols).toContain("CDN Bypass");
+    expect(updateBody.chain.relay?.protocols).toContain("whitelist bypass");
   });
 
   test("POST /api/chains/:id/relay rejects 1-hop chains and invalid CDN config", async () => {

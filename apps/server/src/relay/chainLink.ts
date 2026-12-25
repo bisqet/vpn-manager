@@ -1,6 +1,11 @@
 import type { Database } from "bun:sqlite";
 import { activeCdnFallback } from "./cdnFallback/schema";
-import { resolveSidecarTls } from "./relayProfileNames";
+import {
+  loadChainEnabledRelayProfileKinds,
+  resolveSelectedRelayProfileKinds,
+} from "./chainEnabledRelayProfiles";
+import { ALL_RELAY_PROFILE_KINDS } from "./relayProfileCatalog";
+import { PROFILE_LABELS, resolveSidecarTls } from "./relayProfileNames";
 import { relayPairConfigSchema, type RelayApplyStatus, type RelayHealthSnapshot } from "./types";
 
 export type ChainRelaySummary = {
@@ -136,6 +141,7 @@ export function buildChainRelaySummary(
   db: Database,
   entryProfileId: number,
   exitProfileId: number,
+  chainId?: number,
 ): ChainRelaySummary | null {
   const hasRelayTable = db
     .query<{ name: string }, []>(
@@ -180,19 +186,13 @@ export function buildChainRelaySummary(
   }
 
   const tls = resolveSidecarTls(config);
+  const storedKinds = chainId === undefined ? null : loadChainEnabledRelayProfileKinds(db, chainId);
+  const selected = resolveSelectedRelayProfileKinds(storedKinds);
   const protocols: string[] = [];
-  protocols.push(
-    "Hysteria2",
-    "Hysteria2 Backup",
-    "TUIC",
-    "VLESS Vision",
-    "VLESS TCP REALITY",
-    "VLESS XHTTP H3",
-    "VLESS XHTTP Selfsteal",
-    "VLESS XHTTP REALITY",
-  );
-  if (activeCdn) {
-    protocols.push("CDN Bypass");
+  for (const kind of ALL_RELAY_PROFILE_KINDS) {
+    if (!selected.has(kind)) continue;
+    if (kind === "cdn" && !activeCdn) continue;
+    protocols.push(PROFILE_LABELS[kind]);
   }
   const xrealityEntryPort =
     config.ratholeServices?.find((s) => s.name === "xreality")?.entryBindPort ?? 2083;

@@ -23,6 +23,7 @@ import { startStabilityMonitor } from "./monitoring/stabilityMonitor";
 import { startTrafficStatsCollector } from "./relay/relayTrafficCollector";
 import { relayRoutes } from "./routes/relay";
 import { observabilityRoutes } from "./routes/observability";
+import { protocolProfilesRoutes } from "./routes/protocolProfiles";
 import { startChainSegmentCollector } from "./observability/chainSegmentCollector";
 import { startChainOnChainCollector } from "./observability/chainOnChainCollector";
 import { publicSubscriptionRoutes, usersRoutes } from "./routes/users";
@@ -85,6 +86,7 @@ export function createApp(
     "/chains",
     chainsRoutes(db, { masterKey: env.masterKey, sshExec: options?.chains?.sshExec }),
   );
+  authed.route("/protocol-profiles", protocolProfilesRoutes(db));
   authed.route("/routing", routingRoutes(db));
   authed.route("/import", importRoutes(db, env));
   authed.route(
