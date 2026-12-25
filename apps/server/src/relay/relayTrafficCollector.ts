@@ -22,6 +22,11 @@ import {
   resolveEnabledDistributedProfileKinds,
 } from "../observability/distributedProfileAggregate";
 import { recordDistributedProfileObservability } from "../observability/distributedProfileStore";
+import {
+  buildRelayEntryOnChainLogProbeSnippet,
+  buildRelayExitOnChainLogProbeSnippet,
+  ingestRelayOnChainFromProbeStdout,
+} from "../observability/onChainRelayIngest";
 
 export type TrafficDelta = {
   upload: number;
@@ -661,8 +666,17 @@ export async function syncRelayPairTrafficStats(opts: {
 
   try {
     const exitRes = await execSshWithMgmtTunnelFallback(sshExec, exitConn, {
-      remoteScript: buildExitStatsProbeScript({ statsSecret, xrayCdnPort }),
+      remoteScript:
+        buildExitStatsProbeScript({ statsSecret, xrayCdnPort }) +
+        "\n" +
+        buildRelayExitOnChainLogProbeSnippet(db, relayPairId),
       timeoutMs: 20_000,
+    });
+    ingestRelayOnChainFromProbeStdout({
+      db,
+      relayPairId,
+      stdout: exitRes.stdout,
+      nowMs: Date.now(),
     });
     const sections = parseDelimitedProbeOutput(exitRes.stdout);
     Object.assign(probeSections, sections);
@@ -722,8 +736,17 @@ export async function syncRelayPairTrafficStats(opts: {
   if (entryConn && tls.fastRuEnabled) {
     try {
       const entryRes = await execSshWithMgmtTunnelFallback(sshExec, entryConn, {
-        remoteScript: buildEntryStatsProbeScript({ statsSecret }),
+        remoteScript:
+          buildEntryStatsProbeScript({ statsSecret }) +
+          "\n" +
+          buildRelayEntryOnChainLogProbeSnippet(db, relayPairId),
         timeoutMs: 15_000,
+      });
+      ingestRelayOnChainFromProbeStdout({
+        db,
+        relayPairId,
+        stdout: entryRes.stdout,
+        nowMs: Date.now(),
       });
       const entrySections = parseDelimitedProbeOutput(entryRes.stdout);
       Object.assign(probeSections, entrySections);

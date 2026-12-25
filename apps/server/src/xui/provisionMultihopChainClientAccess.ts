@@ -5,6 +5,7 @@ import {
   findFreedomOutboundTag,
   mergeInboundToOutboundRule,
 } from "./mergeChainRoutingIntoXray";
+import { mergeXrayOnChainObservabilityLog } from "../observability/onChainLogConfig";
 import {
   fetchPanelXrayBundle,
   restartPanelXrayService,
@@ -283,6 +284,7 @@ export async function provisionMultihopChainClientAccess(
       inboundTag,
       outboundTag,
     });
+    merged = mergeXrayOnChainObservabilityLog(merged);
     await updatePanelXraySetting({
       panelBaseUrl: hop.panelBaseUrl,
       cookieHeader,
@@ -312,11 +314,13 @@ export async function provisionMultihopChainClientAccess(
   });
   const lastXray = JSON.parse(lastBundle.xraySettingText) as Record<string, unknown>;
   const directTag = findFreedomOutboundTag(lastXray as { outbounds?: unknown[] });
-  const lastMerged = mergeInboundToOutboundRule({
-    xray: lastXray,
-    inboundTag: lastInboundTag,
-    outboundTag: directTag,
-  });
+  const lastMerged = mergeXrayOnChainObservabilityLog(
+    mergeInboundToOutboundRule({
+      xray: lastXray,
+      inboundTag: lastInboundTag,
+      outboundTag: directTag,
+    }),
+  );
   await updatePanelXraySetting({
     panelBaseUrl: lastHop.panelBaseUrl,
     cookieHeader: lastSession.cookieHeader,
