@@ -91,9 +91,7 @@ export function chainSegmentHealthHeaderSummary(
     requests24h += s.onChain.requests24h;
     failures24h += s.onChain.failures24h;
   }
-  const degraded =
-    rollup.unhealthySegments > 0 ? ` · ${rollup.unhealthySegments} degraded` : "";
-  return `${rollup.segmentCount} segment${rollup.segmentCount === 1 ? "" : "s"} · rollup ${pctLabel(rollup.pct24h)} · ${requests24h} routed / ${failures24h} on-chain fail (24h)${degraded}`;
+  return `${rollup.segmentCount} segment${rollup.segmentCount === 1 ? "" : "s"} · rollup ${pctLabel(rollup.pct24h)} (24h) · ${failures24h} on-chain fail · ${rollup.unhealthySegments} degraded`;
 }
 
 function CollapsibleHealthPanel(props: {

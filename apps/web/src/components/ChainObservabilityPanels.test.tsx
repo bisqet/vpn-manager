@@ -160,7 +160,8 @@ describe("chain segment health helpers", () => {
     });
     expect(summary).toContain("1 segment");
     expect(summary).toContain("rollup 95.0%");
-    expect(summary).toContain("50 routed");
+    expect(summary).toContain("2 on-chain fail");
+    expect(summary).toContain("0 degraded");
   });
 });
 
@@ -323,6 +324,7 @@ describe("ChainSegmentTunnelPanel", () => {
       expect(toggle?.textContent).toContain("▸");
       expect(toggle?.textContent).toContain("Chain segment health");
       expect(toggle?.textContent).toContain("1 segment");
+      expect(toggle?.textContent).toContain("on-chain fail");
       expect(container.querySelector('[data-testid="chain-segment-health-refresh"]')).toBeTruthy();
     } finally {
       cleanup();
