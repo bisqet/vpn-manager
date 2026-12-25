@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, type CSSProperties } from "react";
+import { useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import {
   fetchChainSegmentTunnels,
   fetchRelayDistributedProfiles,
@@ -37,8 +37,106 @@ const tdStyle: CSSProperties = {
   verticalAlign: "top",
 };
 
+const headerRowStyle: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: "8px",
+  flexWrap: "wrap",
+};
+
+const toggleButtonStyle: CSSProperties = {
+  cursor: "pointer",
+  fontSize: "13px",
+  fontWeight: 600,
+  background: "none",
+  border: "none",
+  padding: 0,
+  textAlign: "left",
+  color: "inherit",
+};
+
 function healthPct(a: { pct24h: number | null; effectivePct24h: number | null }): number | null {
   return a.effectivePct24h ?? a.pct24h;
+}
+
+export function distributedProfileWorstUptime24h(profiles: DistributedProfileMetrics[]): number | null {
+  const values = profiles
+    .map((p) => healthPct(p.availability))
+    .filter((v): v is number => v != null);
+  if (values.length === 0) return null;
+  return Math.min(...values);
+}
+
+export function distributedProfileStatsHeaderSummary(profiles: DistributedProfileMetrics[]): string {
+  let upload24h = 0;
+  let download24h = 0;
+  for (const p of profiles) {
+    upload24h += p.traffic.upload24h;
+    download24h += p.traffic.download24h;
+  }
+  const worst = distributedProfileWorstUptime24h(profiles);
+  const traffic = formatTrafficPair(upload24h, download24h);
+  const worstPart = worst != null ? `${worst.toFixed(1)}% worst uptime` : "— worst uptime";
+  return `${profiles.length} profiles · 24h ${traffic} · ${worstPart}`;
+}
+
+export function chainSegmentHealthHeaderSummary(
+  segments: ChainSegmentTunnelMetrics[],
+  rollup: { pct24h: number | null; segmentCount: number; unhealthySegments: number },
+): string {
+  let requests24h = 0;
+  let failures24h = 0;
+  for (const s of segments) {
+    requests24h += s.onChain.requests24h;
+    failures24h += s.onChain.failures24h;
+  }
+  const degraded =
+    rollup.unhealthySegments > 0 ? ` · ${rollup.unhealthySegments} degraded` : "";
+  return `${rollup.segmentCount} segment${rollup.segmentCount === 1 ? "" : "s"} · rollup ${pctLabel(rollup.pct24h)} · ${requests24h} routed / ${failures24h} on-chain fail (24h)${degraded}`;
+}
+
+function CollapsibleHealthPanel(props: {
+  testIdPrefix: string;
+  title: string;
+  headerSummary: string;
+  refreshLabel: string;
+  refreshPending?: boolean;
+  onRefresh: () => void;
+  children: ReactNode;
+}): React.ReactNode {
+  const [open, setOpen] = useState(false);
+  return (
+    <div style={{ marginTop: "14px" }} data-testid={`${props.testIdPrefix}-section`}>
+      <div style={headerRowStyle}>
+        <button
+          type="button"
+          style={toggleButtonStyle}
+          data-testid={`${props.testIdPrefix}-toggle`}
+          onClick={() => setOpen((v) => !v)}
+        >
+          {open ? "▾" : "▸"} {props.title} — {props.headerSummary}
+        </button>
+        <button
+          type="button"
+          style={{ fontSize: "12px" }}
+          data-testid={`${props.testIdPrefix}-refresh`}
+          disabled={props.refreshPending}
+          onClick={(e) => {
+            e.stopPropagation();
+            props.onRefresh();
+          }}
+        >
+          {props.refreshPending ? "Refreshing…" : props.refreshLabel}
+        </button>
+      </div>
+      {open ? (
+        <div data-testid={`${props.testIdPrefix}-body`} style={{ paddingTop: "8px" }}>
+          {props.children}
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 function availabilityBlock(a: DistributedProfileMetrics["availability"]): React.ReactNode {
@@ -86,28 +184,6 @@ function onChainBlock(o: OnChainMetrics): React.ReactNode {
   );
 }
 
-function summarizeProfiles(profiles: DistributedProfileMetrics[]): {
-  count: number;
-  effectivePct: number | null;
-  requests24h: number;
-  failures24h: number;
-} {
-  let requests24h = 0;
-  let failures24h = 0;
-  const effectiveValues: number[] = [];
-  for (const p of profiles) {
-    requests24h += p.onChain.requests24h;
-    failures24h += p.onChain.failures24h;
-    const e = healthPct(p.availability);
-    if (e != null) effectiveValues.push(e);
-  }
-  const effectivePct =
-    effectiveValues.length > 0
-      ? Math.round((effectiveValues.reduce((a, b) => a + b, 0) / effectiveValues.length) * 10) / 10
-      : null;
-  return { count: profiles.length, effectivePct, requests24h, failures24h };
-}
-
 export function DistributedProfileStatsPanel({ relayPairId }: { relayPairId: number }) {
   const query = useQuery({
     queryKey: ["distributed-profiles", relayPairId],
@@ -115,70 +191,61 @@ export function DistributedProfileStatsPanel({ relayPairId }: { relayPairId: num
     staleTime: 45_000,
   });
 
-  const summary = useMemo(
-    () => summarizeProfiles(query.data?.profiles ?? []),
-    [query.data?.profiles],
+  const profiles = query.data?.profiles ?? [];
+  const headerSummary = useMemo(
+    () => distributedProfileStatsHeaderSummary(profiles),
+    [profiles],
   );
 
   if (query.isPending) {
-    return <div style={{ fontSize: "12px", color: "#6b7280", marginTop: "10px" }}>Subscription profile stats: loading…</div>;
+    return <div style={{ fontSize: "12px", color: "#6b7280", marginTop: "10px" }}>Profiles health: loading…</div>;
   }
   if (query.isError) {
     const msg = query.error instanceof ApiError ? query.error.message : "Failed to load profile stats";
     return (
       <div style={{ fontSize: "12px", color: "#b91c1c", marginTop: "10px" }}>
-        Subscription profile stats unavailable: {msg}
+        Profiles health unavailable: {msg}
       </div>
     );
   }
 
-  const profiles = query.data?.profiles ?? [];
   if (profiles.length === 0) {
     return null;
   }
 
   return (
-    <details style={{ marginTop: "14px" }} data-testid="distributed-profile-stats">
-      <summary style={{ cursor: "pointer", fontSize: "13px", fontWeight: 600 }}>
-        Distributed subscription profiles ({summary.count}) — effective {pctLabel(summary.effectivePct)} ·{" "}
-        {summary.requests24h} routed / {summary.failures24h} on-chain fail (24h)
-      </summary>
-      <PanelBody>
-        <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "8px" }}>
-          <button type="button" style={{ fontSize: "12px" }} onClick={() => void query.refetch()}>
-            Refresh
-          </button>
-        </div>
-        <p style={{ margin: "4px 0 0", fontSize: "12px", color: "#6b7280" }}>
-          Per-protocol traffic and on-chain request outcomes from relay journals (authenticated traffic only).
-        </p>
-        <table style={tableStyle}>
-          <thead>
-            <tr>
-              <th style={thStyle}>Profile</th>
-              <th style={thStyle}>Traffic (24h)</th>
-              <th style={thStyle}>On-chain (24h)</th>
-              <th style={thStyle}>Health</th>
+    <CollapsibleHealthPanel
+      testIdPrefix="distributed-profile-stats"
+      title="Profiles health"
+      headerSummary={headerSummary}
+      refreshLabel="Refresh"
+      onRefresh={() => void query.refetch()}
+    >
+      <p style={{ margin: "0 0 4px", fontSize: "12px", color: "#6b7280" }}>
+        Per-protocol traffic and on-chain request outcomes from relay journals (authenticated traffic only).
+      </p>
+      <table style={tableStyle}>
+        <thead>
+          <tr>
+            <th style={thStyle}>Profile</th>
+            <th style={thStyle}>Traffic (24h)</th>
+            <th style={thStyle}>On-chain (24h)</th>
+            <th style={thStyle}>Health</th>
+          </tr>
+        </thead>
+        <tbody>
+          {profiles.map((p) => (
+            <tr key={p.profileKind}>
+              <td style={tdStyle}>{p.label}</td>
+              <td style={tdStyle}>{formatTrafficPair(p.traffic.upload24h, p.traffic.download24h)}</td>
+              <td style={tdStyle}>{onChainBlock(p.onChain)}</td>
+              <td style={tdStyle}>{availabilityBlock(p.availability)}</td>
             </tr>
-          </thead>
-          <tbody>
-            {profiles.map((p) => (
-              <tr key={p.profileKind}>
-                <td style={tdStyle}>{p.label}</td>
-                <td style={tdStyle}>{formatTrafficPair(p.traffic.upload24h, p.traffic.download24h)}</td>
-                <td style={tdStyle}>{onChainBlock(p.onChain)}</td>
-                <td style={tdStyle}>{availabilityBlock(p.availability)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </PanelBody>
-    </details>
+          ))}
+        </tbody>
+      </table>
+    </CollapsibleHealthPanel>
   );
-}
-
-function PanelBody({ children }: { children: React.ReactNode }) {
-  return <div style={{ paddingTop: "4px" }}>{children}</div>;
 }
 
 function segmentRow(seg: ChainSegmentTunnelMetrics): React.ReactNode {
@@ -216,42 +283,41 @@ export function ChainSegmentTunnelPanel({ chainId, hopCount }: { chainId: number
     },
   });
 
+  const segments = query.data?.segments ?? [];
+  const rollup = query.data?.rollup ?? { pct24h: null, segmentCount: 0, unhealthySegments: 0 };
+  const headerSummary = useMemo(
+    () => chainSegmentHealthHeaderSummary(segments, rollup),
+    [segments, rollup],
+  );
+
   if (hopCount < 2) return null;
 
   if (query.isPending) {
-    return <div style={{ fontSize: "12px", color: "#6b7280", marginTop: "12px" }}>Inter-hop tunnel stats: loading…</div>;
+    return <div style={{ fontSize: "12px", color: "#6b7280", marginTop: "12px" }}>Chain segment health: loading…</div>;
   }
 
   if (query.isError) {
     const msg = query.error instanceof ApiError ? query.error.message : "Failed to load segment stats";
     return (
       <div style={{ fontSize: "12px", color: "#b91c1c", marginTop: "12px" }}>
-        Inter-hop tunnel stats unavailable: {msg}
+        Chain segment health unavailable: {msg}
       </div>
     );
   }
 
-  const segments = query.data?.segments ?? [];
-  const rollup = query.data?.rollup ?? { pct24h: null, segmentCount: 0, unhealthySegments: 0 };
   if (segments.length === 0) return null;
 
   return (
-    <div style={{ marginTop: "16px", padding: "12px", border: "1px solid #e5e7eb", borderRadius: "8px" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-        <strong style={{ fontSize: "13px" }}>Chain segment tunnel health</strong>
-        <button
-          type="button"
-          style={{ fontSize: "12px" }}
-          disabled={refreshMutation.isPending}
-          onClick={() => refreshMutation.mutate()}
-        >
-          {refreshMutation.isPending ? "Probing…" : "Refresh segments"}
-        </button>
-      </div>
-      <p style={{ margin: "4px 0 8px", fontSize: "12px", color: "#6b7280" }}>
-        TCP reachability plus on-chain forwarding failures per segment ({rollup.segmentCount} segment
-        {rollup.segmentCount === 1 ? "" : "s"}). Rollup 24h: {pctLabel(rollup.pct24h)}
-        {rollup.unhealthySegments > 0 ? ` · ${rollup.unhealthySegments} degraded` : ""}.
+    <CollapsibleHealthPanel
+      testIdPrefix="chain-segment-health"
+      title="Chain segment health"
+      headerSummary={headerSummary}
+      refreshLabel="Refresh segments"
+      refreshPending={refreshMutation.isPending}
+      onRefresh={() => refreshMutation.mutate()}
+    >
+      <p style={{ margin: "0 0 8px", fontSize: "12px", color: "#6b7280" }}>
+        TCP reachability plus on-chain forwarding failures per adjacent hop pair.
       </p>
       <table style={tableStyle}>
         <thead>
@@ -269,6 +335,6 @@ export function ChainSegmentTunnelPanel({ chainId, hopCount }: { chainId: number
           <div style={{ fontSize: "11px", color: "#9ca3af" }}>Timeline shown for first segment (TCP probes).</div>
         </div>
       ) : null}
-    </div>
+    </CollapsibleHealthPanel>
   );
 }
