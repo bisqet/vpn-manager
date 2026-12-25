@@ -523,6 +523,8 @@ describe("sing-box v2ray_api cumulative stats", () => {
 
   test("probe scripts include sing-box v2ray_api gRPC sections and ports", () => {
     const exitScript = buildExitStatsProbeScript({ statsSecret: "sec" });
+    expect(exitScript).toContain("===SECTION:xray_inbound===");
+    expect(exitScript).toContain('-pattern "inbound>>>"');
     expect(exitScript).toContain("===SECTION:sb_tuic_v2ray===");
     expect(exitScript).toContain("===SECTION:sb_vision_v2ray===");
     expect(exitScript).toContain(`127.0.0.1:${RELAY_STATS_PORTS.singboxTuicV2ray}/v2ray.core.app.stats.command.StatsService/QueryStats`);

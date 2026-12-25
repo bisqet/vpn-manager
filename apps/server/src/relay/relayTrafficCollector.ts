@@ -16,6 +16,12 @@ import {
 } from "./relayStatsConfig";
 import { resolveSidecarTls } from "./relayProfileNames";
 import { relayPairConfigSchema, type RelayPairConfig } from "./types";
+import {
+  aggregateDistributedProfileTrafficFromProbeSections,
+  probeDistributedProfileAvailability,
+  resolveEnabledDistributedProfileKinds,
+} from "../observability/distributedProfileAggregate";
+import { recordDistributedProfileObservability } from "../observability/distributedProfileStore";
 
 export type TrafficDelta = {
   upload: number;
@@ -360,6 +366,9 @@ export function buildExitStatsProbeScript(opts: {
     `echo "===SECTION:xray_exit==="`,
     `/usr/local/bin/xray api statsquery --server=127.0.0.1:${RELAY_STATS_PORTS.xrayExit} -pattern "user>>>" -reset=true 2>/dev/null || true`,
     "echo",
+    `echo "===SECTION:xray_inbound==="`,
+    `/usr/local/bin/xray api statsquery --server=127.0.0.1:${RELAY_STATS_PORTS.xrayExit} -pattern "inbound>>>" -reset=true 2>/dev/null || true`,
+    "echo",
     `echo "===SECTION:sb_tuic_v2ray==="`,
     buildSingboxV2rayStatsQueryCmd(RELAY_STATS_PORTS.singboxTuicV2ray),
     "echo",
@@ -606,14 +615,15 @@ export async function syncRelayPairTrafficStats(opts: {
 
   let config: RelayPairConfig;
   let statsSecret: string;
+  let pairSecrets: Awaited<ReturnType<typeof decryptRelaySecrets>>;
   try {
     config = relayPairConfigSchema.parse(JSON.parse(pair.config_json));
-    const secrets = await decryptRelaySecrets(
+    pairSecrets = await decryptRelaySecrets(
       masterKey,
       pair.secrets_ciphertext,
       pair.secrets_nonce,
     );
-    statsSecret = deriveRelayStatsSecret(secrets.subscriptionSyncKey);
+    statsSecret = deriveRelayStatsSecret(pairSecrets.subscriptionSyncKey);
   } catch (err) {
     return {
       relayPairId,
@@ -647,6 +657,7 @@ export async function syncRelayPairTrafficStats(opts: {
 
   const cdn = activeCdnFallback(config);
   const xrayCdnPort = cdn ? xrayCdnStatsPort(cdn.xrayCdnListenPort) : null;
+  const probeSections: Record<string, string> = {};
 
   try {
     const exitRes = await execSshWithMgmtTunnelFallback(sshExec, exitConn, {
@@ -654,6 +665,7 @@ export async function syncRelayPairTrafficStats(opts: {
       timeoutMs: 20_000,
     });
     const sections = parseDelimitedProbeOutput(exitRes.stdout);
+    Object.assign(probeSections, sections);
 
     mergeTrafficMaps(deltasByToken, parseHy2TrafficJson(sections.hy2_traffic ?? ""), knownTokens);
     mergeOnlineMaps(onlineByToken, parseHy2OnlineJson(sections.hy2_online ?? ""), knownTokens);
@@ -713,11 +725,12 @@ export async function syncRelayPairTrafficStats(opts: {
         remoteScript: buildEntryStatsProbeScript({ statsSecret }),
         timeoutMs: 15_000,
       });
-      const sections = parseDelimitedProbeOutput(entryRes.stdout);
+      const entrySections = parseDelimitedProbeOutput(entryRes.stdout);
+      Object.assign(probeSections, entrySections);
       const fastKey = `${relayPairId}:entry_fast`;
-      const fastV2ray = parseV2rayStatsGrpcBase64(sections.sb_entry_fast_v2ray ?? "");
+      const fastV2ray = parseV2rayStatsGrpcBase64(entrySections.sb_entry_fast_v2ray ?? "");
       const fastParsed = parseSingboxClashConnections(
-        sections.sb_entry_fast ?? "",
+        entrySections.sb_entry_fast ?? "",
         cache.get(fastKey) ?? new Map(),
       );
       cache.set(fastKey, fastParsed.nextByConnId);
@@ -726,6 +739,49 @@ export async function syncRelayPairTrafficStats(opts: {
     } catch {
       // Non-fatal: exit stats are still valid
     }
+  }
+
+  const probedAt = new Date().toISOString();
+  const nowMs = Date.now();
+  try {
+    const obsSnapshots = new Map<string, Map<string, TrafficDelta>>();
+    obsSnapshots.set("tuic", cache.get(`${relayPairId}:tuic`) ?? new Map());
+    obsSnapshots.set("vision", cache.get(`${relayPairId}:vision`) ?? new Map());
+    obsSnapshots.set("entry_fast", cache.get(`${relayPairId}:entry_fast`) ?? new Map());
+    const { traffic, nextSnapshots } = aggregateDistributedProfileTrafficFromProbeSections({
+      sections: probeSections,
+      knownTokens,
+      config,
+      secrets: pairSecrets,
+      singboxConnSnapshot: obsSnapshots,
+    });
+    for (const [key, snap] of nextSnapshots) {
+      const cacheKey =
+        key === "tuic"
+          ? `${relayPairId}:tuic`
+          : key === "vision"
+            ? `${relayPairId}:vision`
+            : `${relayPairId}:entry_fast`;
+      cache.set(cacheKey, snap);
+    }
+    const enabledKinds = resolveEnabledDistributedProfileKinds(config, pairSecrets);
+    const probes = probeDistributedProfileAvailability({
+      sections: probeSections,
+      config,
+      secrets: pairSecrets,
+      probedAt,
+    });
+    recordDistributedProfileObservability({
+      db,
+      relayPairId,
+      nowMs,
+      probedAt,
+      traffic,
+      probes,
+      enabledKinds,
+    });
+  } catch {
+    /* observability must not block subscriber traffic sync */
   }
 
   const applied = applyRelayPairTrafficDeltas({

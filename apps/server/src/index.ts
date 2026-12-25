@@ -22,6 +22,8 @@ import { monitoringRoutes } from "./routes/monitoring";
 import { startStabilityMonitor } from "./monitoring/stabilityMonitor";
 import { startTrafficStatsCollector } from "./relay/relayTrafficCollector";
 import { relayRoutes } from "./routes/relay";
+import { observabilityRoutes } from "./routes/observability";
+import { startChainSegmentCollector } from "./observability/chainSegmentCollector";
 import { publicSubscriptionRoutes, usersRoutes } from "./routes/users";
 import { buildSshExecUsingSpawn } from "./vpn/sshExec";
 import type { SshExecFn } from "./vpn/sshExec";
@@ -104,6 +106,7 @@ export function createApp(
       webBasePathSlug: security.webBasePathSlug,
     }),
   );
+  authed.route("/observability", observabilityRoutes(db, { masterKey: env.masterKey }));
   api.route("/", authed);
 
   site.route("/api", api);
@@ -206,6 +209,7 @@ function getServerState() {
     if (relaySshExec) {
       startTrafficStatsCollector({ db, masterKey: env.masterKey, sshExec: relaySshExec });
     }
+    startChainSegmentCollector({ db });
   }
   return serverState;
 }

@@ -12,6 +12,7 @@ import { migrateUserTrafficStatsIfNeeded } from "./migrateUserTrafficStats";
 import { migrateSecurityHardeningIfNeeded } from "./migrateSecurityHardening";
 import { migrateDiscordMonitoringIfNeeded } from "./migrateDiscordMonitoring";
 import { migrateMgmtTunnelsIfNeeded } from "./migrateMgmtTunnels";
+import { migrateObservabilityIfNeeded } from "./migrateObservability";
 import schema from "./schema.sql" with { type: "text" };
 
 export function migrate(db: Database): void {
@@ -29,4 +30,5 @@ export function migrate(db: Database): void {
   migrateVpnProfileServerStatusIfNeeded(db);
   migrateSecurityHardeningIfNeeded(db);
   migrateMgmtTunnelsIfNeeded(db);
+  migrateObservabilityIfNeeded(db);
 }
