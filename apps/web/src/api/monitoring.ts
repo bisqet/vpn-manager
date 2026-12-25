@@ -47,7 +47,6 @@ export type MonitoringStatusDto = {
 };
 
 export const monitoringDiscordQueryKey = ["monitoring", "discord"] as const;
-export const monitoringStatusQueryKey = ["monitoring", "status"] as const;
 
 export function fetchMonitoringDiscord() {
   return apiFetch<DiscordMonitoringDto>("/api/monitoring/discord");
