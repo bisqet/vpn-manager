@@ -690,11 +690,10 @@ export function ReverseTunnelModal({
                 </div>
                 <pre style={codeBlockStyle}>{bootstrapCommand}</pre>
                 <div style={hintTextStyle}>
-                  If your panel uses a self-signed TLS certificate, replace <code>curl -fsSL</code>{" "}
-                  with <code>curl -kfsSL</code>. If the remote server cannot reach this panel on
-                  port 2053 (common with CDN mode or blocked management ports), use{" "}
-                  <strong>Copy inline script</strong> and paste it into your provider&apos;s web
-                  console instead of curling the bootstrap URL.
+                  Paste the one-line command into the target server first. If it errors (for example{" "}
+                  <code>curl</code> cannot reach the panel), use <strong>Copy inline script</strong>{" "}
+                  and paste that instead. For self-signed panel TLS, use <code>curl -kfsSL</code>{" "}
+                  instead of <code>curl -fsSL</code>.
                   {bootstrapExpiresAt
                     ? ` Token expires at ${new Date(bootstrapExpiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`
                     : ""}
@@ -711,104 +710,30 @@ export function ReverseTunnelModal({
                 {selectedMode === "vless-reality" ? "VLESS-Reality" : "Reverse tunnel SSH through CDN"})
               </summary>
               {selectedMode === "vless-reality" ? (
-                <ol style={instructionsListStyle}>
-                  <li>
-                    On this panel server (
-                    <GuideValueCopy
-                      copyKey="guide-panel-host"
-                      value={guide.panelPublicHost}
-                      copiedKey={copiedKey}
-                      onCopy={handleCopy}
-                    />
-                    ), open inbound TCP{" "}
-                    <GuideValueCopy
-                      copyKey="guide-reality-port"
-                      value={String(guide.vlessReality.portalTcpPort)}
-                      copiedKey={copiedKey}
-                      onCopy={handleCopy}
-                    />{" "}
-                    (Reality portal port). UFW on the panel is updated automatically when the tunnel
-                    is active.
-                  </li>
-                  <li>
-                    Click <strong>Enable &amp; generate command</strong> above. That starts{" "}
-                    <GuideValueCopy
-                      copyKey="guide-portal-unit"
-                      value={guide.portalSystemdUnit}
-                      copiedKey={copiedKey}
-                      onCopy={handleCopy}
-                    />{" "}
-                    on the panel and issues a single-use bootstrap token (the outbound bridge targets
-                    SNI{" "}
-                    <GuideValueCopy
-                      copyKey="guide-reality-sni"
-                      value={guide.vlessReality.targetSni}
-                      copiedKey={copiedKey}
-                      onCopy={handleCopy}
-                    />
-                    ).
-                  </li>
-                  <li>
-                    Open your VPS provider&apos;s web console for{" "}
-                    <strong>
-                      {guide.targetServerLabel}
-                    </strong>{" "}
-                    (
-                    <GuideValueCopy
-                      copyKey="guide-target-host"
-                      value={guide.targetServerHost}
-                      copiedKey={copiedKey}
-                      onCopy={handleCopy}
-                    />
-                    , SSH port{" "}
-                    <GuideValueCopy
-                      copyKey="guide-target-ssh"
-                      value={String(guide.targetServerSshPort)}
-                      copiedKey={copiedKey}
-                      onCopy={handleCopy}
-                    />
-                    ) and run the bootstrap:
-                    <ul style={instructionsSubListStyle}>
-                      <li>
-                        If the server can reach this panel&apos;s HTTPS bootstrap URL, copy{" "}
-                        <strong>Copy command</strong> and paste the one-line{" "}
-                        <code>curl … | sudo bash</code> command.
-                        {bootstrapCommand ? (
-                          <>
-                            {" "}
-                            Current command:{" "}
-                            <GuideValueCopy
-                              copyKey="guide-bootstrap-curl"
-                              value={bootstrapCommand}
-                              copiedKey={copiedKey}
-                              onCopy={handleCopy}
-                            />
-                          </>
-                        ) : (
-                          <> Generate it with <strong>Enable &amp; generate command</strong> first.</>
-                        )}
-                      </li>
-                      <li>
-                        If the server cannot <code>curl</code> the panel (for example management port{" "}
-                        <code>2053</code> or the bootstrap URL is blocked), use{" "}
-                        <strong>Copy inline script</strong> instead and paste the heredoc into the
-                        console (installs{" "}
-                        <GuideValueCopy
-                          copyKey="guide-bridge-unit"
-                          value={guide.bridgeSystemdUnit}
-                          copiedKey={copiedKey}
-                          onCopy={handleCopy}
-                        />
-                        ).
-                      </li>
-                    </ul>
-                  </li>
-                  <li>
-                    Return here and click <strong>Test connection</strong> to confirm SSH to{" "}
-                    <strong>{guide.targetServerLabel}</strong> works over VLESS-Reality to{" "}
-                    <code>{guide.panelPublicHost}:{guide.vlessReality.portalTcpPort}</code>.
-                  </li>
-                </ol>
+                <>
+                  <ol style={instructionsListStyle}>
+                    <li>
+                      Connect to <strong>{guide.targetServerLabel}</strong> via web console or SSH.
+                    </li>
+                    <li>
+                      Click <strong>Enable &amp; generate command</strong> above if you have not
+                      already, then copy <strong>Copy command</strong> and paste the one-line{" "}
+                      <code>curl … | sudo bash</code> on the target server. If it errors (for example{" "}
+                      <code>curl</code> cannot reach the panel), use <strong>Copy inline script</strong>{" "}
+                      and paste that instead.
+                    </li>
+                    <li>
+                      Wait until the VPN profile status on the VPNs page shows{" "}
+                      <strong>Online</strong> (optionally use <strong>Test connection</strong> below to
+                      confirm).
+                    </li>
+                  </ol>
+                  <p style={troubleshootingNoteStyle}>
+                    If it stays offline, make sure your panel server&apos;s external cloud firewall
+                    allows inbound TCP {guide.vlessReality.portalTcpPort} (local UFW on the panel is
+                    updated automatically when the tunnel is active).
+                  </p>
+                </>
               ) : (
                 <ol style={instructionsListStyle}>
                   <li>
@@ -914,33 +839,11 @@ export function ReverseTunnelModal({
                     <code>{guide.portalSystemdUnit}</code> on the panel).
                   </li>
                   <li>
-                    On{" "}
-                    <strong>{guide.targetServerLabel}</strong> (
-                    <GuideValueCopy
-                      copyKey="guide-target-host-cdn"
-                      value={guide.targetServerHost}
-                      copiedKey={copiedKey}
-                      onCopy={handleCopy}
-                    />
-                    ) open the provider web console and install the bridge (
-                    <code>{guide.bridgeSystemdUnit}</code>):
-                    <ul style={instructionsSubListStyle}>
-                      <li>
-                        Preferred when reachable: <strong>Copy command</strong> (
-                        <code>curl … | sudo bash</code> via CDN / HTTPS).
-                      </li>
-                      <li>
-                        If the server cannot reach the panel bootstrap URL on port{" "}
-                        <code>2053</code> or your management HTTPS port, use{" "}
-                        <strong>Copy inline script</strong> (outbound tunnel uses delivery domain{" "}
-                        {guide.cdn.deliveryDomain ? (
-                          <code>{guide.cdn.deliveryDomain}</code>
-                        ) : (
-                          <code>{cdnDeliveryLabel}</code>
-                        )}{" "}
-                        on <code>443</code>).
-                      </li>
-                    </ul>
+                    On <strong>{guide.targetServerLabel}</strong>, connect via web console or SSH.
+                    Copy <strong>Copy command</strong> and paste the one-line{" "}
+                    <code>curl … | sudo bash</code>. If it errors, use{" "}
+                    <strong>Copy inline script</strong> and paste that instead (outbound tunnel uses
+                    your CDN delivery domain on port <code>443</code>).
                   </li>
                   <li>
                     Click <strong>Test connection</strong> to verify SSH to{" "}
@@ -1232,6 +1135,13 @@ const instructionsListStyle: CSSProperties = {
   fontSize: "13px",
   color: "#334155",
   lineHeight: 1.55,
+};
+
+const troubleshootingNoteStyle: CSSProperties = {
+  margin: "12px 0 0",
+  fontSize: "12px",
+  color: "#64748b",
+  lineHeight: 1.5,
 };
 
 const instructionsSubListStyle: CSSProperties = {

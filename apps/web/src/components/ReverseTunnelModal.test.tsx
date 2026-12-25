@@ -171,15 +171,21 @@ describe("ReverseTunnelModal", () => {
       'curl -fsSL "https://panel.example.test/api/mgmt-tunnel/bootstrap/tok_test_123" | sudo bash',
     );
     expect(container.textContent).toContain("Copy inline script");
-    expect(container.textContent).toContain("cannot reach this panel on port 2053");
+    expect(container.textContent).toContain("Paste the one-line command into the target server first");
 
     await act(async () => {
       (guide!.querySelector("summary") as HTMLElement).click();
       await new Promise((r) => setTimeout(r, 10));
     });
-    expect(container.textContent).toContain("panel.example.test");
+    expect(container.textContent).toContain("web console or SSH");
+    expect(container.textContent).not.toContain("On this panel server");
+    expect(container.textContent).toContain("external cloud firewall");
     expect(container.textContent).toContain("24443");
-    expect(container.textContent).toContain("vpn-manager-mgmt-bridge.service");
+    expect(container.textContent).toContain("Online");
+    const guideCopyButtons = [...(guide?.querySelectorAll("button") ?? [])].filter((b) =>
+      b.textContent?.trim() === "Copy",
+    );
+    expect(guideCopyButtons.length).toBe(0);
 
     // Click Test connection
     const testBtn = [...container.querySelectorAll("button")].find((b) =>
@@ -203,5 +209,11 @@ describe("ReverseTunnelModal", () => {
     expect(container.textContent).toContain("Step-by-step instructions (Reverse tunnel SSH through CDN)");
     expect(container.textContent).not.toContain("Nginx location block (on this panel server)");
     expect(container.textContent).toContain("Yandex Cloud CDN or Cloudflare");
+    expect(container.textContent).toContain("web console or SSH");
+    const cdnGuide = container.querySelector('[data-testid="mgmt-tunnel-setup-guide"]');
+    const cdnGuideCopies = [...(cdnGuide?.querySelectorAll("button") ?? [])].filter(
+      (b) => b.textContent?.trim() === "Copy",
+    );
+    expect(cdnGuideCopies.length).toBeGreaterThan(0);
   });
 });
