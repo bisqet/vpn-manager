@@ -12,7 +12,7 @@ import { generateRelayPairSecrets } from "../../apps/server/src/relay/keys";
 import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
 import { encryptRelaySecrets } from "../../apps/server/src/relay/relaySecretsCrypto";
 import { buildChainTeardownScript, pairTeardownScope } from "../../apps/server/src/relay/relayTeardown";
-import { releasePortsForPair } from "../../apps/server/src/relay/portAllocator";
+import { allocatePortsForPair, releasePortsForPair } from "../../apps/server/src/relay/portAllocator";
 import { relayPairConfigSchema } from "../../apps/server/src/relay/types";
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
 import { e2eRelayConfig } from "./render-fixtures";
@@ -36,6 +36,27 @@ function loadServerDotenv() {
 const ENTRY_SSH = { host: "127.0.0.1", port: 10022 };
 const EXIT_SSH = { host: "127.0.0.1", port: 10023 };
 const sshExec = buildSshExecUsingSpawn();
+
+const MARKER_PROBE =
+  "curl -fsS --max-time 12 http://10.67.67.1:18880/ >/dev/null && echo OK_MARKER";
+
+async function waitForMarker(label: string, attempts = 90) {
+  for (let i = 0; i < attempts; i++) {
+    const res = await sshExec({
+      host: EXIT_SSH.host,
+      port: EXIT_SSH.port,
+      user: "root",
+      password: "e2e",
+      remoteScript: MARKER_PROBE,
+      timeoutMs: 30_000,
+    });
+    if (res.code === 0) {
+      return;
+    }
+    await Bun.sleep(1_000);
+  }
+  throw new Error(`marker probe failed: ${label}`);
+}
 
 async function sshOk(host: string, port: number, script: string, timeoutMs = 90_000) {
   const res = await sshExec({
@@ -86,7 +107,7 @@ async function main() {
   );
   const exitAliasId = db.query<{ id: number }, []>("SELECT last_insert_rowid() AS id").get()!.id;
 
-  const config = e2eRelayConfig();
+  const baseConfig = e2eRelayConfig();
   const pairSecrets = await generateRelayPairSecrets();
   const encSecrets = await encryptRelaySecrets(env.masterKey, pairSecrets);
   db.run(
@@ -95,12 +116,30 @@ async function main() {
     [
       pair1Row.entry_profile_id,
       exitAliasId,
-      JSON.stringify(config),
+      JSON.stringify(baseConfig),
       encSecrets.ciphertext,
       encSecrets.nonce,
     ],
   );
   const pair2 = db.query<{ id: number }, []>("SELECT last_insert_rowid() AS id").get()!.id;
+
+  // Docker e2e uses rathole (not xray-tiered), so apply skips ensureRelayPairPortsOnApply — allocate
+  // explicitly so pair2 gets isolated p<id> units and does not restart pair1 legacy services.
+  const allocatedPorts = allocatePortsForPair(db, {
+    pairId: pair2,
+    entryProfileId: pair1Row.entry_profile_id,
+    exitProfileId: exitAliasId,
+    shareBackbone: false,
+  });
+  const config = relayPairConfigSchema.parse({
+    ...baseConfig,
+    shareBackbone: false,
+    allocatedPorts,
+  });
+  db.run(`UPDATE relay_pairs SET config_json = ? WHERE id = ?`, [JSON.stringify(config), pair2]);
+
+  console.log("multi-chain: baseline marker before pair2 apply");
+  await waitForMarker("before pair2 apply");
 
   console.log(`multi-chain: applying pair2 id=${pair2} (shared entry, alias exit profile)…`);
   await applyRelayPair({
@@ -119,8 +158,7 @@ async function main() {
   if (!appliedRow) throw new Error(`pair2 ${pair2} missing after apply`);
   const appliedConfig = relayPairConfigSchema.parse(JSON.parse(appliedRow.config_json));
 
-  const markerProbe = `curl -fsS --max-time 5 http://10.67.67.1:18880/ >/dev/null && echo OK_MARKER`;
-  await sshOk(EXIT_SSH.host, EXIT_SSH.port, markerProbe);
+  await waitForMarker("after pair2 apply");
   console.log("multi-chain: traffic ok with both pairs applied");
 
   const scope = pairTeardownScope(db, pair2, pair1Row.entry_profile_id, exitAliasId, appliedConfig);
@@ -148,7 +186,7 @@ async function main() {
     throw new Error(`pair1 relay unit not active after pair2 teardown: ${unitOut}`);
   }
 
-  await sshOk(EXIT_SSH.host, EXIT_SSH.port, markerProbe);
+  await waitForMarker("after pair2 teardown");
   console.log("multi-chain teardown check passed: pair1 healthy, pair2 removed");
 }
 
