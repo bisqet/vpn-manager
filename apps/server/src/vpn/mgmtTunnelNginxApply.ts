@@ -1,4 +1,5 @@
 import { renderCdnNginxLocationSnippet } from "./mgmtTunnelConfig";
+import { defaultLocalExec } from "./mgmtTunnelPortalApply";
 
 export const MGMT_TUNNEL_NGINX_BEGIN = "# BEGIN VPN_MANAGER_MGMT_TUNNEL";
 export const MGMT_TUNNEL_NGINX_END = "# END VPN_MANAGER_MGMT_TUNNEL";
@@ -210,20 +211,34 @@ fi
 `;
 }
 
-export async function discoverNginxVhostFiles(exec: LocalExecFn): Promise<string[]> {
+export type DiscoverNginxVhostFilesResult =
+  | { ok: true; paths: string[] }
+  | { ok: false; code: number; stdout: string; stderr: string };
+
+export async function discoverNginxVhostFiles(
+  exec: LocalExecFn,
+): Promise<DiscoverNginxVhostFilesResult> {
   const res = await exec(`
 shopt -s nullglob
 for pattern in ${MGMT_TUNNEL_NGINX_VHOST_CANDIDATES.map((p) => shellQuote(p)).join(" ")}; do
   for f in $pattern; do
-  if [ -f "$f" ]; then echo "$f"; fi
+    if [ -f "$f" ]; then echo "$f"; fi
   done
 done
 `);
-  if (res.code !== 0) return [];
-  return res.stdout
+  if (res.code !== 0) {
+    return { ok: false, code: res.code, stdout: res.stdout, stderr: res.stderr };
+  }
+  const paths = res.stdout
     .split("\n")
     .map((l) => l.trim())
     .filter(Boolean);
+  return { ok: true, paths };
+}
+
+function formatExecFailure(prefix: string, res: { code: number; stdout: string; stderr: string }): string {
+  const detail = res.stderr.trim() || res.stdout.trim();
+  return detail || `${prefix} exited ${res.code}`;
 }
 
 export async function applyMgmtTunnelCdnNginx(opts: {
@@ -231,7 +246,7 @@ export async function applyMgmtTunnelCdnNginx(opts: {
   originPort: number;
   localExec?: LocalExecFn;
 }): Promise<NginxApplyResult> {
-  const exec = opts.localExec ?? (async () => ({ code: 1, stdout: "", stderr: "no exec" }));
+  const exec = opts.localExec ?? defaultLocalExec;
   const locationSnippet = renderCdnNginxLocationSnippet({
     cdnPath: opts.cdnPath,
     originPort: opts.originPort,
@@ -239,7 +254,14 @@ export async function applyMgmtTunnelCdnNginx(opts: {
   const snippetFileContent = buildMgmtTunnelNginxSnippetFile(locationSnippet);
 
   try {
-    const paths = await discoverNginxVhostFiles(exec);
+    const discovery = await discoverNginxVhostFiles(exec);
+    if (!discovery.ok) {
+      return {
+        nginxConfigured: false,
+        nginxError: formatExecFailure("nginx vhost discovery", discovery),
+      };
+    }
+    const paths = discovery.paths;
     const files: Array<{ path: string; content: string }> = [];
     for (const path of paths) {
       const cat = await exec(`cat ${shellQuote(path)}`);

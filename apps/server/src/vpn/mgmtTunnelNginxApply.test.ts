@@ -3,12 +3,15 @@ import {
   MGMT_TUNNEL_NGINX_BEGIN,
   MGMT_TUNNEL_NGINX_END,
   MGMT_TUNNEL_NGINX_SNIPPET_PATH,
+  applyMgmtTunnelCdnNginx,
   buildMgmtTunnelNginxSnippetFile,
+  discoverNginxVhostFiles,
   planMgmtTunnelNginxVhostPatches,
   renderMgmtTunnelNginxApplyScript,
   upsertMarkedBlock,
   upsertMgmtTunnelIncludeInVhost,
 } from "./mgmtTunnelNginxApply";
+import { defaultLocalExec } from "./mgmtTunnelPortalApply";
 
 const SAMPLE_VHOST = `server {
   listen 80;
@@ -19,6 +22,13 @@ server {
   listen 443 ssl;
   server_name panel.example.test;
   root /var/www;
+}
+`;
+
+const CONF_D_HTTP2_VHOST = `server {
+  listen 443 ssl http2;
+  listen [::]:443 ssl http2;
+  server_name sub.example.test;
 }
 `;
 
@@ -45,6 +55,45 @@ describe("mgmtTunnelNginxApply", () => {
     const patches = planMgmtTunnelNginxVhostPatches([{ path: "/etc/nginx/sites-enabled/panel", content: SAMPLE_VHOST }]);
     expect(patches).toHaveLength(1);
     expect(patches[0]?.path).toBe("/etc/nginx/sites-enabled/panel");
+  });
+
+  it("plans vhost patches for conf.d ssl http2 listen lines", () => {
+    const path = "/etc/nginx/conf.d/vpn-manager-sub-domain.conf";
+    const patches = planMgmtTunnelNginxVhostPatches([{ path, content: CONF_D_HTTP2_VHOST }]);
+    expect(patches).toHaveLength(1);
+    expect(patches[0]?.path).toBe(path);
+    expect(patches[0]?.nextContent).toContain(MGMT_TUNNEL_NGINX_BEGIN);
+  });
+
+  it("discoverNginxVhostFiles completes under bash pipefail when globs are empty", async () => {
+    const discovery = await discoverNginxVhostFiles(defaultLocalExec);
+    expect(discovery.ok).toBe(true);
+    if (discovery.ok) {
+      expect(Array.isArray(discovery.paths)).toBe(true);
+    }
+  });
+
+  it("applyMgmtTunnelCdnNginx uses defaultLocalExec instead of a no-exec stub", async () => {
+    const result = await applyMgmtTunnelCdnNginx({
+      cdnPath: "/vpn-mgmt",
+      originPort: 24444,
+    });
+    expect(result.nginxError ?? "").not.toContain("no exec");
+  });
+
+  it("applyMgmtTunnelCdnNginx surfaces discovery exec failure", async () => {
+    const result = await applyMgmtTunnelCdnNginx({
+      cdnPath: "/vpn-mgmt",
+      originPort: 24444,
+      localExec: async () => ({
+        code: 1,
+        stdout: "",
+        stderr: "discovery failed: permission denied",
+      }),
+    });
+    expect(result.nginxConfigured).toBe(false);
+    expect(result.nginxError).toBe("discovery failed: permission denied");
+    expect(result.nginxError).not.toContain("Could not find an nginx HTTPS");
   });
 
   it("apply script rolls back vhost and snippet when nginx -t fails", () => {
