@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { defaultTcpConnect } from "../monitoring/lightProbe";
-import { dialHostForVpnProfile } from "../xui/dialHostForVpnProfile";
+import { segmentProbeDialHost } from "./segmentProbeDialHost";
 import { ensureChainSegmentMetricRows, listChainTunnelSegments } from "./chainSegmentList";
 import { recordChainSegmentProbe } from "./chainSegmentStore";
 
@@ -36,7 +36,7 @@ export async function syncChainSegmentTunnelProbes(
       .get(seg.chainId, seg.segmentIndex);
     if (!row) continue;
 
-    const host = dialHostForVpnProfile({ host: row.host, panel_hostname: row.panel_hostname });
+    const host = segmentProbeDialHost({ host: row.host, panel_hostname: row.panel_hostname });
     const port = row.probe_port > 0 ? row.probe_port : 443;
     const result = await tcp(host, port, timeoutMs);
     const ok = result.ok;

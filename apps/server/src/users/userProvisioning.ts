@@ -136,14 +136,11 @@ async function buildArtifactsForPair(
   };
 }
 
-export async function syncRelayPairMutation(input: {
-  db: Database;
-  masterKey: Uint8Array;
-  sshExec?: SshExecFn;
-  pair: PairForChainRow;
-  mutation?: RelaySubscriberMutation;
-}): Promise<ChainSyncResult> {
-  const { db, masterKey, sshExec, pair, mutation } = input;
+function relaySyncPreApplyResult(
+  db: Database,
+  sshExec: SshExecFn | undefined,
+  pair: PairForChainRow,
+): ChainSyncResult | null {
   if (pair.apply_status !== "applied") {
     return {
       chainId: pair.chain_id,
@@ -169,6 +166,67 @@ export async function syncRelayPairMutation(input: {
       detail: blocked ?? "SSH is not configured.",
     };
   }
+  return null;
+}
+
+export function scheduleBackgroundChainSync(
+  context: string,
+  work: () => Promise<ChainSyncResult>,
+): void {
+  void work()
+    .then((result) => {
+      if (result.status === "error") {
+        console.error(
+          `[vpn-users] background relay sync failed (${context}):`,
+          result.detail ?? "unknown error",
+        );
+      }
+    })
+    .catch((err) => {
+      console.error(
+        `[vpn-users] background relay sync error (${context}):`,
+        err instanceof Error ? err.message : String(err),
+      );
+    });
+}
+
+async function finishRelaySyncAfterDbChange(input: {
+  db: Database;
+  masterKey: Uint8Array;
+  sshExec?: SshExecFn;
+  pair: PairForChainRow;
+  mutation?: RelaySubscriberMutation;
+  deferRelayApply?: boolean;
+  context: string;
+}): Promise<ChainSyncResult> {
+  const { db, masterKey, sshExec, pair, mutation, deferRelayApply, context } = input;
+  const pre = relaySyncPreApplyResult(db, sshExec, pair);
+  if (pre) return pre;
+  if (deferRelayApply) {
+    scheduleBackgroundChainSync(context, () =>
+      syncRelayPairMutation({ db, masterKey, sshExec, pair, mutation }),
+    );
+    return {
+      chainId: pair.chain_id,
+      chainName: pair.chain_name,
+      relayPairId: pair.pair_id,
+      status: "needs_sync",
+      detail: "Relay apply scheduled in background.",
+    };
+  }
+  return syncRelayPairMutation({ db, masterKey, sshExec, pair, mutation });
+}
+
+export async function syncRelayPairMutation(input: {
+  db: Database;
+  masterKey: Uint8Array;
+  sshExec?: SshExecFn;
+  pair: PairForChainRow;
+  mutation?: RelaySubscriberMutation;
+}): Promise<ChainSyncResult> {
+  const { db, masterKey, sshExec, pair, mutation } = input;
+  const pre = relaySyncPreApplyResult(db, sshExec, pair);
+  if (pre) return pre;
   try {
     await applyRelayPairAfterSubscriberChange({
       db,
@@ -203,9 +261,19 @@ export async function grantUserChainAccess(input: {
   userSubscriptionToken: string;
   userEnabled: boolean;
   chainId: number;
+  deferRelayApply?: boolean;
 }): Promise<ChainSyncResult> {
-  const { db, masterKey, sshExec, userId, userName, userSubscriptionToken, userEnabled, chainId } =
-    input;
+  const {
+    db,
+    masterKey,
+    sshExec,
+    userId,
+    userName,
+    userSubscriptionToken,
+    userEnabled,
+    chainId,
+    deferRelayApply,
+  } = input;
   const chainRow = db
     .query<{ id: number; name: string }, [number]>("SELECT id, name FROM chains WHERE id = ?")
     .get(chainId);
@@ -280,7 +348,15 @@ export async function grantUserChainAccess(input: {
     mutation = { kind: "update", subId };
   }
 
-  return syncRelayPairMutation({ db, masterKey, sshExec, pair, mutation });
+  return finishRelaySyncAfterDbChange({
+    db,
+    masterKey,
+    sshExec,
+    pair,
+    mutation,
+    deferRelayApply,
+    context: `grant user=${userId} chain=${chainId}`,
+  });
 }
 
 export async function revokeUserChainAccess(input: {
@@ -289,8 +365,9 @@ export async function revokeUserChainAccess(input: {
   sshExec?: SshExecFn;
   userId: string;
   chainId: number;
+  deferRelayApply?: boolean;
 }): Promise<ChainSyncResult> {
-  const { db, masterKey, sshExec, userId, chainId } = input;
+  const { db, masterKey, sshExec, userId, chainId, deferRelayApply } = input;
   const link = db
     .query<{ relay_subscriber_id: number | null }, [string, number]>(
       "SELECT relay_subscriber_id FROM vpn_user_chains WHERE user_id = ? AND chain_id = ?",
@@ -339,7 +416,7 @@ export async function revokeUserChainAccess(input: {
     };
   }
 
-  return syncRelayPairMutation({
+  return finishRelaySyncAfterDbChange({
     db,
     masterKey,
     sshExec,
@@ -350,6 +427,8 @@ export async function revokeUserChainAccess(input: {
       token: subRow.token,
       displayName: subRow.display_name,
     },
+    deferRelayApply,
+    context: `revoke user=${userId} chain=${chainId}`,
   });
 }
 
@@ -359,8 +438,9 @@ export async function updateUserEnabledOnChains(input: {
   sshExec?: SshExecFn;
   userId: string;
   enabled: boolean;
+  deferRelayApply?: boolean;
 }): Promise<ChainSyncResult[]> {
-  const { db, masterKey, sshExec, userId, enabled } = input;
+  const { db, masterKey, sshExec, userId, enabled, deferRelayApply } = input;
   const links = db
     .query<{ chain_id: number; relay_subscriber_id: number | null }, [string]>(
       "SELECT chain_id, relay_subscriber_id FROM vpn_user_chains WHERE user_id = ? ORDER BY chain_id ASC",
@@ -376,12 +456,14 @@ export async function updateUserEnabledOnChains(input: {
     const pair = findRelayPairForChain(db, link.chain_id);
     if (!pair) continue;
     results.push(
-      await syncRelayPairMutation({
+      await finishRelaySyncAfterDbChange({
         db,
         masterKey,
         sshExec,
         pair,
         mutation: { kind: "disable", subId: link.relay_subscriber_id, enabled },
+        deferRelayApply,
+        context: `toggle user=${userId} chain=${link.chain_id}`,
       }),
     );
   }

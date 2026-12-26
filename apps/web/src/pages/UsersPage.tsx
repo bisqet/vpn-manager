@@ -148,13 +148,15 @@ function formatLastSeen(isoOrSql: string | null | undefined): string {
   return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-function chainRouteLabel(chain: ChainItem): string {
+export function chainRouteLabel(chain: ChainItem): string {
   if (chain.hops.length === 0) return "No servers";
-  return chain.hops
+  const labels = chain.hops
     .slice()
     .sort((a, b) => a.position - b.position)
-    .map((h) => h.vpnProfileLabel)
-    .join(" → ");
+    .map((h) => h.vpnProfileLabel.trim())
+    .filter((label) => label.length > 0);
+  if (labels.length === 0) return "No servers";
+  return labels.join(" → ");
 }
 
 export default function UsersPage() {

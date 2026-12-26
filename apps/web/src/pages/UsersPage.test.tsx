@@ -3,7 +3,7 @@ import { act } from "react";
 import ReactDOM from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
-import UsersPage from "./UsersPage";
+import UsersPage, { chainRouteLabel } from "./UsersPage";
 
 function renderUsersPage(queryClient: QueryClient) {
   const router = createMemoryRouter([{ path: "/", element: <UsersPage /> }], {
@@ -345,4 +345,56 @@ test("UsersPage renders per-user traffic stats, progress bar, online status, and
     container.remove();
     globalThis.fetch = origFetch;
   }
+});
+
+describe("chainRouteLabel", () => {
+  test("formats a normal two-hop route", () => {
+    expect(
+      chainRouteLabel({
+        id: 1,
+        name: "DE",
+        hops: [
+          { position: 0, vpnProfileId: 1, vpnProfileLabel: "entry-ru" },
+          { position: 1, vpnProfileId: 2, vpnProfileLabel: "exit-de" },
+        ],
+      }),
+    ).toBe("entry-ru → exit-de");
+  });
+
+  test("omits arrow when a hop label is missing", () => {
+    expect(
+      chainRouteLabel({
+        id: 2,
+        name: "Single",
+        hops: [{ position: 0, vpnProfileId: 1, vpnProfileLabel: "only-hop" }],
+      }),
+    ).toBe("only-hop");
+    expect(
+      chainRouteLabel({
+        id: 3,
+        name: "Broken",
+        hops: [
+          { position: 0, vpnProfileId: 1, vpnProfileLabel: "entry" },
+          { position: 1, vpnProfileId: 2, vpnProfileLabel: "   " },
+        ],
+      }),
+    ).toBe("entry");
+  });
+
+  test("falls back when no usable hop labels", () => {
+    expect(
+      chainRouteLabel({
+        id: 4,
+        name: "Empty",
+        hops: [],
+      }),
+    ).toBe("No servers");
+    expect(
+      chainRouteLabel({
+        id: 5,
+        name: "Blank labels",
+        hops: [{ position: 0, vpnProfileId: 1, vpnProfileLabel: "" }],
+      }),
+    ).toBe("No servers");
+  });
 });
