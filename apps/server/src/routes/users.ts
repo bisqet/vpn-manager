@@ -421,6 +421,8 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
     let nextName = existing.name;
     let nextEnabled = existing.enabled === 1;
     const syncResults: ChainSyncResult[] = [];
+    let syncScheduled = false;
+    const deferRelayApply = true;
 
     if ("name" in body && body.name !== undefined) {
       const trimmed = typeof body.name === "string" ? body.name.trim() : "";
@@ -452,15 +454,17 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
           nextEnabled ? 1 : 0,
           id,
         );
-        syncResults.push(
-          ...(await updateUserEnabledOnChains({
-            db,
-            masterKey: opts.masterKey,
-            sshExec: opts.sshExec,
-            userId: id,
-            enabled: nextEnabled,
-          })),
-        );
+        const enabledSync = await updateUserEnabledOnChains({
+          db,
+          masterKey: opts.masterKey,
+          sshExec: opts.sshExec,
+          userId: id,
+          enabled: nextEnabled,
+          deferRelayApply,
+        });
+        syncResults.push(...enabledSync);
+        syncScheduled =
+          syncScheduled || enabledSync.some((r) => r.detail === "Relay apply scheduled in background.");
       }
     }
 
@@ -484,30 +488,32 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
       const toRemove = [...currentSet].filter((cid) => !desiredSet.has(cid));
 
       for (const chainId of toAdd) {
-        syncResults.push(
-          await grantUserChainAccess({
-            db,
-            masterKey: opts.masterKey,
-            sshExec: opts.sshExec,
-            userId: id,
-            userName: nextName,
-            userSubscriptionToken: existing.subscription_token,
-            userEnabled: nextEnabled,
-            chainId,
-          }),
-        );
+        const result = await grantUserChainAccess({
+          db,
+          masterKey: opts.masterKey,
+          sshExec: opts.sshExec,
+          userId: id,
+          userName: nextName,
+          userSubscriptionToken: existing.subscription_token,
+          userEnabled: nextEnabled,
+          chainId,
+          deferRelayApply,
+        });
+        syncResults.push(result);
+        if (result.detail === "Relay apply scheduled in background.") syncScheduled = true;
       }
 
       for (const chainId of toRemove) {
-        syncResults.push(
-          await revokeUserChainAccess({
-            db,
-            masterKey: opts.masterKey,
-            sshExec: opts.sshExec,
-            userId: id,
-            chainId,
-          }),
-        );
+        const result = await revokeUserChainAccess({
+          db,
+          masterKey: opts.masterKey,
+          sshExec: opts.sshExec,
+          userId: id,
+          chainId,
+          deferRelayApply,
+        });
+        syncResults.push(result);
+        if (result.detail === "Relay apply scheduled in background.") syncScheduled = true;
       }
 
       if (toAdd.length > 0 || toRemove.length > 0) {
@@ -548,7 +554,7 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
     }
 
     const user = loadUserDto(db, c, id, slug)!;
-    return c.json({ user, syncResults });
+    return c.json({ user, syncResults, syncScheduled });
   });
 
   app.post("/:id/reset-traffic", (c) => {

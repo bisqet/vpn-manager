@@ -90,20 +90,24 @@ export function computeProbeTimeline24h(samples: ProbeOutcomeSample[], nowMs: nu
     });
     const fails = inBucket.filter((s) => !s.ok).length;
     const hasData = inBucket.length > 0;
+    const effectiveEndMs = Math.min(be, nowMs);
+    const bucketElapsedS = Math.max(0, (effectiveEndMs - bs) / 1000);
     const status: BackboneTimelineBucket["status"] = !hasData
-      ? be >= firstTs
+      ? effectiveEndMs >= firstTs
         ? "ok"
         : "no_data"
-      : fails === inBucket.length
+      : fails > 0
         ? "outage"
-        : fails > 0
-          ? "outage"
-          : "ok";
+        : "ok";
+    const downtime_s =
+      hasData && fails > 0
+        ? Math.round((fails / inBucket.length) * bucketElapsedS)
+        : 0;
     out.push({
       start_ts: new Date(bs).toISOString(),
       end_ts: new Date(be).toISOString(),
       status,
-      downtime_s: status === "outage" ? Math.round((be - bs) / 1000) : 0,
+      downtime_s,
       outages: fails > 0 ? 1 : 0,
     });
   }

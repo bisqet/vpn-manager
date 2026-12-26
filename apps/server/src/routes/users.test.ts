@@ -178,8 +178,10 @@ describe("global vpn users and unified multi-chain subscriptions", () => {
     expect(patchAddRes.status).toBe(200);
     const patched = (await patchAddRes.json()) as {
       user: { chainIds: number[]; subscriptionPath: string };
+      syncScheduled?: boolean;
     };
     expect(patched.user.chainIds).toEqual([chain1.chainId, chain2.chainId]);
+    expect(patched.syncScheduled).toBe(false);
 
     const subPath = patched.user.subscriptionPath;
 
