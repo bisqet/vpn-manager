@@ -1,4 +1,7 @@
-import { afterEach, describe, expect, it } from "bun:test";
+/**
+ * @vitest-environment happy-dom
+ */
+import { afterEach, describe, expect, it } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
