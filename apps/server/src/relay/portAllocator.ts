@@ -24,7 +24,17 @@ export type PortPurposeSpec = {
   optional?: boolean;
 };
 
-const GLOBAL_PROTECTED_TCP = new Set([22, 80, 443, 2053, 24443, 24444]);
+const GLOBAL_PROTECTED_TCP = new Set([22, 53, 80, 443, 2053, 3000, 3001, 8443, 24443, 24444]);
+const GLOBAL_PROTECTED_UDP = new Set([53]);
+
+export type ProtectedPortsProfile = {
+  tcp: Set<number>;
+  udp: Set<number>;
+};
+
+export function protectedPortsForProtocol(profile: ProtectedPortsProfile, protocol: PortProtocol): Set<number> {
+  return protocol === "tcp" ? profile.tcp : profile.udp;
+}
 
 export const CLIENT_PORT_SPECS: PortPurposeSpec[] = [
   { purpose: "hy2", protocol: "udp", bindScope: "public", basePort: 30_000, side: "entry", category: "client" },
@@ -154,14 +164,30 @@ export function getPurposeSpec(purpose: string): PortPurposeSpec | undefined {
   return PURPOSE_BY_NAME.get(purpose);
 }
 
-export function getProtectedPortsForProfile(db: Database, vpnProfileId: number): Set<number> {
+export function getProtectedPortsForProfile(db: Database, vpnProfileId: number): ProtectedPortsProfile {
   const row = db
     .query<{ ssh_port: number }, [number]>(`SELECT ssh_port FROM vpn_profiles WHERE id = ?`)
     .get(vpnProfileId);
   const sshPort = row?.ssh_port ?? 22;
-  const protectedPorts = new Set(GLOBAL_PROTECTED_TCP);
-  protectedPorts.add(sshPort);
-  return protectedPorts;
+  const tcp = new Set(GLOBAL_PROTECTED_TCP);
+  tcp.add(sshPort);
+
+  const tunnelRows = db
+    .query<{ local_port: number }, [number]>(
+      `SELECT local_port FROM vpn_profile_mgmt_tunnels
+       WHERE profile_id = ? AND enabled = 1 AND local_port > 0`,
+    )
+    .all(vpnProfileId);
+  for (const t of tunnelRows) {
+    tcp.add(t.local_port);
+  }
+
+  const apiPort = Number(process.env.PORT);
+  if (Number.isFinite(apiPort) && apiPort >= 1 && apiPort <= 65_535) {
+    tcp.add(apiPort);
+  }
+
+  return { tcp, udp: new Set(GLOBAL_PROTECTED_UDP) };
 }
 
 export function loadUsedPortKeys(db: Database, vpnProfileId: number): Set<string> {
@@ -176,12 +202,12 @@ export function loadUsedPortKeys(db: Database, vpnProfileId: number): Set<string
 function isPortBlocked(
   port: number,
   protocol: PortProtocol,
-  protectedPorts: Set<number>,
+  protectedPorts: ProtectedPortsProfile,
   usedKeys: Set<string>,
   externallyBusy?: Set<string>,
 ): boolean {
   if (port < 1 || port > 65_535) return true;
-  if (protectedPorts.has(port)) return true;
+  if (protectedPortsForProtocol(protectedPorts, protocol).has(port)) return true;
   const key = `${protocol}:${port}`;
   if (usedKeys.has(key)) return true;
   if (externallyBusy?.has(key)) return true;
@@ -192,7 +218,7 @@ export type FindNextFreePortInput = {
   vpnProfileId: number;
   protocol: PortProtocol;
   basePort: number;
-  protectedPorts: Set<number>;
+  protectedPorts: ProtectedPortsProfile;
   usedKeys: Set<string>;
   externallyBusy?: Set<string>;
   excludePort?: number;

@@ -13,13 +13,23 @@ import {
   backboneNamespace,
   pairNamespace,
 } from "./isolation";
-import { allocatePortsForPair, type PortReassignment } from "./portAllocator";
+import {
+  allocatePortsForPair,
+  getProtectedPortsForProfile,
+  type PortReassignment,
+} from "./portAllocator";
 import { resolvePairEffectiveBackboneMode } from "./resolvePairBackboneMode";
-import { parseSsListeningPorts, reconcileBusyPorts } from "./portProbe";
+import {
+  buildExternallyBusyFromSs,
+  findFinalAllocationCollisions,
+  formatPortCollisionError,
+  parseSsListeningSockets,
+  reconcileBusyPorts,
+} from "./portProbe";
 import type { RelayPairConfig } from "./types";
 
 const SS_LISTEN_SCRIPT = `set -euo pipefail
-ss -H -tuln 2>/dev/null || true
+ss -H -tulnp 2>/dev/null || ss -H -tuln 2>/dev/null || true
 `;
 
 export type RelayPairPortsApplyResult = {
@@ -47,15 +57,15 @@ function rowsToOwnBoundPorts(
   return new Set(rows.map((r) => `${r.protocol}:${r.port}`));
 }
 
-async function readSsListening(
+async function readSsListeningStdout(
   sshExec: SshExecFn,
   target: ReturnType<typeof buildProfileSshTarget>,
-): Promise<Set<string>> {
+): Promise<string> {
   const res = await execSshWithMgmtTunnelFallback(sshExec, target, {
     remoteScript: SS_LISTEN_SCRIPT,
     timeoutMs: 60_000,
   });
-  return parseSsListeningPorts(res.stdout);
+  return res.stdout;
 }
 
 export async function ensureRelayPairPortsOnApply(opts: {
@@ -82,6 +92,13 @@ export async function ensureRelayPairPortsOnApply(opts: {
   const yahooSlitok = (opts.config.ratholeServices ?? []).some((s) => s.name === "yahoo_slitok");
 
   const hadAllocated = Boolean(opts.config.allocatedPorts);
+  const previousEntryOwn = hadAllocated
+    ? rowsToOwnBoundPorts(opts.db, opts.relayPairId, opts.entryProfileId, "entry", bbKey, bbNs)
+    : new Set<string>();
+  const previousExitOwn = hadAllocated
+    ? rowsToOwnBoundPorts(opts.db, opts.relayPairId, opts.exitProfileId, "exit", bbKey, pairNs)
+    : new Set<string>();
+
   const effectiveBackboneMode = resolvePairEffectiveBackboneMode(
     opts.db,
     opts.entryProfileId,
@@ -160,27 +177,13 @@ export async function ensureRelayPairPortsOnApply(opts: {
     { timeoutMs: 120_000 },
   );
 
-  const [entryBusy, exitBusy] = await Promise.all([
-    readSsListening(opts.sshExec, entryTarget),
-    readSsListening(opts.sshExec, exitTarget),
+  const [entryStdout, exitStdout] = await Promise.all([
+    readSsListeningStdout(opts.sshExec, entryTarget),
+    readSsListeningStdout(opts.sshExec, exitTarget),
   ]);
 
-  const entryOwn = rowsToOwnBoundPorts(
-    opts.db,
-    opts.relayPairId,
-    opts.entryProfileId,
-    "entry",
-    bbKey,
-    bbNs,
-  );
-  const exitOwn = rowsToOwnBoundPorts(
-    opts.db,
-    opts.relayPairId,
-    opts.exitProfileId,
-    "exit",
-    bbKey,
-    pairNs,
-  );
+  const entryBusy = buildExternallyBusyFromSs({ stdout: entryStdout, ownBoundPorts: previousEntryOwn });
+  const exitBusy = buildExternallyBusyFromSs({ stdout: exitStdout, ownBoundPorts: previousExitOwn });
 
   const entryReassignments = reconcileBusyPorts(opts.db, {
     pairId: opts.relayPairId,
@@ -189,7 +192,7 @@ export async function ensureRelayPairPortsOnApply(opts: {
     backboneLinkKey: bbKey,
     backboneNamespace: bbNs,
     externallyBusy: entryBusy,
-    ownBoundPorts: entryOwn,
+    ownBoundPorts: previousEntryOwn,
   });
   const exitReassignments = reconcileBusyPorts(opts.db, {
     pairId: opts.relayPairId,
@@ -198,7 +201,7 @@ export async function ensureRelayPairPortsOnApply(opts: {
     backboneLinkKey: bbKey,
     backboneNamespace: bbNs,
     externallyBusy: exitBusy,
-    ownBoundPorts: exitOwn,
+    ownBoundPorts: previousExitOwn,
   });
 
   const finalAllocated = allocatePortsForPair(opts.db, {
@@ -211,6 +214,33 @@ export async function ensureRelayPairPortsOnApply(opts: {
     cdnFallbackEnabled: Boolean(cdn),
     effectiveBackboneMode,
   });
+
+  const entryProtected = getProtectedPortsForProfile(opts.db, opts.entryProfileId);
+  const exitProtected = getProtectedPortsForProfile(opts.db, opts.exitProfileId);
+  const entrySockets = parseSsListeningSockets(entryStdout);
+  const exitSockets = parseSsListeningSockets(exitStdout);
+
+  const collisions = [
+  ...findFinalAllocationCollisions({
+    side: "entry",
+    protectedTcp: entryProtected.tcp,
+    protectedUdp: entryProtected.udp,
+    sockets: entrySockets,
+    ownBoundPorts: previousEntryOwn,
+    allocated: finalAllocated.entry,
+  }),
+  ...findFinalAllocationCollisions({
+    side: "exit",
+    protectedTcp: exitProtected.tcp,
+    protectedUdp: exitProtected.udp,
+    sockets: exitSockets,
+    ownBoundPorts: previousExitOwn,
+    allocated: finalAllocated.exit,
+  }),
+  ];
+  if (collisions.length > 0) {
+    throw new Error(formatPortCollisionError(collisions));
+  }
 
   const persistBody: RelayPairConfig = {
     ...opts.config,
