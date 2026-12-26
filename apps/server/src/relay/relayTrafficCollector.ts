@@ -7,7 +7,7 @@ import {
   type ProfileSshTarget,
 } from "../vpn/mgmtTunnelTransport";
 import type { SshExecFn } from "../vpn/sshExec";
-import { activeCdnFallback } from "./cdnFallback/schema";
+import { effectiveCdnFallback, withEffectiveCdnConfig } from "../cdnEndpoints/effective";
 import { decryptRelaySecrets } from "./relaySecretsCrypto";
 import {
   deriveRelayStatsSecret,
@@ -647,7 +647,10 @@ export async function syncRelayPairTrafficStats(opts: {
   let statsSecret: string;
   let pairSecrets: Awaited<ReturnType<typeof decryptRelaySecrets>>;
   try {
-    config = relayPairConfigSchema.parse(JSON.parse(pair.config_json));
+    config = withEffectiveCdnConfig(
+      db,
+      relayPairConfigSchema.parse(JSON.parse(pair.config_json)),
+    );
     pairSecrets = await decryptRelaySecrets(
       masterKey,
       pair.secrets_ciphertext,
@@ -685,7 +688,7 @@ export async function syncRelayPairTrafficStats(opts: {
     };
   }
 
-  const cdn = activeCdnFallback(config);
+  const cdn = effectiveCdnFallback(db, config);
   const xrayCdnPort = cdn ? xrayCdnStatsPort(cdn.xrayCdnListenPort) : null;
   const statsPorts = exitStatsPortsFromConfig(config, relayPairId);
   const probeSections: Record<string, string> = {};

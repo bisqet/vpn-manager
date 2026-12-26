@@ -6,7 +6,8 @@ import {
   resolveProfileSshEndpoint,
 } from "../vpn/mgmtTunnelTransport";
 import { decryptVpnPassword } from "../crypto/vpnSecret";
-import { activeCdnFallback } from "./cdnFallback/schema";
+import { effectiveCdnFallback } from "../cdnEndpoints/effective";
+import { relayPairConfigSchema } from "./types";
 import {
   backboneLinkKey,
   backboneNamespace,
@@ -75,7 +76,7 @@ export async function ensureRelayPairPortsOnApply(opts: {
   });
   const pairNs = pairNamespace(opts.relayPairId);
 
-  const cdn = activeCdnFallback(opts.config);
+  const cdn = effectiveCdnFallback(opts.db, opts.config);
   const yahoo = (opts.config.ratholeServices ?? []).some((s) => s.name === "yahoo");
   const yahooSlitok = (opts.config.ratholeServices ?? []).some((s) => s.name === "yahoo_slitok");
 
@@ -202,11 +203,19 @@ export async function ensureRelayPairPortsOnApply(opts: {
     cdnFallbackEnabled: Boolean(cdn),
   });
 
-  const config: RelayPairConfig = {
+  const persistBody: RelayPairConfig = {
     ...opts.config,
     shareBackbone,
     allocatedPorts: finalAllocated,
   };
+  let config: RelayPairConfig;
+  if (persistBody.cdnEndpointId != null && persistBody.cdnEndpointId > 0) {
+    const { cdnFallback: _strip, ...withoutInlineCdn } = persistBody;
+    void _strip;
+    config = relayPairConfigSchema.parse(withoutInlineCdn);
+  } else {
+    config = relayPairConfigSchema.parse(persistBody);
+  }
 
   opts.db
     .query(`UPDATE relay_pairs SET config_json = ?, updated_at = datetime('now') WHERE id = ?`)

@@ -59,6 +59,15 @@ describe("migrate", () => {
     expect(tables).toContain("relay_subscribers");
   });
 
+  test("creates cdn_endpoints table", () => {
+    migrate(db);
+    const tables = db
+      .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table'")
+      .all()
+      .map((r) => r.name);
+    expect(tables).toContain("cdn_endpoints");
+  });
+
   test("creates host_port_allocations table", () => {
     migrate(db);
     const tables = db

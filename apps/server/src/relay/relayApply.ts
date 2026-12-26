@@ -33,6 +33,8 @@ import { effectiveRelaySftpFileMode, fetchRemoteFileMeta } from "./relayRemoteFi
 import { RELAY_ETC_DIR } from "./defaults";
 import { exitActiveStackDriftPaths, filterChangedFiles, relayBackupPathsForSide } from "./relayApplyPaths";
 import { activeCdnFallback } from "./cdnFallback/schema";
+import { effectiveCdnSecrets, withEffectiveCdnConfig } from "../cdnEndpoints/effective";
+import { relayPairConfigSchema } from "./types";
 import { assertRelayApplyHealthOrThrow } from "./healthProbe";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import type { RelayPairConfig } from "./types";
@@ -98,20 +100,25 @@ export async function applyRelayPair(opts: {
     .get(opts.relayPairId);
   if (!row) throw new Error("relay pair not found");
 
-  let config = JSON.parse(row.config_json) as RelayPairConfig;
-  let secrets = await decryptRelaySecrets(opts.masterKey, row.secrets_ciphertext, row.secrets_nonce);
+  const storedConfig = relayPairConfigSchema.parse(JSON.parse(row.config_json) as RelayPairConfig);
+  let secrets = effectiveCdnSecrets(
+    opts.db,
+    storedConfig,
+    await decryptRelaySecrets(opts.masterKey, row.secrets_ciphertext, row.secrets_nonce),
+  );
 
-  if (!config.adoption && usesXrayTieredBackbone(config)) {
+  let persistedConfig = storedConfig;
+  if (!storedConfig.adoption && usesXrayTieredBackbone(storedConfig)) {
     const portsApply = await ensureRelayPairPortsOnApply({
       db: opts.db,
       masterKey: opts.masterKey,
       relayPairId: opts.relayPairId,
       entryProfileId: row.entry_profile_id,
       exitProfileId: row.exit_profile_id,
-      config,
+      config: storedConfig,
       sshExec: opts.sshExec,
     });
-    config = portsApply.config;
+    persistedConfig = portsApply.config;
     if (portsApply.entryReassignments.length > 0 || portsApply.exitReassignments.length > 0) {
       const lines = [
         ...portsApply.entryReassignments.map(
@@ -124,6 +131,9 @@ export async function applyRelayPair(opts: {
       console.info(`relay pair ${opts.relayPairId} port reconcile: ${lines.join("; ")}`);
     }
   }
+
+  const config = relayPairConfigSchema.parse(withEffectiveCdnConfig(opts.db, persistedConfig));
+  secrets = effectiveCdnSecrets(opts.db, config, secrets);
 
   const loadProfile = (id: number) =>
     opts.db

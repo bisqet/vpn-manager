@@ -22,6 +22,7 @@ import { monitoringRoutes } from "./routes/monitoring";
 import { startStabilityMonitor } from "./monitoring/stabilityMonitor";
 import { startTrafficStatsCollector } from "./relay/relayTrafficCollector";
 import { relayRoutes } from "./routes/relay";
+import { cdnEndpointsRoutes } from "./routes/cdnEndpoints";
 import { observabilityRoutes } from "./routes/observability";
 import { protocolProfilesRoutes } from "./routes/protocolProfiles";
 import { startChainSegmentCollector } from "./observability/chainSegmentCollector";
@@ -100,6 +101,13 @@ export function createApp(
   authed.route(
     "/relay-pairs",
     relayRoutes(db, { masterKey: env.masterKey, sshExec: options?.relay?.sshExec }),
+  );
+  authed.route(
+    "/cdn-endpoints",
+    cdnEndpointsRoutes(db, {
+      masterKey: env.masterKey,
+      sshExec: options?.relay?.sshExec,
+    }),
   );
   authed.route(
     "/users",
