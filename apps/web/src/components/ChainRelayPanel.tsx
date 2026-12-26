@@ -25,6 +25,13 @@ export type ChainRelayHealth = {
 
 export type BackboneChainStatus = {
   active_tier: string | null;
+  effective_backbone_mode?: "auto" | "free" | "censored" | null;
+  auto_regime?: {
+    regime: "FREE_PREFERRED" | "CENSORED_LATCHED";
+    free_clean_probe_streak: number;
+    latch_backoff_level: number;
+    suggest_pin_server_censored: boolean;
+  } | null;
   status: "healthy" | "degraded" | "cdn_fallback" | "outage" | "unknown";
   ongoing_outage: boolean;
   last_probe_at: string | null;
@@ -176,6 +183,8 @@ export type ChainRelaySummary = {
   };
   protocols: string[];
   shareBackbone?: boolean | null;
+  backboneNetworkMode?: "inherit" | "auto" | "free" | "censored";
+  effectiveBackboneMode?: "auto" | "free" | "censored";
   pairNamespace?: string | null;
   allocatedPorts?: {
     entry: Record<string, number>;
@@ -273,6 +282,9 @@ export function ChainRelayPanel({
   const [tlsExpanded, setTlsExpanded] = useState(false);
   const [profilePrefix, setProfilePrefix] = useState(relay?.profileNamePrefix || "De-frankfurt");
   const [shareBackbone, setShareBackbone] = useState(relay?.shareBackbone !== false);
+  const [backboneNetworkMode, setBackboneNetworkMode] = useState<
+    "inherit" | "auto" | "free" | "censored"
+  >(relay?.backboneNetworkMode ?? "inherit");
   const [xrealityPort, setXrealityPort] = useState(String(relay?.xrealityEntryPort ?? 2083));
   const [tlsVerified, setTlsVerified] = useState(Boolean(relay?.sidecarTls?.verified));
   const [tlsDomain, setTlsDomain] = useState(relay?.sidecarTls?.domain ?? "");
@@ -323,6 +335,7 @@ export function ChainRelayPanel({
     setCdnPath(relay?.cdnXhttpPath || "/assets/v2/feed");
     setProfilePrefix(relay?.profileNamePrefix || "De-frankfurt");
     setShareBackbone(relay?.shareBackbone !== false);
+    setBackboneNetworkMode(relay?.backboneNetworkMode ?? "inherit");
     setXrealityPort(String(relay?.xrealityEntryPort ?? 2083));
     setTlsVerified(Boolean(relay?.sidecarTls?.verified));
     setTlsDomain(relay?.sidecarTls?.domain ?? "");
@@ -491,6 +504,7 @@ export function ChainRelayPanel({
         body: {
           profileNamePrefix: profilePrefix.trim() || "De-frankfurt",
           shareBackbone,
+          backboneNetworkMode,
           xrealityEntryPort: parsedPort,
           sidecarTls: {
             verified: tlsVerified,
@@ -631,6 +645,18 @@ export function ChainRelayPanel({
                 <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
                   <strong>Backbone tier:</strong>
                   <code>{backboneStatusQuery.data.status.active_tier ?? "—"}</code>
+                  {backboneStatusQuery.data.status.effective_backbone_mode ? (
+                    <span style={pillStyle}>
+                      Mode {backboneStatusQuery.data.status.effective_backbone_mode}
+                    </span>
+                  ) : null}
+                  {backboneStatusQuery.data.status.auto_regime ? (
+                    <span style={pillStyle}>
+                      {backboneStatusQuery.data.status.auto_regime.regime === "CENSORED_LATCHED"
+                        ? `Censored latched · streak ${backboneStatusQuery.data.status.auto_regime.free_clean_probe_streak}`
+                        : "Free preferred"}
+                    </span>
+                  ) : null}
                   <span style={pillStyle}>
                     {backboneStatusQuery.data.status.status.replaceAll("_", " ")}
                     {backboneStatusQuery.data.status.ongoing_outage ? " (outage ongoing)" : ""}
@@ -648,6 +674,11 @@ export function ChainRelayPanel({
                   >
                     {backboneRefreshMutation.isPending ? "Refreshing…" : "Refresh backbone status"}
                   </button>
+                  {backboneStatusQuery.data.status.auto_regime?.suggest_pin_server_censored ? (
+                    <span style={{ fontSize: "12px", color: "#b45309" }}>
+                      Frequent re-blocks — consider pinning entry/exit servers to Censored on the Servers page.
+                    </span>
+                  ) : null}
                 </div>
                 <div>
                   24h uptime:{" "}
@@ -936,6 +967,27 @@ export function ChainRelayPanel({
                 />
               </label>
             </div>
+
+            <label style={fieldLabelStyle}>
+              Backbone network mode
+              <select
+                style={inputStyle}
+                value={backboneNetworkMode}
+                onChange={(e) =>
+                  setBackboneNetworkMode(e.target.value as "inherit" | "auto" | "free" | "censored")
+                }
+              >
+                <option value="inherit">Inherit from servers</option>
+                <option value="auto">Auto</option>
+                <option value="free">Free internet</option>
+                <option value="censored">Censored</option>
+              </select>
+              {relay?.effectiveBackboneMode ? (
+                <span style={{ fontSize: "12px", color: "#6b7280" }}>
+                  Effective: <strong>{relay.effectiveBackboneMode}</strong>
+                </span>
+              ) : null}
+            </label>
 
             <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "14px", fontWeight: 500 }}>
               <input

@@ -14,6 +14,7 @@ import {
   pairNamespace,
 } from "./isolation";
 import { allocatePortsForPair, type PortReassignment } from "./portAllocator";
+import { resolvePairEffectiveBackboneMode } from "./resolvePairBackboneMode";
 import { parseSsListeningPorts, reconcileBusyPorts } from "./portProbe";
 import type { RelayPairConfig } from "./types";
 
@@ -81,6 +82,12 @@ export async function ensureRelayPairPortsOnApply(opts: {
   const yahooSlitok = (opts.config.ratholeServices ?? []).some((s) => s.name === "yahoo_slitok");
 
   const hadAllocated = Boolean(opts.config.allocatedPorts);
+  const effectiveBackboneMode = resolvePairEffectiveBackboneMode(
+    opts.db,
+    opts.entryProfileId,
+    opts.exitProfileId,
+    opts.config,
+  );
   allocatePortsForPair(opts.db, {
     pairId: opts.relayPairId,
     entryProfileId: opts.entryProfileId,
@@ -89,6 +96,7 @@ export async function ensureRelayPairPortsOnApply(opts: {
     yahooEnabled: yahoo,
     yahooSlitokEnabled: yahooSlitok,
     cdnFallbackEnabled: Boolean(cdn),
+    effectiveBackboneMode,
   });
 
   const loadProfile = (id: number) =>
@@ -201,6 +209,7 @@ export async function ensureRelayPairPortsOnApply(opts: {
     yahooEnabled: yahoo,
     yahooSlitokEnabled: yahooSlitok,
     cdnFallbackEnabled: Boolean(cdn),
+    effectiveBackboneMode,
   });
 
   const persistBody: RelayPairConfig = {

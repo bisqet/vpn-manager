@@ -2,10 +2,15 @@ import { createHash } from "node:crypto";
 import { normalizeVlessUuid } from "../relayPanelClientMerge";
 import type { RelayPairSecrets } from "../types";
 
-/** Stable VLESS UUID for backbone user from subscription sync key (no secrets in repo tests). */
 export function backboneVlessUuidFromSyncKey(syncKey: string): string {
   const hex = createHash("sha256").update(`vpnmgr-backbone-vless-v1:${syncKey}`).digest("hex");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+/** Stable shadowsocks-2022 backbone password from subscription sync key (16-byte key, base64). */
+export function backboneSs2022PasswordFromSyncKey(syncKey: string): string {
+  const bytes = createHash("sha256").update(`vpnmgr-backbone-ss2022-v1:${syncKey}`).digest().subarray(0, 16);
+  return Buffer.from(bytes).toString("base64");
 }
 
 /**

@@ -1,6 +1,8 @@
 import { activeCdnFallback } from "../cdnFallback/schema";
 import type { RelayPairConfig } from "../types";
+import type { EffectiveBackboneNetworkMode } from "../../vpn/networkEnvironment";
 import { type BackboneTierId, BACKBONE_TIER_IDS, isCdnBackboneTier } from "./tiers";
+import { tiersForEffectiveMode } from "./tierCatalog";
 import { userSuppliedCustomTier2Domain } from "./tier2Domain";
 
 export type BackboneLadderOpts = {
@@ -20,19 +22,19 @@ export function buildDefaultBackboneLadder(
   config: RelayPairConfig,
   opts?: BackboneLadderOpts,
 ): BackboneTierId[] {
-  const ladder: BackboneTierId[] = [...CORE_LADDER_HEAD];
+  return buildBackboneLadderForMode(config, "censored", opts);
+}
 
+export function buildBackboneLadderForMode(
+  config: RelayPairConfig,
+  mode: EffectiveBackboneNetworkMode,
+  opts?: BackboneLadderOpts,
+): BackboneTierId[] {
   const tier2On = opts?.tier2Enabled !== false;
-  if (tier2On) {
-    const afterHy2 = ladder.indexOf("tier3-hy2");
-    ladder.splice(afterHy2 + 1, 0, "tier2-xhttp-tls");
-  }
-
-  if (activeCdnFallback(config)) {
-    ladder.push("tier6-cdn");
-  }
-
-  return ladder;
+  return tiersForEffectiveMode(mode, {
+    tier2Enabled: tier2On,
+    cdnEnabled: Boolean(activeCdnFallback(config)),
+  });
 }
 
 export type BackboneLadderDoc = {

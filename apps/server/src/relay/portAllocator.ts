@@ -8,6 +8,8 @@ import {
   type RelaySide,
 } from "./isolation";
 import type { PairAllocatedPorts, PairAllocatedPortRef } from "./types";
+import type { EffectiveBackboneNetworkMode } from "../vpn/networkEnvironment";
+import { backbonePurposesForMode } from "./xrayTieredBackbone/tierCatalog";
 
 export type PortProtocol = "tcp" | "udp";
 export type BindScope = "public" | "loopback";
@@ -104,6 +106,9 @@ export const BACKBONE_PORT_SPECS: PortPurposeSpec[] = [
   },
   { purpose: "bb_tier5_reverse", protocol: "tcp", bindScope: "public", basePort: 28_500, side: "entry", category: "backbone" },
   { purpose: "bb_tier6_cdn", protocol: "tcp", bindScope: "loopback", basePort: 29_000, side: "exit", category: "backbone" },
+  { purpose: "bb_free1_ss2022", protocol: "tcp", bindScope: "public", basePort: 23_800, side: "exit", category: "backbone" },
+  { purpose: "bb_free2_vless_tls", protocol: "tcp", bindScope: "public", basePort: 23_900, side: "exit", category: "backbone" },
+  { purpose: "bb_free5_vless_grpc", protocol: "tcp", bindScope: "public", basePort: 24_300, side: "exit", category: "backbone" },
   { purpose: "bb_xray_api", protocol: "tcp", bindScope: "loopback", basePort: 10_100, side: "entry", category: "backbone" },
   {
     purpose: "bb_active_probe_socks",
@@ -113,7 +118,7 @@ export const BACKBONE_PORT_SPECS: PortPurposeSpec[] = [
     side: "entry",
     category: "backbone",
   },
-  ...([1, 2, 3, 4, 5] as const).map(
+  ...([1, 2, 3, 4, 5, 6, 7, 8] as const).map(
     (n): PortPurposeSpec => ({
       purpose: `bb_tier_probe_${n}`,
       protocol: "tcp",
@@ -269,6 +274,7 @@ export type AllocatePortsForPairInput = {
   yahooEnabled?: boolean;
   yahooSlitokEnabled?: boolean;
   cdnFallbackEnabled?: boolean;
+  effectiveBackboneMode?: EffectiveBackboneNetworkMode;
 };
 
 export function allocatePortsForPair(db: Database, input: AllocatePortsForPairInput): PairAllocatedPorts {
@@ -298,9 +304,11 @@ export function allocatePortsForPair(db: Database, input: AllocatePortsForPairIn
     optionalPurposes.add("cdnFallback");
   }
 
+  const backboneMode = input.effectiveBackboneMode ?? "censored";
+  const allowedBackbone = backbonePurposesForMode(backboneMode);
   const specs = [
     ...CLIENT_PORT_SPECS.filter((s) => !s.optional || !optionalPurposes.has(s.purpose)),
-    ...BACKBONE_PORT_SPECS,
+    ...BACKBONE_PORT_SPECS.filter((s) => allowedBackbone.has(s.purpose)),
     ...statsPortSpecs(),
   ];
 

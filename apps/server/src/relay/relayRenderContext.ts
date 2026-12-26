@@ -98,7 +98,7 @@ export function buildLegacyRelayRenderContext(config: RelayPairConfig): RelayRen
     systemd: legacySystemd,
   };
 
-  const tierProbes = ([1, 2, 3, 4, 5] as const).reduce(
+  const tierProbes = ([1, 2, 3, 4, 5, 6, 7, 8] as const).reduce(
     (acc, n) => {
       acc[`bb_tier_probe_${n}`] = portRef(
         `bb_tier_probe_${n}`,
@@ -129,6 +129,9 @@ export function buildLegacyRelayRenderContext(config: RelayPairConfig): RelayRen
       bb_tier3_hy2: portRef("bb_tier3_hy2", BACKBONE_UDP_HY2_LISTEN_PORT, "udp", "public"),
       bb_tier4_tuic: portRef("bb_tier4_tuic", BACKBONE_UDP_TUIC_LISTEN_PORT, "udp", "public"),
       bb_tier6_cdn: portRef("bb_tier6_cdn", 28_000, "tcp", "loopback"),
+      bb_free1_ss2022: portRef("bb_free1_ss2022", 23_800, "tcp", "public"),
+      bb_free2_vless_tls: portRef("bb_free2_vless_tls", 23_900, "tcp", "public"),
+      bb_free5_vless_grpc: portRef("bb_free5_vless_grpc", 24_300, "tcp", "public"),
       bb_ru_hub_socks: portRef("bb_ru_hub_socks", RU_HUB_SOCKS_PORT, "tcp", "loopback"),
     },
   };
@@ -203,12 +206,20 @@ export function portOnSide(
   side: RelaySide,
   purpose: string,
 ): number {
-  const bucket = side === "entry" ? ctx.allocatedPorts.entry : ctx.allocatedPorts.exit;
-  const ref = bucket[purpose];
-  if (!ref) {
+  const port = portOnSideOptional(ctx, side, purpose);
+  if (port == null) {
     throw new Error(`allocated port missing: ${side}.${purpose} (pair ${ctx.pairId})`);
   }
-  return ref.port;
+  return port;
+}
+
+export function portOnSideOptional(
+  ctx: RelayRenderContext,
+  side: RelaySide,
+  purpose: string,
+): number | undefined {
+  const bucket = side === "entry" ? ctx.allocatedPorts.entry : ctx.allocatedPorts.exit;
+  return bucket[purpose]?.port;
 }
 
 export const STATS_PURPOSE_MAP = {

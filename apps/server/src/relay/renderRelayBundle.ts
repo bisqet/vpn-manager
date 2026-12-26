@@ -14,6 +14,7 @@ import {
   type RelayRenderContext,
   type RelayRenderPairIds,
 } from "./relayRenderContext";
+import type { EffectiveBackboneNetworkMode } from "../vpn/networkEnvironment";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import { renderXrayTieredEntryFiles, renderXrayTieredExitFiles } from "./xrayTieredBackbone/renderBundle";
 
@@ -68,6 +69,7 @@ export function renderEntryRelayFiles(
   _subscribers?: SidecarSubscriber[],
   ctx?: RelayRenderContext,
   pairIds?: Partial<RelayRenderPairIds>,
+  effectiveBackboneMode?: EffectiveBackboneNetworkMode,
 ): RelayRenderedBundle {
   void entryLists;
   const backbone = bb(config);
@@ -82,7 +84,10 @@ export function renderEntryRelayFiles(
   if (usesXrayTieredBackbone(config)) {
     Object.assign(
       files,
-      filterSkippedPaths(config, renderXrayTieredEntryFiles(config, secrets, renderCtx)),
+      filterSkippedPaths(
+        config,
+        renderXrayTieredEntryFiles(config, secrets, renderCtx, { effectiveBackboneMode }),
+      ),
     );
     files[entrySyncKey] = `${secrets.subscriptionSyncKey}\n`;
     Object.assign(files, renderEntryFirewallFiles(config, backbone, pathCtx, renderCtx));
@@ -110,6 +115,7 @@ export function renderExitRelayFiles(
   opts?: { skipVisionSidecar?: boolean },
   ctx?: RelayRenderContext,
   pairIds?: Partial<RelayRenderPairIds>,
+  effectiveBackboneMode?: EffectiveBackboneNetworkMode,
 ): RelayRenderedBundle {
   const backbone = bb(config);
   const files: Record<string, string> = {};
@@ -121,7 +127,10 @@ export function renderExitRelayFiles(
   if (usesXrayTieredBackbone(config)) {
     Object.assign(
       files,
-      filterSkippedPaths(config, renderXrayTieredExitFiles(config, secrets, renderCtx)),
+      filterSkippedPaths(
+        config,
+        renderXrayTieredExitFiles(config, secrets, renderCtx, { effectiveBackboneMode }),
+      ),
     );
     files[exitSyncKey] = `${secrets.subscriptionSyncKey}\n`;
     Object.assign(

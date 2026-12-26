@@ -6,6 +6,7 @@ import type { SshExecFn } from "../vpn/sshExec";
 import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { ensureBackboneRealityMaterial, ensureExitXrayMaterials, ensureVisionRealityMaterial } from "./keys";
+import { resolvePairEffectiveBackboneMode } from "./resolvePairBackboneMode";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import { EXIT_DEPLOY_ACTIVE_PATHS, renderedRelayRemotePaths } from "./relayApplyPaths";
 import { provisionRelayExitLocalPanel } from "./relayE2eLocalPanel";
@@ -101,6 +102,16 @@ export async function buildRelayDesiredState(opts: {
       })
     : undefined;
 
+  const effectiveBackboneMode =
+    pairRow != null
+      ? resolvePairEffectiveBackboneMode(
+          opts.db,
+          pairRow.entry_profile_id,
+          pairRow.exit_profile_id,
+          opts.config,
+        )
+      : undefined;
+
   const pathLists = renderedRelayRemotePaths(opts.config, secrets, renderCtx, pairIds);
 
   const subsRows = listRelaySubscribers(opts.db, opts.relayPairId);
@@ -143,7 +154,15 @@ export async function buildRelayDesiredState(opts: {
 
   const sidecarSubs = subsRows.map((s) => ({ token: s.token, disabled: s.disabled === 1 }));
   let entryDesired = {
-    ...renderEntryRelayFiles(opts.config, secrets, undefined, sidecarSubs, renderCtx, pairIds).files,
+    ...renderEntryRelayFiles(
+      opts.config,
+      secrets,
+      undefined,
+      sidecarSubs,
+      renderCtx,
+      pairIds,
+      effectiveBackboneMode,
+    ).files,
   };
   let exitDesired = {
     ...renderExitRelayFiles(
@@ -152,6 +171,7 @@ export async function buildRelayDesiredState(opts: {
       { skipVisionSidecar: exitHasWorkingPanel },
       renderCtx,
       pairIds,
+      effectiveBackboneMode,
     ).files,
   };
   if (e2eXrayJson) exitDesired[e2eXrayPath] = e2eXrayJson;

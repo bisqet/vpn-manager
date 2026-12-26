@@ -49,8 +49,17 @@ export type BackboneTierStabilitySummary = {
   last_fail_at: string | null;
 };
 
+export type BackboneAutoRegimeStatus = {
+  regime: "FREE_PREFERRED" | "CENSORED_LATCHED";
+  free_clean_probe_streak: number;
+  latch_backoff_level: number;
+  suggest_pin_server_censored: boolean;
+};
+
 export type BackboneChainStatus = {
   active_tier: string | null;
+  effective_backbone_mode?: "auto" | "free" | "censored" | null;
+  auto_regime?: BackboneAutoRegimeStatus | null;
   status: "healthy" | "degraded" | "cdn_fallback" | "outage" | "unknown";
   ongoing_outage: boolean;
   last_probe_at: string | null;
@@ -234,6 +243,8 @@ export function computeBackboneChainStatus(opts: {
   state: BackboneWatchdogStateFile | null;
   now?: Date;
   configuredTiers?: BackboneTierId[];
+  effectiveBackboneMode?: "auto" | "free" | "censored" | null;
+  autoRegime?: BackboneAutoRegimeStatus | null;
 }): BackboneChainStatus {
   const now = opts.now ?? new Date();
   const nowMs = now.getTime();
@@ -289,6 +300,8 @@ export function computeBackboneChainStatus(opts: {
 
   return {
     active_tier: active,
+    effective_backbone_mode: opts.effectiveBackboneMode ?? null,
+    auto_regime: opts.autoRegime ?? null,
     status,
     ongoing_outage: ongoing,
     last_probe_at: lastProbe?.ts ?? null,

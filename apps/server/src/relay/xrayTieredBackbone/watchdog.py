@@ -15,6 +15,7 @@ _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 import stability as stab  # noqa: E402
+import auto_regime as ar  # noqa: E402
 
 ETC = os.environ.get("ETC_DIR") or os.environ.get("VPN_BACKBONE_ETC", "/etc/vpn-relay")
 STATE_DIR = os.environ.get("STATE_DIR") or os.environ.get("VPN_BACKBONE_STATE_DIR", "/var/lib/vpn-backbone")
@@ -45,6 +46,11 @@ TIER_PROBE_NUM = {
     "tier3-hy2": 3,
     "tier4-tuic": 4,
     "tier5-reverse": 5,
+    "free1-ss2022": 6,
+    "free2-vless-tls": 7,
+    "free3-hy2": 3,
+    "free4-tuic": 4,
+    "free5-vless-grpc": 8,
 }
 
 # Fixed mapping of Xray probe-tier1..5 ruleTags → outbound tags (independent of ladder order).
@@ -54,6 +60,9 @@ PROBE_RULE_MAP = {
     "probe-tier3": "tier3-hy2",
     "probe-tier4": "tier4-tuic",
     "probe-tier5": "tier5-reverse",
+    "probe-tier6": "free1-ss2022",
+    "probe-tier7": "free2-vless-tls",
+    "probe-tier8": "free5-vless-grpc",
 }
 
 EXPECTED_RULE_TAGS = frozenset(
@@ -75,7 +84,9 @@ HTTPS_PROBE_URL = os.environ.get(
 )
 
 # Xray-backed tiers must pass HTTPS :443 through exit forwarding (not hijacked to local-hy2).
-TIER_REQUIRES_HTTPS_PROBE = frozenset({"tier1-reality", "tier2-xhttp-tls", "tier5-reverse"})
+TIER_REQUIRES_HTTPS_PROBE = frozenset(
+    {"tier1-reality", "tier2-xhttp-tls", "tier5-reverse", "free2-vless-tls", "free5-vless-grpc"}
+)
 
 MAX_EVENTS_LINES = 10_000
 MAX_EVENTS_AGE_DAYS = 30
@@ -229,6 +240,23 @@ def record_active_drop(st: dict[str, Any], tier: str) -> None:
         st["tier_stats"] = {}
     cur = st["tier_stats"].get(tier) or stab.empty_tier_stats()
     st["tier_stats"][tier] = stab.record_active_failure(cur, utc_now())
+
+
+def auto_regime_free_probe_tick(regime_doc: dict[str, Any], doc: dict[str, Any]) -> dict[str, Any]:
+    """Light free-tier probes while censored-latched (passive unlatch only)."""
+    if regime_doc.get("regime") != "CENSORED_LATCHED":
+        return regime_doc
+    now = time.time()
+    if now - float(regime_doc.get("last_free_probe_at") or 0) < ar.AUTO_FREE_PROBE_INTERVAL_S:
+        return regime_doc
+    free_tiers = [t for t in probeable_tiers(doc) if ar._is_free(t)]
+    if not free_tiers:
+        return regime_doc
+    tier = free_tiers[0]
+    ok, _lat, _info = probe_tier(tier)
+    regime_doc = ar.record_free_probe(regime_doc, ok, now)
+    regime_doc, _unlatched = ar.maybe_unlatch(regime_doc, now)
+    return regime_doc
 
 
 def standby_probe_tick(st: dict[str, Any], doc: dict[str, Any], active: str) -> None:
@@ -502,23 +530,36 @@ def hot_swap_tier(active_tier: str, doc: dict[str, Any], reason: str) -> str:
     return method
 
 
-def run_failover(state: dict[str, Any], doc: dict[str, Any], reason: str, exclude: str | None) -> str:
+def run_failover(
+    state: dict[str, Any],
+    doc: dict[str, Any],
+    reason: str,
+    exclude: str | None,
+    regime_doc: dict[str, Any],
+) -> tuple[str, dict[str, Any]]:
     if exclude and exclude != CDN_TIER:
         record_active_drop(state, exclude)
     ensure_stability_state(state, doc)
     refresh_dynamic_rank(state, doc)
     rank = state.get("dynamic_rank") or probeable_tiers(doc)
-    candidates = [t for t in rank if t != exclude]
+    ordered = ar.failover_order(regime_doc.get("regime", "FREE_PREFERRED"), probeable_tiers(doc))
+    candidates = [t for t in ordered if t != exclude and t in probeable_tiers(doc)]
+    for t in rank:
+        if t != exclude and t not in candidates:
+            candidates.append(t)
     for t in probeable_tiers(doc):
         if t != exclude and t not in candidates:
             candidates.append(t)
     winner = probe_candidates_parallel(candidates, first_responder=True)
     refresh_dynamic_rank(state, doc)
+    next_regime = regime_doc
     if winner is not None:
+        if exclude and ar._is_free(exclude) and ar._is_censored(winner):
+            next_regime = ar.latch_to_censored(regime_doc, time.time())
         hot_swap_tier(winner, doc, reason)
-        return winner
+        return winner, next_regime
     hot_swap_tier(CDN_TIER, doc, f"{reason}; all probeable failed -> blind CDN")
-    return CDN_TIER
+    return CDN_TIER, next_regime
 
 
 def run_recovery_check(state: dict[str, Any], doc: dict[str, Any]) -> bool:
@@ -564,6 +605,7 @@ def main() -> int:
     while True:
         doc = load_ladder()
         st = load_state()
+        regime_doc = ar.load_auto_regime(STATE_DIR)
         tiers = ladder_tiers(doc)
         primary = primary_tier(doc)
         active = st.get("active_tier", primary)
@@ -579,6 +621,7 @@ def main() -> int:
                     st["active_tier"] = active
             log_event({"type": "heartbeat", "tier": CDN_TIER, "latency_ms": None})
             save_state(st)
+            ar.save_auto_regime(STATE_DIR, regime_doc)
             time.sleep(INTERVAL_S)
             continue
 
@@ -602,6 +645,7 @@ def main() -> int:
             if active != CDN_TIER:
                 standby_probe_tick(st, doc, active)
                 refresh_dynamic_rank(st, doc)
+            regime_doc = auto_regime_free_probe_tick(regime_doc, doc)
         else:
             log_event({"type": "probe_fail", "tier": active, "latency_ms": None, "reason": "active_probe"})
             time.sleep(RETRY_DELAY_S)
@@ -630,7 +674,9 @@ def main() -> int:
                         st["open_outage_started_at"] = utc_now()
                         log_event({"type": "outage_start", "tier": active, "reason": "active_probe"})
                     prev_active = active
-                    switched = run_failover(st, doc, "active-check-failover", exclude=prev_active)
+                    switched, regime_doc = run_failover(
+                        st, doc, "active-check-failover", exclude=prev_active, regime_doc=regime_doc
+                    )
                     st["active_tier"] = switched
                     active = switched
                     log_event(
@@ -649,6 +695,7 @@ def main() -> int:
                 active = file_tier
         st["active_tier"] = active
         save_state(st)
+        ar.save_auto_regime(STATE_DIR, regime_doc)
         time.sleep(INTERVAL_S)
 
 
