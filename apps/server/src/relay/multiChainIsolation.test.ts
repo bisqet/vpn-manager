@@ -226,7 +226,7 @@ UNCONN 0 0 [::]:27500 [::]:*
     const exit = insertVpnProfile(db, "exit", "198.51.100.51", 4422);
     insertRelayPair(db, 4, entry, exit);
     allocatePortsForPair(db, { pairId: 4, entryProfileId: entry, exitProfileId: exit });
-    const forbidden = new Set([22, 80, 443, 2053, 24443, 24444, 2222, 4422]);
+    const forbidden = new Set([22, 53, 80, 443, 2053, 3000, 3001, 8443, 24443, 24444, 2222, 4422]);
     const rows = db
       .query<{ port: number }, [number]>(`SELECT port FROM host_port_allocations WHERE vpn_profile_id = ?`)
       .all(entry);
