@@ -135,3 +135,59 @@ export function countChainsUsingBackboneLink(
     .get(entryProfileId, exitProfileId, excludePairId ?? null, excludePairId ?? null);
   return row?.c ?? 0;
 }
+
+function pairUsesSharedBackbone(configJson: string): boolean {
+  try {
+    const parsed = JSON.parse(configJson) as { shareBackbone?: boolean };
+    return parsed.shareBackbone !== false;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Other relay pairs on the same entry→exit link that still share the `bb-<entry>-<exit>` namespace
+ * (shareBackbone enabled, not removed).
+ */
+export function countActiveSharedBackbonePeers(
+  db: Database,
+  entryProfileId: number,
+  exitProfileId: number,
+  excludePairId: number,
+): number {
+  const rows = db
+    .query<{ id: number; config_json: string }, [number, number, number]>(
+      `SELECT id, config_json FROM relay_pairs
+       WHERE entry_profile_id = ? AND exit_profile_id = ? AND id <> ?
+         AND apply_status <> 'removed'`,
+    )
+    .all(entryProfileId, exitProfileId, excludePairId);
+  let peers = 0;
+  for (const row of rows) {
+    if (pairUsesSharedBackbone(row.config_json)) peers += 1;
+  }
+  return peers;
+}
+
+/** Whether backbone units/paths for this link may be torn down (last shared peer or dedicated backbone). */
+export function shouldTearDownSharedBackboneResources(
+  db: Database,
+  pairId: number,
+  entryProfileId: number,
+  exitProfileId: number,
+  shareBackbone: boolean,
+): boolean {
+  if (!shareBackbone) return true;
+  if (countActiveSharedBackbonePeers(db, entryProfileId, exitProfileId, pairId) > 0) {
+    return false;
+  }
+  const allocPeers =
+    db
+      .query<{ c: number }, [number, number, number]>(
+        `SELECT COUNT(DISTINCT relay_pair_id) AS c FROM host_port_allocations
+         WHERE relay_pair_id IS NOT NULL AND relay_pair_id <> ?
+           AND vpn_profile_id IN (?, ?)`,
+      )
+      .get(pairId, entryProfileId, exitProfileId)?.c ?? 0;
+  return allocPeers === 0;
+}

@@ -88,6 +88,7 @@ bun test apps/server/src/relay/relayAdoptedImportRegression.test.ts
 bun scripts/relay-e2e/seventh-pass-check.ts
 bun scripts/relay-e2e/apply-noop-check.ts
 DOCKER="$D" bash scripts/relay-e2e/docker/e2e-test.sh
+bun scripts/relay-e2e/multi-chain-teardown-check.ts
 bun scripts/relay-e2e/subscriber-lifecycle-check.ts
 DOCKER="$D" bash scripts/relay-e2e/docker/e2e-proof.sh
 bun scripts/relay-e2e/adopted-subscriber-lifecycle-check.ts

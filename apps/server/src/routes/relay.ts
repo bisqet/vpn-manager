@@ -24,7 +24,9 @@ import { cdnFallbackEndpointSchema } from "../relay/cdnFallback/schema";
 import { buildCdnProviderInstructions } from "../relay/cdnFallback/instructions";
 import { ensureCdnFallbackSecrets, maskSecret } from "../relay/cdnFallback/secrets";
 import { pickSubscriptionFormat, SUBSCRIPTION_FORMAT_FILES } from "../relay/subscriptionUa";
-import { buildEntryRelayApplyPhases, buildExitRelayApplyPhases, buildRelayTeardownScript } from "../relay/applyPhases";
+import { buildEntryRelayApplyPhases, buildExitRelayApplyPhases } from "../relay/applyPhases";
+import { releasePortsForPair } from "../relay/portAllocator";
+import { buildChainTeardownScript, pairTeardownScope } from "../relay/relayTeardown";
 import { activeCdnFallback } from "../relay/cdnFallback/schema";
 import { usesXrayTieredBackbone } from "../relay/xrayTieredBackbone/transport";
 import { renderedRelayRemotePaths } from "../relay/relayApplyPaths";
@@ -454,7 +456,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
         .get(row.exit_profile_id);
       if (entryProfile && exitProfile) {
         const config = parseConfig(row.config_json);
-        const xrayTieredBackbone = usesXrayTieredBackbone(config);
+        const scope = pairTeardownScope(db, id, row.entry_profile_id, row.exit_profile_id, config);
         const entryPass = await decryptVpnPassword(
           opts.masterKey,
           entryProfile.ssh_password_ciphertext,
@@ -480,7 +482,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
           port: entryEp.port,
           user: entryProfile.ssh_user,
           password: entryPass,
-          remoteScript: buildRelayTeardownScript("entry", { xrayTieredBackbone }),
+          remoteScript: buildChainTeardownScript(config, "entry", entryProfile.ssh_port, scope),
           timeoutMs: 120_000,
         });
         await opts.sshExec({
@@ -488,8 +490,13 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
           port: exitEp.port,
           user: exitProfile.ssh_user,
           password: exitPass,
-          remoteScript: buildRelayTeardownScript("exit", { xrayTieredBackbone }),
+          remoteScript: buildChainTeardownScript(config, "exit", exitProfile.ssh_port, scope),
           timeoutMs: 120_000,
+        });
+        releasePortsForPair(db, id, {
+          releaseSharedBackboneIfUnused: scope.includeSharedBackbone,
+          entryProfileId: row.entry_profile_id,
+          exitProfileId: row.exit_profile_id,
         });
       }
     }

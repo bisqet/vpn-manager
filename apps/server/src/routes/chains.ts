@@ -16,8 +16,10 @@ import {
 import { withDefaultRelayConfig } from "../relay/defaults";
 import { ensureVisionRealityMaterial, generateRelayPairSecrets } from "../relay/keys";
 import { relayPairConfigSchema } from "../relay/types";
+import { releasePortsForPair } from "../relay/portAllocator";
 import {
   buildChainTeardownScript,
+  pairTeardownScope,
   runHostTeardown,
   type TeardownHostResult,
 } from "../relay/relayTeardown";
@@ -882,8 +884,18 @@ export function chainsRoutes(
     const knownHostsFile = getAppSettings(db).sshKnownHostsFile ?? undefined;
     const tasks: Array<Promise<TeardownHostResult>> = [];
 
+    const teardownScope =
+      pairRow && entryHop && exitHop
+        ? pairTeardownScope(db, pairRow.id, entryHop.id, exitHop.id, parsedConfig)
+        : undefined;
+
     if (entryHop) {
-      const entryScript = buildChainTeardownScript(parsedConfig, "entry", entryHop.ssh_port);
+      const entryScript = buildChainTeardownScript(
+        parsedConfig,
+        "entry",
+        entryHop.ssh_port,
+        teardownScope,
+      );
       tasks.push(
         decryptVpnPassword(
           env.masterKey,
@@ -909,7 +921,12 @@ export function chainsRoutes(
     }
 
     if (exitHop && exitHop.id !== entryHop?.id) {
-      const exitScript = buildChainTeardownScript(parsedConfig, "exit", exitHop.ssh_port);
+      const exitScript = buildChainTeardownScript(
+        parsedConfig,
+        "exit",
+        exitHop.ssh_port,
+        teardownScope,
+      );
       tasks.push(
         decryptVpnPassword(
           env.masterKey,
@@ -938,7 +955,15 @@ export function chainsRoutes(
 
     db.exec("BEGIN");
     try {
-      if (pairRow) {
+      if (pairRow && entryHop && exitHop) {
+        const shareBackbone = parsedConfig?.shareBackbone ?? true;
+        releasePortsForPair(db, pairRow.id, {
+          releaseSharedBackboneIfUnused: teardownScope?.includeSharedBackbone ?? !shareBackbone,
+          entryProfileId: entryHop.id,
+          exitProfileId: exitHop.id,
+        });
+        db.query("DELETE FROM relay_pairs WHERE id = ?").run(pairRow.id);
+      } else if (pairRow) {
         db.query("DELETE FROM relay_pairs WHERE id = ?").run(pairRow.id);
       }
       db.query("DELETE FROM chains WHERE id = ?").run(id);

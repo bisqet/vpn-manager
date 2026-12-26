@@ -13,9 +13,13 @@ import {
   buildChainTeardownScript,
   buildClearServerPlan,
   buildClearServerScript,
+  pairTeardownScope,
   parseTeardownOutput,
   PROTECTED_UNITS,
+  type PairTeardownScope,
 } from "./relayTeardown";
+import { backboneLinkKey, pairNamespace } from "./isolation";
+import { allocatePortsForPair, releasePortsForPair } from "./portAllocator";
 import { generateRelayPairSecrets } from "./keys";
 
 const masterKey = new Uint8Array(randomBytes(32));
@@ -176,6 +180,142 @@ describe("relayTeardown plans & scripts", () => {
     expect(script).toContain('"$port" = "2200"');
     expect(script).toContain("(22|2200)/tcp|OpenSSH");
     expect(script).toContain("systemctl daemon-reload");
+  });
+
+  test("isolated pair teardown touches only p<id> units and transactional nginx remove", () => {
+    const config = withDefaultRelayConfig({
+      name: "pair-a",
+      shareBackbone: true,
+      entryAddresses: { ipv4: "198.51.100.10" },
+      exitAddresses: { ipv4: "198.51.100.20" },
+    });
+    const scope: PairTeardownScope = {
+      pairId: 1,
+      entryProfileId: 10,
+      exitProfileId: 20,
+      includeSharedBackbone: false,
+    };
+    const plan = buildChainTeardownPlan(config, "entry", 22, scope);
+    expect(plan.units).toContain("vpn-relay-p1-entry.service");
+    expect(plan.units).not.toContain("vpn-backbone-bb-10-20.service");
+    expect(plan.units).not.toContain("vpn-relay-p2-entry.service");
+    const script = buildChainTeardownScript(config, "entry", 22, scope);
+    expect(script).toContain("vpn-relay-p1-entry.service");
+    expect(script).not.toContain("vpn-relay-p2-entry.service");
+    expect(script).not.toContain("vpn-backbone-bb-10-20.service");
+    expect(script).toContain("trap rollback ERR");
+    expect(script).toContain("/etc/nginx/snippets/vpn-subs-p1.conf");
+  });
+
+  test("shared backbone removed only when includeSharedBackbone is true", () => {
+    const config = withDefaultRelayConfig({
+      name: "pair-b",
+      shareBackbone: true,
+      entryAddresses: { ipv4: "198.51.100.10" },
+      exitAddresses: { ipv4: "198.51.100.20" },
+    });
+    const keptScope: PairTeardownScope = {
+      pairId: 2,
+      entryProfileId: 10,
+      exitProfileId: 20,
+      includeSharedBackbone: false,
+    };
+    const lastScope: PairTeardownScope = {
+      pairId: 2,
+      entryProfileId: 10,
+      exitProfileId: 20,
+      includeSharedBackbone: true,
+    };
+    const keptPlan = buildChainTeardownPlan(config, "entry", 22, keptScope);
+    const lastPlan = buildChainTeardownPlan(config, "entry", 22, lastScope);
+    expect(keptPlan.units).not.toContain("vpn-backbone-bb-10-20.service");
+    expect(lastPlan.units).toContain("vpn-backbone-bb-10-20.service");
+  });
+
+  test("non-shared backbone torn down with pair (dedicated bb namespace)", () => {
+    const config = withDefaultRelayConfig({
+      name: "solo",
+      shareBackbone: false,
+      entryAddresses: { ipv4: "198.51.100.10" },
+      exitAddresses: { ipv4: "198.51.100.20" },
+    });
+    const scope: PairTeardownScope = {
+      pairId: 3,
+      entryProfileId: 10,
+      exitProfileId: 20,
+      includeSharedBackbone: true,
+    };
+    const plan = buildChainTeardownPlan(config, "entry", 22, scope);
+    expect(plan.units).toContain(`vpn-backbone-${pairNamespace(3)}.service`);
+  });
+
+  test("pairTeardownScope + port release preserve shared backbone allocations for sibling pair", async () => {
+    const db = new Database(":memory:");
+    migrate(db);
+    dbs.push(db);
+    const entry = 1;
+    const exit = 2;
+    db.run(
+      `INSERT INTO vpn_profiles (id, label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+       VALUES (?, 'e', '127.0.0.1', 22, 'root', X'', X'')`,
+      [entry],
+    );
+    db.run(
+      `INSERT INTO vpn_profiles (id, label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+       VALUES (?, 'x', '127.0.0.2', 22, 'root', X'', X'')`,
+      [exit],
+    );
+    db.run(
+      `INSERT INTO relay_pairs (id, name, entry_profile_id, exit_profile_id, config_json, apply_status)
+       VALUES (1, 'a', ?, ?, ?, 'applied')`,
+      [entry, exit, JSON.stringify({ shareBackbone: true })],
+    );
+    const decoyExit = 3;
+    db.run(
+      `INSERT INTO vpn_profiles (id, label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+       VALUES (?, 'decoy', '127.0.0.3', 22, 'root', X'', X'')`,
+      [decoyExit],
+    );
+    db.run(
+      `INSERT INTO relay_pairs (id, name, entry_profile_id, exit_profile_id, config_json, apply_status)
+       VALUES (2, 'b', ?, ?, ?, 'applied')`,
+      [entry, decoyExit, JSON.stringify({ shareBackbone: true })],
+    );
+    allocatePortsForPair(db, { pairId: 1, entryProfileId: entry, exitProfileId: exit, shareBackbone: true });
+    allocatePortsForPair(db, { pairId: 2, entryProfileId: entry, exitProfileId: exit, shareBackbone: true });
+
+    const scope1 = pairTeardownScope(db, 1, entry, exit, { shareBackbone: true } as ReturnType<
+      typeof withDefaultRelayConfig
+    >);
+    expect(scope1.includeSharedBackbone).toBe(false);
+
+    releasePortsForPair(db, 1, {
+      releaseSharedBackboneIfUnused: scope1.includeSharedBackbone,
+      entryProfileId: entry,
+      exitProfileId: exit,
+    });
+    const bbKey = backboneLinkKey(entry, exit);
+    expect(
+      db.query<{ c: number }, [string]>(`SELECT COUNT(*) AS c FROM host_port_allocations WHERE backbone_link_key = ?`).get(
+        bbKey,
+      )!.c,
+    ).toBeGreaterThan(0);
+
+    db.run(`DELETE FROM relay_pairs WHERE id = 1`);
+    const scope2 = pairTeardownScope(db, 2, entry, exit, { shareBackbone: true } as ReturnType<
+      typeof withDefaultRelayConfig
+    >);
+    expect(scope2.includeSharedBackbone).toBe(true);
+    releasePortsForPair(db, 2, {
+      releaseSharedBackboneIfUnused: scope2.includeSharedBackbone,
+      entryProfileId: entry,
+      exitProfileId: exit,
+    });
+    expect(
+      db.query<{ c: number }, [string]>(`SELECT COUNT(*) AS c FROM host_port_allocations WHERE backbone_link_key = ?`).get(
+        bbKey,
+      )!.c,
+    ).toBe(0);
   });
 
   test("parseTeardownOutput extracts structured counts and warnings", () => {
