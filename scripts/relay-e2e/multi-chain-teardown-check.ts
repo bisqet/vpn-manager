@@ -228,6 +228,12 @@ fi`;
   }
 
   await waitForMarker("after pair2 teardown", entryMarkerUrl);
+
+  // Pair-scoped SSH teardown does not use systemd; restore processes for later harness steps (subscriber lifecycle).
+  console.log("multi-chain: restoring docker relay stack for downstream e2e checks");
+  await sshOk(EXIT_SSH.host, EXIT_SSH.port, "/docker/e2e-relay-activate.sh exit", 180_000);
+  await sshOk(ENTRY_SSH.host, ENTRY_SSH.port, "/docker/e2e-relay-activate.sh entry", 180_000);
+
   console.log("multi-chain teardown check passed: pair1 healthy, pair2 removed");
 }
 
