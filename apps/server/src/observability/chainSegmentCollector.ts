@@ -3,6 +3,7 @@ import { defaultTcpConnect } from "../monitoring/lightProbe";
 import { segmentProbeDialHost } from "./segmentProbeDialHost";
 import { ensureChainSegmentMetricRows, listChainTunnelSegments } from "./chainSegmentList";
 import { recordChainSegmentProbe } from "./chainSegmentStore";
+import { isPrimaryPanel } from "../panel/controlPlaneDb";
 
 export type ChainSegmentProbeDeps = {
   tcpConnect?: typeof defaultTcpConnect;
@@ -13,6 +14,9 @@ export async function syncChainSegmentTunnelProbes(
   db: Database,
   deps: ChainSegmentProbeDeps = {},
 ): Promise<{ probed: number; ok: number }> {
+  if (!isPrimaryPanel(db)) {
+    return { probed: 0, ok: 0 };
+  }
   const segments = listChainTunnelSegments(db);
   ensureChainSegmentMetricRows(db, segments);
 

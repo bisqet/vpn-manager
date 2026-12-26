@@ -1,0 +1,120 @@
+import { beforeEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { SESSION_COOKIE } from "../auth/cookie";
+import { migrate } from "../db/migrate";
+import { createApp } from "../index";
+import { encryptVpnPassword } from "../crypto/vpnSecret";
+import type { SshExecFn } from "../vpn/sshExec";
+
+const masterKey = new Uint8Array(32).fill(2);
+
+function seedAuth(db: Database) {
+  db.query("INSERT INTO users (username, password_hash) VALUES (?, ?)").run("admin", "hash");
+  db.query("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)").run(
+    "session-token",
+    1,
+    Date.now() + 60_000,
+  );
+}
+
+describe("panelTransfer routes", () => {
+  let db: Database;
+  let sshExec: SshExecFn;
+  const headers = {
+    Cookie: `${SESSION_COOKIE}=session-token`,
+    "Content-Type": "application/json",
+  };
+
+  beforeEach(async () => {
+    db = new Database(":memory:");
+    migrate(db);
+    seedAuth(db);
+    const enc = await encryptVpnPassword(masterKey, "pw");
+    db.query(
+      `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+       VALUES ('srv', '198.51.100.5', 22, 'root', ?, ?)`,
+    ).run(enc.ciphertext, enc.nonce);
+    db.query(`UPDATE app_settings SET vpn_ssh_enabled = 1 WHERE id = 1`).run();
+
+    sshExec = async ({ remoteScript }) => {
+      if (remoteScript.includes("uname -sr")) {
+        return { exitCode: 0, stdout: "Linux\nroot\n", stderr: "" };
+      }
+      if (remoteScript.includes("df -Pm")) {
+        return {
+          exitCode: 0,
+          stdout: "fs 10000 1000 8000 12 /\n/dev/sda1 10000 1000 8000 12% /\n",
+          stderr: "",
+        };
+      }
+      if (remoteScript.includes("command -v bun")) {
+        return {
+          exitCode: 0,
+          stdout: "BUN=1\nNGINX=1\nSQLITE3=1\nGIT=1\nSYSTEMD=1\n",
+          stderr: "",
+        };
+      }
+      if (remoteScript.includes("HAS_UNIT=")) {
+        return {
+          exitCode: 0,
+          stdout: "HAS_UNIT=0\nHAS_SQLITE=0\nHAS_OPT=0\nSVC=\nREMOTE_INSTANCE=\nREMOTE_ROLE=\nREMOTE_EPOCH=\n",
+          stderr: "",
+        };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+  });
+
+  test("GET status returns control plane fields", async () => {
+    const app = createApp(db, { masterKey, databasePath: ":memory:" }, { panelTransfer: { sshExec } });
+    const res = await app.request("/api/panel-transfer/status", {
+      headers: { Cookie: headers.Cookie },
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { role: string; epoch: number; instanceId: string };
+    expect(body.role).toBe("primary");
+    expect(body.epoch).toBe(1);
+    expect(body.instanceId.length).toBeGreaterThan(5);
+  });
+
+  test("POST preflight validates targetProfileId", async () => {
+    const app = createApp(db, { masterKey, databasePath: ":memory:" }, { panelTransfer: { sshExec } });
+    const bad = await app.request("/api/panel-transfer/preflight", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({}),
+    });
+    expect(bad.status).toBe(400);
+
+    const ok = await app.request("/api/panel-transfer/preflight", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ targetProfileId: 1 }),
+    });
+    expect(ok.status).toBe(200);
+    const body = (await ok.json()) as { ok: boolean };
+    expect(body.ok).toBe(true);
+  });
+
+  test("POST execute returns 409 when existing panel without strategy", async () => {
+    sshExec = async ({ remoteScript }) => {
+      if (remoteScript.includes("HAS_UNIT=")) {
+        return {
+          exitCode: 0,
+          stdout: "HAS_UNIT=1\nHAS_SQLITE=1\nHAS_OPT=0\nSVC=active\nREMOTE_INSTANCE=x\nREMOTE_ROLE=primary\nREMOTE_EPOCH=9\n",
+          stderr: "",
+        };
+      }
+      return { exitCode: 0, stdout: "Linux\nroot\n", stderr: "" };
+    };
+    const app = createApp(db, { masterKey, databasePath: ":memory:" }, { panelTransfer: { sshExec } });
+    const res = await app.request("/api/panel-transfer/execute", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ targetProfileId: 1 }),
+    });
+    expect(res.status).toBe(409);
+    const body = (await res.json()) as { code: string };
+    expect(body.code).toBe("EXISTING_PANEL_DETECTED");
+  });
+});

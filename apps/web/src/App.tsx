@@ -10,6 +10,7 @@ import RelayPairsPage from "./pages/RelayPairsPage";
 import SettingsPage from "./pages/SettingsPage";
 import UsersPage from "./pages/UsersPage";
 import VpnsPage from "./pages/VpnsPage";
+import StandbyBanner from "./components/StandbyBanner";
 
 const navItems = [
   { path: "/vpns", label: "Servers" },
@@ -155,6 +156,7 @@ function ProtectedLayout() {
 
   return (
     <div className="vm-shell">
+      <StandbyBanner />
       <header className="vm-mobile-header">
         <div className="vm-mobile-header-brand">
           <span className="vm-mobile-header-title">VPN Manager</span>

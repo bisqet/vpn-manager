@@ -27,6 +27,7 @@ import {
   buildRelayExitOnChainLogProbeSnippet,
   ingestRelayOnChainFromProbeStdout,
 } from "../observability/onChainRelayIngest";
+import { isPrimaryPanel } from "../panel/controlPlaneDb";
 
 export type TrafficDelta = {
   upload: number;
@@ -904,6 +905,9 @@ export async function syncAllRelayTrafficStats(opts: {
   sshExec: SshExecFn;
   singboxCache?: Map<string, SingboxConnSnapshot>;
 }): Promise<{ syncedPairs: number; results: PairStatsSyncResult[]; errors: string[] }> {
+  if (!isPrimaryPanel(opts.db)) {
+    return { syncedPairs: 0, results: [], errors: [] };
+  }
   const pairs = opts.db
     .query<{ id: number }, []>(
       "SELECT id FROM relay_pairs WHERE apply_status IN ('applied', 'degraded') ORDER BY id ASC",
