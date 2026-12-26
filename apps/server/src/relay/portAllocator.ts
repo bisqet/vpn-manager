@@ -1,0 +1,408 @@
+import type { Database } from "bun:sqlite";
+import { RELAY_STATS_PORTS } from "./relayStatsConfig";
+import {
+  backboneLinkKey,
+  backboneNamespace,
+  countChainsUsingBackboneLink,
+  pairNamespace,
+  type RelaySide,
+} from "./isolation";
+import type { PairAllocatedPorts, PairAllocatedPortRef } from "./types";
+
+export type PortProtocol = "tcp" | "udp";
+export type BindScope = "public" | "loopback";
+
+export type PortPurposeSpec = {
+  purpose: string;
+  protocol: PortProtocol;
+  bindScope: BindScope;
+  basePort: number;
+  side: RelaySide;
+  category: "client" | "backbone" | "stats";
+  optional?: boolean;
+};
+
+const GLOBAL_PROTECTED_TCP = new Set([22, 80, 443, 2053, 24443, 24444]);
+
+export const CLIENT_PORT_SPECS: PortPurposeSpec[] = [
+  { purpose: "hy2", protocol: "udp", bindScope: "public", basePort: 30_000, side: "entry", category: "client" },
+  { purpose: "hy2", protocol: "udp", bindScope: "public", basePort: 30_000, side: "exit", category: "client" },
+  { purpose: "hy2b", protocol: "udp", bindScope: "public", basePort: 31_000, side: "entry", category: "client" },
+  { purpose: "hy2b", protocol: "udp", bindScope: "public", basePort: 31_000, side: "exit", category: "client" },
+  { purpose: "h3", protocol: "udp", bindScope: "public", basePort: 32_000, side: "entry", category: "client" },
+  { purpose: "h3", protocol: "udp", bindScope: "public", basePort: 32_000, side: "exit", category: "client" },
+  { purpose: "awg", protocol: "udp", bindScope: "public", basePort: 33_000, side: "entry", category: "client" },
+  { purpose: "awg", protocol: "udp", bindScope: "public", basePort: 33_000, side: "exit", category: "client" },
+  { purpose: "tuic", protocol: "udp", bindScope: "public", basePort: 34_000, side: "entry", category: "client" },
+  { purpose: "tuic", protocol: "udp", bindScope: "public", basePort: 34_000, side: "exit", category: "client" },
+  { purpose: "xreality", protocol: "tcp", bindScope: "public", basePort: 35_000, side: "entry", category: "client" },
+  { purpose: "xreality", protocol: "tcp", bindScope: "public", basePort: 35_000, side: "exit", category: "client" },
+  { purpose: "vision", protocol: "tcp", bindScope: "public", basePort: 36_000, side: "entry", category: "client" },
+  { purpose: "vision", protocol: "tcp", bindScope: "public", basePort: 36_000, side: "exit", category: "client" },
+  { purpose: "selfsteal", protocol: "tcp", bindScope: "public", basePort: 37_000, side: "entry", category: "client" },
+  { purpose: "selfsteal", protocol: "tcp", bindScope: "public", basePort: 37_000, side: "exit", category: "client" },
+  { purpose: "yahoo", protocol: "tcp", bindScope: "public", basePort: 38_000, side: "entry", category: "client", optional: true },
+  { purpose: "yahoo", protocol: "tcp", bindScope: "public", basePort: 38_000, side: "exit", category: "client", optional: true },
+  {
+    purpose: "yahoo_slitok",
+    protocol: "tcp",
+    bindScope: "public",
+    basePort: 38_000,
+    side: "entry",
+    category: "client",
+    optional: true,
+  },
+  {
+    purpose: "yahoo_slitok",
+    protocol: "tcp",
+    bindScope: "public",
+    basePort: 38_000,
+    side: "exit",
+    category: "client",
+    optional: true,
+  },
+  { purpose: "subs", protocol: "tcp", bindScope: "loopback", basePort: 18_400, side: "entry", category: "client" },
+  {
+    purpose: "cdnFallback",
+    protocol: "tcp",
+    bindScope: "loopback",
+    basePort: 28_000,
+    side: "exit",
+    category: "client",
+    optional: true,
+  },
+];
+
+export const BACKBONE_PORT_SPECS: PortPurposeSpec[] = [
+  { purpose: "bb_tier1_reality", protocol: "tcp", bindScope: "public", basePort: 24_800, side: "exit", category: "backbone" },
+  { purpose: "bb_tier2_xhttp_tls", protocol: "tcp", bindScope: "public", basePort: 25_800, side: "exit", category: "backbone" },
+  {
+    purpose: "bb_tier2_xhttp_internal",
+    protocol: "tcp",
+    bindScope: "loopback",
+    basePort: 26_800,
+    side: "exit",
+    category: "backbone",
+  },
+  { purpose: "bb_tier3_hy2", protocol: "udp", bindScope: "public", basePort: 27_000, side: "exit", category: "backbone" },
+  {
+    purpose: "bb_tier3_hy2_socks",
+    protocol: "tcp",
+    bindScope: "loopback",
+    basePort: 11_000,
+    side: "entry",
+    category: "backbone",
+  },
+  { purpose: "bb_tier4_tuic", protocol: "udp", bindScope: "public", basePort: 27_500, side: "exit", category: "backbone" },
+  {
+    purpose: "bb_tier4_tuic_socks",
+    protocol: "tcp",
+    bindScope: "loopback",
+    basePort: 11_500,
+    side: "entry",
+    category: "backbone",
+  },
+  { purpose: "bb_tier5_reverse", protocol: "tcp", bindScope: "public", basePort: 28_500, side: "entry", category: "backbone" },
+  { purpose: "bb_tier6_cdn", protocol: "tcp", bindScope: "loopback", basePort: 29_000, side: "exit", category: "backbone" },
+  { purpose: "bb_xray_api", protocol: "tcp", bindScope: "loopback", basePort: 10_100, side: "entry", category: "backbone" },
+  {
+    purpose: "bb_active_probe_socks",
+    protocol: "tcp",
+    bindScope: "loopback",
+    basePort: 18_100,
+    side: "entry",
+    category: "backbone",
+  },
+  ...([1, 2, 3, 4, 5] as const).map(
+    (n): PortPurposeSpec => ({
+      purpose: `bb_tier_probe_${n}`,
+      protocol: "tcp",
+      bindScope: "loopback",
+      basePort: 18_200 + (n - 1),
+      side: "entry",
+      category: "backbone",
+    }),
+  ),
+  { purpose: "bb_ru_hub_socks", protocol: "tcp", bindScope: "loopback", basePort: 10_900, side: "exit", category: "backbone" },
+];
+
+const STATS_BASE = 20_000;
+
+function statsPortSpecs(): PortPurposeSpec[] {
+  const keys = [...Object.keys(RELAY_STATS_PORTS), "xrayCdn"];
+  return keys.map((key, index) => ({
+    purpose: `stats_${key}`,
+    protocol: "tcp" as const,
+    bindScope: "loopback" as const,
+    basePort: STATS_BASE + index,
+    side: "exit" as const,
+    category: "stats" as const,
+  }));
+}
+
+const PURPOSE_BY_NAME = new Map<string, PortPurposeSpec>();
+for (const spec of [...CLIENT_PORT_SPECS, ...BACKBONE_PORT_SPECS, ...statsPortSpecs()]) {
+  PURPOSE_BY_NAME.set(spec.purpose, spec);
+}
+
+export function getPurposeSpec(purpose: string): PortPurposeSpec | undefined {
+  return PURPOSE_BY_NAME.get(purpose);
+}
+
+export function getProtectedPortsForProfile(db: Database, vpnProfileId: number): Set<number> {
+  const row = db
+    .query<{ ssh_port: number }, [number]>(`SELECT ssh_port FROM vpn_profiles WHERE id = ?`)
+    .get(vpnProfileId);
+  const sshPort = row?.ssh_port ?? 22;
+  const protectedPorts = new Set(GLOBAL_PROTECTED_TCP);
+  protectedPorts.add(sshPort);
+  return protectedPorts;
+}
+
+export function loadUsedPortKeys(db: Database, vpnProfileId: number): Set<string> {
+  const rows = db
+    .query<{ port: number; protocol: PortProtocol }, [number]>(
+      `SELECT port, protocol FROM host_port_allocations WHERE vpn_profile_id = ?`,
+    )
+    .all(vpnProfileId);
+  return new Set(rows.map((r) => `${r.protocol}:${r.port}`));
+}
+
+function isPortBlocked(
+  port: number,
+  protocol: PortProtocol,
+  protectedPorts: Set<number>,
+  usedKeys: Set<string>,
+  externallyBusy?: Set<string>,
+): boolean {
+  if (port < 1 || port > 65_535) return true;
+  if (protectedPorts.has(port)) return true;
+  const key = `${protocol}:${port}`;
+  if (usedKeys.has(key)) return true;
+  if (externallyBusy?.has(key)) return true;
+  return false;
+}
+
+export type FindNextFreePortInput = {
+  vpnProfileId: number;
+  protocol: PortProtocol;
+  basePort: number;
+  protectedPorts: Set<number>;
+  usedKeys: Set<string>;
+  externallyBusy?: Set<string>;
+  excludePort?: number;
+};
+
+export function findNextFreePort(input: FindNextFreePortInput): number {
+  const { protocol, basePort, protectedPorts, usedKeys, externallyBusy, excludePort } = input;
+  for (let port = basePort; port <= 65_535; port++) {
+    if (excludePort !== undefined && port === excludePort) continue;
+    if (isPortBlocked(port, protocol, protectedPorts, usedKeys, externallyBusy)) continue;
+    return port;
+  }
+  throw new Error(`portAllocator: no free ${protocol} port from ${basePort} for profile ${input.vpnProfileId}`);
+}
+
+type AllocationRow = {
+  port: number;
+  protocol: PortProtocol;
+  bind_scope: BindScope;
+  purpose: string;
+  side: RelaySide;
+};
+
+function pairAlreadyAllocated(db: Database, pairId: number): boolean {
+  const row = db
+    .query<{ ok: number }, [number]>(`SELECT 1 AS ok FROM host_port_allocations WHERE relay_pair_id = ? LIMIT 1`)
+    .get(pairId);
+  return row !== null;
+}
+
+function rowsToAllocatedPorts(
+  pairId: number,
+  entryProfileId: number,
+  exitProfileId: number,
+  shareBackbone: boolean,
+  rows: AllocationRow[],
+): PairAllocatedPorts {
+  const entry: Record<string, PairAllocatedPortRef> = {};
+  const exit: Record<string, PairAllocatedPortRef> = {};
+  for (const row of rows) {
+    const ref: PairAllocatedPortRef = {
+      port: row.port,
+      protocol: row.protocol,
+      bindScope: row.bind_scope,
+      purpose: row.purpose,
+    };
+    const bucket = row.side === "entry" ? entry : exit;
+    bucket[row.purpose] = ref;
+  }
+  return {
+    backboneLinkKey: backboneLinkKey(entryProfileId, exitProfileId),
+    shareBackbone,
+    entry,
+    exit,
+  };
+}
+
+function collectAllRowsForPair(
+  db: Database,
+  pairId: number,
+  bbKey: string,
+  pairNs: string,
+): AllocationRow[] {
+  return db
+    .query<AllocationRow, [number, string, string]>(
+      `SELECT port, protocol, bind_scope, purpose, side FROM host_port_allocations
+       WHERE relay_pair_id = ?
+          OR backbone_link_key = ?
+          OR backbone_link_key = ?`,
+    )
+    .all(pairId, bbKey, pairNs);
+}
+
+export type AllocatePortsForPairInput = {
+  pairId: number;
+  entryProfileId: number;
+  exitProfileId: number;
+  shareBackbone?: boolean;
+  yahooEnabled?: boolean;
+  yahooSlitokEnabled?: boolean;
+  cdnFallbackEnabled?: boolean;
+};
+
+export function allocatePortsForPair(db: Database, input: AllocatePortsForPairInput): PairAllocatedPorts {
+  const shareBackbone = input.shareBackbone ?? true;
+  const bbKey = backboneLinkKey(input.entryProfileId, input.exitProfileId);
+  const pairNs = pairNamespace(input.pairId);
+  const bbNs = backboneNamespace({
+    pairId: input.pairId,
+    entryProfileId: input.entryProfileId,
+    exitProfileId: input.exitProfileId,
+    shareBackbone,
+  });
+
+  if (pairAlreadyAllocated(db, input.pairId)) {
+    const all = collectAllRowsForPair(db, input.pairId, bbKey, bbNs);
+    return rowsToAllocatedPorts(input.pairId, input.entryProfileId, input.exitProfileId, shareBackbone, all);
+  }
+
+  const optionalPurposes = new Set<string>();
+  if (!input.yahooEnabled) {
+    optionalPurposes.add("yahoo");
+  }
+  if (!input.yahooSlitokEnabled) {
+    optionalPurposes.add("yahoo_slitok");
+  }
+  if (!input.cdnFallbackEnabled) {
+    optionalPurposes.add("cdnFallback");
+  }
+
+  const specs = [
+    ...CLIENT_PORT_SPECS.filter((s) => !s.optional || !optionalPurposes.has(s.purpose)),
+    ...BACKBONE_PORT_SPECS,
+    ...statsPortSpecs(),
+  ];
+
+  const insert = db.query<
+    void,
+    [number, number | null, string | null, RelaySide, PortProtocol, BindScope, number, string]
+  >(
+    `INSERT INTO host_port_allocations
+      (vpn_profile_id, relay_pair_id, backbone_link_key, side, protocol, bind_scope, port, purpose)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+
+  const tx = db.transaction(() => {
+    for (const spec of specs) {
+      const vpnProfileId = spec.side === "entry" ? input.entryProfileId : input.exitProfileId;
+      const protectedPorts = getProtectedPortsForProfile(db, vpnProfileId);
+      const usedKeys = loadUsedPortKeys(db, vpnProfileId);
+
+      let relayPairId: number | null = input.pairId;
+      let linkKey: string | null = null;
+
+      if (spec.category === "backbone") {
+        if (shareBackbone) {
+          relayPairId = null;
+          linkKey = bbKey;
+          const reused = db
+            .query<{ port: number }, [number, string, string]>(
+              `SELECT port FROM host_port_allocations
+               WHERE vpn_profile_id = ? AND backbone_link_key = ? AND purpose = ? LIMIT 1`,
+            )
+            .get(vpnProfileId, bbKey, spec.purpose);
+          if (reused) continue;
+        } else {
+          relayPairId = input.pairId;
+          linkKey = bbNs;
+        }
+      } else if (spec.category === "stats" || spec.category === "client") {
+        linkKey = null;
+        relayPairId = input.pairId;
+      }
+
+      const port = findNextFreePort({
+        vpnProfileId,
+        protocol: spec.protocol,
+        basePort: spec.basePort,
+        protectedPorts,
+        usedKeys,
+      });
+      usedKeys.add(`${spec.protocol}:${port}`);
+
+      insert.run(
+        vpnProfileId,
+        relayPairId,
+        linkKey,
+        spec.side,
+        spec.protocol,
+        spec.bindScope,
+        port,
+        spec.purpose,
+      );
+    }
+  });
+  tx();
+
+  const all = collectAllRowsForPair(db, input.pairId, bbKey, bbNs);
+  return rowsToAllocatedPorts(input.pairId, input.entryProfileId, input.exitProfileId, shareBackbone, all);
+}
+
+export type PortReassignment = {
+  purpose: string;
+  protocol: PortProtocol;
+  oldPort: number;
+  newPort: number;
+};
+
+export function releasePortsForPair(
+  db: Database,
+  pairId: number,
+  opts: { releaseSharedBackboneIfUnused: boolean; entryProfileId: number; exitProfileId: number },
+): void {
+  const bbKey = backboneLinkKey(opts.entryProfileId, opts.exitProfileId);
+  const tx = db.transaction(() => {
+    db.query(`DELETE FROM host_port_allocations WHERE relay_pair_id = ?`).run(pairId);
+    if (opts.releaseSharedBackboneIfUnused) {
+      const chainPeers = countChainsUsingBackboneLink(db, opts.entryProfileId, opts.exitProfileId, pairId);
+      const allocPeers =
+        db
+          .query<{ c: number }, [number, number, number]>(
+            `SELECT COUNT(DISTINCT relay_pair_id) AS c FROM host_port_allocations
+             WHERE relay_pair_id IS NOT NULL AND relay_pair_id <> ?
+               AND vpn_profile_id IN (?, ?)`,
+          )
+          .get(pairId, opts.entryProfileId, opts.exitProfileId)?.c ?? 0;
+      if (chainPeers === 0 && allocPeers === 0) {
+        db.query(`DELETE FROM host_port_allocations WHERE backbone_link_key = ?`).run(bbKey);
+      }
+    }
+  });
+  tx();
+}
+
+/** Map profile+side ports for overlap checks in tests. */
+export function portsOnProfile(db: Database, vpnProfileId: number): Set<string> {
+  return loadUsedPortKeys(db, vpnProfileId);
+}
