@@ -178,6 +178,103 @@ describe("observability persistence", () => {
     expect(hy2?.availability.pct24h).toBe(100);
   });
 
+  test("passing distributed profile probe clears stale last_error", async () => {
+    const db = new Database(":memory:");
+    migrate(db);
+    const enc = await encryptVpnPassword(MASTER, "pw");
+    db.query(
+      `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce, operational_status)
+       VALUES ('e', '192.0.2.1', 22, 'root', ?, ?, 'working'),
+              ('x', '192.0.2.2', 22, 'root', ?, ?, 'working')`,
+    ).run(enc.ciphertext, enc.nonce, enc.ciphertext, enc.nonce);
+    const config = relayPairConfigSchema.parse({
+      name: "pair",
+      entryAddresses: { ipv4: "192.0.2.1" },
+      exitAddresses: { ipv4: "192.0.2.2", tlsName: "sub.example.test" },
+    });
+    const secrets = await generateRelayPairSecrets();
+    db.query(
+      `INSERT INTO relay_pairs (name, entry_profile_id, exit_profile_id, config_json) VALUES ('p', 1, 2, ?)`,
+    ).run(JSON.stringify(config));
+    const enabled = resolveEnabledDistributedProfileKinds(config, secrets);
+    const nowMs = Date.now();
+    const probedAt = new Date(nowMs).toISOString();
+
+    recordDistributedProfileObservability({
+      db,
+      relayPairId: 1,
+      nowMs,
+      probedAt,
+      traffic: new Map(),
+      probes: [{ kind: "hysteria2", ok: false, latencyMs: null, error: "stats endpoint closed" }],
+      enabledKinds: enabled,
+    });
+    let lastErr = db
+      .query<{ last_error: string | null }, [number, string]>(
+        "SELECT last_error FROM relay_distributed_profile_metrics WHERE relay_pair_id = ? AND profile_kind = ?",
+      )
+      .get(1, "hysteria2");
+    expect(lastErr?.last_error).toBe("stats endpoint closed");
+
+    recordDistributedProfileObservability({
+      db,
+      relayPairId: 1,
+      nowMs: nowMs + 1,
+      probedAt: new Date(nowMs + 1).toISOString(),
+      traffic: new Map(),
+      probes: [{ kind: "hysteria2", ok: true, latencyMs: 5, error: null }],
+      enabledKinds: enabled,
+    });
+    lastErr = db
+      .query<{ last_error: string | null; last_error_at: string | null }, [number, string]>(
+        "SELECT last_error, last_error_at FROM relay_distributed_profile_metrics WHERE relay_pair_id = ? AND profile_kind = ?",
+      )
+      .get(1, "hysteria2");
+    expect(lastErr?.last_error).toBeNull();
+    expect(lastErr?.last_error_at).toBeNull();
+  });
+
+  test("passing chain segment probe clears stale last_error", async () => {
+    const db = new Database(":memory:");
+    migrate(db);
+    const chainId = await seedChain(db, 3);
+    const segments = listChainTunnelSegments(db).filter((s) => s.chainId === chainId);
+    ensureChainSegmentMetricRows(db, segments);
+    const seg = segments[0]!;
+    const probedAt = new Date().toISOString();
+
+    recordChainSegmentProbe({
+      db,
+      segment: seg,
+      probedAt,
+      ok: false,
+      latencyMs: null,
+      error: "connection refused",
+    });
+    let row = db
+      .query<{ last_error: string | null }, [number, number]>(
+        "SELECT last_error FROM chain_segment_tunnel_metrics WHERE chain_id = ? AND segment_index = ?",
+      )
+      .get(seg.chainId, seg.segmentIndex);
+    expect(row?.last_error).toBe("connection refused");
+
+    recordChainSegmentProbe({
+      db,
+      segment: seg,
+      probedAt: new Date().toISOString(),
+      ok: true,
+      latencyMs: 18,
+      error: null,
+    });
+    row = db
+      .query<{ last_error: string | null; last_error_at: string | null }, [number, number]>(
+        "SELECT last_error, last_error_at FROM chain_segment_tunnel_metrics WHERE chain_id = ? AND segment_index = ?",
+      )
+      .get(seg.chainId, seg.segmentIndex);
+    expect(row?.last_error).toBeNull();
+    expect(row?.last_error_at).toBeNull();
+  });
+
   test("multi-hop chain (>2) yields independent segment rows and rollup", async () => {
     const db = new Database(":memory:");
     migrate(db);

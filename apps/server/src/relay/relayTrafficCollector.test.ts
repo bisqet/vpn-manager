@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { migrate } from "../db/migrate";
 import { encryptVpnPassword } from "../crypto/vpnSecret";
@@ -14,6 +14,7 @@ import {
   parseSingboxClashConnections,
   parseV2rayStatsGrpcBase64,
   parseXrayStatsQueryOutput,
+  RELAY_STATS_SSH_STDOUT_LIMIT,
   resolveSubscriberToken,
   syncRelayPairTrafficStats,
   type SingboxConnSnapshot,
@@ -429,6 +430,147 @@ describe("SQLite accumulation, live sync, and users traffic API", () => {
     });
     const expJson = (await expRes.json()) as { user: { status: string } };
     expect(expJson.user.status).toBe("expired");
+  });
+
+  test("syncRelayPairTrafficStats uses elevated stdoutLimit and parses xray stats larger than 16 KiB", async () => {
+    const { db, masterKey, token } = await seedDbWithPair();
+    const paddingStat = {
+      name: `user>>>pad-${"x".repeat(200)}>>>traffic>>>uplink`,
+      value: "1",
+    };
+    const statEntries = Array.from({ length: 90 }, () => paddingStat);
+    statEntries.push({ name: `user>>>${token}>>>traffic>>>uplink`, value: "4242" });
+    const xrayBody = JSON.stringify({ stat: statEntries });
+    expect(xrayBody.length).toBeGreaterThan(16 * 1024);
+
+    const mockSsh = async (opts: {
+      remoteScript: string;
+      stdoutLimit?: number;
+    }) => {
+      if (opts.remoteScript.includes("===SECTION:hy2_traffic===")) {
+        expect(opts.stdoutLimit).toBe(RELAY_STATS_SSH_STDOUT_LIMIT);
+        return {
+          code: 0,
+          stdout: [
+            "===SECTION:hy2_traffic===",
+            "{}",
+            "===SECTION:hy2_online===",
+            "{}",
+            "===SECTION:hy2b_traffic===",
+            "{}",
+            "===SECTION:hy2b_online===",
+            "{}",
+            "===SECTION:xray_exit===",
+            xrayBody,
+            "===SECTION:sb_tuic===",
+            "{}",
+            "===SECTION:sb_vision===",
+            "{}",
+          ].join("\n"),
+          stderr: "",
+        };
+      }
+      return { code: 0, stdout: "", stderr: "" };
+    };
+
+    const res = await syncRelayPairTrafficStats({
+      db,
+      masterKey,
+      relayPairId: 1,
+      sshExec: mockSsh,
+      singboxCache: new Map(),
+    });
+    expect(res.ok).toBe(true);
+    expect(res.updatedSubscribers).toBe(1);
+    const sub = db
+      .query<{ traffic_upload: number }, [number]>(
+        "SELECT traffic_upload FROM relay_subscribers WHERE relay_pair_id = ?",
+      )
+      .get(1);
+    expect(sub?.traffic_upload).toBe(4242);
+  });
+
+  test("exit on-chain journal failure does not block xray traffic stats persistence", async () => {
+    const { db, masterKey, token } = await seedDbWithPair();
+    const mockSsh = async (opts: { remoteScript: string }) => {
+      if (opts.remoteScript.includes("onchain_exit_logs")) {
+        throw new Error("journalctl timed out");
+      }
+      if (opts.remoteScript.includes("===SECTION:hy2_traffic===")) {
+        return {
+          code: 0,
+          stdout: [
+            "===SECTION:hy2_traffic===",
+            JSON.stringify({ [token]: { tx: 11, rx: 22 } }),
+            "===SECTION:hy2_online===",
+            "{}",
+            "===SECTION:hy2b_traffic===",
+            "{}",
+            "===SECTION:hy2b_online===",
+            "{}",
+            "===SECTION:xray_exit===",
+            JSON.stringify({
+              stat: [{ name: `user>>>${token}>>>traffic>>>downlink`, value: "33" }],
+            }),
+            "===SECTION:sb_tuic===",
+            "{}",
+            "===SECTION:sb_vision===",
+            "{}",
+          ].join("\n"),
+          stderr: "",
+        };
+      }
+      return { code: 0, stdout: "", stderr: "" };
+    };
+
+    const warnSpy = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const res = await syncRelayPairTrafficStats({
+        db,
+        masterKey,
+        relayPairId: 1,
+        sshExec: mockSsh,
+        singboxCache: new Map(),
+      });
+      expect(res.ok).toBe(true);
+      expect(res.updatedSubscribers).toBe(1);
+      const sub = db
+        .query<{ traffic_upload: number; traffic_download: number }, [number]>(
+          "SELECT traffic_upload, traffic_download FROM relay_subscribers WHERE relay_pair_id = ?",
+        )
+        .get(1);
+      expect(sub?.traffic_upload).toBe(11);
+      expect(sub?.traffic_download).toBe(55);
+      expect(warnSpy.mock.calls.some((c) => String(c[0]).includes("[relay-traffic]"))).toBe(true);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  test("syncRelayPairTrafficStats logs exit stats probe failures", async () => {
+    const { db, masterKey } = await seedDbWithPair();
+    const mockSsh = async () => {
+      throw new Error("SSH transport reset");
+    };
+    const warnSpy = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const res = await syncRelayPairTrafficStats({
+        db,
+        masterKey,
+        relayPairId: 1,
+        sshExec: mockSsh,
+      });
+      expect(res.ok).toBe(false);
+      expect(
+        warnSpy.mock.calls.some(
+          (c) =>
+            String(c[0]).includes("[relay-traffic]") &&
+            String(c[0]).includes("exit stats probe failed"),
+        ),
+      ).toBe(true);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   test("syncRelayPairTrafficStats uses v2ray_api deltas without double-counting Clash API, preserving online", async () => {
