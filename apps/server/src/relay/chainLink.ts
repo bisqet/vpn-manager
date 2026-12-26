@@ -8,6 +8,7 @@ import { ALL_RELAY_PROFILE_KINDS } from "./relayProfileCatalog";
 import { PROFILE_LABELS, resolveSidecarTls } from "./relayProfileNames";
 import { pairNamespace, backboneNamespace } from "./isolation";
 import { relayPairConfigSchema, type RelayApplyStatus, type RelayHealthSnapshot } from "./types";
+import { resolvePairEffectiveBackboneMode } from "./resolvePairBackboneMode";
 
 export type ChainRelaySummary = {
   relayPairId: number;
@@ -35,6 +36,8 @@ export type ChainRelaySummary = {
   };
   protocols: string[];
   shareBackbone: boolean | null;
+  backboneNetworkMode: "inherit" | "auto" | "free" | "censored";
+  effectiveBackboneMode: "auto" | "free" | "censored";
   pairNamespace: string | null;
   allocatedPorts: {
     entry: Record<string, number>;
@@ -252,6 +255,8 @@ export function buildChainRelaySummary(
     },
     protocols,
     shareBackbone,
+    backboneNetworkMode: config.backboneNetworkMode ?? "inherit",
+    effectiveBackboneMode: resolvePairEffectiveBackboneMode(db, entryProfileId, exitProfileId, config),
     pairNamespace: bbNs ?? pairNs,
     allocatedPorts,
   };

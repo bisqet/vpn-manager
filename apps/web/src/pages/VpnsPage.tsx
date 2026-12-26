@@ -23,6 +23,9 @@ export type VpnProfile = {
   mgmtTunnel?: MgmtTunnelSummary | null;
   createdAt: string;
   updatedAt: string;
+  networkEnvironment?: "auto" | "free" | "censored";
+  countryCode?: string | null;
+  networkEnvironmentUserSet?: boolean;
 };
 
 type CheckProfileResponse = {
@@ -52,6 +55,7 @@ type ProfileFormValues = {
   sshPort: string;
   sshUser: string;
   sshPassword: string;
+  networkEnvironment: "auto" | "free" | "censored";
 };
 
 type ValidatedProfilePayload = {
@@ -60,6 +64,7 @@ type ValidatedProfilePayload = {
   sshPort: number;
   sshUser: string;
   sshPassword?: string;
+  networkEnvironment: "auto" | "free" | "censored";
 };
 
 type ModalState =
@@ -83,6 +88,7 @@ function createProfile(payload: {
   sshPort: number;
   sshUser: string;
   sshPassword: string;
+  networkEnvironment?: "auto" | "free" | "censored";
 }) {
   return apiFetch<VpnProfile>("/api/profiles", {
     method: "POST",
@@ -98,6 +104,7 @@ function updateProfile(
     sshPort?: number;
     sshUser?: string;
     sshPassword?: string;
+    networkEnvironment?: "auto" | "free" | "censored";
   },
 ) {
   return apiFetch<VpnProfile>(`/api/profiles/${id}`, {
@@ -156,6 +163,7 @@ function getInitialValues(modalState: ModalState): ProfileFormValues {
       sshPort: String(modalState.profile.sshPort),
       sshUser: modalState.profile.sshUser,
       sshPassword: "",
+      networkEnvironment: modalState.profile.networkEnvironment ?? "auto",
     };
   }
 
@@ -165,6 +173,7 @@ function getInitialValues(modalState: ModalState): ProfileFormValues {
     sshPort: "22",
     sshUser: "root",
     sshPassword: "",
+    networkEnvironment: "auto",
   };
 }
 
@@ -215,6 +224,7 @@ function validateFormValues(
     host,
     sshPort,
     sshUser,
+    networkEnvironment: values.networkEnvironment,
   };
 
   if (values.sshPassword) {
@@ -524,6 +534,7 @@ export default function VpnsPage() {
     sshPort: "22",
     sshUser: "root",
     sshPassword: "",
+    networkEnvironment: "auto",
   });
   const [formError, setFormError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -694,6 +705,7 @@ export default function VpnsPage() {
         sshPort: validated.payload.sshPort,
         sshUser: validated.payload.sshUser,
         sshPassword: validated.payload.sshPassword!,
+        networkEnvironment: validated.payload.networkEnvironment,
       });
       return;
     }
@@ -1074,6 +1086,27 @@ export default function VpnsPage() {
                   type="password"
                   value={formValues.sshPassword}
                 />
+              </label>
+
+              <label style={labelStyle}>
+                Backbone network
+                <select
+                  style={inputStyle}
+                  value={formValues.networkEnvironment}
+                  onChange={(event) =>
+                    setFormValues((current) => ({
+                      ...current,
+                      networkEnvironment: event.target.value as ProfileFormValues["networkEnvironment"],
+                    }))
+                  }
+                >
+                  <option value="auto">Auto (censored countries → Censored)</option>
+                  <option value="free">Free internet</option>
+                  <option value="censored">Censored</option>
+                </select>
+                <span style={{ fontSize: "0.85rem", color: "var(--muted, #6b7280)" }}>
+                  Auto assigns Censored for RU/CN/IR and other censored regions when GeoIP detects them.
+                </span>
               </label>
 
               {formError ? <div style={errorStyle}>{formError}</div> : null}

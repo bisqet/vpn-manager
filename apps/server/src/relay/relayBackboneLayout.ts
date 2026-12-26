@@ -5,6 +5,7 @@ import {
   backboneStateDir,
   backboneXrayApiServer,
   portOnSide,
+  portOnSideOptional,
   tier5InternalDomain,
 } from "./relayRenderContext";
 
@@ -31,9 +32,12 @@ export type BackboneLayout = {
   tier4TuicSocksPort: number;
   tier5ReversePort: number;
   tier6CdnPort: number;
+  free1Ss2022Port: number | undefined;
+  free2VlessTlsPort: number | undefined;
+  free5VlessGrpcPort: number | undefined;
   xrayApiPort: number;
   activeProbePort: number;
-  tierProbePorts: Record<1 | 2 | 3 | 4 | 5, number>;
+  tierProbePorts: Partial<Record<1 | 2 | 3 | 4 | 5 | 6 | 7 | 8, number>>;
   ruHubSocksPort: number;
   xrayApiServer: string;
   tier5ReverseDomain: string;
@@ -47,7 +51,7 @@ export type BackboneLayout = {
 export function backboneLayout(ctx: RelayRenderContext): BackboneLayout {
   const entryEtc = backboneEntryEtc(ctx);
   const exitEtc = backboneExitEtc(ctx);
-  const tierProbe = (n: 1 | 2 | 3 | 4 | 5) =>
+  const tierProbe = (n: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8) =>
     portOnSide(ctx, "entry", `bb_tier_probe_${n}`) as number;
   return {
     entryEtc,
@@ -71,15 +75,16 @@ export function backboneLayout(ctx: RelayRenderContext): BackboneLayout {
     tier4TuicSocksPort: portOnSide(ctx, "entry", "bb_tier4_tuic_socks"),
     tier5ReversePort: portOnSide(ctx, "entry", "bb_tier5_reverse"),
     tier6CdnPort: portOnSide(ctx, "exit", "bb_tier6_cdn"),
+    free1Ss2022Port: portOnSideOptional(ctx, "exit", "bb_free1_ss2022"),
+    free2VlessTlsPort: portOnSideOptional(ctx, "exit", "bb_free2_vless_tls"),
+    free5VlessGrpcPort: portOnSideOptional(ctx, "exit", "bb_free5_vless_grpc"),
     xrayApiPort: portOnSide(ctx, "entry", "bb_xray_api"),
     activeProbePort: portOnSide(ctx, "entry", "bb_active_probe_socks"),
-    tierProbePorts: {
-      1: tierProbe(1),
-      2: tierProbe(2),
-      3: tierProbe(3),
-      4: tierProbe(4),
-      5: tierProbe(5),
-    },
+    tierProbePorts: Object.fromEntries(
+      ([1, 2, 3, 4, 5, 6, 7, 8] as const)
+        .map((n) => [n, portOnSideOptional(ctx, "entry", `bb_tier_probe_${n}`)] as const)
+        .filter(([, port]) => port != null),
+    ) as Partial<Record<1 | 2 | 3 | 4 | 5 | 6 | 7 | 8, number>>,
     ruHubSocksPort: portOnSide(ctx, "exit", "bb_ru_hub_socks"),
     xrayApiServer: backboneXrayApiServer(ctx),
     tier5ReverseDomain: tier5InternalDomain(ctx),

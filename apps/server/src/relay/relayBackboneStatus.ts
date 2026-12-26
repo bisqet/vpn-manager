@@ -18,6 +18,8 @@ import {
 } from "./xrayTieredBackbone/backboneAvailability";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import type { RelayPairConfig } from "./types";
+import { resolvePairEffectiveBackboneMode } from "./resolvePairBackboneMode";
+import type { BackboneAutoRegimeStatus } from "./xrayTieredBackbone/backboneAvailability";
 
 const statusCache = new Map<number, { at: number; status: BackboneChainStatus }>();
 const CACHE_MS = 45_000;
@@ -78,13 +80,17 @@ export async function fetchRelayBackboneChainStatus(opts: {
   const statePath = renderCtx ? backboneStatePath(renderCtx) : "/var/lib/vpn-backbone/state.json";
   const eventsPath = renderCtx ? backboneEventsPath(renderCtx) : "/var/lib/vpn-backbone/events.jsonl";
 
+  const autoRegimePath = renderCtx ? `${renderCtx.entry.stateDir}/auto_regime.json` : "/var/lib/vpn-backbone/auto_regime.json";
   const script = `set -euo pipefail
 state=''
 events=''
+regime=''
 if [ -f '${statePath}' ]; then state=$(cat '${statePath}'); fi
 if [ -f '${eventsPath}' ]; then events=$(tail -n 5000 '${eventsPath}'); fi
+if [ -f '${autoRegimePath}' ]; then regime=$(cat '${autoRegimePath}'); fi
 printf 'STATE_JSON_BEGIN\\n%s\\nSTATE_JSON_END\\n' "$state"
 printf 'EVENTS_TEXT_BEGIN\\n%s\\nEVENTS_TEXT_END\\n' "$events"
+printf 'REGIME_JSON_BEGIN\\n%s\\nREGIME_JSON_END\\n' "$regime"
 `;
 
   const res = await execSshWithMgmtTunnelFallback(opts.sshExec, entryTarget, {
@@ -105,9 +111,39 @@ printf 'EVENTS_TEXT_BEGIN\\n%s\\nEVENTS_TEXT_END\\n' "$events"
     }
   }
 
+  const regimeBlock = res.stdout.split("REGIME_JSON_BEGIN\n")[1]?.split("\nREGIME_JSON_END")[0]?.trim() ?? "";
+  let autoRegime: BackboneAutoRegimeStatus | null = null;
+  if (regimeBlock) {
+    try {
+      const parsed = JSON.parse(regimeBlock) as {
+        regime?: string;
+        free_clean_probe_streak?: number;
+        latch_backoff_level?: number;
+      };
+      const level = Number(parsed.latch_backoff_level ?? 0);
+      autoRegime = {
+        regime: parsed.regime === "CENSORED_LATCHED" ? "CENSORED_LATCHED" : "FREE_PREFERRED",
+        free_clean_probe_streak: Number(parsed.free_clean_probe_streak ?? 0),
+        latch_backoff_level: level,
+        suggest_pin_server_censored: level >= 2,
+      };
+    } catch {
+      autoRegime = null;
+    }
+  }
+
+  const effectiveBackboneMode = resolvePairEffectiveBackboneMode(
+    opts.db,
+    row.entry_profile_id,
+    row.exit_profile_id,
+    config,
+  );
+
   const status = computeBackboneChainStatus({
     events: parseBackboneEventsJsonl(eventsBlock),
     state,
+    effectiveBackboneMode,
+    autoRegime,
   });
   statusCache.set(opts.relayPairId, { at: Date.now(), status });
   return status;

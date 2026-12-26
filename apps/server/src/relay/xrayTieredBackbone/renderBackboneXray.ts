@@ -10,19 +10,68 @@ import {
   tier5ReverseDialOutboundTag,
 } from "./constants";
 import type { RelayRenderContext } from "../relayRenderContext";
+import type { EffectiveBackboneNetworkMode } from "../../vpn/networkEnvironment";
 import { backboneLayout } from "../relayBackboneLayout";
-import { buildDefaultBackboneLadder, serializeBackboneLadder } from "./ladder";
+import { buildBackboneLadderForMode, buildDefaultBackboneLadder, serializeBackboneLadder } from "./ladder";
 import { entryForwardInboundTags, entryForwardInbounds, exitForwardDispatcherInbound } from "./renderForwards";
 import type { Tier2TlsPlan } from "./tier2Domain";
+import { defaultSslipDomainForExit } from "./tier2Domain";
 import type { BackboneTierId } from "./tiers";
 import { probeInboundTag, probeRuleTag, probeableBackboneTiers, tierProbeNumber } from "./tiers";
 import { tier5ReverseTcpSockopt, withTcpSockopt, withTier5ReverseTcpSockopt } from "./tcpSockopt";
-import { backboneTier6CdnVlessUuid, backboneVlessUuidFromSyncKey } from "./vlessUuid";
+import {
+  backboneSs2022PasswordFromSyncKey,
+  backboneTier6CdnVlessUuid,
+  backboneVlessUuidFromSyncKey,
+} from "./vlessUuid";
 import { mergeXrayOnChainObservabilityLog } from "../../observability/onChainLogConfig";
 
 type Json = Record<string, unknown>;
 
 const REALITY_BACKBONE_TAG = "relay-backbone-reality";
+const FREE_VLESS_GRPC_SERVICE = "vpnmgr-backbone-grpc";
+
+type BackboneRenderOpts = {
+  tier2?: Tier2TlsPlan | null;
+  activeTier?: BackboneTierId;
+  effectiveBackboneMode?: EffectiveBackboneNetworkMode;
+};
+
+function resolveBackboneLadder(
+  config: RelayPairConfig,
+  opts: { tier2?: Tier2TlsPlan | null; effectiveBackboneMode?: EffectiveBackboneNetworkMode },
+): BackboneTierId[] {
+  const tier2Enabled = Boolean(opts.tier2);
+  if (opts.effectiveBackboneMode != null) {
+    return buildBackboneLadderForMode(config, opts.effectiveBackboneMode, { tier2Enabled });
+  }
+  return buildDefaultBackboneLadder(config, { tier2Enabled });
+}
+
+function ladderHas(ladder: BackboneTierId[], tier: BackboneTierId): boolean {
+  return ladder.includes(tier);
+}
+
+function freeVlessTlsServerName(config: RelayPairConfig, tier2Plan: Tier2TlsPlan | null): string {
+  if (tier2Plan?.domain) return tier2Plan.domain;
+  const tlsName = config.exitAddresses.tlsName?.trim();
+  if (tlsName && !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(tlsName)) return tlsName;
+  return defaultSslipDomainForExit(config.exitAddresses.ipv4.trim());
+}
+
+function freeVlessTlsCertFiles(tier2Plan: Tier2TlsPlan | null, exitEtc: string): {
+  certificateFile: string;
+  keyFile: string;
+} {
+  if (tier2Plan) {
+    return { certificateFile: tier2Plan.certPath, keyFile: tier2Plan.keyPath };
+  }
+  const certDir = `${exitEtc}/certs/free-tls`;
+  return {
+    certificateFile: `${certDir}/fullchain.pem`,
+    keyFile: `${certDir}/privkey.pem`,
+  };
+}
 
 function freedomAllowAll(tag: string, extra?: Record<string, unknown>): Json {
   return {
@@ -176,47 +225,144 @@ function udpBridgeSocksOutbound(tag: string, port: number): Json {
   };
 }
 
+function free1Ss2022Outbound(exitIp: string, port: number, password: string): Json {
+  return {
+    tag: "free1-ss2022",
+    protocol: "shadowsocks",
+    settings: {
+      servers: [
+        {
+          address: exitIp,
+          port,
+          method: "2022-blake3-aes-128-gcm",
+          password,
+        },
+      ],
+    },
+  };
+}
+
+function free2VlessTlsOutbound(
+  exitIp: string,
+  port: number,
+  uuid: string,
+  serverName: string,
+): Json {
+  return vlessFlatOutbound({
+    tag: "free2-vless-tls",
+    address: exitIp,
+    port,
+    id: uuid,
+    flow: "xtls-rprx-vision",
+    streamSettings: withTcpSockopt({
+      network: "tcp",
+      security: "tls",
+      tlsSettings: {
+        serverName,
+        alpn: ["h2", "http/1.1"],
+        fingerprint: "chrome",
+        allowInsecure: false,
+      },
+    }),
+  });
+}
+
+function free5VlessGrpcOutbound(
+  exitIp: string,
+  port: number,
+  uuid: string,
+  serverName: string,
+): Json {
+  return vlessFlatOutbound({
+    tag: "free5-vless-grpc",
+    address: exitIp,
+    port,
+    id: uuid,
+    streamSettings: withTcpSockopt({
+      network: "grpc",
+      security: "tls",
+      tlsSettings: {
+        serverName,
+        alpn: ["h2"],
+        fingerprint: "chrome",
+        allowInsecure: false,
+      },
+      grpcSettings: {
+        serviceName: FREE_VLESS_GRPC_SERVICE,
+      },
+    }),
+  });
+}
+
+type TierProbePort = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+
 export function renderEntryBackboneXray(
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
   services: RatholeServiceDef[],
   ctx: RelayRenderContext,
-  opts: { tier2?: Tier2TlsPlan | null; activeTier?: BackboneTierId },
+  opts: BackboneRenderOpts,
 ): string {
   const layout = backboneLayout(ctx);
   const exitIp = config.exitAddresses.ipv4;
   const uuid = backboneVlessUuidFromSyncKey(secrets.subscriptionSyncKey);
+  const ssPassword = backboneSs2022PasswordFromSyncKey(secrets.subscriptionSyncKey);
   const reality = secrets.panelRealityByTag?.[REALITY_BACKBONE_TAG];
-  if (!reality?.publicKeyB64 || !reality.privateKeyB64 || !reality.shortIds[0]) {
+  const ladder = resolveBackboneLadder(config, opts);
+  const freeTlsName = freeVlessTlsServerName(config, opts.tier2 ?? null);
+
+  const needsReality =
+    ladderHas(ladder, "tier1-reality") ||
+    ladderHas(ladder, "tier5-reverse");
+  if (needsReality && (!reality?.publicKeyB64 || !reality.privateKeyB64 || !reality.shortIds[0])) {
     throw new Error("relay render: missing relay-backbone-reality material");
   }
-  const ladder = buildDefaultBackboneLadder(config, {
-    tier2Enabled: Boolean(opts.tier2),
-  });
-  const outbounds: Json[] = [
-    tier1Outbound(exitIp, layout.tier1RealityPort, uuid, {
-      publicKey: reality.publicKeyB64,
-      shortId: reality.shortIds[0]!,
-      sni: DEFAULT_TCP_REALITY_SNI,
-    }),
-    freedomAllowAll("direct"),
-    { tag: "block", protocol: "blackhole", settings: {} },
-    udpBridgeSocksOutbound("tier3-hy2", layout.tier3Hy2SocksPort),
-    udpBridgeSocksOutbound("tier4-tuic", layout.tier4TuicSocksPort),
-  ];
 
-  if (opts.tier2) {
-    outbounds.splice(
-      1,
-      0,
-      tier2Outbound(exitIp, opts.tier2.domain, layout.tier2XhttpTlsPort, uuid),
+  const tierOutbounds: Json[] = [];
+  if (ladderHas(ladder, "tier1-reality") && reality) {
+    tierOutbounds.push(
+      tier1Outbound(exitIp, layout.tier1RealityPort, uuid, {
+        publicKey: reality.publicKeyB64,
+        shortId: reality.shortIds[0]!,
+        sni: DEFAULT_TCP_REALITY_SNI,
+      }),
     );
+  }
+  if (ladderHas(ladder, "tier2-xhttp-tls") && opts.tier2) {
+    tierOutbounds.push(tier2Outbound(exitIp, opts.tier2.domain, layout.tier2XhttpTlsPort, uuid));
+  }
+  if (ladderHas(ladder, "free1-ss2022")) {
+    tierOutbounds.push(free1Ss2022Outbound(exitIp, layout.free1Ss2022Port, ssPassword));
+  }
+  if (ladderHas(ladder, "free2-vless-tls")) {
+    tierOutbounds.push(free2VlessTlsOutbound(exitIp, layout.free2VlessTlsPort, uuid, freeTlsName));
+  }
+  if (ladderHas(ladder, "free5-vless-grpc")) {
+    tierOutbounds.push(free5VlessGrpcOutbound(exitIp, layout.free5VlessGrpcPort, uuid, freeTlsName));
+  }
+  if (ladderHas(ladder, "tier3-hy2")) {
+    tierOutbounds.push(udpBridgeSocksOutbound("tier3-hy2", layout.tier3Hy2SocksPort));
+  }
+  if (ladderHas(ladder, "free3-hy2")) {
+    tierOutbounds.push(udpBridgeSocksOutbound("free3-hy2", layout.tier3Hy2SocksPort));
+  }
+  if (ladderHas(ladder, "tier4-tuic")) {
+    tierOutbounds.push(udpBridgeSocksOutbound("tier4-tuic", layout.tier4TuicSocksPort));
+  }
+  if (ladderHas(ladder, "free4-tuic")) {
+    tierOutbounds.push(udpBridgeSocksOutbound("free4-tuic", layout.tier4TuicSocksPort));
   }
 
   const cdnCf = activeCdnFallback(config);
-  if (ladder.includes("tier6-cdn") && cdnCf) {
-    outbounds.push(tier6CdnOutbound(cdnCf, backboneTier6CdnVlessUuid(secrets), secrets));
+  if (ladderHas(ladder, "tier6-cdn") && cdnCf) {
+    tierOutbounds.push(tier6CdnOutbound(cdnCf, backboneTier6CdnVlessUuid(secrets), secrets));
   }
+
+  const outbounds: Json[] = [
+    ...tierOutbounds,
+    freedomAllowAll("direct"),
+    { tag: "block", protocol: "blackhole", settings: {} },
+  ];
 
   const probeTiers = probeableBackboneTiers(ladder);
   const probeInbounds = probeTiers.flatMap((tier) => {
@@ -227,7 +373,7 @@ export function renderEntryBackboneXray(
       {
         tag: inbound,
         listen: "127.0.0.1",
-        port: layout.tierProbePorts[num as 1 | 2 | 3 | 4 | 5],
+        port: layout.tierProbePorts[num as TierProbePort],
         protocol: "socks",
         settings: { auth: "noauth", udp: true },
       },
@@ -246,8 +392,8 @@ export function renderEntryBackboneXray(
       ruleTag,
     });
   }
-  const tier5Enabled = ladder.includes("tier5-reverse");
-  if (tier5Enabled) {
+  const tier5Enabled = ladderHas(ladder, "tier5-reverse");
+  if (tier5Enabled && reality) {
     routingRules.push({
       type: "field",
       inboundTag: ["tier5-portal-in"],
@@ -271,7 +417,7 @@ export function renderEntryBackboneXray(
         protocol: "dokodemo-door",
         settings: { address: "127.0.0.1" },
       },
-      ...(tier5Enabled
+      ...(tier5Enabled && reality
         ? [
             {
               tag: "tier5-portal-in",
@@ -331,24 +477,39 @@ export function renderExitBackboneXray(
   secrets: RelayPairSecrets,
   services: RatholeServiceDef[],
   ctx: RelayRenderContext,
-  opts: { tier2?: Tier2TlsPlan | null },
+  opts: Omit<BackboneRenderOpts, "activeTier">,
 ): string {
   const layout = backboneLayout(ctx);
   const entryIp = config.entryAddresses.ipv4;
   const uuid = backboneVlessUuidFromSyncKey(secrets.subscriptionSyncKey);
+  const ssPassword = backboneSs2022PasswordFromSyncKey(secrets.subscriptionSyncKey);
   const reality = secrets.panelRealityByTag?.[REALITY_BACKBONE_TAG];
-  if (!reality?.privateKeyB64 || !reality.shortIds[0] || !reality.publicKeyB64) {
+  const tier2Plan = opts.tier2;
+  const ladder = resolveBackboneLadder(config, opts);
+  const tier5Enabled = ladderHas(ladder, "tier5-reverse");
+  const freeTlsName = freeVlessTlsServerName(config, tier2Plan ?? null);
+  const freeTlsCerts = freeVlessTlsCertFiles(tier2Plan ?? null, layout.exitEtc);
+
+  const needsReality =
+    ladderHas(ladder, "tier1-reality") ||
+    tier5Enabled;
+  if (needsReality && (!reality?.privateKeyB64 || !reality.shortIds[0] || !reality.publicKeyB64)) {
     throw new Error("relay render: missing relay-backbone-reality material");
   }
 
-  const tier2Plan = opts.tier2;
-  const ladder = buildDefaultBackboneLadder(config, {
-    tier2Enabled: Boolean(tier2Plan),
-  });
-  const tier5Enabled = ladder.includes("tier5-reverse");
-
   const inbounds: Json[] = [
+    exitForwardDispatcherInbound(),
     {
+      tag: "ru-hub",
+      listen: "127.0.0.1",
+      port: layout.ruHubSocksPort,
+      protocol: "socks",
+      settings: { auth: "noauth", udp: true },
+    },
+  ];
+
+  if (ladderHas(ladder, "tier1-reality") && reality) {
+    inbounds.unshift({
       tag: "tier1-reality-in",
       listen: "0.0.0.0",
       port: layout.tier1RealityPort,
@@ -365,18 +526,10 @@ export function renderExitBackboneXray(
         },
       },
       sniffing: { enabled: true, destOverride: ["http", "tls"], routeOnly: true },
-    },
-    exitForwardDispatcherInbound(),
-    {
-      tag: "ru-hub",
-      listen: "127.0.0.1",
-      port: layout.ruHubSocksPort,
-      protocol: "socks",
-      settings: { auth: "noauth", udp: true },
-    },
-  ];
+    });
+  }
 
-  if (opts.tier2) {
+  if (ladderHas(ladder, "tier2-xhttp-tls") && opts.tier2) {
     inbounds.push({
       tag: "tier2-xhttp-in",
       listen: "127.0.0.1",
@@ -391,7 +544,77 @@ export function renderExitBackboneXray(
     });
   }
 
-  const backboneInboundTags = ["tier1-reality-in", ...(opts.tier2 ? ["tier2-xhttp-in"] : [])];
+  if (ladderHas(ladder, "free1-ss2022")) {
+    inbounds.push({
+      tag: "free1-ss2022-in",
+      listen: "0.0.0.0",
+      port: layout.free1Ss2022Port,
+      protocol: "shadowsocks",
+      settings: {
+        method: "2022-blake3-aes-128-gcm",
+        password: ssPassword,
+        network: "tcp,udp",
+      },
+      sniffing: { enabled: true, destOverride: ["http", "tls"], routeOnly: true },
+    });
+  }
+
+  if (ladderHas(ladder, "free2-vless-tls")) {
+    inbounds.push({
+      tag: "free2-vless-tls-in",
+      listen: "0.0.0.0",
+      port: layout.free2VlessTlsPort,
+      protocol: "vless",
+      settings: {
+        clients: [{ id: uuid, email: "backbone-free-tls@entry", flow: "xtls-rprx-vision" }],
+        decryption: "none",
+      },
+      streamSettings: {
+        network: "tcp",
+        security: "tls",
+        tlsSettings: {
+          serverName: freeTlsName,
+          alpn: ["h2", "http/1.1"],
+          certificates: [freeTlsCerts],
+        },
+      },
+      sniffing: { enabled: true, destOverride: ["http", "tls"], routeOnly: true },
+    });
+  }
+
+  if (ladderHas(ladder, "free5-vless-grpc")) {
+    inbounds.push({
+      tag: "free5-vless-grpc-in",
+      listen: "0.0.0.0",
+      port: layout.free5VlessGrpcPort,
+      protocol: "vless",
+      settings: {
+        clients: [{ id: uuid, email: "backbone-free-grpc@entry" }],
+        decryption: "none",
+      },
+      streamSettings: {
+        network: "grpc",
+        security: "tls",
+        tlsSettings: {
+          serverName: freeTlsName,
+          alpn: ["h2"],
+          certificates: [freeTlsCerts],
+        },
+        grpcSettings: {
+          serviceName: FREE_VLESS_GRPC_SERVICE,
+        },
+      },
+      sniffing: { enabled: true, destOverride: ["http", "tls"], routeOnly: true },
+    });
+  }
+
+  const backboneInboundTags = [
+    ...(ladderHas(ladder, "tier1-reality") ? ["tier1-reality-in"] : []),
+    ...(ladderHas(ladder, "tier2-xhttp-tls") && opts.tier2 ? ["tier2-xhttp-in"] : []),
+    ...(ladderHas(ladder, "free1-ss2022") ? ["free1-ss2022-in"] : []),
+    ...(ladderHas(ladder, "free2-vless-tls") ? ["free2-vless-tls-in"] : []),
+    ...(ladderHas(ladder, "free5-vless-grpc") ? ["free5-vless-grpc-in"] : []),
+  ];
   const tier5BridgeTag = TIER5_REVERSE_BRIDGE_INBOUND_TAG;
 
   const localOutbounds: Json[] = services.map((svc) =>
@@ -402,28 +625,29 @@ export function renderExitBackboneXray(
     ),
   );
 
-  const tier5ReverseDialOutbounds: Json[] = tier5Enabled
-    ? Array.from({ length: TIER5_REVERSE_WORKER_COUNT }, (_, i) => {
-        const idx = i + 1;
-        return vlessFlatOutbound({
-          tag: tier5ReverseDialOutboundTag(idx),
-          address: entryIp,
-          port: layout.tier1RealityPort,
-          id: uuid,
-          reverse: { tag: TIER5_REVERSE_BRIDGE_INBOUND_TAG },
-          streamSettings: withTier5ReverseTcpSockopt({
-            network: "tcp",
-            security: "reality",
-            realitySettings: {
-              serverName: DEFAULT_TCP_REALITY_SNI,
-              publicKey: reality.publicKeyB64,
-              shortId: reality.shortIds[0],
-              fingerprint: "chrome",
-            },
-          }),
-        });
-      })
-    : [];
+  const tier5ReverseDialOutbounds: Json[] =
+    tier5Enabled && reality
+      ? Array.from({ length: TIER5_REVERSE_WORKER_COUNT }, (_, i) => {
+          const idx = i + 1;
+          return vlessFlatOutbound({
+            tag: tier5ReverseDialOutboundTag(idx),
+            address: entryIp,
+            port: layout.tier1RealityPort,
+            id: uuid,
+            reverse: { tag: TIER5_REVERSE_BRIDGE_INBOUND_TAG },
+            streamSettings: withTier5ReverseTcpSockopt({
+              network: "tcp",
+              security: "reality",
+              realitySettings: {
+                serverName: DEFAULT_TCP_REALITY_SNI,
+                publicKey: reality.publicKeyB64,
+                shortId: reality.shortIds[0],
+                fingerprint: "chrome",
+              },
+            }),
+          });
+        })
+      : [];
 
   const forwardPortRules = services.map((svc) =>
     exitSidecarForwardRoutingRule({
@@ -502,12 +726,14 @@ export function renderBackboneLadderFile(
   config: RelayPairConfig,
   tier2Enabled: boolean,
   services?: RatholeServiceDef[],
+  effectiveBackboneMode?: EffectiveBackboneNetworkMode,
 ): string {
   const servicesList = services ?? config.ratholeServices ?? [];
-  return serializeBackboneLadder(
-    buildDefaultBackboneLadder(config, { tier2Enabled }),
-    entryForwardInboundTags(servicesList),
-  );
+  const ladder =
+    effectiveBackboneMode != null
+      ? buildBackboneLadderForMode(config, effectiveBackboneMode, { tier2Enabled })
+      : buildDefaultBackboneLadder(config, { tier2Enabled });
+  return serializeBackboneLadder(ladder, entryForwardInboundTags(servicesList));
 }
 
 export function renderExitTier2NginxVhost(

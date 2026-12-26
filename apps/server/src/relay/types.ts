@@ -209,6 +209,8 @@ export const relayPairConfigSchema = z.object({
   sidecarTls: relaySidecarTlsSchema.optional(),
   /** When true (default), backbone tiers share ports across pairs with the same entry→exit hop. */
   shareBackbone: z.boolean().optional(),
+  /** Chain relay override for free/censored/auto backbone tier families (default inherit from server env). */
+  backboneNetworkMode: z.enum(["inherit", "auto", "free", "censored"]).default("inherit").optional(),
   /** Persisted per-pair port plan from {@link allocatePortsForPair} (PR2+ apply consumes this). */
   allocatedPorts: pairAllocatedPortsSchema.optional(),
 });

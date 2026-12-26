@@ -1,9 +1,10 @@
 import { DEFAULT_RATHOLE_SERVICES } from "../defaults";
 import type { RelayRenderContext } from "../relayRenderContext";
 import { backboneLayout } from "../relayBackboneLayout";
+import type { EffectiveBackboneNetworkMode } from "../../vpn/networkEnvironment";
 import type { RelayPairConfig, RelayPairSecrets } from "../types";
 import { renderBackboneActiveRoutingJson, resolveRenderedActiveTier } from "./backboneRouting";
-import { buildDefaultBackboneLadder, parseBackboneLadderDoc } from "./ladder";
+import { buildBackboneLadderForMode, buildDefaultBackboneLadder, parseBackboneLadderDoc } from "./ladder";
 import {
   renderBackboneLadderFile,
   renderEntryBackboneXray,
@@ -15,6 +16,7 @@ import { renderBackboneUdpExitJson } from "./renderUdpExit";
 import {
   STABILITY_DEPLOY_PATH,
   WATCHDOG_DEPLOY_PATH,
+  renderBackboneAutoRegimePy,
   renderBackboneStabilityPy,
   renderBackboneWatchdogPy,
 } from "./renderWatchdog";
@@ -26,29 +28,34 @@ export function renderXrayTieredEntryFiles(
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
   ctx: RelayRenderContext,
-  opts?: { persistedActiveTier?: string | null },
+  opts?: { persistedActiveTier?: string | null; effectiveBackboneMode?: EffectiveBackboneNetworkMode },
 ): Record<string, string> {
   const layout = backboneLayout(ctx);
   const services = config.ratholeServices ?? DEFAULT_RATHOLE_SERVICES;
   const tier2Plan = resolveTier2TlsPlan(config, ctx);
   const tier2Included = Boolean(tier2Plan) && (userSuppliedCustomTier2Domain(config) || true);
-  const ladder = buildDefaultBackboneLadder(config, { tier2Enabled: tier2Included });
-  const ladderDoc = parseBackboneLadderDoc(
-    renderBackboneLadderFile(config, tier2Included, services),
-  );
+  const effectiveMode = opts?.effectiveBackboneMode;
+  const ladder =
+    effectiveMode != null
+      ? buildBackboneLadderForMode(config, effectiveMode, { tier2Enabled: tier2Included })
+      : buildDefaultBackboneLadder(config, { tier2Enabled: tier2Included });
+  const ladderJson = renderBackboneLadderFile(config, tier2Included, services, effectiveMode);
+  const ladderDoc = parseBackboneLadderDoc(ladderJson);
   const activeTier = resolveRenderedActiveTier(ladder, opts);
 
   const files: Record<string, string> = {
     [layout.xrayConfigPath]: renderEntryBackboneXray(config, secrets, services, ctx, {
       tier2: tier2Included ? tier2Plan : null,
       activeTier,
+      effectiveBackboneMode: effectiveMode,
     }),
     [layout.xrayActiveRoutingPath]: renderBackboneActiveRoutingJson(activeTier, ladderDoc),
     [layout.udpBridgePath]: renderBackboneUdpBridgeJson(config, secrets, ctx),
-    [layout.ladderPath]: renderBackboneLadderFile(config, tier2Included, services),
+    [layout.ladderPath]: ladderJson,
     [layout.activeTierPath]: `${activeTier}\n`,
     [WATCHDOG_DEPLOY_PATH]: renderBackboneWatchdogPy(),
     [STABILITY_DEPLOY_PATH]: renderBackboneStabilityPy(),
+    "/usr/local/lib/vpn-backbone/auto_regime.py": renderBackboneAutoRegimePy(),
     [`${layout.stateDir}/.keep`]: "",
     ...renderXrayTieredSystemdUnits(ctx),
   };
@@ -59,6 +66,7 @@ export function renderXrayTieredExitFiles(
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
   ctx: RelayRenderContext,
+  opts?: { effectiveBackboneMode?: EffectiveBackboneNetworkMode },
 ): Record<string, string> {
   const layout = backboneLayout(ctx);
   const services = config.ratholeServices ?? DEFAULT_RATHOLE_SERVICES;
@@ -68,9 +76,15 @@ export function renderXrayTieredExitFiles(
   const files: Record<string, string> = {
     [layout.xrayConfigPath]: renderExitBackboneXray(config, secrets, services, ctx, {
       tier2: tier2Included ? tier2Plan : null,
+      effectiveBackboneMode: opts?.effectiveBackboneMode,
     }),
     [layout.udpExitPath]: renderBackboneUdpExitJson(config, secrets, ctx),
-    [layout.ladderPath]: renderBackboneLadderFile(config, tier2Included, services),
+    [layout.ladderPath]: renderBackboneLadderFile(
+      config,
+      tier2Included,
+      services,
+      opts?.effectiveBackboneMode,
+    ),
   };
 
   if (tier2Plan) {

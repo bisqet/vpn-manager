@@ -13,17 +13,10 @@ export function buildWatchdogRoutingRules(
 ): Record<string, unknown>[] {
   const forwardTags = doc.forwardInboundTags ?? [];
   const rules: Record<string, unknown>[] = [];
-  const tierNums: Record<string, number> = {
-    "tier1-reality": 1,
-    "tier2-xhttp-tls": 2,
-    "tier3-hy2": 3,
-    "tier4-tuic": 4,
-    "tier5-reverse": 5,
-  };
   for (const tier of doc.tiers) {
-    if (tier === "tier6-cdn") continue;
-    const n = tierNums[tier];
-    if (!n) continue;
+    if (isCdnBackboneTier(tier as BackboneTierId)) continue;
+    const n = tierProbeNumber(tier as BackboneTierId);
+    if (n == null) continue;
     rules.push({
       type: "field",
       inboundTag: [`probe-tier${n}-in`],

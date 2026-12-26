@@ -32,6 +32,12 @@ import {
 import type { LocalExecFn } from "../vpn/mgmtTunnelPortalApply";
 import { resolveProfileSshEndpoint } from "../vpn/mgmtTunnelTransport";
 import { profileMgmtTunnelRoutes } from "./mgmtTunnel";
+import { lookupCountryCodeForHost } from "../vpn/geoipCountry";
+import {
+  detectAndPersistProfileCountry,
+  initialNetworkEnvironmentOnCreate,
+} from "../vpn/profileNetworkEnvironment";
+import type { NetworkEnvironment } from "../vpn/networkEnvironment";
 
 type VpnProfileRow = {
   id: number;
@@ -43,6 +49,9 @@ type VpnProfileRow = {
   server_latency_ms: number | null;
   server_status_error: string | null;
   server_status_checked_at: string | null;
+  network_environment: string;
+  country_code: string | null;
+  network_environment_user_set: number;
   created_at: string;
   updated_at: string;
 };
@@ -73,6 +82,9 @@ function toProfileDto(row: VpnProfileRow, mgmtTunnel: ProfileMgmtTunnelSummary |
     serverLatencyMs: row.server_latency_ms == null ? null : Number(row.server_latency_ms),
     serverStatusError: row.server_status_error ?? null,
     serverStatusCheckedAt: row.server_status_checked_at ?? null,
+    networkEnvironment: row.network_environment as NetworkEnvironment,
+    countryCode: row.country_code ?? null,
+    networkEnvironmentUserSet: Boolean(row.network_environment_user_set),
     mgmtTunnel,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -121,6 +133,9 @@ function getProfileById(db: Database, id: number): VpnProfileSecretRow | null {
           server_latency_ms,
           server_status_error,
           server_status_checked_at,
+          network_environment,
+          country_code,
+          network_environment_user_set,
           ssh_password_ciphertext,
           ssh_password_nonce,
           created_at,
@@ -145,6 +160,9 @@ function listAllProfiles(db: Database): VpnProfileRow[] {
         server_latency_ms,
         server_status_error,
         server_status_checked_at,
+        network_environment,
+        country_code,
+        network_environment_user_set,
         created_at,
         updated_at
       FROM vpn_profiles
@@ -178,9 +196,11 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
       return c.json({ error: "Invalid VPN profile payload", details: parsed.error.flatten() }, 400);
     }
 
-    const { label, host, sshPort, sshUser, sshPassword } = parsed.data;
+    const { label, host, sshPort, sshUser, sshPassword, networkEnvironment } = parsed.data;
     const hostTrimmed = host.trim();
     const { ciphertext, nonce } = await encryptVpnPassword(env.masterKey, sshPassword);
+    const countryCode = await lookupCountryCodeForHost(hostTrimmed);
+    const { env: netEnv, userSet } = initialNetworkEnvironmentOnCreate(networkEnvironment, countryCode);
 
     const result = db
       .query(
@@ -195,10 +215,24 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
           server_status,
           server_latency_ms,
           server_status_error,
-          server_status_checked_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'unknown', NULL, NULL, NULL)`,
+          server_status_checked_at,
+          network_environment,
+          country_code,
+          network_environment_user_set
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'unknown', NULL, NULL, NULL, ?, ?, ?)`,
       )
-      .run(label.trim(), hostTrimmed, sshPort, sshUser.trim(), ciphertext, nonce, hostTrimmed);
+      .run(
+        label.trim(),
+        hostTrimmed,
+        sshPort,
+        sshUser.trim(),
+        ciphertext,
+        nonce,
+        hostTrimmed,
+        netEnv,
+        countryCode,
+        userSet,
+      );
 
     const newId = Number(result.lastInsertRowid);
     const created = getProfileById(db, newId);
@@ -387,7 +421,7 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
       return c.json({ error: "Invalid VPN profile payload", details: parsed.error.flatten() }, 400);
     }
 
-    const { label, host, sshPort, sshUser, sshPassword } = parsed.data;
+    const { label, host, sshPort, sshUser, sshPassword, networkEnvironment } = parsed.data;
     const mergedLabel = (label ?? existing.label).trim();
     const mergedHost = (host ?? existing.host).trim();
     const mergedPort = sshPort ?? existing.ssh_port;
@@ -415,6 +449,12 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
         server_status_checked_at = NULL`
       : "";
 
+    const netEnvClause =
+      networkEnvironment !== undefined
+        ? `, network_environment = ?, network_environment_user_set = 1`
+        : "";
+    const netEnvParams = networkEnvironment !== undefined ? [networkEnvironment] : [];
+
     db.query(
       `UPDATE vpn_profiles
       SET
@@ -424,10 +464,32 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
         ssh_user = ?,
         ssh_password_ciphertext = ?,
         ssh_password_nonce = ?,
-        updated_at = datetime('now')${resetStatusClause}
+        updated_at = datetime('now')${resetStatusClause}${netEnvClause}
       WHERE id = ?`,
-    ).run(mergedLabel, mergedHost, mergedPort, mergedUser, ciphertext, nonce, id);
+    ).run(mergedLabel, mergedHost, mergedPort, mergedUser, ciphertext, nonce, ...netEnvParams, id);
 
+    if (host && host.trim() !== existing.host) {
+      void detectAndPersistProfileCountry(db, id, mergedHost);
+    }
+
+    const updated = getProfileById(db, id);
+    return c.json(toProfileDtoWithTunnel(db, updated!));
+  });
+
+  app.post("/:id/pin-censored", (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) {
+      return c.json({ error: "Invalid profile id" }, 400);
+    }
+    const existing = getProfileById(db, id);
+    if (!existing) {
+      return c.json({ error: "Profile not found" }, 404);
+    }
+    db.query(
+      `UPDATE vpn_profiles
+       SET network_environment = 'censored', network_environment_user_set = 1, updated_at = datetime('now')
+       WHERE id = ?`,
+    ).run(id);
     const updated = getProfileById(db, id);
     return c.json(toProfileDtoWithTunnel(db, updated!));
   });

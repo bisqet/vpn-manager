@@ -12,6 +12,7 @@ import {
 } from "./mgmtTunnelTransport";
 import { buildSsh2ConnectOptions } from "./ssh2ConnectOptions";
 import { isTransientSshTransportError } from "./sshTransportErrors";
+import { detectAndPersistProfileCountry } from "./profileNetworkEnvironment";
 
 export type ServerReachabilityStatus = "unknown" | "checking" | "online" | "unreachable";
 
@@ -257,6 +258,15 @@ export async function checkProfileServerStatus(opts: {
        WHERE id = ?`,
     )
     .run(status, latencyMs, error, checkedAt, opts.profileId);
+
+  if (outcome.reachable) {
+    const hostRow = opts.db
+      .query<{ host: string }, [number]>(`SELECT host FROM vpn_profiles WHERE id = ?`)
+      .get(opts.profileId);
+    if (hostRow?.host) {
+      await detectAndPersistProfileCountry(opts.db, opts.profileId, hostRow.host);
+    }
+  }
 
   const tunnelRow = getProfileMgmtTunnel(opts.db, opts.profileId);
   const hasActiveTunnel = Boolean(tunnelRow && tunnelRow.enabled === 1 && tunnelRow.mode !== "none");

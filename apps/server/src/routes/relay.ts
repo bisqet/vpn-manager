@@ -1094,6 +1094,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       profileNamePrefix?: unknown;
       xrealityEntryPort?: unknown;
       shareBackbone?: unknown;
+      backboneNetworkMode?: unknown;
       sidecarTls?: {
         verified?: unknown;
         domain?: unknown;
@@ -1108,6 +1109,14 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     }
     if (typeof raw.shareBackbone === "boolean") {
       config = { ...config, shareBackbone: raw.shareBackbone };
+    }
+    if (
+      raw.backboneNetworkMode === "inherit" ||
+      raw.backboneNetworkMode === "auto" ||
+      raw.backboneNetworkMode === "free" ||
+      raw.backboneNetworkMode === "censored"
+    ) {
+      config = { ...config, backboneNetworkMode: raw.backboneNetworkMode };
     }
     if (typeof raw.xrealityEntryPort === "number" && Number.isInteger(raw.xrealityEntryPort) && raw.xrealityEntryPort >= 1 && raw.xrealityEntryPort <= 65535) {
       const services = (config.ratholeServices ?? []).map((s) =>

@@ -12,5 +12,10 @@ export function renderBackboneStabilityPy(): string {
   return readFileSync(path, "utf8");
 }
 
+export function renderBackboneAutoRegimePy(): string {
+  const path = join(import.meta.dir, "auto_regime.py");
+  return readFileSync(path, "utf8");
+}
+
 export const WATCHDOG_DEPLOY_PATH = WATCHDOG_SCRIPT_PATH;
 export const STABILITY_DEPLOY_PATH = BACKBONE_STABILITY_MODULE_PATH;
