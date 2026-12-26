@@ -216,10 +216,15 @@ async function main() {
   db.query(`UPDATE relay_pairs SET apply_status = 'removed' WHERE id = ?`).run(pair2);
 
   const pair1Unit = `vpn-relay-p${pair1}-entry.service`;
-  const unitCheck = `systemctl is-active ${pair1Unit} 2>/dev/null || systemctl is-active vpn-relay.service`;
-  const unitOut = await sshOk(ENTRY_SSH.host, ENTRY_SSH.port, unitCheck);
+  // Docker e2e has no systemd (see docker/e2e-relay-activate.sh); production uses units.
+  const entryRelayHealthCheck = `if command -v systemctl >/dev/null 2>&1; then
+  systemctl is-active ${pair1Unit} 2>/dev/null || systemctl is-active vpn-relay.service
+else
+  pgrep -x rathole >/dev/null && ss -tlnp 2>/dev/null | grep -qE ':24680\\s' && echo active
+fi`;
+  const unitOut = await sshOk(ENTRY_SSH.host, ENTRY_SSH.port, entryRelayHealthCheck);
   if (!unitOut.includes("active")) {
-    throw new Error(`pair1 relay unit not active after pair2 teardown: ${unitOut}`);
+    throw new Error(`pair1 entry relay not healthy after pair2 teardown: ${unitOut}`);
   }
 
   await waitForMarker("after pair2 teardown", entryMarkerUrl);
