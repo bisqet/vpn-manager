@@ -20,8 +20,12 @@ import {
 } from "./controlPlaneDb";
 import { stampOwnerOnReachableProfiles } from "./ownerFence";
 import {
-  renderPanelNginxApplyScript,
-  renderPanelNginxRollbackScript,
+  parseSubscriptionNginxHostname,
+  renderNginxVhostsApplyScript,
+  renderNginxVhostsRollbackScript,
+  renderSubscriptionNginxVhost,
+  shouldProvisionSubscriptionNginxVhost,
+  subscriptionNginxVhostPath,
 } from "./panelNginx";
 import {
   missingToolIdsFromChecks,
@@ -574,11 +578,19 @@ export async function configurePanelNginxOnTarget(
     panelPort: number;
     appPort: number;
     webBasePathSlug: string;
+    subscriptionBaseUrl?: string;
   },
 ): Promise<
-  | { ok: true; selfSignedTls: boolean; warnings: string[] }
+  | {
+      ok: true;
+      selfSignedTls: boolean;
+      warnings: string[];
+      dnsReminders: string[];
+    }
   | { ok: false; detail: string }
 > {
+  const warnings: string[] = [];
+  const dnsReminders: string[] = [];
   const tlsRes = await remoteExec(
     deps.sshExec,
     ssh,
@@ -589,7 +601,6 @@ export async function configurePanelNginxOnTarget(
     return { ok: false, detail: tlsRes.stderr || tlsRes.stdout || "TLS resolution failed" };
   }
   const tlsKv = parseKv(tlsRes.stdout);
-  const warnings: string[] = [];
   const selfSignedTls = tlsKv.SSL_SELF_SIGNED === "1";
   if (selfSignedTls) {
     warnings.push(
@@ -604,14 +615,79 @@ export async function configurePanelNginxOnTarget(
     sslCertPath: tlsKv.SSL_CERT ?? "",
     sslKeyPath: tlsKv.SSL_KEY ?? "",
   });
-  const vhostB64 = Buffer.from(vhost, "utf8").toString("base64");
-  const nginxApply = renderPanelNginxApplyScript(vhostPath, vhostB64);
+  const applyEntries: Array<{
+    vhostPath: string;
+    vhostContentB64: string;
+    linkInSitesEnabled?: boolean;
+  }> = [
+    {
+      vhostPath,
+      vhostContentB64: Buffer.from(vhost, "utf8").toString("base64"),
+      linkInSitesEnabled: true,
+    },
+  ];
+  const rollbackPaths = [vhostPath];
+
+  const subHost = parseSubscriptionNginxHostname(input.subscriptionBaseUrl ?? "");
+  if (
+    subHost &&
+    shouldProvisionSubscriptionNginxVhost({
+      subHost,
+      panelHost: input.panelHost,
+      panelPort: input.panelPort,
+    })
+  ) {
+    const subTlsRes = await remoteExec(
+      deps.sshExec,
+      ssh,
+      renderResolvePanelTlsScript(subHost),
+      120_000,
+    );
+    if (subTlsRes.exitCode !== 0) {
+      return {
+        ok: false,
+        detail: subTlsRes.stderr || subTlsRes.stdout || "Subscription TLS resolution failed",
+      };
+    }
+    const subTlsKv = parseKv(subTlsRes.stdout);
+    const subSelfSigned = subTlsKv.SSL_SELF_SIGNED === "1";
+    const subVhostPath = subscriptionNginxVhostPath(subHost);
+    const subVhost = renderSubscriptionNginxVhost({
+      subHost,
+      appPort: input.appPort,
+      sslCertPath: subTlsKv.SSL_CERT ?? "",
+      sslKeyPath: subTlsKv.SSL_KEY ?? "",
+    });
+    applyEntries.push({
+      vhostPath: subVhostPath,
+      vhostContentB64: Buffer.from(subVhost, "utf8").toString("base64"),
+      linkInSitesEnabled: false,
+    });
+    rollbackPaths.push(subVhostPath);
+    const subNote = subSelfSigned
+      ? `Provisioned nginx vhost for subscription host ${subHost} on 443 (temporary self-signed TLS until DNS points here and certbot runs).`
+      : `Provisioned nginx vhost for subscription host ${subHost} on 443 (existing Let's Encrypt cert).`;
+    dnsReminders.push(subNote);
+    if (subSelfSigned) {
+      warnings.push(subNote);
+    }
+  }
+
+  const nginxApply = renderNginxVhostsApplyScript(applyEntries);
   const nginxRes = await remoteExec(deps.sshExec, ssh, nginxApply, 120_000);
   if (nginxRes.exitCode !== 0) {
-    await remoteExec(deps.sshExec, ssh, renderPanelNginxRollbackScript(vhostPath), 60_000);
-    return { ok: false, detail: nginxRes.stderr || nginxRes.stdout || "nginx configure failed" };
+    await remoteExec(
+      deps.sshExec,
+      ssh,
+      renderNginxVhostsRollbackScript(rollbackPaths),
+      60_000,
+    );
+    return {
+      ok: false,
+      detail: nginxRes.stderr || nginxRes.stdout || "nginx -t failed; rolled back panel and subscription vhosts",
+    };
   }
-  return { ok: true, selfSignedTls, warnings };
+  return { ok: true, selfSignedTls, warnings, dnsReminders };
 }
 
 export async function verifyPanelHealthOnTarget(
@@ -850,45 +926,25 @@ echo BACKUP_OK`;
   }
 
   t = Date.now();
-  const tlsRes = await remoteExec(
-    deps.sshExec,
-    ssh,
-    renderResolvePanelTlsScript(preflight.targetHost),
-    120_000,
-  );
-  if (tlsRes.exitCode !== 0) {
-    recordStep(steps, "configure_nginx", "fail", tlsRes.stderr || tlsRes.stdout, t);
-    return { ok: false, code: "STEP_FAILED", steps, preflight, detail: "TLS resolution failed" };
-  }
-  const tlsKv = parseKv(tlsRes.stdout);
-  const sslCertPath = tlsKv.SSL_CERT ?? "";
-  const sslKeyPath = tlsKv.SSL_KEY ?? "";
-  if (tlsKv.SSL_SELF_SIGNED === "1") {
-    const msg =
-      "Issued temporary self-signed TLS certificate until certbot/ACME provisions a trusted cert.";
-    nginxWarnings.push(msg);
-    nginxDnsReminders.push(msg);
-  }
-  const { vhostPath, vhost } = renderPanelNginxWithTls({
+  const nginx = await configurePanelNginxOnTarget(deps, ssh, {
     panelHost: preflight.targetHost,
     panelPort: preflight.targetPanelPort,
     appPort,
     webBasePathSlug: slug,
-    sslCertPath,
-    sslKeyPath,
+    subscriptionBaseUrl: settings.subscriptionBaseUrl,
   });
-  const vhostB64 = Buffer.from(vhost, "utf8").toString("base64");
-  const nginxApply = renderPanelNginxApplyScript(vhostPath, vhostB64);
-  const nginxRes = await remoteExec(deps.sshExec, ssh, nginxApply, 120_000);
-  if (nginxRes.exitCode !== 0) {
-    await remoteExec(
-      deps.sshExec,
-      ssh,
-      renderPanelNginxRollbackScript(vhostPath),
-      60_000,
-    );
-    recordStep(steps, "configure_nginx", "fail", nginxRes.stderr || nginxRes.stdout, t);
-    return { ok: false, code: "STEP_FAILED", steps, preflight, detail: "nginx -t failed; rolled back vhost" };
+  if (!nginx.ok) {
+    recordStep(steps, "configure_nginx", "fail", nginx.detail, t);
+    return { ok: false, code: "STEP_FAILED", steps, preflight, detail: nginx.detail };
+  }
+  nginxWarnings.push(...nginx.warnings);
+  nginxDnsReminders.push(...nginx.dnsReminders);
+  if (nginx.selfSignedTls) {
+    const panelTlsMsg =
+      "Issued temporary self-signed TLS certificate until certbot/ACME provisions a trusted cert.";
+    if (!nginxDnsReminders.includes(panelTlsMsg)) {
+      nginxDnsReminders.push(panelTlsMsg);
+    }
   }
   recordStep(steps, "configure_nginx", "ok", "nginx reloaded", t);
 
@@ -943,29 +999,36 @@ curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:${appPort}${webBasePathP
     standby_source_url = NULL,
   updated_at = datetime('now')
   WHERE id = 1;`;
-  await vacuumIntoSnapshot(db, deps.databasePath, cutoverSnap, patch);
-  await deps.copyFileToRemote({
-    ssh,
-    localPath: cutoverSnap,
-    remotePath: "/var/lib/vpn-manager/vpn-manager.sqlite",
-    mode: 0o600,
-  });
-  const restartRes = await remoteExec(
-    deps.sshExec,
-    ssh,
-    `systemctl restart vpn-manager.service && sleep 2 && curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:${appPort}${webBasePathPrefix(slug)}api/auth/me`,
-    120_000,
-  );
-  const cutoverCode = restartRes.stdout.trim().slice(-3);
-  const cutoverOk = restartRes.exitCode === 0 && (cutoverCode === "200" || cutoverCode === "401");
-  recordStep(
-    steps,
-    "atomic_cutover",
-    cutoverOk ? "ok" : "fail",
-    `epoch ${nextEpoch}, http=${cutoverCode}`,
-    t,
-  );
+  let cutoverOk = false;
+  let cutoverDetail = "";
+  try {
+    await vacuumIntoSnapshot(db, deps.databasePath, cutoverSnap, patch);
+    await deps.copyFileToRemote({
+      ssh,
+      localPath: cutoverSnap,
+      remotePath: "/var/lib/vpn-manager/vpn-manager.sqlite",
+      mode: 0o600,
+    });
+    const restartRes = await remoteExec(
+      deps.sshExec,
+      ssh,
+      `systemctl restart vpn-manager.service && sleep 2 && curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:${appPort}${webBasePathPrefix(slug)}api/auth/me`,
+      120_000,
+    );
+    const cutoverCode = restartRes.stdout.trim().slice(-3);
+    cutoverOk = restartRes.exitCode === 0 && (cutoverCode === "200" || cutoverCode === "401");
+    cutoverDetail = `epoch ${nextEpoch}, http=${cutoverCode}`;
+  } catch (e) {
+    cutoverDetail = e instanceof Error ? e.message : String(e);
+  }
+  recordStep(steps, "atomic_cutover", cutoverOk ? "ok" : "fail", cutoverDetail, t);
   if (!cutoverOk) {
+    setPanelRole(db, {
+      role: "primary",
+      standbySourceUrl: null,
+      lastFencedReason: null,
+    });
+    recordStep(steps, "rollback_source", "ok", "restored local role=primary after cutover failure", t);
     return { ok: false, code: "STEP_FAILED", steps, preflight, detail: "atomic_cutover failed" };
   }
 

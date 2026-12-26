@@ -5,7 +5,7 @@ import { migrate } from "../db/migrate";
 import { encryptVpnPassword } from "../crypto/vpnSecret";
 import { getPanelControlPlane } from "./controlPlaneDb";
 import type { PanelTransferDeps } from "./panelTransfer";
-import { configureStandbyMirror, syncStandbySnapshotOnce } from "./standbySync";
+import { configureStandbyMirror, switchPrimaryToStandby, syncStandbySnapshotOnce } from "./standbySync";
 import type { SshExecFn } from "../vpn/sshExec";
 
 const masterKey = new Uint8Array(32).fill(4);
@@ -110,5 +110,25 @@ describe("standbySync", () => {
     const row = getPanelControlPlane(db);
     expect(row.last_standby_sync_status).toBe("ok");
     expect(row.last_standby_sync_at).not.toBeNull();
+  });
+
+  test("switchPrimaryToStandby rolls back local role when promote fails", async () => {
+    await configureStandbyMirror(db, deps, { targetProfileId: 1 });
+    const baseDeps = { ...deps };
+    deps = {
+      ...baseDeps,
+      copyFileToRemote: async () => {
+        throw new Error("push failed");
+      },
+    };
+    const result = await switchPrimaryToStandby(db, deps);
+    expect(result.ok).toBe(false);
+    const row = getPanelControlPlane(db);
+    expect(row.role).toBe("primary");
+    expect(row.standby_source_url).toBeNull();
+    expect(row.last_fenced_reason).toBeNull();
+    if (!result.ok) {
+      expect(result.steps.some((s) => s.step === "rollback_primary" && s.status === "ok")).toBe(true);
+    }
   });
 });

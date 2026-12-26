@@ -55,13 +55,18 @@ export function renderStageCodeScript(remoteBundle: string): string {
   return `set -e
 install -d -m 755 /opt/vpn-manager
 cd /opt/vpn-manager
-git clone '${escapedBundle}' . 2>/dev/null || (rm -rf /opt/vpn-manager/* && git clone '${escapedBundle}' .)
-git checkout -f HEAD
+if [ -d .git ]; then
+  git fetch '${escapedBundle}' HEAD
+  git checkout -f FETCH_HEAD
+else
+  find /opt/vpn-manager -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+  git clone '${escapedBundle}' .
+  git checkout -f HEAD
+fi
 export PATH="/root/.bun/bin:/usr/local/bin:$PATH"
 if bun install --frozen-lockfile 2>/dev/null; then echo BUN_INSTALL_MODE=frozen; else bun install; fi
-if [ -d apps/web/dist ]; then echo DIST_PRESENT=1; else
-  bun --cwd apps/web build
-fi
+rm -rf apps/web/dist
+bun --cwd apps/web build
 echo STAGE_CODE_OK`;
 }
 

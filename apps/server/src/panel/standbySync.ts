@@ -173,13 +173,14 @@ echo BACKUP_OK`;
     panelPort: preflight.targetPanelPort,
     appPort,
     webBasePathSlug: slug,
+    subscriptionBaseUrl: settings.subscriptionBaseUrl,
   });
   if (!nginx.ok) {
     recordTransferStep(steps, "configure_nginx", "fail", nginx.detail, t);
     return { ok: false, code: "STEP_FAILED", steps, detail: nginx.detail };
   }
   warnings.push(...nginx.warnings);
-  dnsReminders.push(...nginx.warnings);
+  dnsReminders.push(...nginx.dnsReminders);
   recordTransferStep(steps, "configure_nginx", "ok", "nginx reloaded", t);
 
   t = Date.now();
@@ -325,6 +326,19 @@ export async function switchPrimaryToStandby(
   } catch (e) {
     const detail = e instanceof Error ? e.message : String(e);
     recordTransferStep(steps, "promote_standby", "fail", detail, t);
+    const tRollback = Date.now();
+    setPanelRole(db, {
+      role: "primary",
+      standbySourceUrl: null,
+      lastFencedReason: null,
+    });
+    recordTransferStep(
+      steps,
+      "rollback_primary",
+      "ok",
+      "restored local role=primary after promote_standby failure",
+      tRollback,
+    );
     return { ok: false, code: "STEP_FAILED", steps, detail };
   }
 

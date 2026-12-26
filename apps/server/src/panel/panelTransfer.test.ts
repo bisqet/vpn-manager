@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { migrate } from "../db/migrate";
+import { patchAppSettings } from "../db/appSettings";
 import { encryptVpnPassword } from "../crypto/vpnSecret";
 import { renderPanelNginxRollbackScript } from "./panelNginx";
 import {
@@ -199,9 +200,67 @@ describe("panelTransfer", () => {
   });
 
   test("nginx rollback script is emitted on configure failure path", () => {
-    const script = renderPanelNginxRollbackScript("/etc/nginx/sites-available/vpn-manager-panel-x.conf");
+    const script = renderPanelNginxRollbackScript([
+      "/etc/nginx/sites-available/vpn-manager-panel-x.conf",
+      "/etc/nginx/conf.d/vpn-manager-sub-sub.example.test.conf",
+    ]);
     expect(script).toContain("rm -f");
     expect(script).toContain("nginx -t");
+    expect(script).toContain("vpn-manager-sub-sub.example.test");
+  });
+
+  test("atomic_cutover failure rolls local source back to primary", async () => {
+    deps.sshExec = async (args) => {
+      if (args.remoteScript.includes("systemctl restart vpn-manager.service")) {
+        return { exitCode: 1, stdout: "500", stderr: "fail" };
+      }
+      return happySshExec()(args);
+    };
+
+    const result = await executePanelTransfer(db, deps, {
+      targetProfileId: 1,
+      retireSource: false,
+    });
+    expect(result.ok).toBe(false);
+    const local = getPanelControlPlane(db);
+    expect(local.role).toBe("primary");
+    expect(local.standby_source_url).toBeNull();
+    if (!result.ok) {
+      expect(result.steps.some((s) => s.step === "rollback_source" && s.status === "ok")).toBe(true);
+    }
+  });
+
+  test("configure_nginx provisions subscription vhost and rolls back both on nginx -t failure", async () => {
+    patchAppSettings(db, { subscriptionBaseUrl: "https://sub.example.test" });
+    let nginxApplyScript = "";
+    let rollbackScript = "";
+    deps.sshExec = async (args) => {
+      if (args.remoteScript.includes("nginx -t") && args.remoteScript.includes("base64 -d")) {
+        nginxApplyScript = args.remoteScript;
+        return { exitCode: 1, stdout: "", stderr: "nginx config test failed" };
+      }
+      if (args.remoteScript.includes("nginx -t") && args.remoteScript.includes("rm -f")) {
+        rollbackScript = args.remoteScript;
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+      if (args.remoteScript.includes("openssl req")) {
+        return {
+          exitCode: 0,
+          stdout: "SSL_CERT=/etc/vpn-manager/tls/host.crt\nSSL_KEY=/etc/vpn-manager/tls/host.key\nSSL_SELF_SIGNED=1\n",
+          stderr: "",
+        };
+      }
+      return happySshExec()(args);
+    };
+
+    const result = await executePanelTransfer(db, deps, { targetProfileId: 1, retireSource: false });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.steps.some((s) => s.step === "configure_nginx" && s.status === "fail")).toBe(true);
+    }
+    expect(nginxApplyScript).toContain("conf.d/vpn-manager-sub-sub.example.test.conf");
+    expect(rollbackScript).toContain("vpn-manager-sub-sub.example.test");
+    expect(rollbackScript).toContain("sites-available");
   });
 });
 
