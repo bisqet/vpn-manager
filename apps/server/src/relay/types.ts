@@ -167,6 +167,24 @@ export const relaySidecarTlsSchema = z.object({
 
 export type RelaySidecarTls = z.infer<typeof relaySidecarTlsSchema>;
 
+export const pairAllocatedPortRefSchema = z.object({
+  port: z.number().int().positive(),
+  protocol: z.enum(["tcp", "udp"]),
+  bindScope: z.enum(["public", "loopback"]),
+  purpose: z.string().min(1),
+});
+
+export type PairAllocatedPortRef = z.infer<typeof pairAllocatedPortRefSchema>;
+
+export const pairAllocatedPortsSchema = z.object({
+  backboneLinkKey: z.string().min(1),
+  shareBackbone: z.boolean(),
+  entry: z.record(z.string(), pairAllocatedPortRefSchema),
+  exit: z.record(z.string(), pairAllocatedPortRefSchema),
+});
+
+export type PairAllocatedPorts = z.infer<typeof pairAllocatedPortsSchema>;
+
 export const relayPairConfigSchema = z.object({
   name: z.string().min(1),
   entryAddresses: relayNodeAddressesSchema,
@@ -187,6 +205,10 @@ export const relayPairConfigSchema = z.object({
   cdnFallback: cdnFallbackEndpointSchema.optional(),
   /** Optional verified TLS configuration for Hysteria2/TUIC (defaults to self-signed / insecure). */
   sidecarTls: relaySidecarTlsSchema.optional(),
+  /** When true (default), backbone tiers share ports across pairs with the same entry→exit hop. */
+  shareBackbone: z.boolean().optional(),
+  /** Persisted per-pair port plan from {@link allocatePortsForPair} (PR2+ apply consumes this). */
+  allocatedPorts: pairAllocatedPortsSchema.optional(),
 });
 
 export type RelayPairConfig = z.infer<typeof relayPairConfigSchema>;
