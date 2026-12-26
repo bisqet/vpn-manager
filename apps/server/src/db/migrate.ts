@@ -18,6 +18,7 @@ import { migrateHostPortAllocationsIfNeeded } from "./migrateHostPortAllocations
 import { migrateCdnEndpointsIfNeeded } from "./migrateCdnEndpoints";
 import { migrateVpnProfileNetworkEnvironmentIfNeeded } from "./migrateVpnProfileNetworkEnvironment";
 import { migratePanelControlPlaneIfNeeded } from "./migratePanelControlPlane";
+import { migratePanelStandbySyncIfNeeded } from "./migratePanelStandbySync";
 import schema from "./schema.sql" with { type: "text" };
 
 export function migrate(db: Database): void {
@@ -41,4 +42,5 @@ export function migrate(db: Database): void {
   migrateCdnEndpointsIfNeeded(db);
   migrateVpnProfileNetworkEnvironmentIfNeeded(db);
   migratePanelControlPlaneIfNeeded(db);
+  migratePanelStandbySyncIfNeeded(db);
 }

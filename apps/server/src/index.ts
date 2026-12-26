@@ -31,6 +31,9 @@ import { startChainOnChainCollector } from "./observability/chainOnChainCollecto
 import { publicSubscriptionRoutes, usersRoutes } from "./routes/users";
 import { panelTransferRoutes } from "./routes/panelTransfer";
 import { isPrimaryPanel } from "./panel/controlPlaneDb";
+import { defaultPanelTransferDeps } from "./panel/panelTransfer";
+import { buildCopyFileToRemoteViaSsh } from "./panel/panelTransferCopy";
+import { startStandbySyncScheduler } from "./panel/standbySync";
 import { buildSshExecUsingSpawn } from "./vpn/sshExec";
 import type { SshExecFn } from "./vpn/sshExec";
 import {
@@ -236,6 +239,17 @@ function getServerState() {
       startChainOnChainCollector({ db, masterKey: env.masterKey, sshExec: relaySshExec });
     }
     startChainSegmentCollector({ db });
+  }
+  if (relaySshExec && isPrimaryPanel(db)) {
+    startStandbySyncScheduler(
+      db,
+      defaultPanelTransferDeps({
+        sshExec: relaySshExec,
+        databasePath: env.databasePath,
+        masterKey: env.masterKey,
+        copyFileToRemote: buildCopyFileToRemoteViaSsh(relaySshExec),
+      }),
+    );
   }
   return serverState;
 }

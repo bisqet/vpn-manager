@@ -1,0 +1,114 @@
+import { beforeEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { join } from "node:path";
+import { migrate } from "../db/migrate";
+import { encryptVpnPassword } from "../crypto/vpnSecret";
+import { getPanelControlPlane } from "./controlPlaneDb";
+import type { PanelTransferDeps } from "./panelTransfer";
+import { configureStandbyMirror, syncStandbySnapshotOnce } from "./standbySync";
+import type { SshExecFn } from "../vpn/sshExec";
+
+const masterKey = new Uint8Array(32).fill(4);
+
+function happySshExec(): SshExecFn {
+  return async ({ remoteScript }) => {
+    if (remoteScript.includes("uname -sr")) {
+      return { exitCode: 0, stdout: "Linux test\nroot\n", stderr: "" };
+    }
+    if (remoteScript.includes("df -Pm")) {
+      return {
+        exitCode: 0,
+        stdout: "fs 10000 1000 8000 12 /\n/dev/sda1 10000 1000 8000 12% /\n",
+        stderr: "",
+      };
+    }
+    if (remoteScript.includes("command -v bun")) {
+      return {
+        exitCode: 0,
+        stdout: "BUN=0\nBUN_LOCAL=0\nBUN_ROOT=0\nNGINX=0\nSQLITE3=0\nGIT=0\nSYSTEMD=1\n",
+        stderr: "",
+      };
+    }
+    if (remoteScript.includes("ss -H")) {
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }
+    if (remoteScript.includes("HAS_UNIT=")) {
+      return {
+        exitCode: 0,
+        stdout: "HAS_UNIT=0\nHAS_SQLITE=0\nHAS_OPT=0\nSVC=\nREMOTE_INSTANCE=\nREMOTE_ROLE=\nREMOTE_EPOCH=\n",
+        stderr: "",
+      };
+    }
+    if (remoteScript.includes("BOOTSTRAP_DEPS_OK") || remoteScript.includes("apt-get")) {
+      return { exitCode: 0, stdout: "BOOTSTRAP_DEPS_OK\n", stderr: "" };
+    }
+    if (remoteScript.includes("openssl req")) {
+      return {
+        exitCode: 0,
+        stdout: "SSL_CERT=/etc/vpn-manager/tls/panel.example.test.crt\nSSL_KEY=/etc/vpn-manager/tls/panel.example.test.key\nSSL_SELF_SIGNED=1\n",
+        stderr: "",
+      };
+    }
+    if (remoteScript.includes("nginx -t")) {
+      return { exitCode: 0, stdout: "NGINX_OK\n", stderr: "" };
+    }
+    if (remoteScript.includes("curl")) {
+      return { exitCode: 0, stdout: "200", stderr: "" };
+    }
+    if (remoteScript.includes("git clone") || remoteScript.includes("bun install")) {
+      return { exitCode: 0, stdout: "STAGE_CODE_OK\n", stderr: "" };
+    }
+    if (remoteScript.includes("systemctl") || remoteScript.includes("SWAP_OK")) {
+      return { exitCode: 0, stdout: "SWAP_OK\n", stderr: "" };
+    }
+    return { exitCode: 0, stdout: "ok", stderr: "" };
+  };
+}
+
+describe("standbySync", () => {
+  let db: Database;
+  let dbPath: string;
+  let deps: PanelTransferDeps;
+
+  beforeEach(async () => {
+    dbPath = join("/tmp", `standby-sync-${Date.now()}-${Math.random()}.sqlite`);
+    db = new Database(dbPath);
+    db.exec("PRAGMA foreign_keys = ON;");
+    migrate(db);
+    const enc = await encryptVpnPassword(masterKey, "pw");
+    db.query(
+      `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+       VALUES (?, ?, 22, 'root', ?, ?)`,
+    ).run("standby", "198.51.100.55", enc.ciphertext, enc.nonce);
+    db.query(`UPDATE app_settings SET vpn_ssh_enabled = 1 WHERE id = 1`).run();
+    deps = {
+      sshExec: happySshExec(),
+      localExec: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+      copyFileToRemote: async () => {},
+      databasePath: dbPath,
+      masterKey,
+      localAppPort: 3000,
+      repoRoot: process.cwd(),
+    };
+  });
+
+  test("preflight warns on missing tools and configure runs bootstrap_deps", async () => {
+    const result = await configureStandbyMirror(db, deps, { targetProfileId: 1 });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.steps.some((s) => s.step === "bootstrap_deps" && s.status === "ok")).toBe(true);
+    }
+    const row = getPanelControlPlane(db);
+    expect(row.standby_panel_url).toContain("https://");
+    expect(row.standby_target_profile_id).toBe(1);
+  });
+
+  test("syncStandbySnapshotOnce updates last sync status", async () => {
+    await configureStandbyMirror(db, deps, { targetProfileId: 1 });
+    const synced = await syncStandbySnapshotOnce(db, deps);
+    expect(synced.ok).toBe(true);
+    const row = getPanelControlPlane(db);
+    expect(row.last_standby_sync_status).toBe("ok");
+    expect(row.last_standby_sync_at).not.toBeNull();
+  });
+});

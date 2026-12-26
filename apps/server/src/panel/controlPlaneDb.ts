@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 
 export type PanelRole = "primary" | "standby";
 
+export type StandbySyncStatus = "ok" | "error" | null;
+
 export type PanelControlPlaneRow = {
   id: number;
   instance_id: string;
@@ -12,8 +14,23 @@ export type PanelControlPlaneRow = {
   last_fenced_at: string | null;
   last_fenced_reason: string | null;
   standby_target_profile_id: number | null;
+  standby_panel_url: string | null;
+  standby_panel_host: string | null;
+  standby_panel_port: number | null;
+  standby_sync_interval_min: number;
+  last_standby_sync_at: string | null;
+  last_standby_sync_status: StandbySyncStatus;
+  last_standby_sync_error: string | null;
   last_transfer_json: string | null;
   updated_at: string;
+};
+
+export type StandbyMirrorConfig = {
+  targetProfileId: number;
+  panelUrl: string;
+  panelHost: string;
+  panelPort: number;
+  syncIntervalMin?: number;
 };
 
 export type PanelTransferSummary = {
@@ -122,6 +139,79 @@ export function setStandbyTargetProfile(db: Database, profileId: number | null):
   db.query(
     `UPDATE panel_control_plane SET standby_target_profile_id = ?, updated_at = datetime('now') WHERE id = 1`,
   ).run(profileId);
+}
+
+export function setStandbyMirrorConfig(db: Database, config: StandbyMirrorConfig): PanelControlPlaneRow {
+  getPanelControlPlane(db);
+  const interval = config.syncIntervalMin ?? 15;
+  db.query(
+    `UPDATE panel_control_plane SET
+      standby_target_profile_id = ?,
+      standby_panel_url = ?,
+      standby_panel_host = ?,
+      standby_panel_port = ?,
+      standby_sync_interval_min = ?,
+      last_standby_sync_at = NULL,
+      last_standby_sync_status = NULL,
+      last_standby_sync_error = NULL,
+      updated_at = datetime('now')
+     WHERE id = 1`,
+  ).run(
+    config.targetProfileId,
+    config.panelUrl,
+    config.panelHost,
+    config.panelPort,
+    interval,
+  );
+  return getPanelControlPlane(db);
+}
+
+export function clearStandbyMirrorConfig(db: Database): PanelControlPlaneRow {
+  getPanelControlPlane(db);
+  db.query(
+    `UPDATE panel_control_plane SET
+      standby_target_profile_id = NULL,
+      standby_panel_url = NULL,
+      standby_panel_host = NULL,
+      standby_panel_port = NULL,
+      last_standby_sync_at = NULL,
+      last_standby_sync_status = NULL,
+      last_standby_sync_error = NULL,
+      updated_at = datetime('now')
+     WHERE id = 1`,
+  ).run();
+  return getPanelControlPlane(db);
+}
+
+export function recordStandbySyncResult(
+  db: Database,
+  result: { status: "ok" | "error"; error?: string | null },
+): void {
+  getPanelControlPlane(db);
+  db.query(
+    `UPDATE panel_control_plane SET
+      last_standby_sync_at = datetime('now'),
+      last_standby_sync_status = ?,
+      last_standby_sync_error = ?,
+      updated_at = datetime('now')
+     WHERE id = 1`,
+  ).run(result.status, result.status === "error" ? (result.error ?? "unknown error") : null);
+}
+
+export function standbyMirrorFromRow(row: PanelControlPlaneRow) {
+  if (row.standby_target_profile_id == null || !row.standby_panel_url) {
+    return null;
+  }
+  return {
+    targetProfileId: row.standby_target_profile_id,
+    panelUrl: row.standby_panel_url,
+    panelHost: row.standby_panel_host ?? "",
+    panelPort: row.standby_panel_port ?? 2053,
+    syncIntervalMin: row.standby_sync_interval_min ?? 15,
+    lastSyncAt: row.last_standby_sync_at,
+    lastSyncStatus: row.last_standby_sync_status,
+    lastSyncError: row.last_standby_sync_error,
+  };
 }
 
 export function parseLastTransfer(json: string | null): PanelTransferSummary | null {

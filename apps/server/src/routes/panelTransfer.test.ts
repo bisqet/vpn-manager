@@ -75,6 +75,8 @@ describe("panelTransfer routes", () => {
     expect(body.role).toBe("primary");
     expect(body.epoch).toBe(1);
     expect(body.instanceId.length).toBeGreaterThan(5);
+    const withMirror = body as { standbyMirror: unknown };
+    expect(withMirror.standbyMirror).toBeNull();
   });
 
   test("POST preflight validates targetProfileId", async () => {
