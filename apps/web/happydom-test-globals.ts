@@ -10,6 +10,7 @@ const w = new GlobalWindow({ url: "http://localhost/" });
 (globalThis as any).HTMLDivElement = w.HTMLDivElement;
 (globalThis as any).Node = w.Node;
 (globalThis as any).MouseEvent = w.MouseEvent;
+(globalThis as any).KeyboardEvent = w.KeyboardEvent;
 
 Object.defineProperty(w.navigator, "clipboard", {
   value: {},

@@ -30,12 +30,12 @@ export function buildCdnProviderInstructions(
   const token = secrets.cdnEdgeTokenHex ?? "";
   const tokenDisplay = reveal ? token : maskSecret(token);
   const originIp = config.exitAddresses.ipv4;
-  const cnameTarget = cf.cdnCnameTarget?.trim() || "<CDN provider GSLB hostname>";
+  const cnameTarget = cf.cdnCnameTarget?.trim() || "*.topology.gslb.yccdn.ru (from resource Overview → DNS settings)";
 
   const dnsSteps: CdnInstructionStep = {
     id: "dns-cname",
-    title: "DNS (registrar or Cloudflare)",
-    body: `Create a CNAME for your delivery hostname pointing at the CDN provider edge pool.`,
+    title: "DNS CNAME (DNS-only / grey cloud)",
+    body: `After the CDN resource is created, open Overview → DNS settings, copy the *.topology.gslb.yccdn.ru CNAME target, and create an unproxied CNAME for your delivery hostname.`,
     copyValues: [
       { label: "Record type", value: "CNAME" },
       { label: "Name / host", value: domain.split(".")[0] === domain ? "@" : domain.replace(/\.[^.]+\.[^.]+$/, "") },
@@ -43,30 +43,7 @@ export function buildCdnProviderInstructions(
     ],
   };
 
-  const sharedCdnSteps: CdnInstructionStep[] = [
-    {
-      id: "origin-https",
-      title: "Origin HTTPS",
-      body: "Set origin protocol to HTTPS, origin address to your exit public IPv4, SNI and Host header to the delivery domain.",
-      copyValues: [
-        { label: "Origin IP", value: originIp },
-        { label: "Origin SNI / Host", value: domain },
-      ],
-    },
-    {
-      id: "origin-header",
-      title: "Static origin request header",
-      body: "Add a static header the CDN sends on every origin request. Nginx maps this to $edge_ok (values 0/1 only in logs).",
-      copyValues: [
-        { label: "Header name", value: "X-Edge-Token" },
-        { label: "Header value", value: tokenDisplay, secret: !reveal },
-      ],
-    },
-    {
-      id: "cache-gzip",
-      title: "Caching and compression",
-      body: "Disable edge caching for the XHTTP path and disable gzip/Brotli on the CDN resource (binary tunnel).",
-    },
+  const sharedTailSteps: CdnInstructionStep[] = [
     {
       id: "verify-lockdown",
       title: "Verify then lock down",
@@ -78,19 +55,78 @@ export function buildCdnProviderInstructions(
   if (cf.provider === "yandex-cdn") {
     providerSteps = [
       {
-        id: "yandex-create",
-        title: "Yandex Cloud CDN resource",
-        body: `Create a CDN resource with origin ${originIp}, caching off, gzip off.`,
+        id: "yandex-cert",
+        title: "Certificate Manager — Let's Encrypt first",
+        body:
+          "Yandex Cloud CDN has no in-wizard Let's Encrypt toggle. In Certificate Manager create a managed Let's Encrypt certificate for the delivery domain, complete DNS validation, and wait until status is Issued.",
       },
       {
-        id: "yandex-tls",
-        title: "TLS certificate",
+        id: "yandex-origin-group",
+        title: "Origin group (Server type)",
         body:
-          "Issue a certificate in Yandex Certificate Manager for the delivery domain, or upload Let's Encrypt fullchain.pem / privkey.pem from the exit host if DNS validation stalls.",
+          "Cloud CDN → Origin groups → Create. Origin type Server (not Custom source), Priority Active, origin domain name = exit public IPv4 over HTTPS.",
+        copyValues: [
+          { label: "Origin IP", value: originIp },
+          { label: "Origin type", value: "Server" },
+        ],
       },
-      ...sharedCdnSteps,
+      {
+        id: "yandex-resource-main",
+        title: "CDN resource — main settings",
+        body: "Content query From origin group, Origin request protocol HTTPS, Host header Primary domain name, Domain name = delivery hostname.",
+        copyValues: [{ label: "Delivery domain", value: domain }],
+      },
+      {
+        id: "yandex-resource-tls",
+        title: "CDN resource — TLS",
+        body:
+          "Certificate type Use from Certificate Manager (select Issued cert), TLS security profile Compatible (TLSv1.2+), Redirect clients Don't use.",
+      },
+      {
+        id: "yandex-caching",
+        title: "Disable caching and GZip",
+        body: "CDN caching OFF, Browser caching OFF, Query parameter caching Do not cache, GZip unticked (do not compress encrypted tunnel traffic at the edge).",
+      },
+      {
+        id: "yandex-headers",
+        title: "Origin headers and allowed methods",
+        body:
+          "Origin request header X-Edge-Token (static). Allowed methods GET, HEAD, OPTIONS. There is no WebSockets toggle in Yandex Cloud CDN — upgrades work without enabling a switch.",
+        copyValues: [
+          { label: "Header name", value: "X-Edge-Token" },
+          { label: "Header value", value: tokenDisplay, secret: !reveal },
+          { label: "Allowed methods", value: "GET, HEAD, OPTIONS" },
+        ],
+      },
+      dnsSteps,
+      ...sharedTailSteps,
     ];
   } else if (cf.provider === "vk-cdn") {
+    const sharedCdnSteps: CdnInstructionStep[] = [
+      {
+        id: "origin-https",
+        title: "Origin HTTPS",
+        body: "Set origin protocol to HTTPS, origin address to your exit public IPv4, SNI and Host header to the delivery domain.",
+        copyValues: [
+          { label: "Origin IP", value: originIp },
+          { label: "Origin SNI / Host", value: domain },
+        ],
+      },
+      {
+        id: "origin-header",
+        title: "Static origin request header",
+        body: "Add a static header the CDN sends on every origin request. Nginx maps this to $edge_ok (values 0/1 only in logs).",
+        copyValues: [
+          { label: "Header name", value: "X-Edge-Token" },
+          { label: "Header value", value: tokenDisplay, secret: !reveal },
+        ],
+      },
+      {
+        id: "cache-gzip",
+        title: "Caching and compression",
+        body: "Disable edge caching for the XHTTP path and disable gzip/Brotli on the CDN resource (binary tunnel).",
+      },
+    ];
     providerSteps = [
       {
         id: "vk-create",
@@ -102,16 +138,45 @@ export function buildCdnProviderInstructions(
         title: "HTTP methods",
         body: "Allow GET (and HEAD). If POST is blocked at the edge, keep uplinkHTTPMethod on GET with uplinkDataPlacement header (default).",
       },
+      dnsSteps,
       ...sharedCdnSteps,
+      ...sharedTailSteps,
     ];
   } else {
+    const sharedCdnSteps: CdnInstructionStep[] = [
+      {
+        id: "origin-https",
+        title: "Origin HTTPS",
+        body: "Set origin protocol to HTTPS, origin address to your exit public IPv4, SNI and Host header to the delivery domain.",
+        copyValues: [
+          { label: "Origin IP", value: originIp },
+          { label: "Origin SNI / Host", value: domain },
+        ],
+      },
+      {
+        id: "origin-header",
+        title: "Static origin request header",
+        body: "Add a static header the CDN sends on every origin request. Nginx maps this to $edge_ok (values 0/1 only in logs).",
+        copyValues: [
+          { label: "Header name", value: "X-Edge-Token" },
+          { label: "Header value", value: tokenDisplay, secret: !reveal },
+        ],
+      },
+      {
+        id: "cache-gzip",
+        title: "Caching and compression",
+        body: "Disable edge caching for the XHTTP path and disable gzip/Brotli on the CDN resource (binary tunnel).",
+      },
+    ];
     providerSteps = [
       {
         id: "generic-cdn",
         title: "Generic HTTP(S) CDN",
         body: "Point the CDN origin at HTTPS://origin with correct SNI/Host, disable caching and compression, forward X-Edge-Token.",
       },
+      dnsSteps,
       ...sharedCdnSteps,
+      ...sharedTailSteps,
     ];
   }
 
@@ -123,6 +188,6 @@ export function buildCdnProviderInstructions(
       "CDN fallback requires Xray-core 25.8+ / 26.x (vlessenc + XHTTP GET/header), e.g. recent Throne, v2rayN, Happ, Hiddify. Sing-box and Clash-family clients receive relay paths only; CDN link stays in base64 subscription for capable apps.",
     privacyNote:
       "Use CDN paths as fallback under strict mobile whitelists (БС mode). Expect additional latency and provider visibility on CDN traffic.",
-    steps: [dnsSteps, ...providerSteps],
+    steps: providerSteps,
   };
 }
