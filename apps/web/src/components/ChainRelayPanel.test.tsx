@@ -49,6 +49,8 @@ describe("ChainRelayPanel", () => {
         cdnProvider: null,
         cdnDeliveryDomain: null,
         cdnXhttpPath: null,
+        cdnEndpointId: null,
+        cdnEndpointId: null,
         protocols: ["Hysteria2", "TUIC", "VLESS Vision"],
       }).label,
     ).toBe("Ready");
@@ -72,6 +74,8 @@ describe("ChainRelayPanel", () => {
         cdnProvider: null,
         cdnDeliveryDomain: null,
         cdnXhttpPath: null,
+        cdnEndpointId: null,
+        cdnEndpointId: null,
         protocols: ["Hysteria2", "TUIC", "VLESS Vision"],
       }).label,
     ).toBe("Error");
@@ -97,6 +101,7 @@ describe("ChainRelayPanel", () => {
       cdnProvider: null,
       cdnDeliveryDomain: null,
       cdnXhttpPath: null,
+      cdnEndpointId: null,
       protocols: ["Hysteria2", "TUIC", "VLESS Vision"],
     };
 
@@ -260,6 +265,7 @@ describe("ChainRelayPanel", () => {
       cdnProvider: "vk-cdn",
       cdnDeliveryDomain: "cdn.example.com",
       cdnXhttpPath: "/assets/v2/app",
+      cdnEndpointId: null,
       protocols: ["Hysteria2", "TUIC", "VLESS Vision"],
     };
 
@@ -313,7 +319,7 @@ describe("ChainRelayPanel", () => {
       relayPairId: 42, name: "ru-to-eu", applyStatus: "applied", backboneActive: "v4",
       health: { backboneActive: "v4", backboneV4Healthy: true, backboneV6Healthy: null, lastCheckedAt: null, detail: null },
       lastApplyError: null, lastApplyAt: null, subscriberCount: 0, cdnFallbackEnabled: false,
-      cdnProvider: null, cdnDeliveryDomain: null, cdnXhttpPath: null, protocols: [], sidecarTls,
+      cdnProvider: null, cdnDeliveryDomain: null, cdnXhttpPath: null, cdnEndpointId: null, protocols: [], sidecarTls,
     };
     const patches: any[] = [];
     const origFetch = globalThis.fetch;

@@ -15,6 +15,7 @@ import { migrateMgmtTunnelsIfNeeded } from "./migrateMgmtTunnels";
 import { migrateObservabilityIfNeeded } from "./migrateObservability";
 import { migrateChainEnabledRelayProfilesIfNeeded } from "./migrateChainEnabledRelayProfiles";
 import { migrateHostPortAllocationsIfNeeded } from "./migrateHostPortAllocations";
+import { migrateCdnEndpointsIfNeeded } from "./migrateCdnEndpoints";
 import schema from "./schema.sql" with { type: "text" };
 
 export function migrate(db: Database): void {
@@ -35,4 +36,5 @@ export function migrate(db: Database): void {
   migrateObservabilityIfNeeded(db);
   migrateChainEnabledRelayProfilesIfNeeded(db);
   migrateHostPortAllocationsIfNeeded(db);
+  migrateCdnEndpointsIfNeeded(db);
 }

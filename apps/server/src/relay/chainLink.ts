@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { activeCdnFallback } from "./cdnFallback/schema";
+import { effectiveCdnFallback } from "../cdnEndpoints/effective";
 import {
   loadChainEnabledRelayProfileKinds,
   resolveSelectedRelayProfileKinds,
@@ -21,6 +21,7 @@ export type ChainRelaySummary = {
   cdnProvider: string | null;
   cdnDeliveryDomain: string | null;
   cdnXhttpPath: string | null;
+  cdnEndpointId: number | null;
   profileNamePrefix: string;
   xrealityEntryPort: number;
   sidecarTls: {
@@ -165,7 +166,7 @@ export function buildChainRelaySummary(
   }
 
   const config = relayPairConfigSchema.parse(JSON.parse(row.config_json));
-  const activeCdn = activeCdnFallback(config);
+  const activeCdn = effectiveCdnFallback(db, config);
   const subCountRow = db
     .query<{ count: number }, [number]>(
       "SELECT COUNT(*) AS count FROM relay_subscribers WHERE relay_pair_id = ?",
@@ -209,7 +210,8 @@ export function buildChainRelaySummary(
     cdnFallbackEnabled: Boolean(activeCdn),
     cdnProvider: config.cdnFallback?.provider ?? null,
     cdnDeliveryDomain: config.cdnFallback?.deliveryDomain ?? null,
-    cdnXhttpPath: config.cdnFallback?.xhttpPath ?? null,
+    cdnXhttpPath: activeCdn?.xhttpPath ?? config.cdnFallback?.xhttpPath ?? null,
+    cdnEndpointId: config.cdnEndpointId ?? null,
     profileNamePrefix: config.profileNamePrefix ?? "De-frankfurt",
     xrealityEntryPort,
     sidecarTls: {
