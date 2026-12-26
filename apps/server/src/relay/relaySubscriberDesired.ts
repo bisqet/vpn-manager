@@ -7,7 +7,7 @@ import { patchHy2YamlUserpass } from "./relayHy2SidecarPatch";
 import { patchSubsUsersForMutation } from "./relaySubsUsersLivePatch";
 import { collectRotateCredentialPairs } from "./relaySubscriberRotateCredentials";
 import { patchTuicConfigUserInPlace, tuicIdentityForSubscriber } from "./relayTuicSidecarPatch";
-import { activeCdnFallback } from "./cdnFallback/schema";
+import { effectiveCdnFallback, withEffectiveCdnConfig, effectiveCdnSecrets } from "../cdnEndpoints/effective";
 import { appendCdnFallbackExitFiles, xrayCdnConfigPath } from "./cdnFallback/render";
 
 export type RelaySubscriberMutation =
@@ -99,8 +99,10 @@ export async function buildProvisionSubscriberExitFiles(input: {
   onHostFiles: Record<string, string>;
   skipVisionSidecar?: boolean;
 }): Promise<{ files: Record<string, string>; secrets: RelayPairSecrets }> {
-  const result = await buildExitDeploySftpFiles(input);
-  const activeCdn = activeCdnFallback(input.config);
+  const config = withEffectiveCdnConfig(input.db, input.config);
+  const secrets = effectiveCdnSecrets(input.db, config, input.secrets);
+  const result = await buildExitDeploySftpFiles({ ...input, config, secrets });
+  const activeCdn = effectiveCdnFallback(input.db, config);
   if (activeCdn) {
     const rows = loadSubscribers(input.db, input.relayPairId);
     const cdnSubs = rows.map((r) => ({
@@ -109,7 +111,7 @@ export async function buildProvisionSubscriberExitFiles(input: {
       displayName: r.display_name,
     }));
     const cdnFiles: Record<string, string> = {};
-    appendCdnFallbackExitFiles(cdnFiles, input.config, result.secrets, cdnSubs);
+    appendCdnFallbackExitFiles(cdnFiles, config, result.secrets, cdnSubs);
     const cdnConfigPath = xrayCdnConfigPath(activeCdn.serviceName);
     if (cdnFiles[cdnConfigPath]) {
       result.files[cdnConfigPath] = cdnFiles[cdnConfigPath];
@@ -127,13 +129,14 @@ export function buildAdoptedSubscriberApplyPatches(input: {
   onHostFiles: Record<string, string>;
   mutation?: RelaySubscriberMutation;
 }): { entry: Record<string, string>; exit: Record<string, string>; secrets: RelayPairSecrets } {
-  let secrets = input.secrets;
+  const config = withEffectiveCdnConfig(input.db, input.config);
+  let secrets = effectiveCdnSecrets(input.db, config, input.secrets);
   const entry: Record<string, string> = {};
   const exit: Record<string, string> = {};
 
   const subsLive =
     input.onHostFiles["/root/vpn-subs/subs-users.json"] ??
-    input.config.adoption?.subsUsersJsonSnapshot?.trim();
+    config.adoption?.subsUsersJsonSnapshot?.trim();
   if (subsLive && input.mutation && input.mutation.kind !== "update") {
     const rows = loadSubscribers(input.db, input.relayPairId);
     const mutated = rows.find((r) => r.id === input.mutation!.subId);
@@ -152,7 +155,7 @@ export function buildAdoptedSubscriberApplyPatches(input: {
         } satisfies SubDbRow);
       const links =
         input.mutation.kind === "add"
-          ? buildSubscriberLinks(input.config, secrets, row)
+          ? buildSubscriberLinks(config, secrets, row)
           : [];
       const rotatePairs =
         input.mutation.kind === "rotate"
@@ -161,7 +164,7 @@ export function buildAdoptedSubscriberApplyPatches(input: {
               newToken: row.token,
               displayName: row.display_name,
               secrets,
-              config: input.config,
+              config,
               onHostFiles: input.onHostFiles,
             })
           : [];
@@ -182,9 +185,9 @@ export function buildAdoptedSubscriberApplyPatches(input: {
     }
   }
 
-  const hy2Path = sidecarHostPath(input.config, "hy2");
-  const hy2bPath = sidecarHostPath(input.config, "hy2b");
-  const tuicPath = sidecarHostPath(input.config, "tuic");
+  const hy2Path = sidecarHostPath(config, "hy2");
+  const hy2bPath = sidecarHostPath(config, "hy2b");
+  const tuicPath = sidecarHostPath(config, "tuic");
   const hosts = [hy2Path, hy2bPath].filter(Boolean) as string[];
   if (input.mutation && input.mutation.kind !== "update") {
     const rows = loadSubscribers(input.db, input.relayPairId);
@@ -236,7 +239,7 @@ export function buildAdoptedSubscriberApplyPatches(input: {
     }
   }
 
-  const activeCdn = activeCdnFallback(input.config);
+  const activeCdn = effectiveCdnFallback(input.db, config);
   if (activeCdn && input.mutation) {
     const rows = loadSubscribers(input.db, input.relayPairId);
     const cdnSubs = rows.map((r) => ({
@@ -245,7 +248,7 @@ export function buildAdoptedSubscriberApplyPatches(input: {
       displayName: r.display_name,
     }));
     const cdnFiles: Record<string, string> = {};
-    appendCdnFallbackExitFiles(cdnFiles, input.config, secrets, cdnSubs);
+    appendCdnFallbackExitFiles(cdnFiles, config, secrets, cdnSubs);
     const cdnConfigPath = xrayCdnConfigPath(activeCdn.serviceName);
     if (cdnFiles[cdnConfigPath]) {
       exit[cdnConfigPath] = cdnFiles[cdnConfigPath];

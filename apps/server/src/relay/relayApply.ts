@@ -33,6 +33,8 @@ import { effectiveRelaySftpFileMode, fetchRemoteFileMeta } from "./relayRemoteFi
 import { RELAY_ETC_DIR } from "./defaults";
 import { exitActiveStackDriftPaths, filterChangedFiles, relayBackupPathsForSide } from "./relayApplyPaths";
 import { activeCdnFallback } from "./cdnFallback/schema";
+import { effectiveCdnSecrets, withEffectiveCdnConfig } from "../cdnEndpoints/effective";
+import { relayPairConfigSchema } from "./types";
 import { assertRelayApplyHealthOrThrow } from "./healthProbe";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import type { RelayPairConfig } from "./types";
@@ -96,8 +98,14 @@ export async function applyRelayPair(opts: {
     .get(opts.relayPairId);
   if (!row) throw new Error("relay pair not found");
 
-  const config = JSON.parse(row.config_json) as RelayPairConfig;
-  let secrets = await decryptRelaySecrets(opts.masterKey, row.secrets_ciphertext, row.secrets_nonce);
+  const config = relayPairConfigSchema.parse(
+    withEffectiveCdnConfig(opts.db, JSON.parse(row.config_json) as RelayPairConfig),
+  );
+  let secrets = effectiveCdnSecrets(
+    opts.db,
+    config,
+    await decryptRelaySecrets(opts.masterKey, row.secrets_ciphertext, row.secrets_nonce),
+  );
 
   const loadProfile = (id: number) =>
     opts.db

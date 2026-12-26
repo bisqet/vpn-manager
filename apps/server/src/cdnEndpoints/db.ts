@@ -1,0 +1,195 @@
+import type { Database } from "bun:sqlite";
+import { findNextFreePort, getProtectedPortsForProfile, loadUsedPortKeys } from "../relay/portAllocator";
+import { randomHex } from "../relay/keys";
+import { vlessencClientEncryption, vlessencServerDecryption } from "../relay/cdnFallback/secrets";
+import type { RelayPairSecrets } from "../relay/types";
+import {
+  cdnEndpointCreateSchema,
+  cdnEndpointPatchSchema,
+  cdnEndpointRolesSchema,
+  defaultXhttpPathForEndpoint,
+  nginxConfNameForEndpoint,
+  portPurposeForEndpoint,
+  serviceNameForEndpoint,
+  type CdnEndpointRow,
+} from "./schema";
+
+function randomVlessencSegment(): string {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return Buffer.from(bytes).toString("base64url");
+}
+
+function generateEndpointSecrets(vlessencEnabled: boolean): {
+  edgeTokenHex: string;
+  vlessencServerDecryption: string;
+  vlessencClientEncryption: string;
+} {
+  const edgeTokenHex = randomHex(16);
+  if (!vlessencEnabled) {
+    return { edgeTokenHex, vlessencServerDecryption: "", vlessencClientEncryption: "" };
+  }
+  const serverSeg = randomVlessencSegment();
+  const clientSeg = randomVlessencSegment();
+  return {
+    edgeTokenHex,
+    vlessencServerDecryption: vlessencServerDecryption(serverSeg),
+    vlessencClientEncryption: vlessencClientEncryption(clientSeg),
+  };
+}
+
+export function allocateCdnEndpointListenPort(db: Database, originProfileId: number, endpointId: number): number {
+  const protectedPorts = getProtectedPortsForProfile(db, originProfileId);
+  const usedKeys = loadUsedPortKeys(db, originProfileId);
+  const port = findNextFreePort({
+    vpnProfileId: originProfileId,
+    protocol: "tcp",
+    basePort: 28_000,
+    protectedPorts,
+    usedKeys,
+  });
+  db.query(
+    `INSERT INTO host_port_allocations
+      (vpn_profile_id, relay_pair_id, backbone_link_key, side, protocol, bind_scope, port, purpose)
+     VALUES (?, NULL, NULL, 'exit', 'tcp', 'loopback', ?, ?)`,
+  ).run(originProfileId, port, portPurposeForEndpoint(endpointId));
+  return port;
+}
+
+export function releaseCdnEndpointPort(db: Database, endpointId: number): void {
+  db.query(`DELETE FROM host_port_allocations WHERE purpose = ?`).run(portPurposeForEndpoint(endpointId));
+}
+
+export function countRelayPairsReferencingEndpoint(db: Database, endpointId: number): number {
+  const row = db
+    .query<{ c: number }, [number]>(
+      `SELECT COUNT(*) AS c FROM relay_pairs
+       WHERE CAST(json_extract(config_json, '$.cdnEndpointId') AS INTEGER) = ?`,
+    )
+    .get(endpointId);
+  return row?.c ?? 0;
+}
+
+export function getCdnEndpointRow(db: Database, id: number): CdnEndpointRow | null {
+  return db.query<CdnEndpointRow, [number]>(`SELECT * FROM cdn_endpoints WHERE id = ?`).get(id) ?? null;
+}
+
+export function listCdnEndpointRows(db: Database): CdnEndpointRow[] {
+  return db.query<CdnEndpointRow, []>(`SELECT * FROM cdn_endpoints ORDER BY id ASC`).all();
+}
+
+export function createCdnEndpoint(db: Database, raw: unknown): CdnEndpointRow {
+  const input = cdnEndpointCreateSchema.parse(raw);
+  const profile = db
+    .query<{ id: number }, [number]>(`SELECT id FROM vpn_profiles WHERE id = ?`)
+    .get(input.originProfileId);
+  if (!profile) {
+    throw new Error("originProfileId not found");
+  }
+
+  const vlessencEnabled = input.vlessencEnabled ?? true;
+  const secrets = generateEndpointSecrets(vlessencEnabled);
+  const rolesJson = JSON.stringify(cdnEndpointRolesSchema.parse(input.roles ?? undefined));
+
+  const tx = db.transaction(() => {
+    db.query(
+      `INSERT INTO cdn_endpoints (
+        label, provider, origin_profile_id, delivery_domain, cdn_cname_target, xhttp_path,
+        vlessenc_enabled, vlessenc_server_decryption, vlessenc_client_encryption,
+        origin_lockdown, quota_guard_enabled, monthly_quota_gb,
+        listen_port, service_name, nginx_conf_name, roles_json, edge_token_hex, notes
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'pending', 'pending', ?, ?, ?)`,
+    ).run(
+      input.label.trim(),
+      input.provider,
+      input.originProfileId,
+      input.deliveryDomain.trim(),
+      input.cdnCnameTarget?.trim() || null,
+      input.xhttpPath?.trim() || "/assets/v2/feed",
+      vlessencEnabled ? 1 : 0,
+      secrets.vlessencServerDecryption,
+      secrets.vlessencClientEncryption,
+      input.originLockdown ?? "prep",
+      (input.quotaGuardEnabled ?? true) ? 1 : 0,
+      input.monthlyQuotaGb ?? 1000,
+      rolesJson,
+      secrets.edgeTokenHex,
+      input.notes ?? null,
+    );
+    const id = Number((db.query("SELECT last_insert_rowid() AS id").get() as { id: number }).id);
+    const xhttpPath = input.xhttpPath?.trim() || defaultXhttpPathForEndpoint(id);
+    const listenPort = allocateCdnEndpointListenPort(db, input.originProfileId, id);
+    db.query(
+      `UPDATE cdn_endpoints SET
+        xhttp_path = ?, listen_port = ?, service_name = ?, nginx_conf_name = ?,
+        updated_at = datetime('now')
+       WHERE id = ?`,
+    ).run(xhttpPath, listenPort, serviceNameForEndpoint(id), nginxConfNameForEndpoint(id), id);
+    return getCdnEndpointRow(db, id)!;
+  });
+  return tx();
+}
+
+export function patchCdnEndpoint(db: Database, id: number, raw: unknown): CdnEndpointRow | null {
+  const input = cdnEndpointPatchSchema.parse(raw);
+  const existing = getCdnEndpointRow(db, id);
+  if (!existing) return null;
+
+  const rolesJson =
+    input.roles !== undefined ? JSON.stringify(cdnEndpointRolesSchema.parse(input.roles)) : existing.roles_json;
+
+  db.query(
+    `UPDATE cdn_endpoints SET
+      label = COALESCE(?, label),
+      provider = COALESCE(?, provider),
+      delivery_domain = COALESCE(?, delivery_domain),
+      cdn_cname_target = COALESCE(?, cdn_cname_target),
+      xhttp_path = COALESCE(?, xhttp_path),
+      vlessenc_enabled = COALESCE(?, vlessenc_enabled),
+      origin_lockdown = COALESCE(?, origin_lockdown),
+      quota_guard_enabled = COALESCE(?, quota_guard_enabled),
+      monthly_quota_gb = COALESCE(?, monthly_quota_gb),
+      roles_json = ?,
+      notes = COALESCE(?, notes),
+      updated_at = datetime('now')
+     WHERE id = ?`,
+  ).run(
+    input.label?.trim() ?? null,
+    input.provider ?? null,
+    input.deliveryDomain?.trim() ?? null,
+    input.cdnCnameTarget !== undefined ? input.cdnCnameTarget?.trim() || null : null,
+    input.xhttpPath?.trim() ?? null,
+    input.vlessencEnabled !== undefined ? (input.vlessencEnabled ? 1 : 0) : null,
+    input.originLockdown ?? null,
+    input.quotaGuardEnabled !== undefined ? (input.quotaGuardEnabled ? 1 : 0) : null,
+    input.monthlyQuotaGb ?? null,
+    rolesJson,
+    input.notes !== undefined ? input.notes : null,
+    id,
+  );
+  return getCdnEndpointRow(db, id);
+}
+
+export function deleteCdnEndpoint(db: Database, id: number, force: boolean): { ok: true } | { ok: false; reason: string } {
+  const refs = countRelayPairsReferencingEndpoint(db, id);
+  if (refs > 0 && !force) {
+    return { ok: false, reason: `${refs} relay pair(s) still reference this endpoint` };
+  }
+  const tx = db.transaction(() => {
+    releaseCdnEndpointPort(db, id);
+    db.query(`DELETE FROM cdn_endpoints WHERE id = ?`).run(id);
+  });
+  tx();
+  return { ok: true };
+}
+
+export function endpointSecretsForRelay(row: CdnEndpointRow): Pick<
+  RelayPairSecrets,
+  "cdnEdgeTokenHex" | "cdnVlessencServerDecryption" | "cdnVlessencClientEncryption"
+> {
+  return {
+    cdnEdgeTokenHex: row.edge_token_hex,
+    cdnVlessencServerDecryption: row.vlessenc_enabled ? row.vlessenc_server_decryption : undefined,
+    cdnVlessencClientEncryption: row.vlessenc_enabled ? row.vlessenc_client_encryption : undefined,
+  };
+}
