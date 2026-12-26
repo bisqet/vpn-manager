@@ -228,6 +228,18 @@ fi`;
   }
 
   await waitForMarker("after pair2 teardown", entryMarkerUrl);
+
+  console.log(`multi-chain: re-applying pair1 id=${pair1} for downstream harness checks`);
+  await applyRelayPair({
+    db,
+    masterKey: env.masterKey,
+    relayPairId: pair1,
+    sshExec,
+  });
+  db.query(
+    `UPDATE relay_pairs SET apply_status = ?, last_apply_error = NULL, last_apply_at = datetime('now') WHERE id = ?`,
+  ).run("applied", pair1);
+
   console.log("multi-chain teardown check passed: pair1 healthy, pair2 removed");
 }
 
