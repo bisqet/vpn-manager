@@ -8,7 +8,9 @@ import { join } from "node:path";
 import { migrate } from "../../apps/server/src/db/migrate";
 import { encryptVpnPassword } from "../../apps/server/src/crypto/vpnSecret";
 import { loadEnv } from "../../apps/server/src/env";
+import { generateRelayPairSecrets } from "../../apps/server/src/relay/keys";
 import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
+import { encryptRelaySecrets } from "../../apps/server/src/relay/relaySecretsCrypto";
 import { buildChainTeardownScript, pairTeardownScope } from "../../apps/server/src/relay/relayTeardown";
 import { releasePortsForPair } from "../../apps/server/src/relay/portAllocator";
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
@@ -81,10 +83,18 @@ async function main() {
   const exitAliasId = db.query<{ id: number }, []>("SELECT last_insert_rowid() AS id").get()!.id;
 
   const config = e2eRelayConfig();
+  const pairSecrets = await generateRelayPairSecrets();
+  const encSecrets = await encryptRelaySecrets(env.masterKey, pairSecrets);
   db.run(
-    `INSERT INTO relay_pairs (name, entry_profile_id, exit_profile_id, config_json, apply_status)
-     VALUES ('multi-chain-b', ?, ?, ?, 'draft')`,
-    [pair1Row.entry_profile_id, exitAliasId, JSON.stringify(config)],
+    `INSERT INTO relay_pairs (name, entry_profile_id, exit_profile_id, config_json, secrets_ciphertext, secrets_nonce, apply_status)
+     VALUES ('multi-chain-b', ?, ?, ?, ?, ?, 'draft')`,
+    [
+      pair1Row.entry_profile_id,
+      exitAliasId,
+      JSON.stringify(config),
+      encSecrets.ciphertext,
+      encSecrets.nonce,
+    ],
   );
   const pair2 = db.query<{ id: number }, []>("SELECT last_insert_rowid() AS id").get()!.id;
 
