@@ -37,17 +37,50 @@ const ENTRY_SSH = { host: "127.0.0.1", port: 10022 };
 const EXIT_SSH = { host: "127.0.0.1", port: 10023 };
 const sshExec = buildSshExecUsingSpawn();
 
-const MARKER_PROBE =
-  "curl -fsS --max-time 12 http://10.67.67.1:18880/ >/dev/null && echo OK_MARKER";
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
 
-async function waitForMarker(label: string, attempts = 90) {
+/** Same rule as scripts/relay-e2e/docker/e2e-test.sh `entry_marker_url`. */
+async function resolveEntryMarkerUrl(): Promise<string> {
+  const res = await sshExec({
+    host: ENTRY_SSH.host,
+    port: ENTRY_SSH.port,
+    user: "root",
+    password: "e2e",
+    remoteScript: `if test -f /etc/vpn-relay/fast.json 2>/dev/null; then
+  echo "http://10.67.67.1:18880/"
+else
+  echo "http://172.30.0.10:18880/"
+fi`,
+    timeoutMs: 30_000,
+  });
+  if (res.code !== 0) {
+    throw new Error(`resolve entry marker url failed: ${res.stderr || res.stdout}`);
+  }
+  const url = res.stdout.trim();
+  if (!url.startsWith("http")) {
+    throw new Error(`invalid entry marker url: ${JSON.stringify(url)}`);
+  }
+  return url;
+}
+
+/** Probe pair-1 entry marker HTTP from exit, matching e2e-test.sh `wait_stack` / RU marker checks. */
+function markerProbeScript(entryUrl: string): string {
+  const urlQ = shellQuote(entryUrl);
+  return `ping -c1 -W1 172.30.0.10 >/dev/null 2>&1 || exit 1
+curl -fsS --max-time 12 ${urlQ} >/dev/null && echo OK_MARKER`;
+}
+
+async function waitForMarker(label: string, entryUrl: string, attempts = 120) {
+  const script = markerProbeScript(entryUrl);
   for (let i = 0; i < attempts; i++) {
     const res = await sshExec({
       host: EXIT_SSH.host,
       port: EXIT_SSH.port,
       user: "root",
       password: "e2e",
-      remoteScript: MARKER_PROBE,
+      remoteScript: script,
       timeoutMs: 30_000,
     });
     if (res.code === 0) {
@@ -55,7 +88,7 @@ async function waitForMarker(label: string, attempts = 90) {
     }
     await Bun.sleep(1_000);
   }
-  throw new Error(`marker probe failed: ${label}`);
+  throw new Error(`marker probe failed (${entryUrl}): ${label}`);
 }
 
 async function sshOk(host: string, port: number, script: string, timeoutMs = 90_000) {
@@ -138,8 +171,11 @@ async function main() {
   });
   db.run(`UPDATE relay_pairs SET config_json = ? WHERE id = ?`, [JSON.stringify(config), pair2]);
 
+  const entryMarkerUrl = await resolveEntryMarkerUrl();
+  console.log(`multi-chain: entry marker url for pair1 probes: ${entryMarkerUrl}`);
+
   console.log("multi-chain: baseline marker before pair2 apply");
-  await waitForMarker("before pair2 apply");
+  await waitForMarker("before pair2 apply", entryMarkerUrl);
 
   console.log(`multi-chain: applying pair2 id=${pair2} (shared entry, alias exit profile)…`);
   await applyRelayPair({
@@ -158,7 +194,7 @@ async function main() {
   if (!appliedRow) throw new Error(`pair2 ${pair2} missing after apply`);
   const appliedConfig = relayPairConfigSchema.parse(JSON.parse(appliedRow.config_json));
 
-  await waitForMarker("after pair2 apply");
+  await waitForMarker("after pair2 apply", entryMarkerUrl);
   console.log("multi-chain: traffic ok with both pairs applied");
 
   const scope = pairTeardownScope(db, pair2, pair1Row.entry_profile_id, exitAliasId, appliedConfig);
@@ -186,7 +222,7 @@ async function main() {
     throw new Error(`pair1 relay unit not active after pair2 teardown: ${unitOut}`);
   }
 
-  await waitForMarker("after pair2 teardown");
+  await waitForMarker("after pair2 teardown", entryMarkerUrl);
   console.log("multi-chain teardown check passed: pair1 healthy, pair2 removed");
 }
 
