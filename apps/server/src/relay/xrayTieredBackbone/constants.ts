@@ -1,43 +1,57 @@
 import { RELAY_ETC_DIR } from "../defaults";
 
+/** @deprecated Use {@link backboneLayout} via {@link RelayRenderContext}. */
 export const XRAY_BACKBONE_CONFIG_PATH = `${RELAY_ETC_DIR}/backbone.json`;
+/** @deprecated Use {@link backboneLayout} via {@link RelayRenderContext}. */
 export const XRAY_BACKBONE_UDP_BRIDGE_PATH = `${RELAY_ETC_DIR}/backbone-udp-bridge.json`;
-/** Exit-side Xray process for tiered backbone (entry uses {@code vpn-backbone.service}). */
+/** Exit-side Xray process for tiered backbone (legacy shared unit name). */
 export const XRAY_BACKBONE_EXIT_SYSTEMD_UNIT = "vpn-backbone-xray-exit.service";
-/** Adopted / legacy exit Xray config location (rendered applies use {@link XRAY_BACKBONE_CONFIG_PATH}). */
+/** Adopted / legacy exit Xray config location (rendered applies use per-pair layout paths). */
 export const XRAY_BACKBONE_EXIT_LEGACY_CONFIG_PATH = "/etc/vpn-backbone/xray-exit.json";
+/** @deprecated Use {@link backboneLayout} via {@link RelayRenderContext}. */
 export const BACKBONE_LADDER_PATH = `${RELAY_ETC_DIR}/backbone-ladder.json`;
+/** @deprecated Use {@link backboneLayout} via {@link RelayRenderContext}. */
 export const BACKBONE_ACTIVE_TIER_PATH = `${RELAY_ETC_DIR}/backbone.active-tier`;
+/** @deprecated Use {@link backboneLayout} via {@link RelayRenderContext}. */
 export const BACKBONE_TIER2_STATE_PATH = `${RELAY_ETC_DIR}/tier2-provisioned.json`;
 
-/** Dedicated VLESS-Reality port for tier1 (not shared with subscriber xreality). */
+/** @deprecated Use {@link backboneLayout}(ctx).tier1RealityPort */
 export const TIER1_REALITY_PORT = 24789;
-/** Exit nginx TLS front (non-443). */
+/** @deprecated Use {@link backboneLayout}(ctx).tier2XhttpTlsPort */
 export const TIER2_XHTTP_TLS_PORT = 2083;
-/** Xray tier2 XHTTP inbound (behind nginx). */
+/** @deprecated Use {@link backboneLayout}(ctx).tier2XhttpInternalPort */
 export const TIER2_XHTTP_INTERNAL_PORT = 12083;
+/** @deprecated Use {@link backboneLayout}(ctx).xrayApiPort */
 export const BACKBONE_API_PORT = 10085;
+/** @deprecated Use {@link backboneLayout}(ctx).activeProbePort */
 export const BACKBONE_ACTIVE_PROBE_PORT = 18081;
+/** @deprecated Use {@link backboneLayout}(ctx).tierProbePorts */
 export const BACKBONE_TIER_PROBE_BASE_PORT = 18082;
-/** Entry SOCKS → sing-box: tier3 (Hy2) only. */
+/** @deprecated Use {@link backboneLayout}(ctx).tier3Hy2SocksPort */
 export const UDP_BRIDGE_HY2_SOCKS_PORT = 10885;
-/** Entry SOCKS → sing-box: tier4 (TUIC) only. */
+/** @deprecated Use {@link backboneLayout}(ctx).tier4TuicSocksPort */
 export const UDP_BRIDGE_TUIC_SOCKS_PORT = 10886;
 /** @deprecated Use {@link UDP_BRIDGE_HY2_SOCKS_PORT} — kept for older references. */
 export const UDP_BRIDGE_SOCKS_PORT = UDP_BRIDGE_HY2_SOCKS_PORT;
 
-/** Exit public listeners for backbone Hy2 / TUIC (not subscriber sidecars on 443/15831). */
+/** @deprecated Use {@link backboneLayout}(ctx).tier3Hy2Port */
 export const BACKBONE_UDP_HY2_LISTEN_PORT = 24790;
+/** @deprecated Use {@link backboneLayout}(ctx).tier4TuicPort */
 export const BACKBONE_UDP_TUIC_LISTEN_PORT = 24791;
 
+/** @deprecated Use {@link backboneLayout} via {@link RelayRenderContext}. */
 export const XRAY_BACKBONE_UDP_EXIT_CONFIG_PATH = `${RELAY_ETC_DIR}/backbone-udp-exit.json`;
+/** @deprecated Use {@link backboneLayout} via {@link RelayRenderContext}. */
 export const XRAY_BACKBONE_ACTIVE_ROUTING_PATH = `${RELAY_ETC_DIR}/backbone-active-routing.json`;
 export const XRAY_BACKBONE_UDP_EXIT_SYSTEMD_UNIT = "vpn-backbone-udp-exit.service";
-/** Local SOCKS inbound (`ru-hub`) for exit sidecars (Hysteria2 ruexit outbound). */
+/** @deprecated Use {@link backboneLayout}(ctx).ruHubSocksPort */
 export const RU_HUB_SOCKS_PORT = 10881;
 
+/** @deprecated Use {@link backboneLayout}(ctx).stateDir */
 export const BACKBONE_STATE_DIR = "/var/lib/vpn-backbone";
+/** @deprecated Use {@link backboneStatePath} */
 export const BACKBONE_STATE_PATH = `${BACKBONE_STATE_DIR}/state.json`;
+/** @deprecated Use {@link backboneEventsPath} */
 export const BACKBONE_EVENTS_PATH = `${BACKBONE_STATE_DIR}/events.jsonl`;
 
 export const WATCHDOG_ACTIVE_INTERVAL_SEC = 150;
@@ -83,5 +97,8 @@ export const WATCHDOG_SECONDARY_PROBE_URL = "http://connectivitycheck.gstatic.co
 /** HTTPS probe via SOCKS — catches exit :443 hijack into loopback sidecars. */
 export const WATCHDOG_HTTPS_PROBE_URL = "https://www.gstatic.com/generate_204";
 
+/** @deprecated Use {@link backboneXrayApiServer} */
 export const XRAY_API_SERVER = `127.0.0.1:${BACKBONE_API_PORT}`;
 export const WATCHDOG_SCRIPT_PATH = "/usr/local/lib/vpn-backbone/watchdog.py";
+
+export { backboneLayout, type BackboneLayout } from "../relayBackboneLayout";

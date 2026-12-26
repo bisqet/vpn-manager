@@ -1,16 +1,16 @@
 import { requireHy2ObfsSecrets, requireTuicTlsPaths } from "../relayRenderGuards";
+import type { RelayRenderContext } from "../relayRenderContext";
+import { backboneLayout } from "../relayBackboneLayout";
 import type { RelayPairConfig, RelayPairSecrets } from "../types";
-import {
-  BACKBONE_UDP_HY2_LISTEN_PORT,
-  BACKBONE_UDP_TUIC_LISTEN_PORT,
-} from "./constants";
 import { backboneVlessUuidFromSyncKey } from "./vlessUuid";
 
 /** Exit sing-box listeners for tier3/tier4 backbone (not subscriber test-hy2 / test-tuic sidecars). */
 export function renderBackboneUdpExitJson(
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
+  ctx: RelayRenderContext,
 ): string {
+  const layout = backboneLayout(ctx);
   const uuid = backboneVlessUuidFromSyncKey(secrets.subscriptionSyncKey);
   const obfs = requireHy2ObfsSecrets(secrets, config, "hy2");
   const { certPath, keyPath } = requireTuicTlsPaths(secrets, config);
@@ -23,7 +23,7 @@ export function renderBackboneUdpExitJson(
         type: "hysteria2",
         tag: "backbone-hy2-in",
         listen: "::",
-        listen_port: BACKBONE_UDP_HY2_LISTEN_PORT,
+        listen_port: layout.tier3Hy2Port,
         users: [{ password: uuid }],
         obfs: { type: "salamander", password: obfs },
         tls: {
@@ -37,7 +37,7 @@ export function renderBackboneUdpExitJson(
         type: "tuic",
         tag: "backbone-tuic-in",
         listen: "::",
-        listen_port: BACKBONE_UDP_TUIC_LISTEN_PORT,
+        listen_port: layout.tier4TuicPort,
         users: [{ uuid, password: uuid, name: "backbone@entry" }],
         tls: {
           enabled: true,

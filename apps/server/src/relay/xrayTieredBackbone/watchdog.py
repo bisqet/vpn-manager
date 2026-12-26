@@ -16,8 +16,9 @@ if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 import stability as stab  # noqa: E402
 
-ETC = os.environ.get("VPN_BACKBONE_ETC", "/etc/vpn-relay")
-STATE_DIR = os.environ.get("VPN_BACKBONE_STATE_DIR", "/var/lib/vpn-backbone")
+ETC = os.environ.get("ETC_DIR") or os.environ.get("VPN_BACKBONE_ETC", "/etc/vpn-relay")
+STATE_DIR = os.environ.get("STATE_DIR") or os.environ.get("VPN_BACKBONE_STATE_DIR", "/var/lib/vpn-backbone")
+BACKBONE_UNIT = os.environ.get("BACKBONE_UNIT", "vpn-backbone.service")
 LADDER_PATH = os.path.join(ETC, "backbone-ladder.json")
 ACTIVE_PATH = os.path.join(ETC, "backbone.active-tier")
 STATE_PATH = os.path.join(STATE_DIR, "state.json")
@@ -495,7 +496,7 @@ def hot_swap_tier(active_tier: str, doc: dict[str, Any], reason: str) -> str:
     write_active_routing_file(active_tier, doc)
     method = "xray-api-hotswap"
     if proc.returncode != 0 or not verify_live_rules(active_tier, doc):
-        subprocess.run(["systemctl", "restart", "vpn-backbone.service"], check=False, timeout=60)
+        subprocess.run(["systemctl", "restart", BACKBONE_UNIT], check=False, timeout=60)
         method = "restart"
     write_active_tier(active_tier)
     return method

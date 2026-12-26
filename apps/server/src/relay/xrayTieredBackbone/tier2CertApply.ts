@@ -1,20 +1,29 @@
 import { RELAY_ETC_DIR } from "../defaults";
-import { BACKBONE_LADDER_PATH, BACKBONE_TIER2_STATE_PATH } from "./constants";
+import type { RelayRenderContext } from "../relayRenderContext";
+import { backboneLayout } from "../relayBackboneLayout";
 import { ladderAfterTier2Provision } from "./ladder";
 import { serializeBackboneLadder } from "./ladder";
 import { userSuppliedCustomTier2Domain } from "./tier2Domain";
 import type { RelayPairConfig } from "../types";
 import type { Tier2TlsPlan } from "./tier2Domain";
 
-export function renderTier2CertProvisionScript(plan: Tier2TlsPlan, config: RelayPairConfig): string {
+/** @deprecated Use {@link backboneLayout} via render context. */
+export const TIER2_NGINX_CONF = `${RELAY_ETC_DIR}/tier2-nginx.conf`;
+
+export function renderTier2CertProvisionScript(
+  plan: Tier2TlsPlan,
+  config: RelayPairConfig,
+  ctx: RelayRenderContext,
+): string {
+  const layout = backboneLayout(ctx);
   const ladderSkip = serializeBackboneLadder(ladderAfterTier2Provision(config, false));
   const ladderOk = serializeBackboneLadder(ladderAfterTier2Provision(config, true));
   const mustHaveTier2 = userSuppliedCustomTier2Domain(config) ? "1" : "0";
   return `#!/bin/bash
 set -euo pipefail
 MUST_CUSTOM=${mustHaveTier2}
-STATE=${BACKBONE_TIER2_STATE_PATH}
-LADDER=${BACKBONE_LADDER_PATH}
+STATE=${layout.tier2StatePath}
+LADDER=${layout.ladderPath}
 mkdir -p "${plan.certDir}"
 if [ -f "${plan.certPath}" ] && [ -f "${plan.keyPath}" ]; then
   echo '{"ok":true,"source":"existing"}' > "$STATE"
@@ -41,5 +50,3 @@ ${ladderSkip}LADDER_SKIP
 exit 0
 `;
 }
-
-export const TIER2_NGINX_CONF = `${RELAY_ETC_DIR}/tier2-nginx.conf`;

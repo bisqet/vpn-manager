@@ -3,22 +3,14 @@ import { activeCdnFallback, type CdnFallbackEndpoint } from "../cdnFallback/sche
 import { DEFAULT_TCP_REALITY_SNI } from "../relaySidecarAuth";
 import type { RatholeServiceDef, RelayPairConfig, RelayPairSecrets } from "../types";
 import {
-  BACKBONE_ACTIVE_PROBE_PORT,
-  BACKBONE_API_PORT,
-  BACKBONE_TIER5_REVERSE_DOMAIN,
   TIER5_REVERSE_BRIDGE_INBOUND_TAG,
   TIER5_REVERSE_DIAL_OUTBOUND_TAGS,
   TIER5_REVERSE_PORTAL_OUTBOUND_TAG,
   TIER5_REVERSE_WORKER_COUNT,
   tier5ReverseDialOutboundTag,
-  BACKBONE_TIER_PROBE_BASE_PORT,
-  TIER1_REALITY_PORT,
-  TIER2_XHTTP_INTERNAL_PORT,
-  TIER2_XHTTP_TLS_PORT,
-  RU_HUB_SOCKS_PORT,
-  UDP_BRIDGE_HY2_SOCKS_PORT,
-  UDP_BRIDGE_TUIC_SOCKS_PORT,
 } from "./constants";
+import type { RelayRenderContext } from "../relayRenderContext";
+import { backboneLayout } from "../relayBackboneLayout";
 import { buildDefaultBackboneLadder, serializeBackboneLadder } from "./ladder";
 import { entryForwardInboundTags, entryForwardInbounds, exitForwardDispatcherInbound } from "./renderForwards";
 import type { Tier2TlsPlan } from "./tier2Domain";
@@ -188,8 +180,10 @@ export function renderEntryBackboneXray(
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
   services: RatholeServiceDef[],
+  ctx: RelayRenderContext,
   opts: { tier2?: Tier2TlsPlan | null; activeTier?: BackboneTierId },
 ): string {
+  const layout = backboneLayout(ctx);
   const exitIp = config.exitAddresses.ipv4;
   const uuid = backboneVlessUuidFromSyncKey(secrets.subscriptionSyncKey);
   const reality = secrets.panelRealityByTag?.[REALITY_BACKBONE_TAG];
@@ -200,19 +194,23 @@ export function renderEntryBackboneXray(
     tier2Enabled: Boolean(opts.tier2),
   });
   const outbounds: Json[] = [
-    tier1Outbound(exitIp, TIER1_REALITY_PORT, uuid, {
+    tier1Outbound(exitIp, layout.tier1RealityPort, uuid, {
       publicKey: reality.publicKeyB64,
       shortId: reality.shortIds[0]!,
       sni: DEFAULT_TCP_REALITY_SNI,
     }),
     freedomAllowAll("direct"),
     { tag: "block", protocol: "blackhole", settings: {} },
-    udpBridgeSocksOutbound("tier3-hy2", UDP_BRIDGE_HY2_SOCKS_PORT),
-    udpBridgeSocksOutbound("tier4-tuic", UDP_BRIDGE_TUIC_SOCKS_PORT),
+    udpBridgeSocksOutbound("tier3-hy2", layout.tier3Hy2SocksPort),
+    udpBridgeSocksOutbound("tier4-tuic", layout.tier4TuicSocksPort),
   ];
 
   if (opts.tier2) {
-    outbounds.splice(1, 0, tier2Outbound(exitIp, opts.tier2.domain, TIER2_XHTTP_TLS_PORT, uuid));
+    outbounds.splice(
+      1,
+      0,
+      tier2Outbound(exitIp, opts.tier2.domain, layout.tier2XhttpTlsPort, uuid),
+    );
   }
 
   const cdnCf = activeCdnFallback(config);
@@ -229,7 +227,7 @@ export function renderEntryBackboneXray(
       {
         tag: inbound,
         listen: "127.0.0.1",
-        port: BACKBONE_TIER_PROBE_BASE_PORT + num - 1,
+        port: layout.tierProbePorts[num as 1 | 2 | 3 | 4 | 5],
         protocol: "socks",
         settings: { auth: "noauth", udp: true },
       },
@@ -262,14 +260,14 @@ export function renderEntryBackboneXray(
     log: { loglevel: "warning" },
     api: {
       tag: "api",
-      listen: `127.0.0.1:${BACKBONE_API_PORT}`,
+      listen: `127.0.0.1:${layout.xrayApiPort}`,
       services: ["RoutingService", "HandlerService"],
     },
     inbounds: [
       {
         tag: "api-in",
         listen: "127.0.0.1",
-        port: BACKBONE_API_PORT + 1,
+        port: layout.xrayApiPort + 1,
         protocol: "dokodemo-door",
         settings: { address: "127.0.0.1" },
       },
@@ -278,13 +276,13 @@ export function renderEntryBackboneXray(
             {
               tag: "tier5-portal-in",
               listen: "127.0.0.1",
-              port: BACKBONE_API_PORT + 2,
+              port: layout.xrayApiPort + 2,
               protocol: "tunnel",
             },
             {
               tag: "tier5-reverse-accept-in",
               listen: "0.0.0.0",
-              port: TIER1_REALITY_PORT,
+              port: layout.tier1RealityPort,
               protocol: "vless",
               settings: {
                 clients: [
@@ -312,7 +310,7 @@ export function renderEntryBackboneXray(
       {
         tag: "active-probe-in",
         listen: "127.0.0.1",
-        port: BACKBONE_ACTIVE_PROBE_PORT,
+        port: layout.activeProbePort,
         protocol: "socks",
         settings: { auth: "noauth", udp: true },
       },
@@ -332,8 +330,10 @@ export function renderExitBackboneXray(
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
   services: RatholeServiceDef[],
+  ctx: RelayRenderContext,
   opts: { tier2?: Tier2TlsPlan | null },
 ): string {
+  const layout = backboneLayout(ctx);
   const entryIp = config.entryAddresses.ipv4;
   const uuid = backboneVlessUuidFromSyncKey(secrets.subscriptionSyncKey);
   const reality = secrets.panelRealityByTag?.[REALITY_BACKBONE_TAG];
@@ -351,7 +351,7 @@ export function renderExitBackboneXray(
     {
       tag: "tier1-reality-in",
       listen: "0.0.0.0",
-      port: TIER1_REALITY_PORT,
+      port: layout.tier1RealityPort,
       protocol: "vless",
       settings: { clients: [{ id: uuid, email: "backbone@entry" }], decryption: "none" },
       streamSettings: {
@@ -370,7 +370,7 @@ export function renderExitBackboneXray(
     {
       tag: "ru-hub",
       listen: "127.0.0.1",
-      port: RU_HUB_SOCKS_PORT,
+      port: layout.ruHubSocksPort,
       protocol: "socks",
       settings: { auth: "noauth", udp: true },
     },
@@ -380,7 +380,7 @@ export function renderExitBackboneXray(
     inbounds.push({
       tag: "tier2-xhttp-in",
       listen: "127.0.0.1",
-      port: TIER2_XHTTP_INTERNAL_PORT,
+      port: layout.tier2XhttpInternalPort,
       protocol: "vless",
       settings: { clients: [{ id: uuid, email: "backbone-xhttp@entry" }], decryption: "none" },
       streamSettings: {
@@ -408,7 +408,7 @@ export function renderExitBackboneXray(
         return vlessFlatOutbound({
           tag: tier5ReverseDialOutboundTag(idx),
           address: entryIp,
-          port: TIER1_REALITY_PORT,
+          port: layout.tier1RealityPort,
           id: uuid,
           reverse: { tag: TIER5_REVERSE_BRIDGE_INBOUND_TAG },
           streamSettings: withTier5ReverseTcpSockopt({
@@ -449,7 +449,7 @@ export function renderExitBackboneXray(
           {
             type: "field",
             inboundTag: [tier5BridgeTag],
-            domain: [`full:${BACKBONE_TIER5_REVERSE_DOMAIN}`],
+            domain: [`full:${layout.tier5ReverseDomain}`],
             balancerTag: "tier5-reverse-balancer",
           },
         ]
@@ -510,17 +510,21 @@ export function renderBackboneLadderFile(
   );
 }
 
-export function renderExitTier2NginxVhost(plan: Tier2TlsPlan): string {
+export function renderExitTier2NginxVhost(
+  plan: Tier2TlsPlan,
+  ctx: RelayRenderContext,
+): string {
+  const layout = backboneLayout(ctx);
   return `# vpn-manager backbone tier2 (XHTTP TLS behind nginx)
 server {
-  listen ${TIER2_XHTTP_TLS_PORT} ssl http2;
-  listen [::]:${TIER2_XHTTP_TLS_PORT} ssl http2;
+  listen ${layout.tier2XhttpTlsPort} ssl http2;
+  listen [::]:${layout.tier2XhttpTlsPort} ssl http2;
   server_name ${plan.domain};
   ssl_certificate ${plan.certPath};
   ssl_certificate_key ${plan.keyPath};
   location /cdn-cgi/trace {
     proxy_http_version 1.1;
-    proxy_pass http://127.0.0.1:${TIER2_XHTTP_INTERNAL_PORT};
+    proxy_pass http://127.0.0.1:${layout.tier2XhttpInternalPort};
     proxy_set_header Host $host;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection "upgrade";

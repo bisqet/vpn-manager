@@ -6,6 +6,11 @@ import { renderRatholeClientToml, renderRatholeServerToml, validateRatholeServic
 import { entryRoutingListsFromConfig, isSidecarPathSkipped, type EntryRoutingLists } from "./liveImportMerge";
 import type { SidecarSubscriber } from "./relaySidecarAuth";
 import type { RelayBackboneParams, RelayPairConfig, RelayPairSecrets } from "./types";
+import {
+  resolveRelayRenderContext,
+  type RelayRenderContext,
+  type RelayRenderPairIds,
+} from "./relayRenderContext";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import { renderXrayTieredEntryFiles, renderXrayTieredExitFiles } from "./xrayTieredBackbone/renderBundle";
 
@@ -23,6 +28,8 @@ export function renderEntryRelayFiles(
   secrets: RelayPairSecrets,
   entryLists?: EntryRoutingLists,
   _subscribers?: SidecarSubscriber[],
+  ctx?: RelayRenderContext,
+  pairIds?: Partial<RelayRenderPairIds>,
 ): RelayRenderedBundle {
   void entryLists;
   const backbone = bb(config);
@@ -31,7 +38,11 @@ export function renderEntryRelayFiles(
 
   const files: Record<string, string> = {};
   if (usesXrayTieredBackbone(config)) {
-    Object.assign(files, filterSkippedPaths(config, renderXrayTieredEntryFiles(config, secrets)));
+    const renderCtx = resolveRelayRenderContext(config, ctx, pairIds);
+    Object.assign(
+      files,
+      filterSkippedPaths(config, renderXrayTieredEntryFiles(config, secrets, renderCtx)),
+    );
     files["/etc/vpn-subs/synckey"] = `${secrets.subscriptionSyncKey}\n`;
     const fwSnap = config.adoption?.entryVpnRelayFwScriptSnapshot;
     files["/usr/local/sbin/vpn-relay-fw.sh"] =
@@ -66,12 +77,18 @@ export function renderExitRelayFiles(
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
   opts?: { skipVisionSidecar?: boolean },
+  ctx?: RelayRenderContext,
+  pairIds?: Partial<RelayRenderPairIds>,
 ): RelayRenderedBundle {
   const backbone = bb(config);
   const files: Record<string, string> = {};
 
   if (usesXrayTieredBackbone(config)) {
-    Object.assign(files, filterSkippedPaths(config, renderXrayTieredExitFiles(config, secrets)));
+    const renderCtx = resolveRelayRenderContext(config, ctx, pairIds);
+    Object.assign(
+      files,
+      filterSkippedPaths(config, renderXrayTieredExitFiles(config, secrets, renderCtx)),
+    );
     files["/root/vpn-subs/synckey"] = `${secrets.subscriptionSyncKey}\n`;
     Object.assign(files, filterSkippedPaths(config, renderExitProvisionExtras(config, secrets, [], opts)));
     return { files };

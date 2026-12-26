@@ -17,6 +17,7 @@ import { parseBackboneLadderDoc } from "./ladder";
 import { TIER5_REVERSE_BRIDGE_INBOUND_TAG } from "./constants";
 import { backboneTier6CdnVlessUuid, backboneVlessUuidFromSyncKey } from "./vlessUuid";
 import { renderXrayTieredEntryFiles } from "./renderBundle";
+import { buildLegacyRelayRenderContext } from "../relayRenderContext";
 import { exitSidecarForwardRoutingRule } from "./renderBackboneXray";
 import { renderBackboneWatchdogPy } from "./renderWatchdog";
 
@@ -244,9 +245,12 @@ describe("xray tiered backbone regression (post PR #82)", () => {
       exitAddresses: { ipv4: EXIT_IP },
     });
     const secrets = await generateRelayPairSecrets();
-    const files = renderXrayTieredEntryFiles(config, secrets, {
-      persistedActiveTier: "tier2-xhttp-tls",
-    });
+    const files = renderXrayTieredEntryFiles(
+      config,
+      secrets,
+      buildLegacyRelayRenderContext(config),
+      { persistedActiveTier: "tier2-xhttp-tls" },
+    );
     expect(files[XRAY_BACKBONE_ACTIVE_ROUTING_PATH]).toContain('"outboundTag": "tier2-xhttp-tls"');
     const entryJson = JSON.parse(files["/etc/vpn-relay/backbone.json"]!);
     expect(entryJson.routing.rules.some((r: { ruleTag?: string }) => r.ruleTag === "active-backbone")).toBe(false);
