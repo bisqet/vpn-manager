@@ -13,6 +13,7 @@ import {
 import { vpnUsersQueryKey } from "../api/users";
 import DiscordMonitoringPanel from "../components/DiscordMonitoringPanel";
 import ImportExportSettingsSection from "../components/ImportExportSettingsSection";
+import CdnBypassesSection from "../components/CdnBypassesSection";
 import SecuritySettingsPanel from "../components/SecuritySettingsPanel";
 
 function getErrorMessage(error: unknown) {
@@ -244,6 +245,8 @@ export default function SettingsPage() {
           ) : null}
         </div>
       </form>
+
+      <CdnBypassesSection />
 
       <SecuritySettingsPanel settings={dto} currentUsername={sessionQuery.data?.user?.username ?? ""} />
 

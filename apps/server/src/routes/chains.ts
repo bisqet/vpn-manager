@@ -6,6 +6,7 @@ import { resolveProfileSshEndpoint } from "../vpn/mgmtTunnelTransport";
 import { decryptXuiSecretsJson } from "../crypto/xuiSecrets";
 import { encryptRelaySecrets } from "../relay/relaySecretsCrypto";
 import { cdnFallbackEndpointSchema } from "../relay/cdnFallback/schema";
+import { getCdnEndpointRow } from "../cdnEndpoints/db";
 import {
   buildChainRelaySummary,
   type ChainRelaySummary,
@@ -639,6 +640,21 @@ export function chainsRoutes(
       }
     }
 
+    let parsedCdnEndpointId: number | null | undefined;
+    if (isRecord(body) && "cdnEndpointId" in body) {
+      const raw = body.cdnEndpointId;
+      if (raw === null) {
+        parsedCdnEndpointId = null;
+      } else if (typeof raw === "number" && Number.isInteger(raw) && raw > 0) {
+        if (!getCdnEndpointRow(db, raw)) {
+          return c.json({ error: "cdnEndpointId not found" }, 400);
+        }
+        parsedCdnEndpointId = raw;
+      } else {
+        return c.json({ error: "Invalid cdnEndpointId" }, 400);
+      }
+    }
+
     const existingPair = db
       .query<{ id: number; config_json: string }, [number, number]>(
         "SELECT id, config_json FROM relay_pairs WHERE entry_profile_id = ? AND exit_profile_id = ?",
@@ -646,11 +662,12 @@ export function chainsRoutes(
       .get(entryProfileId, exitProfileId);
 
     if (existingPair) {
-      if (parsedCdnFallback) {
+      if (parsedCdnFallback !== undefined || parsedCdnEndpointId !== undefined) {
         const existingConfig = relayPairConfigSchema.parse(JSON.parse(existingPair.config_json));
         const nextConfig = relayPairConfigSchema.parse({
           ...existingConfig,
-          cdnFallback: parsedCdnFallback,
+          ...(parsedCdnFallback !== undefined ? { cdnFallback: parsedCdnFallback } : {}),
+          ...(parsedCdnEndpointId !== undefined ? { cdnEndpointId: parsedCdnEndpointId } : {}),
         });
         db.query(
           "UPDATE relay_pairs SET config_json = ?, updated_at = datetime('now') WHERE id = ?",
@@ -679,6 +696,7 @@ export function chainsRoutes(
         tlsName: ipToSslipIo(exitIpv4),
       },
       ...(parsedCdnFallback ? { cdnFallback: parsedCdnFallback } : {}),
+      ...(parsedCdnEndpointId !== undefined ? { cdnEndpointId: parsedCdnEndpointId } : {}),
     });
     relayPairConfigSchema.parse(config);
 

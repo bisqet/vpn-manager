@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CSSProperties, FormEvent } from "react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { cdnEndpointsQueryKey, fetchCdnEndpoints } from "../api/cdnEndpoints";
 import { ApiError, apiFetch } from "../api/client";
 import { ChainSegmentTunnelPanel, DistributedProfileStatsPanel } from "./ChainObservabilityPanels";
 import {
@@ -162,6 +163,7 @@ export type ChainRelaySummary = {
   cdnProvider: string | null;
   cdnDeliveryDomain: string | null;
   cdnXhttpPath: string | null;
+  cdnEndpointId: number | null;
   profileNamePrefix?: string;
   xrealityEntryPort?: number;
   sidecarTls?: {
@@ -254,6 +256,7 @@ export function ChainRelayPanel({
   const [actionError, setActionError] = useState<string | null>(null);
 
   const [cdnExpanded, setCdnExpanded] = useState(false);
+  const [cdnEndpointId, setCdnEndpointId] = useState<number | "">(relay?.cdnEndpointId ?? "");
   const [cdnEnabled, setCdnEnabled] = useState(Boolean(relay?.cdnFallbackEnabled));
   const [cdnProvider, setCdnProvider] = useState<"yandex-cdn" | "vk-cdn" | "custom">(
     (relay?.cdnProvider as "yandex-cdn" | "vk-cdn" | "custom") || "vk-cdn",
@@ -306,6 +309,7 @@ export function ChainRelayPanel({
     setSelectedExistingUserId("");
     setActionMessage(null);
     setActionError(null);
+    setCdnEndpointId(relay?.cdnEndpointId ?? "");
     setCdnEnabled(Boolean(relay?.cdnFallbackEnabled));
     setCdnProvider((relay?.cdnProvider as "yandex-cdn" | "vk-cdn" | "custom") || "vk-cdn");
     setCdnDomain(relay?.cdnDeliveryDomain ?? "");
@@ -320,7 +324,12 @@ export function ChainRelayPanel({
     setTlsEntryKeyPath(relay?.sidecarTls?.entryKeyPath ?? "");
     setTlsCustomPaths(hasCustomTlsPaths(relay?.sidecarTls?.domain ?? "", loadedTlsPaths()));
     setTlsAdvancedOpen(false);
-  }, [chainId, relayPairId, relay?.cdnFallbackEnabled, relay?.cdnProvider, relay?.cdnDeliveryDomain, relay?.cdnXhttpPath, relay?.profileNamePrefix, relay?.xrealityEntryPort, relay?.sidecarTls?.verified, relay?.sidecarTls?.domain, relay?.sidecarTls?.certPath, relay?.sidecarTls?.keyPath, relay?.sidecarTls?.entryCertPath, relay?.sidecarTls?.entryKeyPath]);
+  }, [chainId, relayPairId, relay?.cdnEndpointId, relay?.cdnFallbackEnabled, relay?.cdnProvider, relay?.cdnDeliveryDomain, relay?.cdnXhttpPath, relay?.profileNamePrefix, relay?.xrealityEntryPort, relay?.sidecarTls?.verified, relay?.sidecarTls?.domain, relay?.sidecarTls?.certPath, relay?.sidecarTls?.keyPath, relay?.sidecarTls?.entryCertPath, relay?.sidecarTls?.entryKeyPath]);
+
+  const cdnEndpointsQuery = useQuery({
+    queryKey: cdnEndpointsQueryKey,
+    queryFn: async () => (await fetchCdnEndpoints()).endpoints,
+  });
 
   const usersQuery = useQuery({
     queryKey: vpnUsersQueryKey,
@@ -502,20 +511,24 @@ export function ChainRelayPanel({
     mutationFn: async () => {
       setActionError(null);
       setActionMessage(null);
-      if (cdnEnabled && !cdnDomain.trim()) {
+      const usingDedicated = cdnEndpointId !== "";
+      if (!usingDedicated && cdnEnabled && !cdnDomain.trim()) {
         throw new Error("Enter a delivery domain when Whitelist / CDN bypass is enabled.");
       }
       return apiFetch<{ relayPairId: number }>(`/api/chains/${chainId}/relay`, {
         method: "POST",
         body: {
-          cdnFallback: cdnEnabled
-            ? {
-                enabled: true,
-                provider: cdnProvider,
-                deliveryDomain: cdnDomain.trim(),
-                xhttpPath: cdnPath.trim() || "/assets/v2/feed",
-              }
-            : { enabled: false },
+          cdnEndpointId: usingDedicated ? Number(cdnEndpointId) : null,
+          cdnFallback: usingDedicated
+            ? { enabled: false }
+            : cdnEnabled
+              ? {
+                  enabled: true,
+                  provider: cdnProvider,
+                  deliveryDomain: cdnDomain.trim(),
+                  xhttpPath: cdnPath.trim() || "/assets/v2/feed",
+                }
+              : { enabled: false },
         },
       });
     },
@@ -1042,16 +1055,45 @@ export function ChainRelayPanel({
 
         {cdnExpanded ? (
           <div style={cdnBodyStyle}>
+            <label style={fieldLabelStyle}>
+              CDN bypass endpoint
+              <span style={{ fontSize: "12px", color: "#6b7280", fontWeight: 400 }}>
+                Pick a dedicated endpoint from Settings → CDN bypasses, or use embedded per-chain settings below.
+              </span>
+              <select
+                value={cdnEndpointId === "" ? "" : String(cdnEndpointId)}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  if (v === "") {
+                    setCdnEndpointId("");
+                  } else {
+                    setCdnEndpointId(Number(v));
+                    setCdnEnabled(true);
+                  }
+                }}
+                style={inputStyle}
+                data-testid="chain-cdn-endpoint-select"
+              >
+                <option value="">None (embedded / legacy)</option>
+                {(cdnEndpointsQuery.data ?? []).map((ep) => (
+                  <option key={ep.id} value={ep.id}>
+                    {ep.label} — {ep.deliveryDomain}
+                  </option>
+                ))}
+              </select>
+            </label>
+
             <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "14px", fontWeight: 500 }}>
               <input
                 type="checkbox"
                 checked={cdnEnabled}
+                disabled={cdnEndpointId !== ""}
                 onChange={(e) => setCdnEnabled(e.target.checked)}
               />
               Enable CDN bypass fallback in subscriptions
             </label>
 
-            {cdnEnabled ? (
+            {cdnEnabled && cdnEndpointId === "" ? (
               <div style={cdnFieldsGridStyle}>
                 <label style={fieldLabelStyle}>
                   Delivery domain
@@ -1098,13 +1140,13 @@ export function ChainRelayPanel({
                   />
                 </label>
               </div>
-            ) : (
+            ) : !cdnEnabled ? (
               <p style={{ margin: 0, fontSize: "13px", color: "#6b7280" }}>
                 Off. Enable to add a whitelist bypass profile (VLESS XHTTP via CDN) to subscriptions.
               </p>
-            )}
+            ) : null}
 
-            {cdnEnabled ? (
+            {cdnEnabled && cdnEndpointId === "" ? (
               <details data-testid="cdn-setup-guide" style={{ fontSize: "13px", color: "#374151", background: "#f9fafb", border: "1px solid #e5e7eb", borderRadius: "10px", padding: "10px 12px" }}>
                 <summary style={{ cursor: "pointer", fontWeight: 600 }}>Where to get these values?</summary>
                 <ol style={{ margin: "8px 0 0", paddingLeft: "20px", display: "grid", gap: "6px" }}>
@@ -1122,6 +1164,13 @@ export function ChainRelayPanel({
                   </li>
                 </ol>
               </details>
+            ) : null}
+
+            {cdnEnabled && cdnEndpointId !== "" ? (
+              <p style={{ margin: 0, fontSize: "13px", color: "#065f46" }}>
+                Using dedicated CDN endpoint #{cdnEndpointId}. Configure and test it under Settings → CDN bypasses,
+                then Apply this chain.
+              </p>
             ) : null}
 
             <div style={{ display: "flex", justifyContent: "flex-end" }}>

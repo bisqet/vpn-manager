@@ -203,6 +203,8 @@ export const relayPairConfigSchema = z.object({
   relayE2eDockerMode: z.boolean().optional(),
   /** Optional CDN fallback (off unless enabled — existing pairs stay no-op). */
   cdnFallback: cdnFallbackEndpointSchema.optional(),
+  /** First-class CDN bypass endpoint; when set, overrides embedded {@link cdnFallback} at apply time. */
+  cdnEndpointId: z.number().int().positive().nullable().optional(),
   /** Optional verified TLS configuration for Hysteria2/TUIC (defaults to self-signed / insecure). */
   sidecarTls: relaySidecarTlsSchema.optional(),
   /** When true (default), backbone tiers share ports across pairs with the same entry→exit hop. */
