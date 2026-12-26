@@ -37,6 +37,8 @@ import { assertRelayApplyHealthOrThrow } from "./healthProbe";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import type { RelayPairConfig } from "./types";
 import { compensatePanelMutations, type PanelMutationLedgerEntry } from "../xui/panelClientCompensate";
+import { ensureRelayPairPortsOnApply } from "./relayPairPortsPreApply";
+import { buildRelayRenderContext } from "./relayRenderContext";
 
 const e2eXrayConfigPath = "/usr/local/etc/xray/e2e-config.json";
 
@@ -96,8 +98,32 @@ export async function applyRelayPair(opts: {
     .get(opts.relayPairId);
   if (!row) throw new Error("relay pair not found");
 
-  const config = JSON.parse(row.config_json) as RelayPairConfig;
+  let config = JSON.parse(row.config_json) as RelayPairConfig;
   let secrets = await decryptRelaySecrets(opts.masterKey, row.secrets_ciphertext, row.secrets_nonce);
+
+  if (!config.adoption && usesXrayTieredBackbone(config)) {
+    const portsApply = await ensureRelayPairPortsOnApply({
+      db: opts.db,
+      masterKey: opts.masterKey,
+      relayPairId: opts.relayPairId,
+      entryProfileId: row.entry_profile_id,
+      exitProfileId: row.exit_profile_id,
+      config,
+      sshExec: opts.sshExec,
+    });
+    config = portsApply.config;
+    if (portsApply.entryReassignments.length > 0 || portsApply.exitReassignments.length > 0) {
+      const lines = [
+        ...portsApply.entryReassignments.map(
+          (r) => `entry port ${r.purpose} ${r.oldPort}->${r.newPort} (${r.protocol})`,
+        ),
+        ...portsApply.exitReassignments.map(
+          (r) => `exit port ${r.purpose} ${r.oldPort}->${r.newPort} (${r.protocol})`,
+        ),
+      ];
+      console.info(`relay pair ${opts.relayPairId} port reconcile: ${lines.join("; ")}`);
+    }
+  }
 
   const loadProfile = (id: number) =>
     opts.db
@@ -198,8 +224,21 @@ export async function applyRelayPair(opts: {
   const entryActual = desiredState.entryActual;
   const exitActual = desiredState.exitActual;
   const backboneActive = desiredState.backboneActive;
-  const entryBackupPaths = relayBackupPathsForSide("entry", config, secrets);
-  const exitBackupPaths = relayBackupPathsForSide("exit", config, secrets);
+  const renderCtx = config.allocatedPorts
+    ? buildRelayRenderContext({
+        pairId: opts.relayPairId,
+        entryProfileId: row.entry_profile_id,
+        exitProfileId: row.exit_profile_id,
+        config,
+      })
+    : undefined;
+  const pairIds = {
+    pairId: opts.relayPairId,
+    entryProfileId: row.entry_profile_id,
+    exitProfileId: row.exit_profile_id,
+  };
+  const entryBackupPaths = relayBackupPathsForSide("entry", config, secrets, renderCtx, pairIds);
+  const exitBackupPaths = relayBackupPathsForSide("exit", config, secrets, renderCtx, pairIds);
 
   const entryChanged = filterChangedFiles(entryDesired, entryActual);
   const exitChanged = filterChangedFiles(exitDesired, exitActual);
@@ -230,6 +269,7 @@ export async function applyRelayPair(opts: {
     : undefined;
   const xrayTieredBackbone = usesXrayTieredBackbone(config);
   const phaseOpts = {
+    renderCtx,
     skipSidecarInstall: config.adoption?.skipSidecarInstallScript === true,
     skipExitSubsPipeline,
     dockerE2e,

@@ -6,6 +6,7 @@ import {
 } from "./chainEnabledRelayProfiles";
 import { ALL_RELAY_PROFILE_KINDS } from "./relayProfileCatalog";
 import { PROFILE_LABELS, resolveSidecarTls } from "./relayProfileNames";
+import { pairNamespace, backboneNamespace } from "./isolation";
 import { relayPairConfigSchema, type RelayApplyStatus, type RelayHealthSnapshot } from "./types";
 
 export type ChainRelaySummary = {
@@ -32,6 +33,12 @@ export type ChainRelaySummary = {
     entryKeyPath: string | null;
   };
   protocols: string[];
+  shareBackbone: boolean | null;
+  pairNamespace: string | null;
+  allocatedPorts: {
+    entry: Record<string, number>;
+    exit: Record<string, number>;
+  } | null;
 };
 
 const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
@@ -196,6 +203,27 @@ export function buildChainRelaySummary(
   }
   const xrealityEntryPort =
     config.ratholeServices?.find((s) => s.name === "xreality")?.entryBindPort ?? 2083;
+  const shareBackbone = config.shareBackbone ?? null;
+  const pairNs = pairNamespace(row.id);
+  const bbNs =
+    shareBackbone != null
+      ? backboneNamespace({
+          pairId: row.id,
+          entryProfileId,
+          exitProfileId,
+          shareBackbone: shareBackbone ?? true,
+        })
+      : null;
+  const allocatedPorts = config.allocatedPorts
+    ? {
+        entry: Object.fromEntries(
+          Object.entries(config.allocatedPorts.entry).map(([k, v]) => [k, v.port]),
+        ),
+        exit: Object.fromEntries(
+          Object.entries(config.allocatedPorts.exit).map(([k, v]) => [k, v.port]),
+        ),
+      }
+    : null;
 
   return {
     relayPairId: row.id,
@@ -221,5 +249,8 @@ export function buildChainRelaySummary(
       entryKeyPath: config.sidecarTls?.entryKeyPath ?? null,
     },
     protocols,
+    shareBackbone,
+    pairNamespace: bbNs ?? pairNs,
+    allocatedPorts,
   };
 }

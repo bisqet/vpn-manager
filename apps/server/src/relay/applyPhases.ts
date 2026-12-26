@@ -1,12 +1,15 @@
 import { RELAY_ETC_DIR } from "./defaults";
 import { buildRelayApplyHealthGateScript } from "./healthProbe";
+import type { RelayRenderContext } from "./relayRenderContext";
+import { pairFwScriptPath } from "./relayRenderContext";
+import { backboneLayout } from "./relayBackboneLayout";
 import {
   buildBackupScript,
   buildEntryBackboneWatchdogPreflightShell,
   buildRestartUnitsShell,
-  entryRelayUnitNames,
+  entryRelayUnitNamesForContext,
   entryRestartUnitsForChangedPaths,
-  exitRelayUnitNames,
+  exitRelayUnitNamesForContext,
   buildRemoveLegacyFastConfigShell,
   buildStopAndDisableLegacyVpnFastShell,
   buildStopLegacyExitVpnFastBeforeXrayShell,
@@ -41,6 +44,7 @@ export type RelayApplyPhaseOpts = {
   healthProbe?: { entryIpv4: string; entryIpv6?: string; controlPort: number };
   cdnPrereqs?: CdnApplyPrereqs;
   xrayTieredBackbone?: boolean;
+  renderCtx?: RelayRenderContext;
 };
 
 export function renderCoreBinsInstallScript(opts: {
@@ -168,7 +172,7 @@ export function buildEntryRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayAppl
     {
       id: "backup",
       title: "Backup existing relay configs",
-      script: buildBackupScript(opts.backupStamp, opts.backupPaths, entryRelayUnitNames()),
+      script: buildBackupScript(opts.backupStamp, opts.backupPaths, entryRelayUnitNamesForContext(opts.renderCtx)),
     },
     {
       id: "install_bins",
@@ -180,15 +184,27 @@ export function buildEntryRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayAppl
       }),
     },
   ];
+  const entryBackboneJson =
+    opts.renderCtx && opts.xrayTieredBackbone
+      ? backboneLayout(opts.renderCtx).xrayConfigPath
+      : `${RELAY_ETC_DIR}/backbone.json`;
+  const entryLadderPath =
+    opts.renderCtx && opts.xrayTieredBackbone
+      ? backboneLayout(opts.renderCtx).ladderPath
+      : BACKBONE_LADDER_PATH;
+  const entryUdpBridgePath =
+    opts.renderCtx && opts.xrayTieredBackbone
+      ? backboneLayout(opts.renderCtx).udpBridgePath
+      : `${RELAY_ETC_DIR}/backbone-udp-bridge.json`;
   if (hasChanged(opts, (p) => p.startsWith("/etc/vpn-relay/"))) {
     phases.push({
       id: "deploy_configs",
       title: "Deploy rendered configs (injected by vpn-manager)",
       script: opts.xrayTieredBackbone
         ? `set -euo pipefail
-test -f ${RELAY_ETC_DIR}/backbone.json
-test -f ${BACKBONE_LADDER_PATH}
-test -f ${RELAY_ETC_DIR}/backbone-udp-bridge.json
+test -f ${entryBackboneJson}
+test -f ${entryLadderPath}
+test -f ${entryUdpBridgePath}
 ${buildStopAndDisableLegacyVpnFastShell()}
 ${buildRemoveLegacyFastConfigShell()}
 `
@@ -199,13 +215,14 @@ ${buildRemoveLegacyFastConfigShell()}
 `,
     });
   }
-  if (hasChanged(opts, (p) => p === "/usr/local/sbin/vpn-relay-fw.sh")) {
+  const entryFwScript = opts.renderCtx ? pairFwScriptPath(opts.renderCtx, "entry") : "/usr/local/sbin/vpn-relay-fw.sh";
+  if (hasChanged(opts, (p) => p === "/usr/local/sbin/vpn-relay-fw.sh" || p === entryFwScript)) {
     phases.push({
       id: "firewall",
       title: "Entry backbone firewall",
       script: `set -euo pipefail
-chmod +x /usr/local/sbin/vpn-relay-fw.sh
-/usr/local/sbin/vpn-relay-fw.sh
+chmod +x ${entryFwScript}
+${entryFwScript}
 `,
     });
   }
@@ -278,7 +295,7 @@ export function buildExitRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayApply
     {
       id: "backup",
       title: "Backup exit relay configs",
-      script: buildBackupScript(opts.backupStamp, opts.backupPaths, exitRelayUnitNames()),
+      script: buildBackupScript(opts.backupStamp, opts.backupPaths, exitRelayUnitNamesForContext(opts.renderCtx)),
     },
     {
       id: "install_bins",
@@ -323,13 +340,17 @@ chmod +x /usr/local/bin/vpn-subs-build-exit 2>/dev/null || true
 `,
     });
   }
+  const exitBackboneJson =
+    opts.renderCtx && opts.xrayTieredBackbone
+      ? backboneLayout(opts.renderCtx).xrayExitConfigPath
+      : `${RELAY_ETC_DIR}/backbone.json`;
   if (hasChanged(opts, (p) => p.startsWith("/etc/vpn-relay/"))) {
     phases.push({
       id: "deploy_configs",
       title: "Deploy exit configs + activate v6 or v4",
       script: opts.xrayTieredBackbone
         ? `set -euo pipefail
-test -f ${RELAY_ETC_DIR}/backbone.json
+test -f ${exitBackboneJson}
 ${buildStopAndDisableLegacyVpnFastShell()}
 ${buildRemoveLegacyFastConfigShell()}
 `

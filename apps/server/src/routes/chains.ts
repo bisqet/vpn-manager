@@ -668,6 +668,7 @@ export function chainsRoutes(
     const config = withDefaultRelayConfig({
       name: chain.name,
       profileNamePrefix: deriveProfileNamePrefix(exitProfile.label, chain.name),
+      shareBackbone: true,
       entryUserspaceWireguard: true,
       entryAddresses: {
         ipv4: entryIpv4,

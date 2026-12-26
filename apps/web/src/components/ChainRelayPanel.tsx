@@ -173,6 +173,12 @@ export type ChainRelaySummary = {
     entryKeyPath: string | null;
   };
   protocols: string[];
+  shareBackbone?: boolean | null;
+  pairNamespace?: string | null;
+  allocatedPorts?: {
+    entry: Record<string, number>;
+    exit: Record<string, number>;
+  } | null;
 };
 
 type ChainRelayPanelProps = {
@@ -263,6 +269,7 @@ export function ChainRelayPanel({
 
   const [tlsExpanded, setTlsExpanded] = useState(false);
   const [profilePrefix, setProfilePrefix] = useState(relay?.profileNamePrefix || "De-frankfurt");
+  const [shareBackbone, setShareBackbone] = useState(relay?.shareBackbone !== false);
   const [xrealityPort, setXrealityPort] = useState(String(relay?.xrealityEntryPort ?? 2083));
   const [tlsVerified, setTlsVerified] = useState(Boolean(relay?.sidecarTls?.verified));
   const [tlsDomain, setTlsDomain] = useState(relay?.sidecarTls?.domain ?? "");
@@ -311,6 +318,7 @@ export function ChainRelayPanel({
     setCdnDomain(relay?.cdnDeliveryDomain ?? "");
     setCdnPath(relay?.cdnXhttpPath || "/assets/v2/feed");
     setProfilePrefix(relay?.profileNamePrefix || "De-frankfurt");
+    setShareBackbone(relay?.shareBackbone !== false);
     setXrealityPort(String(relay?.xrealityEntryPort ?? 2083));
     setTlsVerified(Boolean(relay?.sidecarTls?.verified));
     setTlsDomain(relay?.sidecarTls?.domain ?? "");
@@ -473,6 +481,7 @@ export function ChainRelayPanel({
         method: "PATCH",
         body: {
           profileNamePrefix: profilePrefix.trim() || "De-frankfurt",
+          shareBackbone,
           xrealityEntryPort: parsedPort,
           sidecarTls: {
             verified: tlsVerified,
@@ -914,6 +923,36 @@ export function ChainRelayPanel({
                 />
               </label>
             </div>
+
+            <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "14px", fontWeight: 500 }}>
+              <input
+                type="checkbox"
+                checked={shareBackbone}
+                onChange={(e) => setShareBackbone(e.target.checked)}
+              />
+              Share backbone with other chains on the same Entry → Exit hop
+            </label>
+            {relay?.pairNamespace ? (
+              <div style={{ fontSize: "12px", color: "#4b5563", lineHeight: 1.5 }}>
+                <div>
+                  Namespace: <code>{relay.pairNamespace}</code>
+                  {relay.allocatedPorts ? (
+                    <>
+                      {" "}
+                      · entry/client ports:{" "}
+                      {Object.entries(relay.allocatedPorts.entry)
+                        .filter(([k]) => !k.startsWith("bb_") && !k.startsWith("stats_"))
+                        .slice(0, 6)
+                        .map(([k, p]) => `${k}=${p}`)
+                        .join(", ")}
+                      {Object.keys(relay.allocatedPorts.entry).length > 6 ? "…" : ""}
+                    </>
+                  ) : (
+                    " · ports allocated on next Apply"
+                  )}
+                </div>
+              </div>
+            ) : null}
 
             <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "14px", fontWeight: 500 }}>
               <input

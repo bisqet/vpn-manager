@@ -13,6 +13,7 @@ import {
 } from "./xrayTieredBackbone/constants";
 import { relayApplyContentEqual } from "./fileDiff";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
+import type { RelayRenderContext, RelayRenderPairIds } from "./relayRenderContext";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 
 /** Active stack paths written by exit {@code deploy_configs} (must be backed up / rolled back). */
@@ -25,18 +26,66 @@ export const EXIT_DEPLOY_ACTIVE_PATHS = [
 export function renderedRelayRemotePaths(
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
+  ctx?: RelayRenderContext,
+  pairIds?: Partial<RelayRenderPairIds>,
 ): { entry: string[]; exit: string[] } {
-  const entry = Object.keys(renderEntryRelayFiles(config, secrets).files).sort();
-  const exit = Object.keys(renderExitRelayFiles(config, secrets).files).sort();
+  const entry = Object.keys(renderEntryRelayFiles(config, secrets, undefined, undefined, ctx, pairIds).files).sort();
+  const exit = Object.keys(renderExitRelayFiles(config, secrets, undefined, ctx, pairIds).files).sort();
   return { entry, exit };
+}
+
+function isolatedEntryUnits(ctx: RelayRenderContext): string[] {
+  const s = ctx.entry.systemd;
+  return [
+    s.entryRelay,
+    s.backbone,
+    s.backboneUdpBridge,
+    s.backboneWatchdog,
+    s.entryRelayFw,
+    s.entrySubsHttp,
+    s.entrySubsSync,
+    s.entrySubsSyncTimer,
+  ];
+}
+
+function isolatedExitUnits(ctx: RelayRenderContext): string[] {
+  const s = ctx.exit.systemd;
+  return [
+    s.exitRelay,
+    s.sidecarXrayExit,
+    s.backboneUdpExit,
+    s.backboneWatch,
+    s.backboneWatchTimer,
+    s.sidecarHy2,
+    s.sidecarHy2b,
+    s.sidecarTuic,
+    s.sidecarVision,
+    s.sidecarSelfsteal,
+    s.exitRuexitFw,
+    "xray-cdn.service",
+    "cdn-hc-delay.service",
+    "cdn-hc-delay-xray.service",
+  ];
+}
+
+export function entryRelayUnitNamesForContext(ctx?: RelayRenderContext): string[] {
+  if (ctx) return isolatedEntryUnits(ctx);
+  return entryRelayUnitNames();
+}
+
+export function exitRelayUnitNamesForContext(ctx?: RelayRenderContext): string[] {
+  if (ctx) return isolatedExitUnits(ctx);
+  return exitRelayUnitNames();
 }
 
 export function relayBackupPathsForSide(
   side: "entry" | "exit",
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
+  ctx?: RelayRenderContext,
+  pairIds?: Partial<RelayRenderPairIds>,
 ): string[] {
-  const paths = renderedRelayRemotePaths(config, secrets)[side];
+  const paths = renderedRelayRemotePaths(config, secrets, ctx, pairIds)[side];
   if (side === "exit") {
     return [...new Set([...paths, ...EXIT_DEPLOY_ACTIVE_PATHS])].sort();
   }

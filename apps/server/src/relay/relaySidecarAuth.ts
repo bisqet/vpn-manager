@@ -1,10 +1,56 @@
 import { createHash } from "node:crypto";
 import { normalizeVlessUuid } from "./relayPanelClientMerge";
 import { requireHy2ObfsSecrets, requireTuicTlsPaths } from "./relayRenderGuards";
+import { portOnSide, statsPort, type RelayRenderContext } from "./relayRenderContext";
 import { deriveRelayStatsSecret, RELAY_STATS_PORTS } from "./relayStatsConfig";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { RU_HUB_SOCKS_PORT } from "./xrayTieredBackbone/constants";
 import { mergeSingboxOnChainObservabilityLog } from "../observability/onChainLogConfig";
+
+export type ExitSidecarSlot = "hy2" | "hy2b" | "tuic" | "vision" | "selfsteal" | "xrayExit";
+
+const LEGACY_EXIT_SIDECAR_DIRS: Record<ExitSidecarSlot, string> = {
+  hy2: "/opt/vpn-manager/test-hy2",
+  hy2b: "/opt/vpn-manager/test-hy2-b",
+  tuic: "/opt/vpn-manager/test-tuic",
+  vision: "/opt/vpn-manager/test-vless-vision",
+  selfsteal: "/opt/vpn-manager/test-selfsteal",
+  xrayExit: "/opt/vpn-manager/test-xray-exit",
+};
+
+const ISOLATED_EXIT_SIDECAR_SUBDIR: Record<ExitSidecarSlot, string> = {
+  hy2: "hy2",
+  hy2b: "hy2-b",
+  tuic: "tuic",
+  vision: "vless-vision",
+  selfsteal: "selfsteal",
+  xrayExit: "xray-exit",
+};
+
+export function exitSidecarDir(ctx: RelayRenderContext | undefined, slot: ExitSidecarSlot): string {
+  if (!ctx) return LEGACY_EXIT_SIDECAR_DIRS[slot];
+  return `${ctx.exit.exitSidecarsDir}/${ISOLATED_EXIT_SIDECAR_SUBDIR[slot]}`;
+}
+
+export function exitSidecarConfigPath(
+  ctx: RelayRenderContext | undefined,
+  slot: ExitSidecarSlot,
+  ext: "yaml" | "json",
+): string {
+  return `${exitSidecarDir(ctx, slot)}/config.${ext}`;
+}
+
+function exitClientPort(ctx: RelayRenderContext | undefined, purpose: string, legacyPort: number): number {
+  return ctx ? portOnSide(ctx, "exit", purpose) : legacyPort;
+}
+
+function ruHubSocksPort(ctx: RelayRenderContext | undefined): number {
+  return ctx ? portOnSide(ctx, "exit", "bb_ru_hub_socks") : RU_HUB_SOCKS_PORT;
+}
+
+function statsListen(ctx: RelayRenderContext | undefined, key: Parameters<typeof statsPort>[1], legacy: number): number {
+  return ctx ? statsPort(ctx, key) : legacy;
+}
 
 /** Deterministic per pair; derived from encrypted sync key, not shipped in the public repo. */
 export function sidecarLockCredentials(syncKey: string): {
@@ -322,6 +368,7 @@ export function renderExitXraySidecarConfig(input: {
   tlsName: string;
   subscribers: SidecarSubscriber[];
   lockSeed?: string;
+  ctx?: RelayRenderContext;
 }): string {
   const selfsteal = input.secrets.panelRealityByTag!["relay-selfsteal"]!;
   const xhttpRel = input.secrets.panelRealityByTag!["relay-xhttp-reality"]!;
@@ -338,6 +385,11 @@ export function renderExitXraySidecarConfig(input: {
     baseClients = [{ id: lock.tuicUuid, email: lock.hy2User }];
   }
   const visionClients = baseClients.map((c) => ({ ...c, flow: "xtls-rprx-vision" }));
+  const ctx = input.ctx;
+  const xrayStatsPort = statsListen(ctx, "xrayExit", RELAY_STATS_PORTS.xrayExit);
+  const h3Port = exitClientPort(ctx, "h3", 17443);
+  const selfstealPort = exitClientPort(ctx, "selfsteal", 8443);
+  const xrealityPort = exitClientPort(ctx, "xreality", 2053);
 
   return (
     JSON.stringify(
@@ -346,7 +398,7 @@ export function renderExitXraySidecarConfig(input: {
         stats: {},
         api: {
           tag: "api",
-          listen: `127.0.0.1:${RELAY_STATS_PORTS.xrayExit}`,
+          listen: `127.0.0.1:${xrayStatsPort}`,
           services: ["StatsService"],
         },
         policy: {
@@ -366,7 +418,7 @@ export function renderExitXraySidecarConfig(input: {
           {
             tag: "xhttp-h3-in",
             listen: "127.0.0.1",
-            port: 17443,
+            port: h3Port,
             protocol: "vless",
             settings: {
               clients: baseClients,
@@ -385,7 +437,7 @@ export function renderExitXraySidecarConfig(input: {
           {
             tag: "xhttp-selfsteal-in",
             listen: "127.0.0.1",
-            port: 8443,
+            port: selfstealPort,
             protocol: "vless",
             settings: {
               clients: visionClients,
@@ -406,7 +458,7 @@ export function renderExitXraySidecarConfig(input: {
           {
             tag: "xhttp-reality-in",
             listen: "127.0.0.1",
-            port: 2053,
+            port: xrealityPort,
             protocol: "vless",
             settings: {
               clients: baseClients,
@@ -436,10 +488,21 @@ export function renderExitXraySidecarConfig(input: {
   );
 }
 
-export function renderSidecarReloadScript(opts?: { includeVision?: boolean; includeExitXray?: boolean }): string {
-  const unitList = ["test-hy2.service", "test-hy2-b.service", "test-tuic.service"];
-  if (opts?.includeVision) unitList.push("test-vless-vision.service");
-  if (opts?.includeExitXray) unitList.push("test-xray-exit.service");
+export function renderSidecarReloadScript(opts?: {
+  includeVision?: boolean;
+  includeExitXray?: boolean;
+  ctx?: RelayRenderContext;
+}): string {
+  const systemd = opts?.ctx?.exit.systemd;
+  const unitList = systemd
+    ? [systemd.sidecarHy2, systemd.sidecarHy2b, systemd.sidecarTuic]
+    : ["test-hy2.service", "test-hy2-b.service", "test-tuic.service"];
+  if (opts?.includeVision) {
+    unitList.push(systemd?.sidecarVision ?? "test-vless-vision.service");
+  }
+  if (opts?.includeExitXray) {
+    unitList.push(systemd?.sidecarXrayExit ?? "test-xray-exit.service");
+  }
   const units = unitList.join(" ");
   return `#!/bin/bash
 set -euo pipefail
@@ -454,36 +517,48 @@ export function renderExitSidecarAuthFiles(input: {
   secrets: RelayPairSecrets;
   subscribers: SidecarSubscriber[];
   skipVisionSidecar?: boolean;
+  ctx?: RelayRenderContext;
 }): Record<string, string> {
   const obfs = requireHy2ObfsSecrets(input.secrets, input.config, "hy2");
   const obfsB = requireHy2ObfsSecrets(input.secrets, input.config, "hy2b");
   const tlsName = input.config.sidecarTls?.domain?.trim() || input.config.exitAddresses.tlsName || "relay.example";
   const { certPath, keyPath } = requireTuicTlsPaths(input.secrets, input.config);
   const lockSeed = input.secrets.subscriptionSyncKey;
+  const ctx = input.ctx;
   const dockerHy2 = process.env.RELAY_E2E_LOCAL_XRAY === "1" || input.config.relayE2eDockerMode === true;
   const statsSecret = !dockerHy2 && lockSeed ? deriveRelayStatsSecret(lockSeed) : null;
   const hy2 = renderHy2ServerYaml({
-    listenPort: 443,
+    listenPort: exitClientPort(ctx, "hy2", 443),
     obfsPassword: obfs,
     subscribers: input.subscribers,
-    ruSocksPort: RU_HUB_SOCKS_PORT,
+    ruSocksPort: ruHubSocksPort(ctx),
     tlsCertPath: certPath,
     tlsKeyPath: keyPath,
     lockSeed,
     ...(statsSecret
-      ? { trafficStats: { listen: `127.0.0.1:${RELAY_STATS_PORTS.hy2}`, secret: statsSecret } }
+      ? {
+          trafficStats: {
+            listen: `127.0.0.1:${statsListen(ctx, "hy2", RELAY_STATS_PORTS.hy2)}`,
+            secret: statsSecret,
+          },
+        }
       : {}),
   });
   const hy2b = renderHy2ServerYaml({
-    listenPort: 16443,
+    listenPort: exitClientPort(ctx, "hy2b", 16443),
     obfsPassword: obfsB,
     subscribers: input.subscribers,
-    ruSocksPort: RU_HUB_SOCKS_PORT,
+    ruSocksPort: ruHubSocksPort(ctx),
     tlsCertPath: certPath,
     tlsKeyPath: keyPath,
     lockSeed,
     ...(statsSecret
-      ? { trafficStats: { listen: `127.0.0.1:${RELAY_STATS_PORTS.hy2b}`, secret: statsSecret } }
+      ? {
+          trafficStats: {
+            listen: `127.0.0.1:${statsListen(ctx, "hy2b", RELAY_STATS_PORTS.hy2b)}`,
+            secret: statsSecret,
+          },
+        }
       : {}),
   });
   const includeVision = shouldRenderVisionSidecar(input.config, input.secrets, {
@@ -493,10 +568,10 @@ export function renderExitSidecarAuthFiles(input: {
     skipVisionSidecar: input.skipVisionSidecar,
   });
   const out: Record<string, string> = {
-    "/opt/vpn-manager/test-hy2/config.yaml": dockerHy2 ? hy2YamlForDockerE2e(hy2) : hy2,
-    "/opt/vpn-manager/test-hy2-b/config.yaml": dockerHy2 ? hy2YamlForDockerE2e(hy2b) : hy2b,
-    "/opt/vpn-manager/test-tuic/config.json": renderTuicSingboxConfig({
-      listenPort: 15831,
+    [exitSidecarConfigPath(ctx, "hy2", "yaml")]: dockerHy2 ? hy2YamlForDockerE2e(hy2) : hy2,
+    [exitSidecarConfigPath(ctx, "hy2b", "yaml")]: dockerHy2 ? hy2YamlForDockerE2e(hy2b) : hy2b,
+    [exitSidecarConfigPath(ctx, "tuic", "json")]: renderTuicSingboxConfig({
+      listenPort: exitClientPort(ctx, "tuic", 15831),
       tlsName,
       certPath,
       keyPath,
@@ -504,18 +579,23 @@ export function renderExitSidecarAuthFiles(input: {
       lockSeed,
       ...(statsSecret
         ? {
-            clashApi: { listen: `127.0.0.1:${RELAY_STATS_PORTS.singboxTuic}`, secret: statsSecret },
-            v2rayApi: { listen: `127.0.0.1:${RELAY_STATS_PORTS.singboxTuicV2ray}` },
+            clashApi: {
+              listen: `127.0.0.1:${statsListen(ctx, "singboxTuic", RELAY_STATS_PORTS.singboxTuic)}`,
+              secret: statsSecret,
+            },
+            v2rayApi: {
+              listen: `127.0.0.1:${statsListen(ctx, "singboxTuicV2ray", RELAY_STATS_PORTS.singboxTuicV2ray)}`,
+            },
           }
         : {}),
     }),
-    "/usr/local/sbin/vpn-relay-reload-sidecars.sh": renderSidecarReloadScript({ includeVision, includeExitXray }),
+    "/usr/local/sbin/vpn-relay-reload-sidecars.sh": renderSidecarReloadScript({ includeVision, includeExitXray, ctx }),
   };
   if (includeVision) {
     const vision = input.secrets.panelRealityByTag!["relay-vision"]!;
     const tcpRel = input.secrets.panelRealityByTag?.["relay-tcp-reality"];
-    out["/opt/vpn-manager/test-vless-vision/config.json"] = renderVlessVisionSingboxConfig({
-      listenPort: 9443,
+    out[exitSidecarConfigPath(ctx, "vision", "json")] = renderVlessVisionSingboxConfig({
+      listenPort: exitClientPort(ctx, "vision", 9443),
       sni: DEFAULT_VISION_REALITY_SNI,
       privateKeyB64: vision.privateKeyB64,
       shortIds: vision.shortIds,
@@ -524,7 +604,7 @@ export function renderExitSidecarAuthFiles(input: {
       tcpReality:
         tcpRel?.privateKeyB64 && tcpRel.shortIds[0]
           ? {
-              listenPort: 51468,
+              listenPort: exitClientPort(ctx, "yahoo", 51468),
               sni: DEFAULT_TCP_REALITY_SNI,
               privateKeyB64: tcpRel.privateKeyB64,
               shortIds: tcpRel.shortIds,
@@ -532,14 +612,20 @@ export function renderExitSidecarAuthFiles(input: {
           : undefined,
       ...(statsSecret
         ? {
-            clashApi: { listen: `127.0.0.1:${RELAY_STATS_PORTS.singboxVision}`, secret: statsSecret },
-            v2rayApi: { listen: `127.0.0.1:${RELAY_STATS_PORTS.singboxVisionV2ray}` },
+            clashApi: {
+              listen: `127.0.0.1:${statsListen(ctx, "singboxVision", RELAY_STATS_PORTS.singboxVision)}`,
+              secret: statsSecret,
+            },
+            v2rayApi: {
+              listen: `127.0.0.1:${statsListen(ctx, "singboxVisionV2ray", RELAY_STATS_PORTS.singboxVisionV2ray)}`,
+            },
           }
         : {}),
     });
   }
   if (includeExitXray) {
-    out[EXIT_XRAY_CONFIG_PATH] = renderExitXraySidecarConfig({
+    const xrayPath = exitSidecarConfigPath(ctx, "xrayExit", "json");
+    out[xrayPath] = renderExitXraySidecarConfig({
       config: input.config,
       secrets: input.secrets,
       certPath,
@@ -547,6 +633,7 @@ export function renderExitSidecarAuthFiles(input: {
       tlsName,
       subscribers: input.subscribers,
       lockSeed,
+      ctx,
     });
   }
   return out;

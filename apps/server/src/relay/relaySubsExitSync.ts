@@ -28,13 +28,18 @@ if __name__=="__main__":
 `;
 }
 
-export function renderExitSubsPromoteScript(): string {
+export function renderExitSubsPromoteScript(opts?: {
+  subscriptionsDir?: string;
+  usersJsonPath?: string;
+}): string {
+  const subsDir = opts?.subscriptionsDir ?? "/var/lib/vpn-subs";
+  const usersJson = opts?.usersJsonPath ?? "/root/vpn-subs/subs-users.json";
   return `#!/bin/bash
 set -euo pipefail
-inc=/var/lib/vpn-subs/incoming
-rel=/var/lib/vpn-subs/releases
-cur=/var/lib/vpn-subs/current
-users_json=/root/vpn-subs/subs-users.json
+inc=${subsDir}/incoming
+rel=${subsDir}/releases
+cur=${subsDir}/current
+users_json=${usersJson}
 keep=5
 mkdir -p "$inc" "$rel"
 stamp=$(date -u +%Y%m%dT%H%M%SZ)

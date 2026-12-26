@@ -34,7 +34,7 @@ export function renderXrayTieredExitSystemdUnits(ctx: RelayRenderContext): Recor
       "vpn-manager Xray multiplex backbone (exit)",
       `[Service]
 Type=simple
-ExecStart=/usr/local/bin/xray run -c ${layout.xrayConfigPath}
+ExecStart=/usr/local/bin/xray run -c ${layout.xrayExitConfigPath}
 Restart=on-failure
 RestartSec=3
 AmbientCapabilities=CAP_NET_BIND_SERVICE

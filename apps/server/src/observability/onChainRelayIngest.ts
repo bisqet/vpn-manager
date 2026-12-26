@@ -1,7 +1,9 @@
 import type { Database } from "bun:sqlite";
 import { ingestJournalSection, loadObservabilityJournalState } from "./onChainCursorStore";
 import { buildJournalReadSection, parseDelimitedSections } from "./onChainJournalScript";
-import { RELAY_ENTRY_ON_CHAIN_UNITS, RELAY_EXIT_ON_CHAIN_UNITS } from "./onChainLogSources";
+import { relayEntryOnChainUnits, relayExitOnChainUnits } from "./relayOnChainUnits";
+import { relayPairConfigSchema } from "../relay/types";
+import { buildRelayRenderContext } from "../relay/relayRenderContext";
 import {
   newOnChainAggregateDelta,
   parseOnChainLogBatch,
@@ -10,12 +12,30 @@ import {
 import { recordDistributedProfileOnChainDelta } from "./onChainRecord";
 import type { DistributedProfileKind } from "./distributedProfileAggregate";
 
+function renderCtxForPair(db: Database, relayPairId: number) {
+  const row = db
+    .query<{ config_json: string; entry_profile_id: number; exit_profile_id: number }, [number]>(
+      "SELECT config_json, entry_profile_id, exit_profile_id FROM relay_pairs WHERE id = ?",
+    )
+    .get(relayPairId);
+  if (!row) return undefined;
+  const config = relayPairConfigSchema.parse(JSON.parse(row.config_json));
+  if (!config.allocatedPorts) return undefined;
+  return buildRelayRenderContext({
+    pairId: relayPairId,
+    entryProfileId: row.entry_profile_id,
+    exitProfileId: row.exit_profile_id,
+    config,
+  });
+}
+
 export function buildRelayExitOnChainLogProbeSnippet(db: Database, relayPairId: number): string {
   const key = `relay:${relayPairId}:exit`;
   const state = loadObservabilityJournalState(db, key);
+  const ctx = renderCtxForPair(db, relayPairId);
   return buildJournalReadSection({
     sectionKey: "onchain_exit_logs",
-    units: RELAY_EXIT_ON_CHAIN_UNITS,
+    units: relayExitOnChainUnits(ctx),
     cursor: state.journalCursor,
   });
 }
@@ -23,9 +43,10 @@ export function buildRelayExitOnChainLogProbeSnippet(db: Database, relayPairId: 
 export function buildRelayEntryOnChainLogProbeSnippet(db: Database, relayPairId: number): string {
   const key = `relay:${relayPairId}:entry`;
   const state = loadObservabilityJournalState(db, key);
+  const ctx = renderCtxForPair(db, relayPairId);
   return buildJournalReadSection({
     sectionKey: "onchain_entry_logs",
-    units: RELAY_ENTRY_ON_CHAIN_UNITS,
+    units: relayEntryOnChainUnits(ctx),
     cursor: state.journalCursor,
   });
 }

@@ -14,6 +14,7 @@ export type BackboneLayout = {
   exitEtc: string;
   stateDir: string;
   xrayConfigPath: string;
+  xrayExitConfigPath: string;
   xrayActiveRoutingPath: string;
   udpBridgePath: string;
   udpExitPath: string;
@@ -53,6 +54,7 @@ export function backboneLayout(ctx: RelayRenderContext): BackboneLayout {
     exitEtc,
     stateDir: backboneStateDir(ctx),
     xrayConfigPath: `${entryEtc}/backbone.json`,
+    xrayExitConfigPath: `${exitEtc}/backbone.json`,
     xrayActiveRoutingPath: `${entryEtc}/backbone-active-routing.json`,
     udpBridgePath: `${entryEtc}/backbone-udp-bridge.json`,
     udpExitPath: `${exitEtc}/backbone-udp-exit.json`,
