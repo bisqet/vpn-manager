@@ -1,5 +1,6 @@
 import { useEffect, useState, type CSSProperties, type FormEvent } from "react";
 import { ApiError, apiFetch } from "../api/client";
+import { YandexCdnVisualGuide } from "./YandexCdnVisualGuide";
 
 export type MgmtTunnelMode = "none" | "vless-reality" | "cdn-ws";
 
@@ -870,45 +871,7 @@ export function ReverseTunnelModal({
                       ))}
                     </div>
                     {cdnProviderGuide === "yandex" ? (
-                      <ol style={providerWalkthroughStyle}>
-                        <li>
-                          Open the{" "}
-                          <a href="https://console.yandex.cloud/" target="_blank" rel="noreferrer">
-                            Yandex Cloud Console
-                          </a>{" "}
-                          (CDN section) and keep the{" "}
-                          <a
-                            href="https://yandex.cloud/en/docs/cdn/"
-                            target="_blank"
-                            rel="noreferrer"
-                          >
-                            CDN docs
-                          </a>{" "}
-                          handy.
-                        </li>
-                        <li>
-                          Under <strong>Origin group</strong>, add a <strong>Custom source</strong>{" "}
-                          with the panel origin host (see <strong>Origin host</strong> below).
-                        </li>
-                        <li>
-                          Set origin protocol <strong>HTTPS</strong> and port{" "}
-                          <strong>{guide.cdn.originHttpsPort}</strong> (see <strong>Origin port</strong>{" "}
-                          below).
-                        </li>
-                        <li>
-                          Create or edit the CDN resource and enable <strong>WebSocket</strong> / HTTP
-                          upgrade for path <code>{guide.cdn.webSocketPath}</code>.
-                        </li>
-                        <li>
-                          Set the edge <strong>Host</strong> header / SNI sent to origin (match your
-                          delivery hostname — see <strong>Host / SNI</strong> below).
-                        </li>
-                        <li>
-                          Copy the resource <strong>CNAME</strong> / public delivery hostname from the
-                          CDN UI into <strong>CDN Delivery Domain</strong> above (see{" "}
-                          <strong>Delivery domain</strong> below).
-                        </li>
-                      </ol>
+                      <YandexCdnVisualGuide mode="reverse-tunnel" />
                     ) : null}
                     {cdnProviderGuide === "vk" ? (
                       <ol style={providerWalkthroughStyle}>

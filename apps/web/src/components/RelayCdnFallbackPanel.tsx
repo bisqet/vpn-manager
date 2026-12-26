@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type CSSProperties } from "react";
 import { apiFetch } from "../api/client";
+import { YandexCdnVisualGuide } from "./YandexCdnVisualGuide";
 
 export type CdnFallbackConfig = {
   enabled?: boolean;
@@ -407,6 +408,15 @@ export default function RelayCdnFallbackPanel({ pairId, cdnFallback, onApplied }
           ) : null}
         </div>
       </details>
+
+      {provider === "yandex-cdn" ? (
+        <details style={{ marginTop: 14, maxWidth: 720 }}>
+          <summary style={{ cursor: "pointer", fontWeight: 600, fontSize: "0.9rem" }}>
+            Yandex Cloud CDN visual setup guide (annotated screenshots)
+          </summary>
+          <YandexCdnVisualGuide mode="cdn-bypass" />
+        </details>
+      ) : null}
 
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 14 }}>
         <button

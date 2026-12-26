@@ -167,13 +167,18 @@ describe("cdn fallback subscription", () => {
 });
 
 describe("cdn fallback instructions", () => {
-  test("yandex provider checklist includes DNS and header copies", async () => {
+  test("yandex provider checklist matches Certificate Manager-first console flow", async () => {
     const config = baseConfig();
     const secrets = await secretsWithCdn();
     const doc = buildCdnProviderInstructions(config, secrets, { revealSecrets: false });
     expect(doc?.provider).toBe("yandex-cdn");
+    expect(doc?.steps[0]?.id).toBe("yandex-cert");
     expect(doc?.steps.some((s) => s.id === "dns-cname")).toBe(true);
-    const headerStep = doc?.steps.find((s) => s.id === "origin-header");
+    expect(doc?.steps.some((s) => s.id === "yandex-origin-group")).toBe(true);
+    const originStep = doc?.steps.find((s) => s.id === "yandex-origin-group");
+    expect(originStep?.copyValues?.some((c) => c.label === "Origin type" && c.value === "Server")).toBe(true);
+    const headerStep = doc?.steps.find((s) => s.id === "yandex-headers");
+    expect(headerStep?.body).toContain("no WebSockets toggle");
     expect(headerStep?.copyValues?.some((c) => c.label === "Header name" && c.value === "X-Edge-Token")).toBe(
       true,
     );

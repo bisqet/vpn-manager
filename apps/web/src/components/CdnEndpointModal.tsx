@@ -6,6 +6,7 @@ import {
   type CdnEndpointDto,
 } from "../api/cdnEndpoints";
 import { ApiError, apiFetch } from "../api/client";
+import { YandexCdnVisualGuide } from "./YandexCdnVisualGuide";
 
 type ProfileOption = { id: number; label: string; host: string };
 
@@ -224,35 +225,7 @@ export function CdnEndpointModal({ endpoint, onClose, onSaved }: CdnEndpointModa
               </button>
             ))}
           </div>
-          {providerGuide === "yandex" ? (
-            <ol style={providerWalkthroughStyle}>
-              <li>
-                Open the{" "}
-                <a href="https://console.yandex.cloud/" target="_blank" rel="noreferrer">
-                  Yandex Cloud Console
-                </a>{" "}
-                (CDN section) and keep the{" "}
-                <a href="https://yandex.cloud/en/docs/cdn/" target="_blank" rel="noreferrer">
-                  CDN docs
-                </a>{" "}
-                handy.
-              </li>
-              <li>
-                Under <strong>Origin group</strong>, add a <strong>Custom source</strong> with the exit
-                server host (see <strong>Origin host</strong> below).
-              </li>
-              <li>
-                Set origin protocol <strong>HTTPS</strong> on port <strong>443</strong>.
-              </li>
-              <li>
-                Enable <strong>WebSocket</strong> / HTTP upgrade for the XHTTP path below.
-              </li>
-              <li>
-                Set edge <strong>Host</strong> / SNI to your delivery hostname.
-              </li>
-              <li>Copy the CDN resource hostname into <strong>Delivery domain</strong> in the form.</li>
-            </ol>
-          ) : null}
+          {providerGuide === "yandex" ? <YandexCdnVisualGuide mode="cdn-bypass" /> : null}
           {providerGuide === "vk" ? (
             <ol style={providerWalkthroughStyle}>
               <li>
