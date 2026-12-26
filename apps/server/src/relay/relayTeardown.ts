@@ -1,7 +1,46 @@
+import type { Database } from "bun:sqlite";
 import type { SshExecFn } from "../vpn/sshExec";
+import {
+  backboneNamespace,
+  pairNamespace,
+  pairRoleNamespace,
+  resolveIsolatedPaths,
+  shouldTearDownSharedBackboneResources,
+  type RelaySide,
+} from "./isolation";
+import { renderTransactionalNginxSnippetRemoveScript } from "./relayNginxTransactional";
 import type { RelayPairConfig } from "./types";
 
-export type TeardownSide = "entry" | "exit";
+export type TeardownSide = RelaySide;
+
+export type PairTeardownScope = {
+  pairId: number;
+  entryProfileId: number;
+  exitProfileId: number;
+  includeSharedBackbone: boolean;
+};
+
+export function pairTeardownScope(
+  db: Database,
+  pairId: number,
+  entryProfileId: number,
+  exitProfileId: number,
+  config: RelayPairConfig | null | undefined,
+): PairTeardownScope {
+  const shareBackbone = config?.shareBackbone ?? true;
+  return {
+    pairId,
+    entryProfileId,
+    exitProfileId,
+    includeSharedBackbone: shouldTearDownSharedBackboneResources(
+      db,
+      pairId,
+      entryProfileId,
+      exitProfileId,
+      shareBackbone,
+    ),
+  };
+}
 
 /** Units that vpn-manager teardown and Clear server must NEVER stop, disable, or remove. */
 export const PROTECTED_UNITS = [
@@ -167,13 +206,121 @@ function collectChainEntryPorts(
   return ports;
 }
 
-/**
- * Builds the structured teardown plan for one side (Entry or Exit) of a chain / relay pair.
- */
-export function buildChainTeardownPlan(
+function isolatedPlanForSide(
   config: RelayPairConfig | null | undefined,
   side: TeardownSide,
-  sshPort = 22,
+  sshPort: number,
+  scope: PairTeardownScope,
+): TeardownPlan {
+  const shareBackbone = config?.shareBackbone ?? true;
+  const bbNs = backboneNamespace({
+    pairId: scope.pairId,
+    entryProfileId: scope.entryProfileId,
+    exitProfileId: scope.exitProfileId,
+    shareBackbone,
+  });
+  const paths = resolveIsolatedPaths(scope.pairId, side, bbNs);
+  const pairNs = pairNamespace(scope.pairId);
+
+  const cdnUnit = resolvePairCdnUnit(config);
+  const pairUnits =
+    side === "entry"
+      ? [
+          paths.systemd.entryRelay,
+          paths.systemd.entryFast,
+          paths.systemd.entrySubsHttp,
+          paths.systemd.entrySubsSync,
+          paths.systemd.entrySubsSyncTimer,
+          paths.systemd.entryRelayFw,
+        ]
+      : [
+          paths.systemd.exitRelay,
+          paths.systemd.exitFast,
+          paths.systemd.exitRuexitFw,
+          paths.systemd.sidecarHy2,
+          paths.systemd.sidecarHy2b,
+          paths.systemd.sidecarTuic,
+          paths.systemd.sidecarVision,
+          paths.systemd.sidecarSelfsteal,
+          paths.systemd.sidecarXrayExit,
+          ...(cdnUnit ? [cdnUnit] : []),
+        ];
+
+  const backboneUnits =
+    side === "entry"
+      ? [
+          paths.systemd.backbone,
+          paths.systemd.backboneUdpBridge,
+          paths.systemd.backboneWatchdog,
+          paths.systemd.backboneWatch,
+          paths.systemd.backboneWatchTimer,
+        ]
+      : [paths.systemd.backboneUdpExit];
+
+  const units = scope.includeSharedBackbone ? [...pairUnits, ...backboneUnits] : [...pairUnits];
+
+  const pathList =
+    side === "entry"
+      ? [
+          paths.configDir,
+          paths.subscriptionsDir,
+          `/usr/local/sbin/vpn-relay-fw-${pairRoleNamespace(scope.pairId, "entry")}.sh`,
+          `/usr/local/bin/vpn-nginx-subs-apply-${pairNs}.sh`,
+        ]
+      : [paths.configDir, paths.exitSidecarsDir, `/root/vpn-subs/${pairNs}`];
+
+  if (scope.includeSharedBackbone) {
+    pathList.push(paths.backboneConfigDir);
+    if (side === "entry") pathList.push(paths.backboneStateDir);
+  }
+
+  const nginxPaths = [paths.nginxSubsSnippet, paths.nginxCdnSnippet];
+  if (scope.includeSharedBackbone && side === "exit") {
+    nginxPaths.push(paths.nginxBackboneTier2Conf);
+  }
+
+  const entryPorts = side === "entry" ? collectChainEntryPorts(config, sshPort) : [];
+  const firewallActions =
+    side === "entry"
+      ? [
+          `Flush isolated iptables chain ${paths.iptablesChain} (pair ${pairNs} only)`,
+          `Remove UFW rules tagged ${paths.ufwCommentTag}`,
+          ...(scope.includeSharedBackbone ? ["Remove backbone-related entry firewall when last shared peer"] : []),
+          ...(entryPorts.length > 0
+            ? [`Close pair entry ports: ${entryPorts.map((p) => `${p.port}/${p.proto}`).join(", ")}`]
+            : []),
+        ]
+      : [
+          ...(scope.includeSharedBackbone
+            ? ["Delete nftables / ruexit tables for this backbone namespace when last peer"]
+            : ["Skip shared exit nftables (other pairs still use backbone)"]),
+          `Remove UFW rules tagged ${paths.ufwCommentTag}`,
+          ...(scope.includeSharedBackbone
+            ? ["Remove vpn-fast-nat / ruexit iptables rules scoped to this pair"]
+            : []),
+        ];
+
+  return {
+    side,
+    units,
+    dynamicUnitPatterns: [],
+    paths: pathList,
+    nginxPaths,
+    firewallActions,
+    protectedUnits: [...PROTECTED_UNITS],
+    notes: [
+      scope.includeSharedBackbone
+        ? `Removes pair ${pairNs} and shared backbone ${bbNs} resources on ${side}.`
+        : `Removes only pair ${pairNs} resources; shared backbone ${bbNs} preserved for other pairs.`,
+      "Never touches nginx.service, vpn-manager.service, SSH, or another pair's p* units.",
+    ],
+  };
+}
+
+function legacyPlanForSide(
+  config: RelayPairConfig | null | undefined,
+  side: TeardownSide,
+  sshPort: number,
 ): TeardownPlan {
   if (side === "entry") {
     const ports = collectChainEntryPorts(config, sshPort);
@@ -226,6 +373,21 @@ export function buildChainTeardownPlan(
       "Unrelated manual xray-cdn.service, cdn-quota-guard.timer, system nginx.service, and SSH are never touched.",
     ],
   };
+}
+
+/**
+ * Builds the structured teardown plan for one side (Entry or Exit) of a chain / relay pair.
+ */
+export function buildChainTeardownPlan(
+  config: RelayPairConfig | null | undefined,
+  side: TeardownSide,
+  sshPort = 22,
+  scope?: PairTeardownScope,
+): TeardownPlan {
+  if (scope) {
+    return isolatedPlanForSide(config, side, sshPort, scope);
+  }
+  return legacyPlanForSide(config, side, sshPort);
 }
 
 /**
@@ -318,7 +480,16 @@ fi`);
   return lines.join("\n");
 }
 
-function buildNginxCleanupShell(nginxPaths: string[]): string {
+function buildNginxCleanupShell(nginxPaths: string[], transactional = false): string {
+  const concrete = nginxPaths.filter((p) => p.startsWith("/etc/nginx/") && !p.includes("*"));
+  if (transactional && concrete.length > 0) {
+    return concrete
+      .map((p) =>
+        renderTransactionalNginxSnippetRemoveScript({ snippetPath: p }).replace(/^set -euo pipefail\n/, ""),
+      )
+      .join("\n\n");
+  }
+
   const lines: string[] = ["nginx_removed=0", "shopt -s nullglob"];
   for (const p of nginxPaths) {
     if (!p.startsWith("/etc/nginx/")) continue;
@@ -349,11 +520,70 @@ fi`);
   return lines.join("\n");
 }
 
+function buildIsolatedFirewallCleanupShell(opts: {
+  side: TeardownSide;
+  scope: PairTeardownScope;
+  config: RelayPairConfig | null | undefined;
+  sshPort: number;
+  includeSharedBackbone: boolean;
+}): string {
+  const shareBackbone = opts.config?.shareBackbone ?? true;
+  const bbNs = backboneNamespace({
+    pairId: opts.scope.pairId,
+    entryProfileId: opts.scope.entryProfileId,
+    exitProfileId: opts.scope.exitProfileId,
+    shareBackbone,
+  });
+  const paths = resolveIsolatedPaths(opts.scope.pairId, opts.side, bbNs);
+  const chain = paths.iptablesChain;
+  const ufwTag = paths.ufwCommentTag;
+  const lines: string[] = [];
+
+  if (opts.side === "entry") {
+    const entryPorts = collectChainEntryPorts(opts.config, opts.sshPort);
+    lines.push(
+      buildFirewallCleanupShell({
+        includeEntryRules: true,
+        includeExitRules: false,
+        entryPorts,
+        sshPort: opts.sshPort,
+        ufwCommentFilter: ufwTag,
+        iptablesChainsToFlush: [chain],
+      }),
+    );
+  } else if (opts.includeSharedBackbone) {
+    lines.push(
+      buildFirewallCleanupShell({
+        includeEntryRules: false,
+        includeExitRules: true,
+        entryPorts: [],
+        sshPort: opts.sshPort,
+        ufwCommentFilter: ufwTag,
+      }),
+    );
+  } else {
+    lines.push(
+      buildFirewallCleanupShell({
+        includeEntryRules: false,
+        includeExitRules: false,
+        entryPorts: [],
+        sshPort: opts.sshPort,
+        ufwCommentFilter: ufwTag,
+        iptablesChainsToFlush: shareBackbone ? [] : [chain],
+      }),
+    );
+  }
+
+  return lines.join("\n");
+}
+
 function buildFirewallCleanupShell(opts: {
   includeEntryRules: boolean;
   includeExitRules: boolean;
   entryPorts: Array<{ port: number; proto: "tcp" | "udp" }>;
   sshPort: number;
+  ufwCommentFilter?: string;
+  iptablesChainsToFlush?: string[];
 }): string {
   const protectedPorts = new Set<number>([22, opts.sshPort]);
   const lines: string[] = [];
@@ -416,13 +646,39 @@ fi`);
     }
   }
 
-  // UFW: remove only rules explicitly tagged with vpn-manager comment (never touching SSH)
+  const ufwGrep = opts.ufwCommentFilter?.trim()
+    ? `grep -i '${opts.ufwCommentFilter.replace(/'/g, `'\\''`)}'`
+    : "grep -i 'vpn-manager'";
   lines.push(`if command -v ufw >/dev/null 2>&1; then
-  ufw_nums="$(ufw status numbered 2>/dev/null | grep -i 'vpn-manager' | grep -viE '(^|[[:space:]])(22|${opts.sshPort})/tcp|OpenSSH' | sed -n 's/^\[ *\([0-9][0-9]*\)\].*/\1/p' | sort -rn)"
+  ufw_nums="$(ufw status numbered 2>/dev/null | ${ufwGrep} | grep -viE '(^|[[:space:]])(22|${opts.sshPort})/tcp|OpenSSH' | sed -n 's/^\[ *\([0-9][0-9]*\)\].*/\1/p' | sort -rn)"
   for num in $ufw_nums; do
     yes | ufw delete "$num" >/dev/null 2>&1 && echo "CLOSED_FW:ufw rule #$num" || true
   done
 fi`);
+
+  if (opts.iptablesChainsToFlush && opts.iptablesChainsToFlush.length > 0) {
+    for (const ch of opts.iptablesChainsToFlush) {
+      const chainQ = ch.replace(/'/g, `'\\''`);
+      lines.push(`if command -v iptables >/dev/null 2>&1; then
+  while iptables -S INPUT 2>/dev/null | grep -qE -- "-j ${chainQ}"; do
+    rule="$(iptables -S INPUT 2>/dev/null | grep -E -- "-j ${chainQ}" | head -n 1 | sed 's/^-A /-D /')"
+    [ -n "$rule" ] || break
+    iptables $rule 2>/dev/null && echo "CLOSED_FW:iptables INPUT jump ${chainQ}" || break
+  done
+  iptables -F '${chainQ}' 2>/dev/null && echo "CLOSED_FW:iptables -F ${chainQ}" || true
+  iptables -X '${chainQ}' 2>/dev/null && echo "CLOSED_FW:iptables -X ${chainQ}" || true
+fi
+if command -v ip6tables >/dev/null 2>&1; then
+  while ip6tables -S INPUT 2>/dev/null | grep -qE -- "-j ${chainQ}"; do
+    rule="$(ip6tables -S INPUT 2>/dev/null | grep -E -- "-j ${chainQ}" | head -n 1 | sed 's/^-A /-D /')"
+    [ -n "$rule" ] || break
+    ip6tables $rule 2>/dev/null && echo "CLOSED_FW:ip6tables INPUT jump ${chainQ}" || break
+  done
+  ip6tables -F '${chainQ}' 2>/dev/null || true
+  ip6tables -X '${chainQ}' 2>/dev/null || true
+fi`);
+    }
+  }
 
   return lines.join("\n");
 }
@@ -434,24 +690,35 @@ export function buildChainTeardownScript(
   config: RelayPairConfig | null | undefined,
   side: TeardownSide,
   sshPort = 22,
+  scope?: PairTeardownScope,
 ): string {
-  const plan = buildChainTeardownPlan(config, side, sshPort);
+  const plan = buildChainTeardownPlan(config, side, sshPort, scope);
   const entryPorts = side === "entry" ? collectChainEntryPorts(config, sshPort) : [];
+  const isolated = Boolean(scope);
+  const firewall = isolated
+    ? buildIsolatedFirewallCleanupShell({
+        side,
+        scope: scope!,
+        config,
+        sshPort,
+        includeSharedBackbone: scope!.includeSharedBackbone,
+      })
+    : buildFirewallCleanupShell({
+        includeEntryRules: side === "entry",
+        includeExitRules: side === "exit",
+        entryPorts,
+        sshPort,
+      });
 
   return [
     "#!/usr/bin/env bash",
-    "set -u",
+    isolated ? "set -euo pipefail" : "set -u",
     "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-    `# vpn-manager chain teardown (${side})`,
+    `# vpn-manager chain teardown (${side})${isolated ? ` pair p${scope!.pairId}` : ""}`,
     buildStaticUnitsShell(plan.units),
     buildPathsShell(plan.paths),
-    buildNginxCleanupShell(plan.nginxPaths),
-    buildFirewallCleanupShell({
-      includeEntryRules: side === "entry",
-      includeExitRules: side === "exit",
-      entryPorts,
-      sshPort,
-    }),
+    buildNginxCleanupShell(plan.nginxPaths, isolated),
+    firewall,
     "systemctl daemon-reload 2>/dev/null || true",
     "systemctl reset-failed 2>/dev/null || true",
     "echo 'TEARDOWN_DONE'",

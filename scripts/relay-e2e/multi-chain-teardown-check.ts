@@ -1,0 +1,116 @@
+#!/usr/bin/env bun
+/**
+ * Multi-chain docker e2e: two pairs sharing the same entry host, tear down pair 2, pair 1 stays healthy.
+ */
+import { Database } from "bun:sqlite";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { migrate } from "../../apps/server/src/db/migrate";
+import { encryptVpnPassword } from "../../apps/server/src/crypto/vpnSecret";
+import { loadEnv } from "../../apps/server/src/env";
+import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
+import { buildChainTeardownScript, pairTeardownScope } from "../../apps/server/src/relay/relayTeardown";
+import { releasePortsForPair } from "../../apps/server/src/relay/portAllocator";
+import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
+import { e2eRelayConfig } from "./render-fixtures";
+
+const ROOT = join(import.meta.dir, "../..");
+const ENTRY = "127.0.0.1";
+const ENTRY_PORT = 10022;
+const EXIT_PORT = 10023;
+const sshExec = buildSshExecUsingSpawn();
+
+async function sshOk(host: string, port: number, script: string, timeoutMs = 90_000) {
+  const res = await sshExec({
+    host,
+    port,
+    user: "root",
+    password: "e2e",
+    remoteScript: script,
+    timeoutMs,
+  });
+  if (res.code !== 0) {
+    throw new Error(`ssh ${host}:${port} failed (${res.code}): ${res.stderr || res.stdout}`);
+  }
+  return res.stdout;
+}
+
+async function main() {
+  const statePath = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
+  if (!existsSync(statePath)) {
+    throw new Error(`missing harness state ${statePath} (run api-harness first)`);
+  }
+  const state = JSON.parse(readFileSync(statePath, "utf8")) as { pairId: number };
+  const pair1 = state.pairId;
+
+  const dbPath = join(ROOT, "scripts/relay-e2e/.tmp/e2e-api.db");
+  const db = new Database(dbPath);
+  migrate(db);
+
+  const pair1Row = db
+    .query<{ entry_profile_id: number; exit_profile_id: number }, [number]>(
+      "SELECT entry_profile_id, exit_profile_id FROM relay_pairs WHERE id = ?",
+    )
+    .get(pair1);
+  if (!pair1Row) throw new Error(`pair1 ${pair1} missing from e2e db`);
+
+  const env = loadEnv();
+  const enc = await encryptVpnPassword(env.masterKey, "e2e");
+  db.run(
+    `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce, operational_status)
+     VALUES ('e2e-exit-alias', ?, ?, 'root', ?, ?, 'working')`,
+    [ENTRY, EXIT_PORT, enc.ciphertext, enc.nonce],
+  );
+  const exitAliasId = db.query<{ id: number }, []>("SELECT last_insert_rowid() AS id").get()!.id;
+
+  const config = e2eRelayConfig();
+  db.run(
+    `INSERT INTO relay_pairs (name, entry_profile_id, exit_profile_id, config_json, apply_status)
+     VALUES ('multi-chain-b', ?, ?, ?, 'draft')`,
+    [pair1Row.entry_profile_id, exitAliasId, JSON.stringify(config)],
+  );
+  const pair2 = db.query<{ id: number }, []>("SELECT last_insert_rowid() AS id").get()!.id;
+
+  console.log(`multi-chain: applying pair2 id=${pair2} (shared entry, alias exit profile)…`);
+  await applyRelayPair({
+    db,
+    masterKey: env.masterKey,
+    relayPairId: pair2,
+    sshExec,
+  });
+  db.query(`UPDATE relay_pairs SET apply_status = 'applied' WHERE id = ?`).run(pair2);
+
+  const markerProbe = `curl -fsS --max-time 5 http://10.67.67.1:18880/ >/dev/null && echo OK_MARKER`;
+  await sshOk(ENTRY, EXIT_PORT, markerProbe);
+  console.log("multi-chain: traffic ok with both pairs applied");
+
+  const scope = pairTeardownScope(db, pair2, pair1Row.entry_profile_id, exitAliasId, config);
+  const entryScript = buildChainTeardownScript(config, "entry", ENTRY_PORT, scope);
+  const exitScript = buildChainTeardownScript(config, "exit", EXIT_PORT, scope);
+  await sshOk(ENTRY, ENTRY_PORT, entryScript, 180_000);
+  await sshOk(ENTRY, EXIT_PORT, exitScript, 180_000);
+
+  releasePortsForPair(db, pair2, {
+    releaseSharedBackboneIfUnused: scope.includeSharedBackbone,
+    entryProfileId: pair1Row.entry_profile_id,
+    exitProfileId: exitAliasId,
+  });
+  db.query(`UPDATE relay_pairs SET apply_status = 'removed' WHERE id = ?`).run(pair2);
+
+  const pair1Unit = `vpn-relay-p${pair1}-entry.service`;
+  const unitCheck = `systemctl is-active ${pair1Unit} 2>/dev/null || systemctl is-active vpn-relay.service`;
+  const unitOut = await sshOk(ENTRY, ENTRY_PORT, unitCheck);
+  if (!unitOut.includes("active")) {
+    throw new Error(`pair1 relay unit not active after pair2 teardown: ${unitOut}`);
+  }
+
+  await sshOk(ENTRY, EXIT_PORT, markerProbe);
+  console.log("multi-chain teardown check passed: pair1 healthy, pair2 removed");
+}
+
+if (import.meta.main) {
+  main().catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });
+}
