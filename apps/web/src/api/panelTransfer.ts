@@ -2,6 +2,17 @@ import { apiFetch } from "./client";
 
 export const panelTransferStatusQueryKey = ["panel-transfer", "status"] as const;
 
+export type StandbyMirrorStatus = {
+  targetProfileId: number;
+  panelUrl: string;
+  panelHost: string;
+  panelPort: number;
+  syncIntervalMin: number;
+  lastSyncAt: string | null;
+  lastSyncStatus: "ok" | "error" | null;
+  lastSyncError: string | null;
+};
+
 export type PanelTransferStatus = {
   instanceId: string;
   role: "primary" | "standby";
@@ -18,6 +29,7 @@ export type PanelTransferStatus = {
     newEpoch: number;
     targetInstanceId: string;
   } | null;
+  standbyMirror: StandbyMirrorStatus | null;
 };
 
 export type PreflightCheck = {
@@ -30,6 +42,7 @@ export type PreflightCheck = {
 export type PanelTransferPreflight = {
   ok: boolean;
   checks: PreflightCheck[];
+  missingTools: string[];
   existingPanel: {
     detected: boolean;
     serviceActive: boolean | null;
@@ -96,4 +109,49 @@ export function postPanelTransferPromote(body?: { instanceId?: string }) {
       body: body ?? {},
     },
   );
+}
+
+export function postStandbyMirrorConfigure(body: {
+  targetProfileId: number;
+  targetPanelHost?: string;
+  targetPanelPort?: number;
+  conflictStrategy?: "abort" | "backup_and_replace";
+  syncIntervalMin?: number;
+}) {
+  return apiFetch<{
+    ok: true;
+    standbyPanelUrl: string;
+    steps: TransferStep[];
+    warnings: string[];
+    dnsReminders: string[];
+  }>("/api/panel-transfer/standby/configure", {
+    method: "POST",
+    body,
+  });
+}
+
+export function deleteStandbyMirror() {
+  return apiFetch<{ ok: true; standbyMirror: null }>("/api/panel-transfer/standby", {
+    method: "DELETE",
+  });
+}
+
+export function postStandbySyncNow() {
+  return apiFetch<{ ok: boolean; error?: string }>("/api/panel-transfer/standby/sync-now", {
+    method: "POST",
+    body: {},
+  });
+}
+
+export function postSwitchPrimaryToStandby() {
+  return apiFetch<{
+    ok: true;
+    newPanelUrl: string;
+    epoch: number;
+    steps: TransferStep[];
+    dnsReminders: string[];
+  }>("/api/panel-transfer/standby/switch-primary", {
+    method: "POST",
+    body: {},
+  });
 }

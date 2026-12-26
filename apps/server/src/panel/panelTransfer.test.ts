@@ -93,6 +93,44 @@ describe("panelTransfer", () => {
     };
   });
 
+  test("preflight warns when runtime tools are missing", async () => {
+    deps.sshExec = async ({ remoteScript }) => {
+      if (remoteScript.includes("command -v bun")) {
+        return {
+          exitCode: 0,
+          stdout: "BUN=0\nBUN_LOCAL=0\nBUN_ROOT=0\nNGINX=0\nSQLITE3=0\nGIT=0\nSYSTEMD=1\n",
+          stderr: "",
+        };
+      }
+      return happySshExec()({ remoteScript, host: "", port: 0, user: "", password: "" });
+    };
+    const result = await runPanelTransferPreflight(db, deps, { targetProfileId: 1 });
+    expect(result.ok).toBe(true);
+    expect(result.missingTools.sort()).toEqual(["bun", "git", "nginx", "sqlite3"]);
+    expect(result.checks.find((c) => c.id === "bun")?.status).toBe("warn");
+  });
+
+  test("execute fails when bootstrapMissingDeps false and tools missing", async () => {
+    deps.sshExec = async ({ remoteScript }) => {
+      if (remoteScript.includes("command -v bun")) {
+        return {
+          exitCode: 0,
+          stdout: "BUN=0\nBUN_LOCAL=0\nBUN_ROOT=0\nNGINX=0\nSQLITE3=0\nGIT=0\nSYSTEMD=1\n",
+          stderr: "",
+        };
+      }
+      return happySshExec()({ remoteScript, host: "", port: 0, user: "", password: "" });
+    };
+    const result = await executePanelTransfer(db, deps, {
+      targetProfileId: 1,
+      bootstrapMissingDeps: false,
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe("PREFLIGHT_FAILED");
+    }
+  });
+
   test("preflight returns checks and recommended panel URL", async () => {
     const result = await runPanelTransferPreflight(db, deps, { targetProfileId: 1 });
     expect(result.ok).toBe(true);

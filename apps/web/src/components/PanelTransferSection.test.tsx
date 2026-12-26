@@ -23,6 +23,7 @@ const conflictPreflight: PanelTransferPreflight = {
   recommendedPanelUrl: "https://198-51-100-10.sslip.io:2053/",
   targetHost: "198-51-100-10.sslip.io",
   targetPanelPort: 2053,
+  missingTools: [],
   warnings: [],
   dnsReminders: [],
 };
@@ -63,6 +64,7 @@ describe("PanelTransferSection", () => {
             lastFencedAt: null,
             lastFencedReason: null,
             lastTransfer: null,
+            standbyMirror: null,
           }),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
@@ -90,6 +92,7 @@ describe("PanelTransferSection", () => {
 
     expect(container.textContent).toContain("Panel transfer");
     expect(container.textContent).toContain("Run preflight check");
+    expect(container.textContent).toContain("Hot-Standby Mirror");
     const transferBtn = Array.from(container.querySelectorAll("button")).find((b) =>
       b.textContent?.includes("Transfer panel"),
     );
