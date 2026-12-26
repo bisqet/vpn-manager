@@ -6,6 +6,14 @@ import { renderRatholeClientToml, renderRatholeServerToml, validateRatholeServic
 import { entryRoutingListsFromConfig, isSidecarPathSkipped, type EntryRoutingLists } from "./liveImportMerge";
 import type { SidecarSubscriber } from "./relaySidecarAuth";
 import type { RelayBackboneParams, RelayPairConfig, RelayPairSecrets } from "./types";
+import {
+  exitSubsSyncKeyPath,
+  pairFwScriptPath,
+  resolveRelayRenderContext,
+  subsSyncKeyPath,
+  type RelayRenderContext,
+  type RelayRenderPairIds,
+} from "./relayRenderContext";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import { renderXrayTieredEntryFiles, renderXrayTieredExitFiles } from "./xrayTieredBackbone/renderBundle";
 
@@ -18,47 +26,81 @@ function bb(config: RelayPairConfig): RelayBackboneParams {
   return config.backbone!;
 }
 
-export function renderEntryRelayFiles(
+function resolvePathCtx(
   config: RelayPairConfig,
-  secrets: RelayPairSecrets,
-  entryLists?: EntryRoutingLists,
-  _subscribers?: SidecarSubscriber[],
-): RelayRenderedBundle {
-  void entryLists;
-  const backbone = bb(config);
-  const reserved = config.reserved?.entryReservedTcp ?? [80, 443];
-  validateRatholeServicePorts(config.ratholeServices ?? [], reserved);
+  renderCtx: RelayRenderContext,
+  explicitCtx?: RelayRenderContext,
+): RelayRenderContext | undefined {
+  if (explicitCtx) return explicitCtx;
+  if (config.allocatedPorts) return renderCtx;
+  return undefined;
+}
 
-  const files: Record<string, string> = {};
-  if (usesXrayTieredBackbone(config)) {
-    Object.assign(files, filterSkippedPaths(config, renderXrayTieredEntryFiles(config, secrets)));
-    files["/etc/vpn-subs/synckey"] = `${secrets.subscriptionSyncKey}\n`;
-    const fwSnap = config.adoption?.entryVpnRelayFwScriptSnapshot;
-    files["/usr/local/sbin/vpn-relay-fw.sh"] =
-      fwSnap !== undefined && fwSnap !== ""
-        ? fwSnap
-        : renderEntryRelayFirewallScript({
-            exitIpv4: config.exitAddresses.ipv4,
-            exitIpv6: config.exitAddresses.ipv6,
-            ratholeControlPort: backbone.ratholeControlPort,
-          });
-    Object.assign(files, filterSkippedPaths(config, renderEntryProvisionExtras(config, secrets)));
-    return { files };
-  }
-  const serverSnap = config.adoption?.entryRatholeServerTomlSnapshot;
-  files[`${RELAY_ETC_DIR}/rathole-server.toml`] =
-    serverSnap !== undefined && serverSnap !== "" ? serverSnap : renderRatholeServerToml(config, secrets, backbone);
-  files["/etc/vpn-subs/synckey"] = `${secrets.subscriptionSyncKey}\n`;
+function renderEntryFirewallFiles(
+  config: RelayPairConfig,
+  backbone: RelayBackboneParams,
+  pathCtx: RelayRenderContext | undefined,
+  renderCtx: RelayRenderContext,
+): Record<string, string> {
   const fwSnap = config.adoption?.entryVpnRelayFwScriptSnapshot;
-  files["/usr/local/sbin/vpn-relay-fw.sh"] =
+  const fwScriptPath = pathCtx ? pairFwScriptPath(renderCtx, "entry") : "/usr/local/sbin/vpn-relay-fw.sh";
+  const fwScript =
     fwSnap !== undefined && fwSnap !== ""
       ? fwSnap
       : renderEntryRelayFirewallScript({
           exitIpv4: config.exitAddresses.ipv4,
           exitIpv6: config.exitAddresses.ipv6,
           ratholeControlPort: backbone.ratholeControlPort,
+          ...(pathCtx
+            ? {
+                iptablesChain: renderCtx.entry.iptablesChain,
+                ufwCommentTag: renderCtx.entry.ufwCommentTag,
+              }
+            : {}),
         });
-  Object.assign(files, filterSkippedPaths(config, renderEntryProvisionExtras(config, secrets)));
+  return { [fwScriptPath]: fwScript };
+}
+
+export function renderEntryRelayFiles(
+  config: RelayPairConfig,
+  secrets: RelayPairSecrets,
+  entryLists?: EntryRoutingLists,
+  _subscribers?: SidecarSubscriber[],
+  ctx?: RelayRenderContext,
+  pairIds?: Partial<RelayRenderPairIds>,
+): RelayRenderedBundle {
+  void entryLists;
+  const backbone = bb(config);
+  const reserved = config.reserved?.entryReservedTcp ?? [80, 443];
+  validateRatholeServicePorts(config.ratholeServices ?? [], reserved);
+
+  const renderCtx = resolveRelayRenderContext(config, ctx, pairIds);
+  const pathCtx = resolvePathCtx(config, renderCtx, ctx);
+  const entrySyncKey = pathCtx ? subsSyncKeyPath(renderCtx) : "/etc/vpn-subs/synckey";
+
+  const files: Record<string, string> = {};
+  if (usesXrayTieredBackbone(config)) {
+    Object.assign(
+      files,
+      filterSkippedPaths(config, renderXrayTieredEntryFiles(config, secrets, renderCtx)),
+    );
+    files[entrySyncKey] = `${secrets.subscriptionSyncKey}\n`;
+    Object.assign(files, renderEntryFirewallFiles(config, backbone, pathCtx, renderCtx));
+    Object.assign(
+      files,
+      filterSkippedPaths(config, renderEntryProvisionExtras(config, secrets, pathCtx)),
+    );
+    return { files };
+  }
+  const serverSnap = config.adoption?.entryRatholeServerTomlSnapshot;
+  files[`${RELAY_ETC_DIR}/rathole-server.toml`] =
+    serverSnap !== undefined && serverSnap !== "" ? serverSnap : renderRatholeServerToml(config, secrets, backbone);
+  files[entrySyncKey] = `${secrets.subscriptionSyncKey}\n`;
+  Object.assign(files, renderEntryFirewallFiles(config, backbone, pathCtx, renderCtx));
+  Object.assign(
+    files,
+    filterSkippedPaths(config, renderEntryProvisionExtras(config, secrets, pathCtx)),
+  );
   return { files };
 }
 
@@ -66,14 +108,26 @@ export function renderExitRelayFiles(
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
   opts?: { skipVisionSidecar?: boolean },
+  ctx?: RelayRenderContext,
+  pairIds?: Partial<RelayRenderPairIds>,
 ): RelayRenderedBundle {
   const backbone = bb(config);
   const files: Record<string, string> = {};
 
+  const renderCtx = resolveRelayRenderContext(config, ctx, pairIds);
+  const pathCtx = resolvePathCtx(config, renderCtx, ctx);
+  const exitSyncKey = pathCtx ? exitSubsSyncKeyPath(renderCtx) : "/root/vpn-subs/synckey";
+
   if (usesXrayTieredBackbone(config)) {
-    Object.assign(files, filterSkippedPaths(config, renderXrayTieredExitFiles(config, secrets)));
-    files["/root/vpn-subs/synckey"] = `${secrets.subscriptionSyncKey}\n`;
-    Object.assign(files, filterSkippedPaths(config, renderExitProvisionExtras(config, secrets, [], opts)));
+    Object.assign(
+      files,
+      filterSkippedPaths(config, renderXrayTieredExitFiles(config, secrets, renderCtx)),
+    );
+    files[exitSyncKey] = `${secrets.subscriptionSyncKey}\n`;
+    Object.assign(
+      files,
+      filterSkippedPaths(config, renderExitProvisionExtras(config, secrets, [], opts, pathCtx)),
+    );
     return { files };
   }
 
@@ -102,8 +156,11 @@ export function renderExitRelayFiles(
       entryIpv6: config.entryAddresses.ipv6,
       controlPort: backbone.ratholeControlPort,
     });
-  files["/root/vpn-subs/synckey"] = `${secrets.subscriptionSyncKey}\n`;
-  Object.assign(files, filterSkippedPaths(config, renderExitProvisionExtras(config, secrets, [], opts)));
+  files[exitSyncKey] = `${secrets.subscriptionSyncKey}\n`;
+  Object.assign(
+    files,
+    filterSkippedPaths(config, renderExitProvisionExtras(config, secrets, [], opts, pathCtx)),
+  );
   return { files };
 }
 

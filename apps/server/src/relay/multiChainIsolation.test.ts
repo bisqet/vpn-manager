@@ -10,6 +10,12 @@ import {
 } from "./isolation";
 import { allocatePortsForPair, portsOnProfile, releasePortsForPair } from "./portAllocator";
 import { parseSsListeningPorts, reconcileBusyPorts } from "./portProbe";
+import { withDefaultRelayConfig } from "./defaults";
+import { generateRelayPairSecrets } from "./keys";
+import { buildRelayRenderContext, statsPort } from "./relayRenderContext";
+import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
+import { buildExitStatsProbeScript } from "./relayTrafficCollector";
+import { renderXrayTieredSystemdUnits } from "./xrayTieredBackbone/renderSystemd";
 
 function openDb(): Database {
   const db = new Database(":memory:");
@@ -245,5 +251,162 @@ UNCONN 0 0 [::]:27500 [::]:*
     insertRelayPair(db, 10, entry, exit);
     expect(countChainsUsingBackboneLink(db, entry, exit)).toBe(1);
     expect(countChainsUsingBackboneLink(db, entry, exit, 10)).toBe(0);
+  });
+});
+
+describe("multi-chain isolation PR2", () => {
+  test("two pairs sharing entry: rendered bundles have zero path/unit/nginx/firewall overlap", async () => {
+    const db = openDb();
+    const entry = insertVpnProfile(db, "shared-entry", "198.51.100.100");
+    const exitA = insertVpnProfile(db, "exit-a", "198.51.100.101");
+    const exitB = insertVpnProfile(db, "exit-b", "198.51.100.102");
+    insertRelayPair(db, 1, entry, exitA);
+    insertRelayPair(db, 2, entry, exitB);
+
+    const base = {
+      entryAddresses: { ipv4: "198.51.100.100" },
+      exitAddresses: { ipv4: "198.51.100.101" },
+    };
+    const alloc1 = allocatePortsForPair(db, {
+      pairId: 1,
+      entryProfileId: entry,
+      exitProfileId: exitA,
+      yahooEnabled: true,
+      yahooSlitokEnabled: true,
+    });
+    const alloc2 = allocatePortsForPair(db, {
+      pairId: 2,
+      entryProfileId: entry,
+      exitProfileId: exitB,
+      yahooEnabled: true,
+      yahooSlitokEnabled: true,
+    });
+    const config1 = withDefaultRelayConfig({
+      ...base,
+      name: "pair-1",
+      allocatedPorts: alloc1,
+      shareBackbone: true,
+    });
+    const config2 = withDefaultRelayConfig({
+      ...base,
+      name: "pair-2",
+      exitAddresses: { ipv4: "198.51.100.102" },
+      allocatedPorts: alloc2,
+      shareBackbone: true,
+    });
+    const secrets = await generateRelayPairSecrets();
+    const ctx1 = buildRelayRenderContext({
+      pairId: 1,
+      entryProfileId: entry,
+      exitProfileId: exitA,
+      config: config1,
+    });
+    const ctx2 = buildRelayRenderContext({
+      pairId: 2,
+      entryProfileId: entry,
+      exitProfileId: exitB,
+      config: config2,
+    });
+    const files1 = {
+      ...renderEntryRelayFiles(config1, secrets, undefined, undefined, ctx1, {
+        pairId: 1,
+        entryProfileId: entry,
+        exitProfileId: exitA,
+      }).files,
+      ...renderExitRelayFiles(config1, secrets, undefined, ctx1, {
+        pairId: 1,
+        entryProfileId: entry,
+        exitProfileId: exitA,
+      }).files,
+    };
+    const files2 = {
+      ...renderEntryRelayFiles(config2, secrets, undefined, undefined, ctx2, {
+        pairId: 2,
+        entryProfileId: entry,
+        exitProfileId: exitB,
+      }).files,
+      ...renderExitRelayFiles(config2, secrets, undefined, ctx2, {
+        pairId: 2,
+        entryProfileId: entry,
+        exitProfileId: exitB,
+      }).files,
+    };
+    const pairScoped = (p: string, ctx: typeof ctx1) =>
+      p.includes(ctx.pairNs) ||
+      p.includes(ctx.bbNs) ||
+      p.includes(ctx.entry.backboneConfigDir) ||
+      p.includes(ctx.exit.backboneConfigDir) ||
+      p.includes(ctx.entry.subscriptionsDir) ||
+      p.includes(ctx.exit.exitSidecarsDir);
+    const overlap = [...Object.keys(files1)].filter((p) => pairScoped(p, ctx1) && pairScoped(p, ctx2) && p in files2);
+    expect(overlap).toEqual([]);
+    expect(ctx1.entry.systemd.backbone).not.toBe(ctx2.entry.systemd.backbone);
+    expect(ctx1.entry.nginxSubsSnippet).not.toBe(ctx2.entry.nginxSubsSnippet);
+    expect(ctx1.entry.iptablesChain).not.toBe(ctx2.entry.iptablesChain);
+  });
+
+  test("watchdog systemd unit sets env overrides for isolated backbone", async () => {
+    const db = openDb();
+    const entry = insertVpnProfile(db, "entry", "10.0.0.1");
+    const exit = insertVpnProfile(db, "exit", "10.0.0.2");
+    insertRelayPair(db, 7, entry, exit);
+    const allocated = allocatePortsForPair(db, { pairId: 7, entryProfileId: entry, exitProfileId: exit });
+    const config = withDefaultRelayConfig({
+      name: "p7",
+      entryAddresses: { ipv4: "10.0.0.1" },
+      exitAddresses: { ipv4: "10.0.0.2" },
+      allocatedPorts: allocated,
+    });
+    const ctx = buildRelayRenderContext({
+      pairId: 7,
+      entryProfileId: entry,
+      exitProfileId: exit,
+      config,
+    });
+    const units = renderXrayTieredSystemdUnits(ctx);
+    const watchdogKey =
+      Object.keys(units).find((k) => k.includes("watchdog") && k.includes(ctx.bbNs)) ?? "";
+    const unit = units[watchdogKey];
+    expect(unit).toBeDefined();
+    expect(unit!).toContain(`Environment=ETC_DIR=${ctx.entry.backboneConfigDir}`);
+    expect(unit).toContain(`Environment=STATE_DIR=${ctx.entry.backboneStateDir}`);
+    expect(unit).toContain("Environment=XRAY_API_SERVER=127.0.0.1:");
+    expect(unit).toContain("Environment=BACKBONE_ACTIVE_PROBE_PORT=");
+    expect(unit).toContain(`Environment=BACKBONE_UNIT=${ctx.entry.systemd.backbone}`);
+  });
+
+  test("relayTrafficCollector uses per-pair allocated stats ports", () => {
+    const db = openDb();
+    const entry = insertVpnProfile(db, "entry", "10.0.0.3");
+    const exit = insertVpnProfile(db, "exit", "10.0.0.4");
+    insertRelayPair(db, 8, entry, exit);
+    const allocated = allocatePortsForPair(db, { pairId: 8, entryProfileId: entry, exitProfileId: exit });
+    const config = withDefaultRelayConfig({
+      name: "p8",
+      entryAddresses: { ipv4: "10.0.0.3" },
+      exitAddresses: { ipv4: "10.0.0.4" },
+      allocatedPorts: allocated,
+    });
+    const ctx = buildRelayRenderContext({
+      pairId: 8,
+      entryProfileId: entry,
+      exitProfileId: exit,
+      config,
+    });
+    const hy2Stats = statsPort(ctx, "hy2");
+    const script = buildExitStatsProbeScript({
+      statsSecret: "test-secret-value-32chars-min!!",
+      statsPorts: {
+        hy2: hy2Stats,
+        hy2b: statsPort(ctx, "hy2b"),
+        xrayExit: statsPort(ctx, "xrayExit"),
+        singboxTuic: statsPort(ctx, "singboxTuic"),
+        singboxVision: statsPort(ctx, "singboxVision"),
+        singboxTuicV2ray: statsPort(ctx, "singboxTuicV2ray"),
+        singboxVisionV2ray: statsPort(ctx, "singboxVisionV2ray"),
+      },
+    });
+    expect(script).toContain(`127.0.0.1:${hy2Stats}/traffic?clear=1`);
+    expect(script).not.toContain("127.0.0.1:19901/");
   });
 });

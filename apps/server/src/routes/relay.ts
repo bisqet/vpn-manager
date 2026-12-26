@@ -1093,6 +1093,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     const raw = body as {
       profileNamePrefix?: unknown;
       xrealityEntryPort?: unknown;
+      shareBackbone?: unknown;
       sidecarTls?: {
         verified?: unknown;
         domain?: unknown;
@@ -1104,6 +1105,9 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     };
     if (typeof raw.profileNamePrefix === "string" && raw.profileNamePrefix.trim()) {
       config = { ...config, profileNamePrefix: raw.profileNamePrefix.trim() };
+    }
+    if (typeof raw.shareBackbone === "boolean") {
+      config = { ...config, shareBackbone: raw.shareBackbone };
     }
     if (typeof raw.xrealityEntryPort === "number" && Number.isInteger(raw.xrealityEntryPort) && raw.xrealityEntryPort >= 1 && raw.xrealityEntryPort <= 65535) {
       const services = (config.ratholeServices ?? []).map((s) =>

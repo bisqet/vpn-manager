@@ -1,9 +1,18 @@
 import { renderGeoRefreshScript, renderGeoRefreshServiceUnit, renderGeoRefreshTimerUnit } from "./geoListRefresh";
 import { isSidecarPathSkipped, nginxSubsPathsForConfig } from "./liveImportMerge";
+import { renderTransactionalNginxSnippetApplyScript } from "./relayNginxTransactional";
+import {
+  portOnSide,
+  statsPort,
+  subsSyncKeyPath,
+  type RelayRenderContext,
+} from "./relayRenderContext";
 import {
   DEFAULT_TCP_REALITY_SNI,
   DEFAULT_VISION_REALITY_SNI,
   EXIT_XRAY_CONFIG_PATH,
+  exitSidecarConfigPath,
+  exitSidecarDir,
   renderExitXraySidecarConfig,
   renderHy2ServerYaml,
   renderTuicSingboxConfig,
@@ -27,9 +36,11 @@ import type { RelayPairConfig, RelayPairSecrets } from "./types";
 
 const SYSTEMD = "/etc/systemd/system";
 
-function entryNginxSubsVhost(config: RelayPairConfig): string {
+function entryNginxSubsVhost(config: RelayPairConfig, ctx?: RelayRenderContext): string {
   const httpsPort = config.reserved?.subscriptionHttpsPort ?? 8443;
   const ip = config.entryAddresses.ipv4;
+  const subsPath = ctx?.entry.subsUrlPath ?? "/sub/";
+  const subsBackendPort = ctx ? portOnSide(ctx, "entry", "subs") : 8790;
   return `# vpn-manager — does not modify :80/:443 sites
 server {
   listen ${httpsPort} ssl http2;
@@ -40,9 +51,9 @@ server {
   ssl_protocols TLSv1.2 TLSv1.3;
   ssl_certificate /etc/letsencrypt/live/${ip}/fullchain.pem;
   ssl_certificate_key /etc/letsencrypt/live/${ip}/privkey.pem;
-  location /sub/ {
+  location ${subsPath} {
     limit_except GET HEAD { deny all; }
-    proxy_pass http://127.0.0.1:8790;
+    proxy_pass http://127.0.0.1:${subsBackendPort};
     proxy_set_header Host $host;
   }
   location / { return 404; }
@@ -50,20 +61,43 @@ server {
 `;
 }
 
-function renderEntrySubsSyncScript(config: RelayPairConfig): string {
+function renderEntrySubsSyncScript(config: RelayPairConfig, ctx?: RelayRenderContext): string {
   const e2eHost =
     config.adoption?.subsSyncE2eBundleHost ??
     (config.relayE2eDockerMode ? config.exitAddresses.ipv4 : null);
   const hostLine = e2eHost
     ? `BUNDLE_HOST='${e2eHost}'`
     : "BUNDLE_HOST=127.0.0.1";
+  const keyPath = ctx ? subsSyncKeyPath(ctx) : "/etc/vpn-subs/synckey";
+  const subsDir = ctx?.entry.subscriptionsDir ?? "/var/lib/vpn-subs";
   return `#!/bin/bash
 set -euo pipefail
-KEY=$(cat /etc/vpn-subs/synckey)
+KEY=$(cat ${keyPath})
 ${hostLine}
-curl -fsSL "http://\${BUNDLE_HOST}:8445/$KEY/bundle.tar.gz" | tar -xzf - -C /var/lib/vpn-subs/incoming
+curl -fsSL "http://\${BUNDLE_HOST}:8445/$KEY/bundle.tar.gz" | tar -xzf - -C ${subsDir}/incoming
 /usr/local/bin/vpn-subs-promote
 `;
+}
+
+function exitSubsUsersJsonPath(ctx?: RelayRenderContext): string {
+  if (!ctx) return "/root/vpn-subs/subs-users.json";
+  return `/root/vpn-subs/${ctx.pairNs}/subs-users.json`;
+}
+
+function ruHubSocksForRender(ctx?: RelayRenderContext): number {
+  return ctx ? portOnSide(ctx, "exit", "bb_ru_hub_socks") : RU_HUB_SOCKS_PORT;
+}
+
+function exitPort(ctx: RelayRenderContext | undefined, purpose: string, legacy: number): number {
+  return ctx ? portOnSide(ctx, "exit", purpose) : legacy;
+}
+
+function statsPortForRender(
+  ctx: RelayRenderContext | undefined,
+  key: Parameters<typeof statsPort>[1],
+  legacy: number,
+): number {
+  return ctx ? statsPort(ctx, key) : legacy;
 }
 
 function renderRuexitAwgNft(config: RelayPairConfig): string {
@@ -112,16 +146,35 @@ ${body.trim()}
 export function renderEntryProvisionExtras(
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
+  ctx?: RelayRenderContext,
 ): Record<string, string> {
-  const nginxPath = nginxSubsPathsForConfig(config)[0]!;
+  const adoptedNginxPath = nginxSubsPathsForConfig(config)[0]!;
+  const nginxPath = ctx?.entry.nginxSubsSnippet ?? adoptedNginxPath;
+  const subsDir = ctx?.entry.subscriptionsDir ?? "/var/lib/vpn-subs";
+  const subsHttpUnit = ctx?.entry.systemd.entrySubsHttp ?? "vpn-subs-http.service";
+  const subsSyncUnit = ctx?.entry.systemd.entrySubsSync ?? "vpn-subs-sync.service";
+  const subsSyncTimer = ctx?.entry.systemd.entrySubsSyncTimer ?? "vpn-subs-sync.timer";
+  const nginxVhost =
+    config.adoption?.entryNginxSubsConfSnapshot?.trim() ?? entryNginxSubsVhost(config, ctx);
+  const subsServerPy =
+    config.adoption?.entryVpnSubsServerPySnapshot?.trim() ??
+    renderSubscriptionServerPy(
+      ctx
+        ? {
+            root: `${subsDir}/current`,
+            releases: `${subsDir}/releases`,
+            listenPort: portOnSide(ctx, "entry", "subs"),
+            subsUrlPrefix: ctx.entry.subsUrlPath,
+          }
+        : undefined,
+    );
+
   const files: Record<string, string> = {
-    [nginxPath]:
-      config.adoption?.entryNginxSubsConfSnapshot?.trim() ?? entryNginxSubsVhost(config),
-    "/usr/local/lib/vpn-subs/server.py":
-      config.adoption?.entryVpnSubsServerPySnapshot?.trim() ?? renderSubscriptionServerPy(),
+    [nginxPath]: nginxVhost,
+    "/usr/local/lib/vpn-subs/server.py": subsServerPy,
     "/usr/local/bin/vpn-subs-sync":
-      config.adoption?.entryVpnSubsSyncSnapshot?.trim() ?? renderEntrySubsSyncScript(config),
-    [`${SYSTEMD}/vpn-subs-http.service`]:
+      config.adoption?.entryVpnSubsSyncSnapshot?.trim() ?? renderEntrySubsSyncScript(config, ctx),
+    [`${SYSTEMD}/${subsHttpUnit}`]:
       config.adoption?.entryVpnSubsHttpServiceSnapshot?.trim() ??
       systemdUnitAfterNetwork(
         "vpn-subs HTTP",
@@ -132,14 +185,14 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
-ReadWritePaths=/var/lib/vpn-subs
+ReadWritePaths=${subsDir}
 ExecStart=/usr/bin/python3 /usr/local/lib/vpn-subs/server.py
 Restart=always
 [Install]
 WantedBy=multi-user.target
 `,
       ),
-    [`${SYSTEMD}/vpn-subs-sync.timer`]:
+    [`${SYSTEMD}/${subsSyncTimer}`]:
       config.adoption?.entryVpnSubsSyncTimerSnapshot?.trim() ??
       `[Timer]
 OnBootSec=2min
@@ -147,7 +200,7 @@ OnUnitActiveSec=5min
 [Install]
 WantedBy=timers.target
 `,
-    [`${SYSTEMD}/vpn-subs-sync.service`]:
+    [`${SYSTEMD}/${subsSyncUnit}`]:
       config.adoption?.entryVpnSubsSyncServiceSnapshot?.trim() ??
       systemdUnitAfterNetwork(
         "vpn-subs sync",
@@ -161,16 +214,27 @@ ExecStart=/usr/local/bin/vpn-subs-sync
   if (promoteSnap) {
     files["/usr/local/bin/vpn-subs-promote"] = promoteSnap;
   } else if (!config.adoption) {
-    files["/usr/local/bin/vpn-subs-promote"] = renderExitSubsPromoteScript();
+    files["/usr/local/bin/vpn-subs-promote"] = renderExitSubsPromoteScript(
+      ctx ? { subscriptionsDir: subsDir, usersJsonPath: exitSubsUsersJsonPath(ctx) } : undefined,
+    );
   }
   if (!config.adoption?.skipGeoRefreshTimers) {
     files["/usr/local/sbin/vpn-geo-refresh-entry.sh"] = renderGeoRefreshScript("entry");
     files[`${SYSTEMD}/vpn-geo-refresh-entry.timer`] = renderGeoRefreshTimerUnit();
     files[`${SYSTEMD}/vpn-geo-refresh-entry.service`] = renderGeoRefreshServiceUnit("entry");
   }
-  if (nginxPath !== "/etc/nginx/conf.d/vpn-manager-subs.conf") {
-    // Adopted live nginx path — do not render a second default server file.
+  if (ctx && !config.adoption?.entryNginxSubsConfSnapshot?.trim()) {
+    const applyPath = `/usr/local/sbin/vpn-nginx-subs-apply-${ctx.pairNs}.sh`;
+    files[applyPath] = `#!/bin/bash\n${renderTransactionalNginxSnippetApplyScript({
+      snippetPath: nginxPath,
+      snippetContent: nginxVhost,
+    })}`;
+  }
+  if (adoptedNginxPath !== "/etc/nginx/conf.d/vpn-manager-subs.conf") {
     delete files["/etc/nginx/conf.d/vpn-manager-subs.conf"];
+  }
+  if (ctx && nginxPath !== adoptedNginxPath) {
+    delete files[adoptedNginxPath];
   }
   return files;
 }
@@ -180,6 +244,7 @@ export function renderExitProvisionExtras(
   secrets: RelayPairSecrets,
   subscribers: { token: string; disabled: boolean }[] = [],
   opts?: { skipVisionSidecar?: boolean },
+  ctx?: RelayRenderContext,
 ): Record<string, string> {
   const tls = config.exitAddresses.tlsName ?? "example.com";
   const obfs = requireHy2ObfsSecrets(secrets, config, "hy2");
@@ -191,33 +256,54 @@ export function renderExitProvisionExtras(
       ? deriveRelayStatsSecret(secrets.subscriptionSyncKey)
       : null;
 
+  const hy2Cfg = exitSidecarConfigPath(ctx, "hy2", "yaml");
+  const hy2bCfg = exitSidecarConfigPath(ctx, "hy2b", "yaml");
+  const tuicCfg = exitSidecarConfigPath(ctx, "tuic", "json");
+  const selfstealDir = exitSidecarDir(ctx, "selfsteal");
+  const hy2Unit = ctx?.exit.systemd.sidecarHy2 ?? "test-hy2.service";
+  const hy2bUnit = ctx?.exit.systemd.sidecarHy2b ?? "test-hy2-b.service";
+  const tuicUnit = ctx?.exit.systemd.sidecarTuic ?? "test-tuic.service";
+  const selfstealUnit = ctx?.exit.systemd.sidecarSelfsteal ?? "test-selfsteal-caddy.service";
+  const ruexitFwUnit = ctx?.exit.systemd.exitRuexitFw ?? "vpn-ruexit-fw.service";
+  const ruSocks = ruHubSocksForRender(ctx);
+
   const files: Record<string, string> = {
-    "/opt/vpn-manager/test-hy2/config.yaml": renderHy2ServerYaml({
-      listenPort: 443,
+    [hy2Cfg]: renderHy2ServerYaml({
+      listenPort: exitPort(ctx, "hy2", 443),
       obfsPassword: obfs,
       subscribers,
-      ruSocksPort: RU_HUB_SOCKS_PORT,
+      ruSocksPort: ruSocks,
       tlsCertPath: certPath,
       tlsKeyPath: keyPath,
       lockSeed: secrets.subscriptionSyncKey,
       ...(statsSecret
-        ? { trafficStats: { listen: `127.0.0.1:${RELAY_STATS_PORTS.hy2}`, secret: statsSecret } }
+        ? {
+            trafficStats: {
+              listen: `127.0.0.1:${statsPortForRender(ctx, "hy2", RELAY_STATS_PORTS.hy2)}`,
+              secret: statsSecret,
+            },
+          }
         : {}),
     }),
-    "/opt/vpn-manager/test-hy2-b/config.yaml": renderHy2ServerYaml({
-      listenPort: 16443,
+    [hy2bCfg]: renderHy2ServerYaml({
+      listenPort: exitPort(ctx, "hy2b", 16443),
       obfsPassword: obfsB,
       subscribers,
-      ruSocksPort: RU_HUB_SOCKS_PORT,
+      ruSocksPort: ruSocks,
       tlsCertPath: certPath,
       tlsKeyPath: keyPath,
       lockSeed: secrets.subscriptionSyncKey,
       ...(statsSecret
-        ? { trafficStats: { listen: `127.0.0.1:${RELAY_STATS_PORTS.hy2b}`, secret: statsSecret } }
+        ? {
+            trafficStats: {
+              listen: `127.0.0.1:${statsPortForRender(ctx, "hy2b", RELAY_STATS_PORTS.hy2b)}`,
+              secret: statsSecret,
+            },
+          }
         : {}),
     }),
-    "/opt/vpn-manager/test-tuic/config.json": renderTuicSingboxConfig({
-      listenPort: 15831,
+    [tuicCfg]: renderTuicSingboxConfig({
+      listenPort: exitPort(ctx, "tuic", 15831),
       tlsName: tls,
       certPath,
       keyPath,
@@ -225,12 +311,17 @@ export function renderExitProvisionExtras(
       lockSeed: secrets.subscriptionSyncKey,
       ...(statsSecret
         ? {
-            clashApi: { listen: `127.0.0.1:${RELAY_STATS_PORTS.singboxTuic}`, secret: statsSecret },
-            v2rayApi: { listen: `127.0.0.1:${RELAY_STATS_PORTS.singboxTuicV2ray}` },
+            clashApi: {
+              listen: `127.0.0.1:${statsPortForRender(ctx, "singboxTuic", RELAY_STATS_PORTS.singboxTuic)}`,
+              secret: statsSecret,
+            },
+            v2rayApi: {
+              listen: `127.0.0.1:${statsPortForRender(ctx, "singboxTuicV2ray", RELAY_STATS_PORTS.singboxTuicV2ray)}`,
+            },
           }
         : {}),
     }),
-    "/opt/vpn-manager/test-selfsteal/Caddyfile": `{
+    [`${selfstealDir}/Caddyfile`]: `{
   auto_https disable_redirects
   https_port 8444
 }
@@ -241,47 +332,47 @@ ${tls} {
 `,
     "/etc/vpn-relay/ruexit-awg.nft": renderRuexitAwgNft(config),
     "/usr/local/sbin/vpn-ruexit-fw.sh": renderRuexitFwScript(config),
-    [`${SYSTEMD}/test-hy2.service`]: systemdUnitAfterNetwork(
+    [`${SYSTEMD}/${hy2Unit}`]: systemdUnitAfterNetwork(
       "vpn-manager Hysteria2 exit sidecar",
       `[Service]
-ExecStart=/usr/local/bin/hysteria server -c /opt/vpn-manager/test-hy2/config.yaml
+ExecStart=/usr/local/bin/hysteria server -c ${hy2Cfg}
 Restart=on-failure
 RestartSec=3
 [Install]
 WantedBy=multi-user.target
 `,
     ),
-    [`${SYSTEMD}/test-hy2-b.service`]: systemdUnitAfterNetwork(
+    [`${SYSTEMD}/${hy2bUnit}`]: systemdUnitAfterNetwork(
       "vpn-manager Hysteria2 backup exit sidecar",
       `[Service]
-ExecStart=/usr/local/bin/hysteria server -c /opt/vpn-manager/test-hy2-b/config.yaml
+ExecStart=/usr/local/bin/hysteria server -c ${hy2bCfg}
 Restart=on-failure
 RestartSec=3
 [Install]
 WantedBy=multi-user.target
 `,
     ),
-    [`${SYSTEMD}/test-tuic.service`]: systemdUnitAfterNetwork(
+    [`${SYSTEMD}/${tuicUnit}`]: systemdUnitAfterNetwork(
       "vpn-manager TUIC sing-box exit sidecar",
       `[Service]
-ExecStart=/usr/local/bin/sing-box run -c /opt/vpn-manager/test-tuic/config.json
+ExecStart=/usr/local/bin/sing-box run -c ${tuicCfg}
 Restart=on-failure
 RestartSec=3
 [Install]
 WantedBy=multi-user.target
 `,
     ),
-    [`${SYSTEMD}/test-selfsteal-caddy.service`]: systemdUnitAfterNetwork(
+    [`${SYSTEMD}/${selfstealUnit}`]: systemdUnitAfterNetwork(
       "vpn-manager selfsteal Caddy sidecar",
       `[Service]
-ExecStart=/usr/local/bin/caddy run --config /opt/vpn-manager/test-selfsteal/Caddyfile
+ExecStart=/usr/local/bin/caddy run --config ${selfstealDir}/Caddyfile
 Restart=on-failure
 RestartSec=3
 [Install]
 WantedBy=multi-user.target
 `,
     ),
-    [`${SYSTEMD}/vpn-ruexit-fw.service`]:
+    [`${SYSTEMD}/${ruexitFwUnit}`]:
       config.adoption?.vpnRuexitFwServiceSnapshot?.trim() ??
       systemdUnitAfterNetwork(
         "vpn ruexit firewall",
@@ -293,7 +384,7 @@ ExecStart=/usr/local/sbin/vpn-ruexit-fw.sh
 WantedBy=multi-user.target
 `,
       ),
-    "/root/vpn-subs/subs-users.json": renderExitSubsUsersJson(config, []),
+    [exitSubsUsersJsonPath(ctx)]: renderExitSubsUsersJson(config, []),
   };
   if (!config.adoption?.skipSidecarInstallScript) {
     files["/usr/local/sbin/vpn-relay-install-sidecars.sh"] = renderExitSidecarInstallScript(config);
@@ -313,8 +404,10 @@ WantedBy=multi-user.target
   if (shouldRenderVisionSidecar(config, secrets, opts)) {
     const vision = secrets.panelRealityByTag!["relay-vision"]!;
     const tcpRel = secrets.panelRealityByTag?.["relay-tcp-reality"];
-    files["/opt/vpn-manager/test-vless-vision/config.json"] = renderVlessVisionSingboxConfig({
-      listenPort: 9443,
+    const visionCfg = exitSidecarConfigPath(ctx, "vision", "json");
+    const visionUnit = ctx?.exit.systemd.sidecarVision ?? "test-vless-vision.service";
+    files[visionCfg] = renderVlessVisionSingboxConfig({
+      listenPort: exitPort(ctx, "vision", 9443),
       sni: DEFAULT_VISION_REALITY_SNI,
       privateKeyB64: vision.privateKeyB64,
       shortIds: vision.shortIds,
@@ -323,7 +416,7 @@ WantedBy=multi-user.target
       tcpReality:
         tcpRel?.privateKeyB64 && tcpRel.shortIds[0]
           ? {
-              listenPort: 51468,
+              listenPort: exitPort(ctx, "yahoo", 51468),
               sni: DEFAULT_TCP_REALITY_SNI,
               privateKeyB64: tcpRel.privateKeyB64,
               shortIds: tcpRel.shortIds,
@@ -331,15 +424,20 @@ WantedBy=multi-user.target
           : undefined,
       ...(statsSecret
         ? {
-            clashApi: { listen: `127.0.0.1:${RELAY_STATS_PORTS.singboxVision}`, secret: statsSecret },
-            v2rayApi: { listen: `127.0.0.1:${RELAY_STATS_PORTS.singboxVisionV2ray}` },
+            clashApi: {
+              listen: `127.0.0.1:${statsPortForRender(ctx, "singboxVision", RELAY_STATS_PORTS.singboxVision)}`,
+              secret: statsSecret,
+            },
+            v2rayApi: {
+              listen: `127.0.0.1:${statsPortForRender(ctx, "singboxVisionV2ray", RELAY_STATS_PORTS.singboxVisionV2ray)}`,
+            },
           }
         : {}),
     });
-    files[`${SYSTEMD}/test-vless-vision.service`] = systemdUnitAfterNetwork(
+    files[`${SYSTEMD}/${visionUnit}`] = systemdUnitAfterNetwork(
       "vpn-manager VLESS Reality Vision sing-box exit sidecar",
       `[Service]
-ExecStart=/usr/local/bin/sing-box run -c /opt/vpn-manager/test-vless-vision/config.json
+ExecStart=/usr/local/bin/sing-box run -c ${visionCfg}
 Restart=on-failure
 RestartSec=3
 [Install]
@@ -349,7 +447,9 @@ WantedBy=multi-user.target
   }
 
   if (shouldRenderExitXraySidecar(config, secrets, opts)) {
-    files[EXIT_XRAY_CONFIG_PATH] = renderExitXraySidecarConfig({
+    const xrayCfg = ctx ? exitSidecarConfigPath(ctx, "xrayExit", "json") : EXIT_XRAY_CONFIG_PATH;
+    const xrayUnit = ctx?.exit.systemd.sidecarXrayExit ?? "test-xray-exit.service";
+    files[xrayCfg] = renderExitXraySidecarConfig({
       config,
       secrets,
       certPath,
@@ -357,11 +457,12 @@ WantedBy=multi-user.target
       tlsName: tls,
       subscribers,
       lockSeed: secrets.subscriptionSyncKey,
+      ctx,
     });
-    files[`${SYSTEMD}/test-xray-exit.service`] = systemdUnitAfterNetwork(
+    files[`${SYSTEMD}/${xrayUnit}`] = systemdUnitAfterNetwork(
       "vpn-manager Xray multi-protocol exit sidecar",
       `[Service]
-ExecStart=/usr/local/bin/xray run -c ${EXIT_XRAY_CONFIG_PATH}
+ExecStart=/usr/local/bin/xray run -c ${xrayCfg}
 Restart=on-failure
 RestartSec=3
 [Install]

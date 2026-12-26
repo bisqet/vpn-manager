@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
+import { buildRelayRenderContext } from "./relayRenderContext";
 import { fetchRemoteFiles } from "./relayRemote";
 import type { SshExecFn } from "../vpn/sshExec";
 import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
@@ -79,7 +80,28 @@ export async function buildRelayDesiredState(opts: {
   } catch {
     exitHasWorkingPanel = false;
   }
-  const pathLists = renderedRelayRemotePaths(opts.config, secrets);
+  const pairRow = opts.db
+    .query<{ entry_profile_id: number; exit_profile_id: number }, [number]>(
+      "SELECT entry_profile_id, exit_profile_id FROM relay_pairs WHERE id = ?",
+    )
+    .get(opts.relayPairId);
+  const pairIds = pairRow
+    ? {
+        pairId: opts.relayPairId,
+        entryProfileId: pairRow.entry_profile_id,
+        exitProfileId: pairRow.exit_profile_id,
+      }
+    : { pairId: opts.relayPairId, entryProfileId: 0, exitProfileId: 0 };
+  const renderCtx = opts.config.allocatedPorts
+    ? buildRelayRenderContext({
+        pairId: pairIds.pairId,
+        entryProfileId: pairIds.entryProfileId,
+        exitProfileId: pairIds.exitProfileId,
+        config: opts.config,
+      })
+    : undefined;
+
+  const pathLists = renderedRelayRemotePaths(opts.config, secrets, renderCtx, pairIds);
 
   const subsRows = listRelaySubscribers(opts.db, opts.relayPairId);
   const entryActual = await fetchRemoteFiles(opts.sshExec, opts.entryConn, pathLists.entry, 120_000, {
@@ -120,9 +142,17 @@ export async function buildRelayDesiredState(opts: {
   }
 
   const sidecarSubs = subsRows.map((s) => ({ token: s.token, disabled: s.disabled === 1 }));
-  let entryDesired = { ...renderEntryRelayFiles(opts.config, secrets, undefined, sidecarSubs).files };
+  let entryDesired = {
+    ...renderEntryRelayFiles(opts.config, secrets, undefined, sidecarSubs, renderCtx, pairIds).files,
+  };
   let exitDesired = {
-    ...renderExitRelayFiles(opts.config, secrets, { skipVisionSidecar: exitHasWorkingPanel }).files,
+    ...renderExitRelayFiles(
+      opts.config,
+      secrets,
+      { skipVisionSidecar: exitHasWorkingPanel },
+      renderCtx,
+      pairIds,
+    ).files,
   };
   if (e2eXrayJson) exitDesired[e2eXrayPath] = e2eXrayJson;
 

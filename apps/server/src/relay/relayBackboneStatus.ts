@@ -8,10 +8,8 @@ import {
   resolveProfileSshEndpoint,
 } from "../vpn/mgmtTunnelTransport";
 import type { SshExecFn } from "../vpn/sshExec";
-import {
-  BACKBONE_EVENTS_PATH,
-  BACKBONE_STATE_PATH,
-} from "./xrayTieredBackbone/constants";
+import { backboneEventsPath, backboneStatePath } from "./relayRenderContext";
+import { buildRelayRenderContext } from "./relayRenderContext";
 import {
   computeBackboneChainStatus,
   parseBackboneEventsJsonl,
@@ -32,8 +30,8 @@ export async function fetchRelayBackboneChainStatus(opts: {
   force?: boolean;
 }): Promise<BackboneChainStatus | null> {
   const row = opts.db
-    .query<{ entry_profile_id: number; config_json: string }, [number]>(
-      "SELECT entry_profile_id, config_json FROM relay_pairs WHERE id = ?",
+    .query<{ entry_profile_id: number; exit_profile_id: number; config_json: string }, [number]>(
+      "SELECT entry_profile_id, exit_profile_id, config_json FROM relay_pairs WHERE id = ?",
     )
     .get(opts.relayPairId);
   if (!row) return null;
@@ -69,11 +67,22 @@ export async function fetchRelayBackboneChainStatus(opts: {
     password,
   });
 
+  const renderCtx = config.allocatedPorts
+    ? buildRelayRenderContext({
+        pairId: opts.relayPairId,
+        entryProfileId: row.entry_profile_id,
+        exitProfileId: row.exit_profile_id,
+        config,
+      })
+    : undefined;
+  const statePath = renderCtx ? backboneStatePath(renderCtx) : "/var/lib/vpn-backbone/state.json";
+  const eventsPath = renderCtx ? backboneEventsPath(renderCtx) : "/var/lib/vpn-backbone/events.jsonl";
+
   const script = `set -euo pipefail
 state=''
 events=''
-if [ -f '${BACKBONE_STATE_PATH}' ]; then state=$(cat '${BACKBONE_STATE_PATH}'); fi
-if [ -f '${BACKBONE_EVENTS_PATH}' ]; then events=$(tail -n 5000 '${BACKBONE_EVENTS_PATH}'); fi
+if [ -f '${statePath}' ]; then state=$(cat '${statePath}'); fi
+if [ -f '${eventsPath}' ]; then events=$(tail -n 5000 '${eventsPath}'); fi
 printf 'STATE_JSON_BEGIN\\n%s\\nSTATE_JSON_END\\n' "$state"
 printf 'EVENTS_TEXT_BEGIN\\n%s\\nEVENTS_TEXT_END\\n' "$events"
 `;

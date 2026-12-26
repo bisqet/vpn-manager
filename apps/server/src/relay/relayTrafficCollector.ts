@@ -14,6 +14,7 @@ import {
   RELAY_STATS_PORTS,
   xrayCdnStatsPort,
 } from "./relayStatsConfig";
+import { buildRelayRenderContext, statsPort, type RelayStatsPortKey } from "./relayRenderContext";
 import { relayPairConfigSchema, type RelayPairConfig } from "./types";
 import {
   aggregateDistributedProfileTrafficFromProbeSections,
@@ -347,43 +348,77 @@ function buildSingboxV2rayStatsQueryCmd(port: number): string {
   return `printf '\\x00\\x00\\x00\\x00\\x0b\\x0a\\x07user>>>\\x10\\x01' | curl -sS -m 3 --http2-prior-knowledge -X POST -H "Content-Type: application/grpc" -H "TE: trailers" --data-binary @- "http://127.0.0.1:${port}/v2ray.core.app.stats.command.StatsService/QueryStats" 2>/dev/null | base64 -w0 || true`;
 }
 
+type ExitStatsPorts = {
+  hy2: number;
+  hy2b: number;
+  xrayExit: number;
+  singboxTuic: number;
+  singboxVision: number;
+  singboxTuicV2ray: number;
+  singboxVisionV2ray: number;
+};
+
+function exitStatsPortsFromConfig(config: RelayPairConfig, relayPairId: number): ExitStatsPorts {
+  if (config.allocatedPorts) {
+    const ctx = buildRelayRenderContext({
+      pairId: relayPairId,
+      entryProfileId: 0,
+      exitProfileId: 0,
+      config,
+    });
+    const pick = (key: RelayStatsPortKey) => statsPort(ctx, key);
+    return {
+      hy2: pick("hy2"),
+      hy2b: pick("hy2b"),
+      xrayExit: pick("xrayExit"),
+      singboxTuic: pick("singboxTuic"),
+      singboxVision: pick("singboxVision"),
+      singboxTuicV2ray: pick("singboxTuicV2ray"),
+      singboxVisionV2ray: pick("singboxVisionV2ray"),
+    };
+  }
+  return { ...RELAY_STATS_PORTS };
+}
+
 export function buildExitStatsProbeScript(opts: {
   statsSecret: string;
   xrayCdnPort?: number | null;
+  statsPorts?: ExitStatsPorts;
 }): string {
+  const ports = opts.statsPorts ?? { ...RELAY_STATS_PORTS };
   const sec = shSingleQuote(opts.statsSecret);
   const lines = [
     "#!/bin/bash",
     "set +e",
     `echo "===SECTION:hy2_traffic==="`,
-    `curl -sS -m 3 -H "Authorization: "${sec} "http://127.0.0.1:${RELAY_STATS_PORTS.hy2}/traffic?clear=1" 2>/dev/null || true`,
+    `curl -sS -m 3 -H "Authorization: "${sec} "http://127.0.0.1:${ports.hy2}/traffic?clear=1" 2>/dev/null || true`,
     "echo",
     `echo "===SECTION:hy2_online==="`,
-    `curl -sS -m 3 -H "Authorization: "${sec} "http://127.0.0.1:${RELAY_STATS_PORTS.hy2}/online" 2>/dev/null || true`,
+    `curl -sS -m 3 -H "Authorization: "${sec} "http://127.0.0.1:${ports.hy2}/online" 2>/dev/null || true`,
     "echo",
     `echo "===SECTION:hy2b_traffic==="`,
-    `curl -sS -m 3 -H "Authorization: "${sec} "http://127.0.0.1:${RELAY_STATS_PORTS.hy2b}/traffic?clear=1" 2>/dev/null || true`,
+    `curl -sS -m 3 -H "Authorization: "${sec} "http://127.0.0.1:${ports.hy2b}/traffic?clear=1" 2>/dev/null || true`,
     "echo",
     `echo "===SECTION:hy2b_online==="`,
-    `curl -sS -m 3 -H "Authorization: "${sec} "http://127.0.0.1:${RELAY_STATS_PORTS.hy2b}/online" 2>/dev/null || true`,
+    `curl -sS -m 3 -H "Authorization: "${sec} "http://127.0.0.1:${ports.hy2b}/online" 2>/dev/null || true`,
     "echo",
     `echo "===SECTION:xray_exit==="`,
-    `/usr/local/bin/xray api statsquery --server=127.0.0.1:${RELAY_STATS_PORTS.xrayExit} -pattern "user>>>" -reset=true 2>/dev/null || true`,
+    `/usr/local/bin/xray api statsquery --server=127.0.0.1:${ports.xrayExit} -pattern "user>>>" -reset=true 2>/dev/null || true`,
     "echo",
     `echo "===SECTION:xray_inbound==="`,
-    `/usr/local/bin/xray api statsquery --server=127.0.0.1:${RELAY_STATS_PORTS.xrayExit} -pattern "inbound>>>" -reset=true 2>/dev/null || true`,
+    `/usr/local/bin/xray api statsquery --server=127.0.0.1:${ports.xrayExit} -pattern "inbound>>>" -reset=true 2>/dev/null || true`,
     "echo",
     `echo "===SECTION:sb_tuic_v2ray==="`,
-    buildSingboxV2rayStatsQueryCmd(RELAY_STATS_PORTS.singboxTuicV2ray),
+    buildSingboxV2rayStatsQueryCmd(ports.singboxTuicV2ray),
     "echo",
     `echo "===SECTION:sb_tuic==="`,
-    `curl -sS -m 3 -H "Authorization: Bearer "${sec} "http://127.0.0.1:${RELAY_STATS_PORTS.singboxTuic}/connections" 2>/dev/null || true`,
+    `curl -sS -m 3 -H "Authorization: Bearer "${sec} "http://127.0.0.1:${ports.singboxTuic}/connections" 2>/dev/null || true`,
     "echo",
     `echo "===SECTION:sb_vision_v2ray==="`,
-    buildSingboxV2rayStatsQueryCmd(RELAY_STATS_PORTS.singboxVisionV2ray),
+    buildSingboxV2rayStatsQueryCmd(ports.singboxVisionV2ray),
     "echo",
     `echo "===SECTION:sb_vision==="`,
-    `curl -sS -m 3 -H "Authorization: Bearer "${sec} "http://127.0.0.1:${RELAY_STATS_PORTS.singboxVision}/connections" 2>/dev/null || true`,
+    `curl -sS -m 3 -H "Authorization: Bearer "${sec} "http://127.0.0.1:${ports.singboxVision}/connections" 2>/dev/null || true`,
     "echo",
   ];
   if (opts.xrayCdnPort) {
@@ -655,12 +690,13 @@ export async function syncRelayPairTrafficStats(opts: {
 
   const cdn = effectiveCdnFallback(db, config);
   const xrayCdnPort = cdn ? xrayCdnStatsPort(cdn.xrayCdnListenPort) : null;
+  const statsPorts = exitStatsPortsFromConfig(config, relayPairId);
   const probeSections: Record<string, string> = {};
 
   try {
     const exitRes = await execSshWithMgmtTunnelFallback(sshExec, exitConn, {
       remoteScript:
-        buildExitStatsProbeScript({ statsSecret, xrayCdnPort }) +
+        buildExitStatsProbeScript({ statsSecret, xrayCdnPort, statsPorts }) +
         "\n" +
         buildRelayExitOnChainLogProbeSnippet(db, relayPairId),
       timeoutMs: 20_000,
