@@ -15,6 +15,21 @@ import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
 import { e2eRelayConfig } from "./render-fixtures";
 
 const ROOT = join(import.meta.dir, "../..");
+
+function loadServerDotenv() {
+  const envPath = join(ROOT, "apps/server/.env");
+  if (!existsSync(envPath)) return;
+  for (const line of readFileSync(envPath, "utf8").split("\n")) {
+    const t = line.trim();
+    if (!t || t.startsWith("#")) continue;
+    const eq = t.indexOf("=");
+    if (eq < 1) continue;
+    const key = t.slice(0, eq).trim();
+    const val = t.slice(eq + 1).trim();
+    if (process.env[key] === undefined) process.env[key] = val;
+  }
+}
+
 const ENTRY = "127.0.0.1";
 const ENTRY_PORT = 10022;
 const EXIT_PORT = 10023;
@@ -36,6 +51,8 @@ async function sshOk(host: string, port: number, script: string, timeoutMs = 90_
 }
 
 async function main() {
+  loadServerDotenv();
+  process.env.RELAY_E2E_LOCAL_XRAY = "1";
   const statePath = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
   if (!existsSync(statePath)) {
     throw new Error(`missing harness state ${statePath} (run api-harness first)`);
