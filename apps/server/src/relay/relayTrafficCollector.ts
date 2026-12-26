@@ -37,6 +37,20 @@ export type SingboxConnSnapshot = Map<string, TrafficDelta>;
 
 const USER_TRAFFIC_STAT_RE = /^user>>>(.+?)>>>traffic>>>(uplink|downlink)$/;
 
+/** Remote stats/journal probes can exceed the default 16 KiB SSH capture limit. */
+export const RELAY_STATS_SSH_STDOUT_LIMIT = 512 * 1024;
+
+function logRelayTrafficCollectorWarning(
+  relayPairId: number,
+  context: string,
+  err: unknown,
+): void {
+  console.warn(
+    `[relay-traffic] pair #${relayPairId} ${context}:`,
+    err instanceof Error ? err.message : String(err),
+  );
+}
+
 function safeNonNegativeInt(raw: unknown): number {
   const n = typeof raw === "string" ? Number(raw) : typeof raw === "number" ? raw : NaN;
   if (!Number.isFinite(n) || n <= 0) return 0;
@@ -693,19 +707,12 @@ export async function syncRelayPairTrafficStats(opts: {
   const statsPorts = exitStatsPortsFromConfig(config, relayPairId);
   const probeSections: Record<string, string> = {};
 
+  const exitStatsStdoutLimit = RELAY_STATS_SSH_STDOUT_LIMIT;
   try {
     const exitRes = await execSshWithMgmtTunnelFallback(sshExec, exitConn, {
-      remoteScript:
-        buildExitStatsProbeScript({ statsSecret, xrayCdnPort, statsPorts }) +
-        "\n" +
-        buildRelayExitOnChainLogProbeSnippet(db, relayPairId),
+      remoteScript: buildExitStatsProbeScript({ statsSecret, xrayCdnPort, statsPorts }),
       timeoutMs: 20_000,
-    });
-    ingestRelayOnChainFromProbeStdout({
-      db,
-      relayPairId,
-      stdout: exitRes.stdout,
-      nowMs: Date.now(),
+      stdoutLimit: exitStatsStdoutLimit,
     });
     const sections = parseDelimitedProbeOutput(exitRes.stdout);
     Object.assign(probeSections, sections);
@@ -750,6 +757,7 @@ export async function syncRelayPairTrafficStats(opts: {
     mergeTrafficMaps(deltasByToken, visionV2ray ?? visionParsed.deltas, knownTokens);
     mergeOnlineMaps(onlineByToken, visionParsed.online, knownTokens);
   } catch (err) {
+    logRelayTrafficCollectorWarning(relayPairId, "exit stats probe failed", err);
     return {
       relayPairId,
       ok: false,
@@ -759,21 +767,39 @@ export async function syncRelayPairTrafficStats(opts: {
     };
   }
 
+  const onChainNowMs = Date.now();
+  try {
+    const exitOnChainRes = await execSshWithMgmtTunnelFallback(sshExec, exitConn, {
+      remoteScript: buildRelayExitOnChainLogProbeSnippet(db, relayPairId),
+      timeoutMs: 15_000,
+      stdoutLimit: RELAY_STATS_SSH_STDOUT_LIMIT,
+    });
+    ingestRelayOnChainFromProbeStdout({
+      db,
+      relayPairId,
+      stdout: exitOnChainRes.stdout,
+      nowMs: onChainNowMs,
+    });
+  } catch (err) {
+    logRelayTrafficCollectorWarning(relayPairId, "exit on-chain journal read failed", err);
+  }
+
   const entryConnForOnChain = await loadProfileSshConn(db, masterKey, pair.entry_profile_id);
   if (entryConnForOnChain) {
     try {
       const entryOnChainRes = await execSshWithMgmtTunnelFallback(sshExec, entryConnForOnChain, {
         remoteScript: buildRelayEntryOnChainLogProbeSnippet(db, relayPairId),
         timeoutMs: 15_000,
+        stdoutLimit: RELAY_STATS_SSH_STDOUT_LIMIT,
       });
       ingestRelayOnChainFromProbeStdout({
         db,
         relayPairId,
         stdout: entryOnChainRes.stdout,
-        nowMs: Date.now(),
+        nowMs: onChainNowMs,
       });
-    } catch {
-      // Non-fatal: exit stats are still valid
+    } catch (err) {
+      logRelayTrafficCollectorWarning(relayPairId, "entry on-chain journal read failed", err);
     }
   }
   const probedAt = new Date().toISOString();
@@ -810,8 +836,8 @@ export async function syncRelayPairTrafficStats(opts: {
       probes,
       enabledKinds,
     });
-  } catch {
-    /* observability must not block subscriber traffic sync */
+  } catch (err) {
+    logRelayTrafficCollectorWarning(relayPairId, "distributed profile observability persist failed", err);
   }
 
   const applied = applyRelayPairTrafficDeltas({
@@ -856,10 +882,11 @@ export async function syncRelayPairTrafficStats(opts: {
         await execSshWithMgmtTunnelFallback(sshExec, entryConn, {
           remoteScript: script,
           timeoutMs: 15_000,
+          stdoutLimit: RELAY_STATS_SSH_STDOUT_LIMIT,
         });
       }
-    } catch {
-      // Non-fatal: unified /sub endpoint reads live SQLite directly
+    } catch (err) {
+      logRelayTrafficCollectorWarning(relayPairId, "entry meta.json refresh failed", err);
     }
   }
 
@@ -926,8 +953,11 @@ export function startTrafficStatsCollector(opts: {
         masterKey: opts.masterKey,
         sshExec: opts.sshExec,
       });
-    } catch {
-      // Never crash the server process on background stats poll error
+    } catch (err) {
+      console.warn(
+        "[relay-traffic] background traffic stats sync failed:",
+        err instanceof Error ? err.message : String(err),
+      );
     } finally {
       collectorInFlight = false;
     }

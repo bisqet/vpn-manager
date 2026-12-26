@@ -125,8 +125,8 @@ export function recordDistributedProfileObservability(opts: {
            hourly_traffic_json = excluded.hourly_traffic_json,
            probe_samples_json = excluded.probe_samples_json,
            last_probe_at = COALESCE(excluded.last_probe_at, relay_distributed_profile_metrics.last_probe_at),
-           last_error = CASE WHEN excluded.last_error IS NOT NULL THEN excluded.last_error ELSE relay_distributed_profile_metrics.last_error END,
-           last_error_at = CASE WHEN excluded.last_error_at IS NOT NULL THEN excluded.last_error_at ELSE relay_distributed_profile_metrics.last_error_at END,
+           last_error = excluded.last_error,
+           last_error_at = excluded.last_error_at,
            last_latency_ms = COALESCE(excluded.last_latency_ms, relay_distributed_profile_metrics.last_latency_ms),
            updated_at = datetime('now')`,
       ).run(
@@ -137,8 +137,8 @@ export function recordDistributedProfileObservability(opts: {
         JSON.stringify(hourly),
         JSON.stringify(probeRing),
         probe ? probedAt : existing?.last_probe_at ?? null,
-        probe && !probe.ok ? probe.error : existing?.last_error ?? null,
-        probe && !probe.ok ? probedAt : existing?.last_error_at ?? null,
+        probe ? (probe.ok ? null : probe.error) : (existing?.last_error ?? null),
+        probe ? (probe.ok ? null : probedAt) : (existing?.last_error_at ?? null),
         probe?.latencyMs ?? existing?.last_latency_ms ?? null,
         existing?.stats_reset_at ?? null,
       );
