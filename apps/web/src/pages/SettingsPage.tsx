@@ -15,6 +15,7 @@ import DiscordMonitoringPanel from "../components/DiscordMonitoringPanel";
 import ImportExportSettingsSection from "../components/ImportExportSettingsSection";
 import CdnBypassesSection from "../components/CdnBypassesSection";
 import SecuritySettingsPanel from "../components/SecuritySettingsPanel";
+import PanelTransferSection from "../components/PanelTransferSection";
 
 function getErrorMessage(error: unknown) {
   if (error instanceof ApiError) {
@@ -253,6 +254,8 @@ export default function SettingsPage() {
       <DiscordMonitoringPanel />
 
       <ImportExportSettingsSection />
+
+      <PanelTransferSection />
     </div>
   );
 }

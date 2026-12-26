@@ -17,6 +17,7 @@ import { migrateChainEnabledRelayProfilesIfNeeded } from "./migrateChainEnabledR
 import { migrateHostPortAllocationsIfNeeded } from "./migrateHostPortAllocations";
 import { migrateCdnEndpointsIfNeeded } from "./migrateCdnEndpoints";
 import { migrateVpnProfileNetworkEnvironmentIfNeeded } from "./migrateVpnProfileNetworkEnvironment";
+import { migratePanelControlPlaneIfNeeded } from "./migratePanelControlPlane";
 import schema from "./schema.sql" with { type: "text" };
 
 export function migrate(db: Database): void {
@@ -39,4 +40,5 @@ export function migrate(db: Database): void {
   migrateHostPortAllocationsIfNeeded(db);
   migrateCdnEndpointsIfNeeded(db);
   migrateVpnProfileNetworkEnvironmentIfNeeded(db);
+  migratePanelControlPlaneIfNeeded(db);
 }

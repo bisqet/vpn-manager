@@ -16,6 +16,7 @@ import { advanceProbeState, createProbeStateMachine, type ProbeStateMachine } fr
 import { computeLatencyStats, computeUptimePercent, pushSample } from "./stats";
 import { targetKey, type ProbeSample, type TargetRuntimeStatus } from "./types";
 import type { DiscordMonitoringConfigJson } from "./types";
+import { isPrimaryPanel } from "../panel/controlPlaneDb";
 
 type TargetMemory = {
   samples: ProbeSample[];
@@ -125,6 +126,7 @@ function enrichTargetsFromDb(db: Database, statuses: TargetRuntimeStatus[]): Tar
 
 export async function runMonitoringTick(opts: StabilityMonitorOptions): Promise<void> {
   const { db, env } = opts;
+  if (!isPrimaryPanel(db)) return;
   const fetchFn = opts.fetchFn ?? fetch;
   const { row, secrets } = await getDiscordMonitoringSecrets(db, env.masterKey);
   if (!row || row.enabled !== 1) return;

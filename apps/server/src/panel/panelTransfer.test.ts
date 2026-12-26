@@ -1,0 +1,210 @@
+import { beforeEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { migrate } from "../db/migrate";
+import { encryptVpnPassword } from "../crypto/vpnSecret";
+import { renderPanelNginxRollbackScript } from "./panelNginx";
+import {
+  buildRecommendedPanelUrl,
+  executePanelTransfer,
+  runPanelTransferPreflight,
+  type PanelTransferDeps,
+} from "./panelTransfer";
+import { getPanelControlPlane, setPanelRole } from "./controlPlaneDb";
+import type { SshExecFn } from "../vpn/sshExec";
+import { createApp } from "../index";
+import { SESSION_COOKIE } from "../auth/cookie";
+
+const masterKey = new Uint8Array(32).fill(9);
+
+async function seedProfile(db: Database) {
+  const enc = await encryptVpnPassword(masterKey, "pw");
+  db.query(
+    `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+     VALUES (?, ?, 22, 'root', ?, ?)`,
+  ).run("target", "198.51.100.44", enc.ciphertext, enc.nonce);
+  db.query(`UPDATE app_settings SET vpn_ssh_enabled = 1 WHERE id = 1`).run();
+}
+
+function happySshExec(): SshExecFn {
+  return async ({ remoteScript }) => {
+    if (remoteScript.includes("uname -sr")) {
+      return { exitCode: 0, stdout: "Linux test\nroot\n", stderr: "" };
+    }
+    if (remoteScript.includes("df -Pm")) {
+      return { exitCode: 0, stdout: "Filesystem 1M-blocks Used Available Use% Mounted on\n/dev/sda1 10000 1000 8000 12% /\n", stderr: "" };
+    }
+    if (remoteScript.includes("command -v bun")) {
+      return {
+        exitCode: 0,
+        stdout: "BUN=1\nBUN_LOCAL=0\nBUN_ROOT=0\nNGINX=1\nSQLITE3=1\nGIT=1\nSYSTEMD=1\n",
+        stderr: "",
+      };
+    }
+    if (remoteScript.includes("ss -H")) {
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }
+    if (remoteScript.includes("HAS_UNIT=")) {
+      return {
+        exitCode: 0,
+        stdout: "HAS_UNIT=0\nHAS_SQLITE=0\nHAS_OPT=0\nSVC=\nREMOTE_INSTANCE=\nREMOTE_ROLE=\nREMOTE_EPOCH=\n",
+        stderr: "",
+      };
+    }
+    if (remoteScript.includes("nginx -t") && remoteScript.includes("NGINX_FAIL")) {
+      return { exitCode: 1, stdout: "", stderr: "nginx config test failed" };
+    }
+    if (remoteScript.includes("nginx -t")) {
+      return { exitCode: 0, stdout: "NGINX_OK\n", stderr: "" };
+    }
+    if (remoteScript.includes("curl")) {
+      return { exitCode: 0, stdout: "200", stderr: "" };
+    }
+    if (remoteScript.includes("git clone")) {
+      return { exitCode: 0, stdout: "STAGE_CODE_OK\n", stderr: "" };
+    }
+    if (remoteScript.includes("systemctl")) {
+      return { exitCode: 0, stdout: "ok", stderr: "" };
+    }
+    return { exitCode: 0, stdout: "ok", stderr: "" };
+  };
+}
+
+describe("panelTransfer", () => {
+  let db: Database;
+  let dbPath: string;
+  let deps: PanelTransferDeps;
+
+  beforeEach(async () => {
+    dbPath = join("/tmp", `panel-transfer-${Date.now()}-${Math.random()}.sqlite`);
+    db = new Database(dbPath);
+    db.exec("PRAGMA foreign_keys = ON;");
+    migrate(db);
+    await seedProfile(db);
+    deps = {
+      sshExec: happySshExec(),
+      localExec: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+      copyFileToRemote: async () => {},
+      databasePath: dbPath,
+      masterKey,
+      localAppPort: 3000,
+      repoRoot: process.cwd(),
+    };
+  });
+
+  test("preflight returns checks and recommended panel URL", async () => {
+    const result = await runPanelTransferPreflight(db, deps, { targetProfileId: 1 });
+    expect(result.ok).toBe(true);
+    expect(result.targetHost).toContain("sslip.io");
+    expect(result.recommendedPanelUrl).toBe(
+      buildRecommendedPanelUrl({
+        panelHost: result.targetHost,
+        panelPort: 2053,
+        webBasePathSlug: "",
+      }),
+    );
+    expect(result.checks.some((c) => c.id === "ssh" && c.status === "ok")).toBe(true);
+  });
+
+  test("execute returns conflict when existing panel detected without strategy", async () => {
+    deps.sshExec = async ({ remoteScript }) => {
+      if (remoteScript.includes("HAS_UNIT=")) {
+        return {
+          exitCode: 0,
+          stdout:
+            "HAS_UNIT=1\nHAS_SQLITE=1\nHAS_OPT=1\nSVC=active\nREMOTE_INSTANCE=old\nREMOTE_ROLE=primary\nREMOTE_EPOCH=3\n",
+          stderr: "",
+        };
+      }
+      return happySshExec()({ remoteScript, host: "", port: 0, user: "", password: "" });
+    };
+    const result = await executePanelTransfer(db, deps, { targetProfileId: 1 });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.code).toBe("EXISTING_PANEL_DETECTED");
+    }
+  });
+
+  test("execute runs staged steps with backup_and_replace and bumps epoch in cutover", async () => {
+    const tmpDir = join("/tmp", `pt-${Date.now()}`);
+    await mkdir(join(tmpDir, "etc/vpn-manager"), { recursive: true });
+    await mkdir(join(tmpDir, "systemd"), { recursive: true });
+    await writeFile(join(tmpDir, "etc/vpn-manager/env"), "PORT=3000\n", "utf8");
+    await writeFile(join(tmpDir, "etc/vpn-manager/start.ts"), "// start\n", "utf8");
+    await writeFile(join(tmpDir, "systemd/vpn-manager.service"), "[Service]\n", "utf8");
+
+    deps.sshExec = async (args) => {
+      if (args.remoteScript.includes("HAS_UNIT=")) {
+        return {
+          exitCode: 0,
+          stdout:
+            "HAS_UNIT=1\nHAS_SQLITE=1\nHAS_OPT=0\nSVC=active\nREMOTE_INSTANCE=keep-me\nREMOTE_ROLE=primary\nREMOTE_EPOCH=1\n",
+          stderr: "",
+        };
+      }
+      return happySshExec()(args);
+    };
+
+    const result = await executePanelTransfer(db, deps, {
+      targetProfileId: 1,
+      conflictStrategy: "backup_and_replace",
+      retireSource: false,
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.steps.some((s) => s.step === "atomic_cutover" && s.status === "ok")).toBe(true);
+      expect(result.newPanelUrl).toContain("https://");
+    }
+    const local = getPanelControlPlane(db);
+    expect(local.role).toBe("standby");
+  });
+
+  test("nginx rollback script is emitted on configure failure path", () => {
+    const script = renderPanelNginxRollbackScript("/etc/nginx/sites-available/vpn-manager-panel-x.conf");
+    expect(script).toContain("rm -f");
+    expect(script).toContain("nginx -t");
+  });
+});
+
+describe("standby middleware", () => {
+  test("blocks mutating routes but allows GET and promote", async () => {
+    const db = new Database(":memory:");
+    migrate(db);
+    db.query("INSERT INTO users (username, password_hash) VALUES (?, ?)").run("admin", "h");
+    db.query("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)").run(
+      "sess",
+      1,
+      Date.now() + 60_000,
+    );
+    setPanelRole(db, { role: "standby", standbySourceUrl: "https://active.example.test/" });
+    const fakeSsh: SshExecFn = async () => ({ exitCode: 0, stdout: "{}", stderr: "" });
+    const app = createApp(
+      db,
+      { masterKey, databasePath: ":memory:" },
+      { panelTransfer: { sshExec: fakeSsh } },
+    );
+    const cookie = `${SESSION_COOKIE}=sess`;
+
+    const postSettings = await app.request("/api/settings", {
+      method: "PATCH",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ acmeEmail: "a@example.test" }),
+    });
+    expect(postSettings.status).toBe(409);
+    const blocked = (await postSettings.json()) as { code: string };
+    expect(blocked.code).toBe("PANEL_STANDBY");
+
+    const status = await app.request("/api/panel-transfer/status", {
+      headers: { Cookie: cookie },
+    });
+    expect(status.status).toBe(200);
+
+    const promote = await app.request("/api/panel-transfer/promote", {
+      method: "POST",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: "{}",
+    });
+    expect(promote.status).toBe(200);
+  });
+});

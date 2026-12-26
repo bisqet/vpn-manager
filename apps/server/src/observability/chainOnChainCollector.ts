@@ -12,6 +12,7 @@ import { buildJournalReadSection, parseDelimitedSections } from "./onChainJourna
 import { CHAIN_HOP_ON_CHAIN_UNITS } from "./onChainLogSources";
 import { parseOnChainLogBatch } from "./onChainLogParser";
 import { recordChainSegmentOnChainDelta } from "./onChainRecord";
+import { isPrimaryPanel } from "../panel/controlPlaneDb";
 
 type HopRow = {
   chain_id: number;
@@ -36,6 +37,9 @@ export async function syncChainHopOnChainLogs(
   masterKey: Uint8Array,
   sshExec: SshExecFn,
 ): Promise<{ hops: number; updatedSegments: number }> {
+  if (!isPrimaryPanel(db)) {
+    return { hops: 0, updatedSegments: 0 };
+  }
   const segments = listChainTunnelSegments(db);
   ensureChainSegmentMetricRows(db, segments);
   const hops = listChainHops(db);

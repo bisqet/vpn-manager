@@ -11,6 +11,7 @@ import { loadEnv } from "./env";
 import { SESSION_COOKIE } from "./auth/cookie";
 import { getSessionUserId } from "./auth/session";
 import { requireAuth } from "./middleware/auth";
+import { standbyGuardMiddleware } from "./middleware/standbyGuard";
 import { authRoutes } from "./routes/auth";
 import { chainsRoutes } from "./routes/chains";
 import { importRoutes } from "./routes/import";
@@ -28,6 +29,8 @@ import { protocolProfilesRoutes } from "./routes/protocolProfiles";
 import { startChainSegmentCollector } from "./observability/chainSegmentCollector";
 import { startChainOnChainCollector } from "./observability/chainOnChainCollector";
 import { publicSubscriptionRoutes, usersRoutes } from "./routes/users";
+import { panelTransferRoutes } from "./routes/panelTransfer";
+import { isPrimaryPanel } from "./panel/controlPlaneDb";
 import { buildSshExecUsingSpawn } from "./vpn/sshExec";
 import type { SshExecFn } from "./vpn/sshExec";
 import {
@@ -58,6 +61,7 @@ export function createApp(
     chains?: { sshExec?: SshExecFn };
     relay?: { sshExec?: SshExecFn };
     users?: { sshExec?: SshExecFn };
+    panelTransfer?: { sshExec?: SshExecFn };
     security?: ResolvedSecurityConfig;
   },
 ) {
@@ -79,6 +83,7 @@ export function createApp(
 
   const authed = new Hono();
   authed.use("*", requireAuth(db));
+  authed.use("*", standbyGuardMiddleware(db));
   authed.route(
     "/profiles",
     profilesRoutes(db, env, { upgradeWebSocket, ...options?.profiles }),
@@ -118,6 +123,14 @@ export function createApp(
     }),
   );
   authed.route("/observability", observabilityRoutes(db, { masterKey: env.masterKey }));
+  authed.route(
+    "/panel-transfer",
+    panelTransferRoutes(db, {
+      masterKey: env.masterKey,
+      databasePath: env.databasePath ?? ":memory:",
+      sshExec: options?.panelTransfer?.sshExec ?? options?.relay?.sshExec,
+    }),
+  );
   api.route("/", authed);
 
   site.route("/api", api);
@@ -211,6 +224,7 @@ function getServerState() {
       relay: { sshExec: relaySshExec },
       chains: { sshExec: relaySshExec },
       users: { sshExec: relaySshExec },
+      panelTransfer: { sshExec: relaySshExec },
       security,
     },
   );
