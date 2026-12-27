@@ -5,7 +5,8 @@ import type { SshExecFn } from "../vpn/sshExec";
 import { buildSftpUploadFn } from "../vpn/sshSftp";
 import type { CopyFileToRemoteFn } from "./panelTransfer";
 
-const SFTP_THRESHOLD_BYTES = 5 * 1024 * 1024;
+/** Above this size, use SFTP. Multi‑MB base64-in-bash uploads are flaky over ssh exec. */
+const SFTP_THRESHOLD_BYTES = 512 * 1024;
 
 function remoteDirMode(remotePath: string): string {
   if (
@@ -60,7 +61,8 @@ wc -c < '${remoteQ}'
       timeoutMs: 300_000,
     });
     if (res.exitCode !== 0) {
-      throw new Error(res.stderr || "remote upload failed");
+      const hint = (res.stderr || res.stdout).trim().slice(0, 500);
+      throw new Error(hint || "remote upload failed");
     }
     const written = Number(res.stdout.trim().split("\n").pop());
     if (written !== digest) {
