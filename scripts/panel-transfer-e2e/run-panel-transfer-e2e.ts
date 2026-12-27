@@ -256,11 +256,48 @@ async function waitForMgmtTunnelBanner(
   );
 }
 
+async function waitForBridgeRepointOkOnNode(
+  nodeSshPort: number,
+  label: string,
+  maxWaitMs = 60_000,
+): Promise<void> {
+  const ssh = buildSshExecUsingSshpass();
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    const res = await ssh({
+      host: "127.0.0.1",
+      port: nodeSshPort,
+      user: "root",
+      password: E2E_SSH_PASSWORD,
+      remoteScript: `set -euo pipefail
+shopt -s nullglob
+for f in /etc/vpn-manager-mgmt/repoint-*.status; do
+  if grep -q 'BRIDGE_REPOINT_OK' "$f" 2>/dev/null; then
+    echo "REPOINT_OK file=$f"
+    exit 0
+  fi
+done
+exit 1`,
+      timeoutMs: 15_000,
+    });
+    if (res.code === 0 && res.stdout.includes("REPOINT_OK")) {
+      log(`${label}: bridge repoint status OK (${res.stdout.trim().slice(0, 120)})`);
+      return;
+    }
+    await Bun.sleep(1_000);
+  }
+  fail(`${label}: bridge repoint status BRIDGE_REPOINT_OK not seen within ${maxWaitMs}ms`);
+}
+
 async function assertBridgePanelHostOnNode(
   nodeSshPort: number,
   expectedPanelHost: string,
   label: string,
+  opts?: { waitRepointStatus?: boolean },
 ): Promise<void> {
+  if (opts?.waitRepointStatus) {
+    await waitForBridgeRepointOkOnNode(nodeSshPort, label);
+  }
   const ssh = buildSshExecUsingSshpass();
   const res = await ssh({
     host: "127.0.0.1",
@@ -625,6 +662,7 @@ async function runSuite(docker: string, runIndex: number) {
       STANDBY_TARGET.sshPort,
       TRANSFER_TARGET.panelHost,
       "after transfer (node bridge)",
+      { waitRepointStatus: true },
     );
 
     const statusAfterXfer = await source.getStatus();
@@ -690,6 +728,7 @@ async function runSuite(docker: string, runIndex: number) {
       STANDBY_TARGET.sshPort,
       SOURCE.panelHost,
       "after promote (node bridge)",
+      { waitRepointStatus: true },
     );
     log("promote OK (epoch bumped)");
 

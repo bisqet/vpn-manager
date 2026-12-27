@@ -467,6 +467,34 @@ function shellSingleQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+/** Bash function: true when an outbound TCP connection to host:port is established (for bridge repoint dial check). */
+export function renderPanelConnectionEstablishedBashFunction(
+  establishRetries = 30,
+): string {
+  const retries = Math.max(1, Math.floor(establishRetries));
+  return `panel_connection_established() {
+  local host="$1" port="$2"
+  [ -n "$host" ] && [ "$port" != "0" ] || return 0
+  local ip
+  local ips=()
+  while IFS= read -r ip; do
+    [ -n "$ip" ] && ips+=("$ip")
+  done < <(getent ahosts "$host" 2>/dev/null | awk '{print $1}' | sort -u || true)
+  if [ "\${#ips[@]}" -eq 0 ]; then
+    ips=("$host")
+  fi
+  for _ in $(seq 1 ${retries}); do
+    for ip in "\${ips[@]}"; do
+      if ss -H -tn state established dst "$ip" dport = ":$port" 2>/dev/null | grep -q .; then
+        return 0
+      fi
+    done
+    sleep 1
+  done
+  return 1
+}`;
+}
+
 /** Detached job: restart bridge, verify MainPID changed, restore backup on failure. Reads OLD_PID, PANEL_DIAL_* from env. */
 export function renderMgmtBridgeRepointDetachedJobScript(repointId: string): string {
   const safeId = repointId.replace(/[^a-zA-Z0-9_-]/g, "") || "repoint";
@@ -483,26 +511,7 @@ OLD_PID="\${OLD_PID:-0}"
 PANEL_DIAL_HOST="\${PANEL_DIAL_HOST:-}"
 PANEL_DIAL_PORT="\${PANEL_DIAL_PORT:-0}"
 
-panel_connection_established() {
-  local host="$1" port="$2"
-  [ -n "$host" ] && [ "$port" != "0" ] || return 0
-  local ip=""
-  ip=$(getent ahostsv4 "$host" 2>/dev/null | awk 'NR==1 {print $1; exit}')
-  if [ -z "$ip" ]; then
-    ip=$(getent hosts "$host" 2>/dev/null | awk '{print $1; exit}')
-  fi
-  if [ -z "$ip" ]; then
-    ip="$host"
-  fi
-  local peer="\${ip}:\${port}"
-  for _ in $(seq 1 30); do
-    if ss -H -tn state established 2>/dev/null | awk -v p="$peer" '{if ($5==p) {found=1; exit}} END{exit !found}'; then
-      return 0
-    fi
-    sleep 1
-  done
-  return 1
-}
+${renderPanelConnectionEstablishedBashFunction(30)}
 
 restore_and_fail() {
   local reason="$1"
@@ -574,6 +583,8 @@ if [ -z "$XRAY_BIN" ]; then
 fi
 install -d -m 700 /etc/vpn-manager-mgmt
 rm -f /etc/vpn-manager-mgmt/repoint-*.status 2>/dev/null || true
+rm -f /etc/vpn-manager-mgmt/repoint-*.sh 2>/dev/null || true
+rm -f /etc/vpn-manager-mgmt/bridge.json.repoint-bak-* 2>/dev/null || true
 NEW_CFG=${shellSingleQuote(newCfg)}
 BACKUP=${shellSingleQuote(backupFile)}
 JOB_PATH=${shellSingleQuote(jobPath)}

@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { connect, createServer, type AddressInfo } from "node:net";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
   renderMgmtBridgeRepointDetachedJobScript,
   renderMgmtBridgeRepointScheduleScript,
+  renderPanelConnectionEstablishedBashFunction,
 } from "../vpn/mgmtTunnelConfig";
 import { renderRemoteSshBannerWaitScript, waitForLocalSshBanner } from "./repointMgmtTunnels";
 
@@ -22,6 +24,8 @@ describe("mgmt bridge repoint renderers", () => {
     expect(script).toContain("bridge.repoint-new-p99-test.json");
     expect(script).toContain("BRIDGE_REPOINT_SCHEDULED repoint_id=p99-test");
     expect(script).toContain("rm -f /etc/vpn-manager-mgmt/repoint-*.status");
+    expect(script).toContain("rm -f /etc/vpn-manager-mgmt/repoint-*.sh");
+    expect(script).toContain("rm -f /etc/vpn-manager-mgmt/bridge.json.repoint-bak-*");
     expect(script).not.toMatch(/systemd-run[^\n]*&\s*$/m);
   });
 
@@ -59,9 +63,58 @@ describe("mgmt bridge repoint renderers", () => {
     expect(job).toContain("pid_unchanged");
     expect(job).toContain("panel_connection_established");
     expect(job).toContain("panel_unreachable");
-    expect(job).toContain("getent ahostsv4");
-    expect(job).toContain('$5==p');
+    expect(job).toContain("getent ahosts");
+    expect(job).toContain('dport = ":$port"');
   });
+
+  test(
+    "panel_connection_established detects real established TCP to dst:port",
+    async () => {
+    const hasSs = spawnSync("bash", ["-c", "command -v ss >/dev/null"]);
+    if (hasSs.status !== 0) return;
+
+    const server = createServer((socket) => {
+      socket.on("data", () => undefined);
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+    const port = (server.address() as AddressInfo).port;
+    const client = connect(port, "127.0.0.1");
+    await new Promise<void>((resolve, reject) => {
+      client.once("error", reject);
+      client.once("connect", () => resolve());
+    });
+
+    const fn = renderPanelConnectionEstablishedBashFunction(5);
+    const okRes = spawnSync("bash", [
+      "-c",
+      `set -euo pipefail
+${fn}
+panel_connection_established 127.0.0.1 ${port}
+echo OK`,
+    ]);
+    expect(okRes.status).toBe(0);
+    expect(okRes.stdout.toString()).toContain("OK");
+
+    const badPort = port < 65535 ? port + 1 : port - 1;
+    const fnFast = renderPanelConnectionEstablishedBashFunction(1);
+    const failRes = spawnSync("bash", [
+      "-c",
+      `set -euo pipefail
+${fnFast}
+if panel_connection_established 127.0.0.1 ${badPort}; then exit 2; fi
+echo FAIL_OK`,
+    ]);
+    expect(failRes.status).toBe(0);
+    expect(failRes.stdout.toString()).toContain("FAIL_OK");
+
+    client.destroy();
+    server.close();
+    },
+    15_000,
+  );
 });
 
 describe("waitForLocalSshBanner", () => {
