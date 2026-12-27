@@ -9,7 +9,11 @@ import {
   renderMgmtBridgeRepointScheduleScript,
   renderPanelConnectionEstablishedBashFunction,
 } from "../vpn/mgmtTunnelConfig";
-import { renderRemoteSshBannerWaitScript, waitForLocalSshBanner } from "./repointMgmtTunnels";
+import {
+  renderRemoteBridgeRepointStatusWaitScript,
+  renderRemoteSshBannerWaitScript,
+  waitForLocalSshBanner,
+} from "./repointMgmtTunnels";
 
 describe("mgmt bridge repoint renderers", () => {
   test("schedule script validates config and prints BRIDGE_REPOINT_SCHEDULED", () => {
@@ -27,6 +31,14 @@ describe("mgmt bridge repoint renderers", () => {
     expect(script).toContain("rm -f /etc/vpn-manager-mgmt/repoint-*.sh");
     expect(script).toContain("rm -f /etc/vpn-manager-mgmt/bridge.json.repoint-bak-*");
     expect(script).not.toMatch(/systemd-run[^\n]*&\s*$/m);
+  });
+
+  test("renderRemoteBridgeRepointStatusWaitScript polls status file", () => {
+    const script = renderRemoteBridgeRepointStatusWaitScript("p1-abc", 12);
+    expect(script).toContain("repoint-p1-abc.status");
+    expect(script).toContain("BRIDGE_REPOINT_OK");
+    expect(script).toContain("BRIDGE_REPOINT_FAIL=");
+    expect(script).toContain("seq 1 12");
   });
 
   test("renderRemoteSshBannerWaitScript uses wall-clock deadline", () => {

@@ -26,7 +26,6 @@ import { recordTransferStep } from "./panelTransfer";
 import { resolveProfileSshConnection } from "./profileSshConn";
 import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
 import {
-  defaultProbeLocalPort,
   execSshWithMgmtTunnelFallback,
   type LocalPortProbeFn,
 } from "../vpn/mgmtTunnelTransport";
@@ -113,19 +112,56 @@ exit 1
 `;
 }
 
-async function waitForTunnelBannerOnPrimary(
+export function renderRemoteBridgeRepointStatusWaitScript(
+  repointId: string,
+  waitSec = 90,
+): string {
+  const safeId = repointId.replace(/[^a-zA-Z0-9_-]/g, "") || "repoint";
+  const statusFile = `/etc/vpn-manager-mgmt/repoint-${safeId}.status`;
+  const sec = Math.max(1, Math.min(300, Math.floor(waitSec)));
+  return `set -euo pipefail
+STATUS_FILE='${statusFile.replace(/'/g, `'\\''`)}'
+for _ in $(seq 1 ${sec}); do
+  if [ -f "$STATUS_FILE" ]; then
+    if grep -q '^BRIDGE_REPOINT_OK' "$STATUS_FILE" 2>/dev/null; then
+      echo BRIDGE_REPOINT_OK
+      exit 0
+    fi
+    if grep -q '^BRIDGE_REPOINT_FAIL=' "$STATUS_FILE" 2>/dev/null; then
+      cat "$STATUS_FILE"
+      exit 1
+    fi
+  fi
+  sleep 1
+done
+echo BRIDGE_REPOINT_TIMEOUT
+exit 1
+`;
+}
+
+async function waitForRemoteBridgeRepointStatus(
   deps: PanelTransferDeps,
-  opts: { primarySsh?: ProfileSshTarget; runPortalLocally?: boolean; localPort: number },
-): Promise<boolean> {
-  if (opts.runPortalLocally) {
-    return waitForLocalSshBanner(defaultProbeLocalPort, opts.localPort);
-  }
-  if (!opts.primarySsh) return false;
-  const res = await execSshWithMgmtTunnelFallback(deps.sshExec, opts.primarySsh, {
-    remoteScript: renderRemoteSshBannerWaitScript(opts.localPort),
-    timeoutMs: 60_000,
+  conn: ProfileSshTarget,
+  repointId: string,
+  timeoutMs = 90_000,
+): Promise<{ ok: boolean; detail: string }> {
+  const res = await execSshWithMgmtTunnelFallback(deps.sshExec, conn, {
+    remoteScript: renderRemoteBridgeRepointStatusWaitScript(
+      repointId,
+      Math.ceil(timeoutMs / 1000),
+    ),
+    timeoutMs: timeoutMs + 10_000,
   });
-  return res.code === 0 && res.stdout.includes("BANNER_OK");
+  if (res.code === 0 && res.stdout.includes("BRIDGE_REPOINT_OK")) {
+    return { ok: true, detail: "bridge repointed" };
+  }
+  const failLine =
+    res.stdout.split("\n").find((line) => line.startsWith("BRIDGE_REPOINT_FAIL=")) ??
+    res.stdout.trim().slice(0, 300);
+  return {
+    ok: false,
+    detail: failLine || res.stderr.trim().slice(0, 300) || "bridge repoint status timeout",
+  };
 }
 
 function parseRepointSchedule(stdout: string): {
@@ -308,27 +344,20 @@ export async function repointMgmtTunnels(opts: {
         continue;
       }
 
-      const bannerOk = await waitForTunnelBannerOnPrimary(opts.deps, {
-        primarySsh: opts.primarySsh,
-        runPortalLocally: opts.runPortalLocally,
-        localPort: tunnelRow.local_port,
-      });
-      if (!bannerOk) {
-        perTunnel.push({
-          profileId: t.profile_id,
-          label,
-          ok: false,
-          detail: `SSH banner not seen on primary :${tunnelRow.local_port} within 45s`,
-        });
-        continue;
-      }
-
+      const repointStatus = await waitForRemoteBridgeRepointStatus(
+        opts.deps,
+        conn,
+        parsed.repointId!,
+      );
       perTunnel.push({
         profileId: t.profile_id,
         label,
-        ok: true,
-        detail: "bridge repointed",
+        ok: repointStatus.ok,
+        detail: repointStatus.detail,
       });
+      if (!repointStatus.ok) {
+        continue;
+      }
     } catch (e) {
       perTunnel.push({
         profileId: t.profile_id,
