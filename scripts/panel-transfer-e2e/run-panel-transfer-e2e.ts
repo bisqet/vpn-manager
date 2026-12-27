@@ -494,7 +494,8 @@ async function runSuite(docker: string, runIndex: number) {
       }
     });
     await waitForMgmtTunnelBanner(
-      SOURCE.sshPort,
+      docker,
+      "source-panel",
       mgmtTunnel.localPort,
       "before transfer (source portal)",
     );
@@ -527,7 +528,8 @@ async function runSuite(docker: string, runIndex: number) {
     log("panel transfer execute OK");
 
     await waitForMgmtTunnelBanner(
-      TRANSFER_TARGET.sshPort,
+      docker,
+      "transfer-target",
       mgmtTunnel.localPort,
       "after transfer (target portal)",
     );
@@ -591,7 +593,8 @@ async function runSuite(docker: string, runIndex: number) {
     }
     await assertRole(source, "primary", "after promote");
     await waitForMgmtTunnelBanner(
-      SOURCE.sshPort,
+      docker,
+      "source-panel",
       mgmtTunnel.localPort,
       "after promote (source portal)",
     );

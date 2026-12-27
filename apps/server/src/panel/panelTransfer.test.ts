@@ -308,6 +308,13 @@ describe("panelTransfer", () => {
   120_000,
   );
 
+  test("buildMgmtTunnelPanelHostPatchSql updates tunnel rows and panel settings", () => {
+    const sql = buildMgmtTunnelPanelHostPatchSql("panel-new.example.test");
+    expect(sql).toContain("vpn_profile_mgmt_tunnels");
+    expect(sql).toContain("mgmt_tunnel_panel_settings");
+    expect(sql).toContain("panel-new.example.test");
+  });
+
   test("nginx rollback script is emitted on configure failure path", () => {
     const script = renderPanelNginxRollbackScript([
       "/etc/nginx/sites-available/vpn-manager-panel-x.conf",
