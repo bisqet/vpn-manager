@@ -117,4 +117,69 @@ describe("userProvisioning background relay sync", () => {
       applySpy.mockRestore();
     }
   });
+
+  test("creating a relay pair provisions relay subscribers for users already linked to the chain", async () => {
+    const app = createApp(db, env, {
+      users: {
+        sshExec: async () => ({ stdout: "", stderr: "", code: 0 }),
+      },
+    });
+
+    const entryId = seedProfile("entry", "198.51.100.12");
+    const exitId = seedProfile("exit", "203.0.113.22");
+    const chainRes = await app.request("/api/chains", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: `${SESSION_COOKIE}=session-token`,
+      },
+      body: JSON.stringify({ name: "Pending relay chain", vpnProfileIds: [entryId, exitId] }),
+    });
+    expect(chainRes.status).toBe(201);
+    const chain = (await chainRes.json()) as { id: number };
+
+    const userId = crypto.randomUUID();
+    const token = crypto.randomUUID();
+    db.query(
+      `INSERT INTO vpn_users (id, name, subscription_token, enabled, traffic_limit_bytes, expire_at)
+       VALUES (?, ?, ?, 1, 0, 0)`,
+    ).run(userId, "Carol", token);
+
+    const pending = await grantUserChainAccess({
+      db,
+      masterKey: env.masterKey,
+      userId,
+      userName: "Carol",
+      userSubscriptionToken: token,
+      userEnabled: true,
+      chainId: chain.id,
+      deferRelayApply: true,
+    });
+    expect(pending.status).toBe("no_relay");
+
+    const pairRes = await app.request("/api/relay-pairs", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: `${SESSION_COOKIE}=session-token`,
+      },
+      body: JSON.stringify({
+        name: "Pair for pending users",
+        entryProfileId: entryId,
+        exitProfileId: exitId,
+        config: {
+          entryAddresses: { ipv4: "203.0.113.3", ipv6: "2001:db8::3" },
+          exitAddresses: { ipv4: "203.0.113.4", ipv6: "2001:db8::4" },
+        },
+      }),
+    });
+    expect(pairRes.status).toBe(201);
+
+    const link = db
+      .query<{ relay_subscriber_id: number | null }, [string, number]>(
+        "SELECT relay_subscriber_id FROM vpn_user_chains WHERE user_id = ? AND chain_id = ?",
+      )
+      .get(userId, chain.id);
+    expect(link?.relay_subscriber_id).not.toBeNull();
+  });
 });

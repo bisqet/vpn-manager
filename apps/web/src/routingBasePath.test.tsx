@@ -9,14 +9,15 @@ import { getRouterBasename, withAppBase } from "./basePath";
 const SECRET = "secret1234567890";
 
 describe("web base path routing", () => {
-  test("withAppBase prefixes API paths from injected global", () => {
-    window.__VPN_MANAGER_BASE_PATH__ = `/${SECRET}`;
+  test("withAppBase prefixes API paths from base href tag", () => {
+    const base = document.createElement("base");
+    base.setAttribute("href", `/${SECRET}/`);
+    document.head.appendChild(base);
     expect(withAppBase("/api/auth/me")).toBe(`/${SECRET}/api/auth/me`);
-    delete window.__VPN_MANAGER_BASE_PATH__;
+    document.head.removeChild(base);
   });
 
-  test("getRouterBasename uses base href when global is absent", () => {
-    delete window.__VPN_MANAGER_BASE_PATH__;
+  test("getRouterBasename uses base href", () => {
     const base = document.createElement("base");
     base.setAttribute("href", `/${SECRET}/`);
     document.head.appendChild(base);
@@ -25,7 +26,9 @@ describe("web base path routing", () => {
   });
 
   test("Navigate to /vpns keeps browser path under secret prefix", async () => {
-    window.__VPN_MANAGER_BASE_PATH__ = `/${SECRET}`;
+    const base = document.createElement("base");
+    base.setAttribute("href", `/${SECRET}/`);
+    document.head.appendChild(base);
     window.location.href = `http://localhost/${SECRET}/`;
 
     const container = document.createElement("div");
@@ -46,11 +49,13 @@ describe("web base path routing", () => {
     expect(window.location.pathname).toBe(`/${SECRET}/vpns`);
     root.unmount();
     document.body.removeChild(container);
-    delete window.__VPN_MANAGER_BASE_PATH__;
+    document.head.removeChild(base);
   });
 
   test("unauthenticated /vpns redirects to /login under secret prefix without fetching profiles", async () => {
-    window.__VPN_MANAGER_BASE_PATH__ = `/${SECRET}`;
+    const base = document.createElement("base");
+    base.setAttribute("href", `/${SECRET}/`);
+    document.head.appendChild(base);
     window.location.href = `http://localhost/${SECRET}/vpns`;
 
     const fetchedUrls: string[] = [];
@@ -101,7 +106,7 @@ describe("web base path routing", () => {
       globalThis.fetch = origFetch;
       root.unmount();
       document.body.removeChild(container);
-      delete window.__VPN_MANAGER_BASE_PATH__;
+      document.head.removeChild(base);
     }
   });
 });

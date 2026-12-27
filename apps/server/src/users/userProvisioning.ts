@@ -359,6 +359,44 @@ export async function grantUserChainAccess(input: {
   });
 }
 
+export async function provisionPendingRelaySubscribersForChain(input: {
+  db: Database;
+  masterKey: Uint8Array;
+  sshExec?: SshExecFn;
+  chainId: number;
+  deferRelayApply?: boolean;
+}): Promise<ChainSyncResult[]> {
+  const pending = input.db
+    .query<
+      { user_id: string; name: string; subscription_token: string; enabled: number },
+      [number]
+    >(
+      `SELECT u.id AS user_id, u.name, u.subscription_token, u.enabled
+       FROM vpn_user_chains vuc
+       JOIN vpn_users u ON u.id = vuc.user_id
+       WHERE vuc.chain_id = ? AND vuc.relay_subscriber_id IS NULL`,
+    )
+    .all(input.chainId);
+
+  const results: ChainSyncResult[] = [];
+  for (const row of pending) {
+    results.push(
+      await grantUserChainAccess({
+        db: input.db,
+        masterKey: input.masterKey,
+        sshExec: input.sshExec,
+        userId: row.user_id,
+        userName: row.name,
+        userSubscriptionToken: row.subscription_token,
+        userEnabled: row.enabled === 1,
+        chainId: input.chainId,
+        deferRelayApply: input.deferRelayApply,
+      }),
+    );
+  }
+  return results;
+}
+
 export async function revokeUserChainAccess(input: {
   db: Database;
   masterKey: Uint8Array;

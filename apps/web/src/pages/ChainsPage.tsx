@@ -87,6 +87,13 @@ type EditorState =
   | { mode: "create" }
   | { mode: "edit"; chainId: number };
 
+function editorTargetKey(state: EditorState): string {
+  return state.mode === "create" ? "create" : `edit:${state.chainId}`;
+}
+
+const EMPTY_VPN_PROFILES: VpnProfile[] = [];
+const EMPTY_CHAINS: Chain[] = [];
+
 function fetchProfiles() {
   return apiFetch<VpnProfile[]>("/api/profiles");
 }
@@ -270,33 +277,63 @@ export default function ChainsPage() {
   const [hopRows, setHopRows] = useState<HopRow[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
   const userRequestedCreateRef = useRef(false);
+  const editorLoadedTargetRef = useRef<string | null>(null);
+  const createHopsUserEditedRef = useRef(false);
+  const kindsUserTouchedRef = useRef(false);
   const [createCdnEnabled, setCreateCdnEnabled] = useState(false);
   const [createCdnProvider, setCreateCdnProvider] = useState<"yandex-cdn" | "vk-cdn" | "custom">("vk-cdn");
   const [createCdnDomain, setCreateCdnDomain] = useState("");
   const [createCdnPath, setCreateCdnPath] = useState("/assets/v2/feed");
 
-  const profiles = profilesQuery.data ?? [];
-  const chains = chainsQuery.data ?? [];
+  const profiles = profilesQuery.data ?? EMPTY_VPN_PROFILES;
+  const chains = chainsQuery.data ?? EMPTY_CHAINS;
   const selectedChain =
     editorState.mode === "edit"
       ? chains.find((chain) => chain.id === editorState.chainId) ?? null
       : null;
 
   useEffect(() => {
+    const targetKey = editorTargetKey(editorState);
+    if (editorLoadedTargetRef.current === targetKey) {
+      return;
+    }
+
     if (editorState.mode === "edit") {
       const chain = chains.find((item) => item.id === editorState.chainId);
       if (!chain) {
         return;
       }
-
+      editorLoadedTargetRef.current = targetKey;
+      createHopsUserEditedRef.current = false;
+      kindsUserTouchedRef.current = false;
       setChainName(chain.name);
       setHopRows(chainHopRowsFromChain(chain));
+      applyDraftEnabledKindsForChain(chain);
       setFormError(null);
       return;
     }
 
+    editorLoadedTargetRef.current = targetKey;
+    createHopsUserEditedRef.current = false;
+    kindsUserTouchedRef.current = false;
     setChainName("");
     setFormError(null);
+    setHopRows([]);
+  }, [chains, editorState]);
+
+  useEffect(() => {
+    if (editorState.mode !== "create") {
+      return;
+    }
+    if (editorLoadedTargetRef.current !== "create") {
+      return;
+    }
+    if (createHopsUserEditedRef.current) {
+      return;
+    }
+    if (hopRows.length > 0) {
+      return;
+    }
     if (profiles.length >= 2) {
       setHopRows([
         { key: nextHopKeyRef.current++, vpnProfileId: String(profiles[0].id) },
@@ -304,10 +341,29 @@ export default function ChainsPage() {
       ]);
     } else if (profiles.length === 1) {
       setHopRows([{ key: nextHopKeyRef.current++, vpnProfileId: String(profiles[0].id) }]);
-    } else {
-      setHopRows([]);
     }
-  }, [chains, editorState, profiles]);
+  }, [editorState.mode, hopRows.length, profiles]);
+
+  useEffect(() => {
+    if (kindsUserTouchedRef.current) {
+      return;
+    }
+    if (draftEnabledKinds.size > 0) {
+      return;
+    }
+    if (catalogKindIds.length === 0) {
+      return;
+    }
+    if (editorState.mode === "edit") {
+      const chain = chains.find((item) => item.id === editorState.chainId);
+      if (!chain) {
+        return;
+      }
+      applyDraftEnabledKindsForChain(chain);
+      return;
+    }
+    setDraftEnabledKinds(new Set(catalogKindIds));
+  }, [catalogKindIds, chains, draftEnabledKinds.size, editorState]);
 
   useEffect(() => {
     if (
@@ -565,6 +621,8 @@ export default function ChainsPage() {
   }
 
   function loadChainIntoEditor(chain: Chain) {
+    editorLoadedTargetRef.current = editorTargetKey({ mode: "edit", chainId: chain.id });
+    kindsUserTouchedRef.current = false;
     setEditorState({ mode: "edit", chainId: chain.id });
     setChainName(chain.name);
     setHopRows(chainHopRowsFromChain(chain));
@@ -572,7 +630,51 @@ export default function ChainsPage() {
     setFormError(null);
   }
 
+  function fillDefaultCreateHopRows() {
+    if (profiles.length >= 2) {
+      setHopRows([
+        { key: nextHopKeyRef.current++, vpnProfileId: String(profiles[0].id) },
+        { key: nextHopKeyRef.current++, vpnProfileId: String(profiles[1].id) },
+      ]);
+    } else if (profiles.length === 1) {
+      setHopRows([{ key: nextHopKeyRef.current++, vpnProfileId: String(profiles[0].id) }]);
+    } else {
+      setHopRows([]);
+    }
+  }
+
+  function handleResetEditor() {
+    setFormError(null);
+    if (editorState.mode === "edit") {
+      const chain = selectedChain;
+      if (!chain) {
+        return;
+      }
+      editorLoadedTargetRef.current = editorTargetKey(editorState);
+      kindsUserTouchedRef.current = false;
+      setChainName(chain.name);
+      setHopRows(chainHopRowsFromChain(chain));
+      applyDraftEnabledKindsForChain(chain);
+      return;
+    }
+
+    editorLoadedTargetRef.current = "create";
+    createHopsUserEditedRef.current = false;
+    kindsUserTouchedRef.current = false;
+    setChainName("");
+    setCreateCdnEnabled(false);
+    setCreateCdnDomain("");
+    setCreateCdnPath("/assets/v2/feed");
+    if (catalogKindIds.length > 0) {
+      setDraftEnabledKinds(new Set(catalogKindIds));
+    } else {
+      setDraftEnabledKinds(new Set());
+    }
+    fillDefaultCreateHopRows();
+  }
+
   function handleToggleDraftProfileKind(kind: string) {
+    kindsUserTouchedRef.current = true;
     setDraftEnabledKinds((current) => {
       const next = new Set(current);
       if (next.has(kind)) {
@@ -590,34 +692,33 @@ export default function ChainsPage() {
 
   function handleNewChain() {
     userRequestedCreateRef.current = true;
+    editorLoadedTargetRef.current = null;
     setEditorState({ mode: "create" });
     setCreateCdnEnabled(false);
     setCreateCdnDomain("");
     setCreateCdnPath("/assets/v2/feed");
-    if (catalogKindIds.length > 0) {
-      setDraftEnabledKinds(new Set(catalogKindIds));
-    }
-    if (profiles.length >= 2) {
-      setHopRows([
-        { key: nextHopKeyRef.current++, vpnProfileId: String(profiles[0].id) },
-        { key: nextHopKeyRef.current++, vpnProfileId: String(profiles[1].id) },
-      ]);
-    } else if (profiles.length === 1) {
-      setHopRows([{ key: nextHopKeyRef.current++, vpnProfileId: String(profiles[0].id) }]);
+  }
+
+  function markCreateHopsEdited() {
+    if (editorState.mode === "create") {
+      createHopsUserEditedRef.current = true;
     }
   }
 
   function handleAddHop() {
+    markCreateHopsEdited();
     setHopRows((current) => [...current, makeHopRow()]);
     setFormError(null);
   }
 
   function handleRemoveHop(key: number) {
+    markCreateHopsEdited();
     setHopRows((current) => current.filter((row) => row.key !== key));
     setFormError(null);
   }
 
   function handleMoveHop(index: number, direction: -1 | 1) {
+    markCreateHopsEdited();
     setHopRows((current) => {
       const nextIndex = index + direction;
       if (nextIndex < 0 || nextIndex >= current.length) {
@@ -632,6 +733,7 @@ export default function ChainsPage() {
   }
 
   function handleHopChange(key: number, vpnProfileId: string) {
+    markCreateHopsEdited();
     setHopRows((current) =>
       current.map((row) => (row.key === key ? { ...row, vpnProfileId } : row)),
     );
@@ -1164,7 +1266,7 @@ export default function ChainsPage() {
           <div style={editorActionsStyle}>
             <button
               disabled={isSaving}
-              onClick={handleNewChain}
+              onClick={handleResetEditor}
               style={ghostButtonStyle}
               type="button"
             >
