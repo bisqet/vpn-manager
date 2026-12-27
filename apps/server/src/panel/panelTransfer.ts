@@ -17,7 +17,6 @@ import {
   getPanelControlPlane,
   isPrimaryPanel,
   promotePanelControlPlane,
-  recordLastPromote,
   recordLastTransfer,
   setPanelRole,
   setStandbyMirrorConfig,
