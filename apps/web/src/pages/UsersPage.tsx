@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState, type CSSProperties, type FormEvent } from "react";
 import { Link, useBeforeUnload, useBlocker } from "react-router-dom";
 import { UnsavedChangesDialog } from "../components/UnsavedChangesDialog";
-import { apiFetch, ApiError } from "../api/client";
+import { ApiError } from "../api/client";
 import {
   createVpnUser,
   deleteVpnUser,
@@ -20,30 +20,16 @@ import {
   type VpnUserStatus,
 } from "../api/users";
 import {
+  chainRouteLabel,
+  chainsQueryKey,
+  fetchChains,
+  type Chain,
+} from "../api/chains";
+import {
   buildChainAccessPatchBody,
   chainIdsEqual,
   hasChainIdDiff,
 } from "./userChainAccess";
-
-type ChainRelayInfo = {
-  relayPairId: number;
-  applyStatus: string;
-  protocols: string[];
-  cdnFallbackEnabled: boolean;
-};
-
-type ChainHop = {
-  position: number;
-  vpnProfileId: number;
-  vpnProfileLabel: string;
-};
-
-type ChainItem = {
-  id: number;
-  name: string;
-  hops: ChainHop[];
-  relay?: ChainRelayInfo;
-};
 
 type EditDraft = {
   name: string;
@@ -57,7 +43,7 @@ function getErrorMessage(err: unknown): string {
   return "Request failed";
 }
 
-function chainStatusBadge(chain: ChainItem): { label: string; bg: string; fg: string; border: string } {
+function chainStatusBadge(chain: Chain): { label: string; bg: string; fg: string; border: string } {
   const status = chain.relay?.applyStatus;
   if (status === "applied") {
     return { label: "Ready", bg: "#dcfce7", fg: "#166534", border: "#86efac" };
@@ -148,17 +134,6 @@ function formatLastSeen(isoOrSql: string | null | undefined): string {
   return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-export function chainRouteLabel(chain: ChainItem): string {
-  if (chain.hops.length === 0) return "No servers";
-  const labels = chain.hops
-    .slice()
-    .sort((a, b) => a.position - b.position)
-    .map((h) => h.vpnProfileLabel.trim())
-    .filter((label) => label.length > 0);
-  if (labels.length === 0) return "No servers";
-  return labels.join(" → ");
-}
-
 export default function UsersPage() {
   const queryClient = useQueryClient();
   const [newName, setNewName] = useState("");
@@ -188,8 +163,8 @@ export default function UsersPage() {
   });
 
   const chainsQuery = useQuery({
-    queryKey: ["chains"],
-    queryFn: () => apiFetch<ChainItem[]>("/api/chains"),
+    queryKey: chainsQueryKey,
+    queryFn: fetchChains,
   });
 
   const chains = chainsQuery.data ?? [];
@@ -241,7 +216,7 @@ export default function UsersPage() {
   async function refreshAll() {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: vpnUsersQueryKey }),
-      queryClient.invalidateQueries({ queryKey: ["chains"] }),
+      queryClient.invalidateQueries({ queryKey: chainsQueryKey }),
     ]);
   }
 

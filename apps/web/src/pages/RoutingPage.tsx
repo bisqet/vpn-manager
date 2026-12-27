@@ -1,22 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CSSProperties, FormEvent, MutableRefObject } from "react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { chainsQueryKey, fetchChains } from "../api/chains";
 import { ApiError, apiFetch } from "../api/client";
-
-const chainsQueryKey = ["chains"] as const;
-
-type ChainHop = {
-  id: number;
-  position: number;
-  vpnProfileId: number;
-  label: string;
-};
-
-type Chain = {
-  id: number;
-  name: string;
-  hops: ChainHop[];
-};
 
 type DefaultAction = "use_chain" | "direct" | "block";
 type MatchKind = "domain" | "cidr";
@@ -59,10 +45,6 @@ type RuleRow = {
 
 function routingProfileQueryKey(chainHopId: number) {
   return ["routing", "by-hop", chainHopId] as const;
-}
-
-function fetchChains() {
-  return apiFetch<Chain[]>("/api/chains");
 }
 
 function fetchRoutingProfileByHop(chainHopId: number) {

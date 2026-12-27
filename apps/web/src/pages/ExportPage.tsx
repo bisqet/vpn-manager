@@ -1,17 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import type { CSSProperties } from "react";
 import { useEffect, useMemo, useState } from "react";
-import { ApiError, apiFetch } from "../api/client";
+import { chainsQueryKey, fetchChains } from "../api/chains";
+import { ApiError } from "../api/client";
 import { withAppBase } from "../basePath";
-
-type Chain = {
-  id: number;
-  name: string;
-};
-
-function fetchChains() {
-  return apiFetch<Chain[]>("/api/chains");
-}
 
 function getErrorMessage(error: unknown) {
   if (error instanceof ApiError) {
@@ -82,7 +74,7 @@ async function downloadExport(chainId: number) {
 
 export default function ExportPage({ compact = false }: { compact?: boolean }) {
   const chainsQuery = useQuery({
-    queryKey: ["chains"],
+    queryKey: chainsQueryKey,
     queryFn: fetchChains,
   });
 

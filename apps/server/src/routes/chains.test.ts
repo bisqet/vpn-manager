@@ -1069,4 +1069,44 @@ describe("chainsRoutes", () => {
       );
     expect(nullDefault?.enabled_relay_profile_kinds).toBeNull();
   });
+
+  test("GET /api/chains exposes stable chain and hop keys (sync with apps/web/src/api/chains.ts)", async () => {
+    const CHAIN_LIST_ITEM_KEYS = [
+      "id",
+      "name",
+      "vpnProfileIds",
+      "hops",
+      "enabledRelayProfileKinds",
+    ] as const;
+    const CHAIN_HOP_KEYS = ["id", "position", "vpnProfileId", "label"] as const;
+
+    const app = createApp(db, env);
+    const firstProfileId = seedVpnProfile("HopKeysA");
+    const secondProfileId = seedVpnProfile("HopKeysB");
+
+    const createRes = await app.request("/api/chains", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: `${SESSION_COOKIE}=session-token`,
+      },
+      body: JSON.stringify({
+        name: "Contract chain",
+        vpnProfileIds: [firstProfileId, secondProfileId],
+      }),
+    });
+    expect(createRes.status).toBe(201);
+
+    const listRes = await app.request("/api/chains", {
+      headers: { Cookie: `${SESSION_COOKIE}=session-token` },
+    });
+    expect(listRes.status).toBe(200);
+    const list = (await listRes.json()) as Array<Record<string, unknown>>;
+    expect(list.length).toBeGreaterThan(0);
+    const chain = list[0]!;
+    expect(Object.keys(chain).sort()).toEqual([...CHAIN_LIST_ITEM_KEYS].sort());
+    const hops = chain.hops as Array<Record<string, unknown>>;
+    expect(hops.length).toBe(2);
+    expect(Object.keys(hops[0]!).sort()).toEqual([...CHAIN_HOP_KEYS].sort());
+  });
 });
