@@ -216,29 +216,70 @@ else
 fi
 `;
 
+export type EpochProbeNodeResult = {
+  reachable: boolean;
+  epoch: number | null;
+  detail: string;
+};
+
 export async function highestOwnerEpochOnReachableProfiles(opts: {
   db: Database;
   masterKey: Uint8Array;
   sshExec: import("../vpn/sshExec").SshExecFn;
+  overallDeadlineMs?: number;
+  onNodeProbed?: (
+    node: { profileId: number; label: string },
+    result: EpochProbeNodeResult,
+  ) => void;
 }): Promise<number> {
   const settings = getAppSettings(opts.db);
+  const localEpoch = getPanelControlPlane(opts.db).epoch;
   if (!settings.vpnSshEnabled) {
-    return getPanelControlPlane(opts.db).epoch;
+    return localEpoch;
   }
-  let maxEpoch = getPanelControlPlane(opts.db).epoch;
-  const rows = opts.db.query<{ id: number }, []>(`SELECT id FROM vpn_profiles ORDER BY id`).all();
+  let maxEpoch = localEpoch;
+  const deadline = Date.now() + (opts.overallDeadlineMs ?? 15_000);
+  const rows = opts.db
+    .query<{ id: number; label: string }, []>(`SELECT id, label FROM vpn_profiles ORDER BY id`)
+    .all();
   const probes = rows.map(async (row) => {
+    const node = { profileId: row.id, label: row.label };
+    if (Date.now() > deadline) {
+      opts.onNodeProbed?.(node, {
+        reachable: false,
+        epoch: null,
+        detail: "unreachable (epoch probe deadline)",
+      });
+      return localEpoch;
+    }
     try {
       const conn = await resolveProfileSshConnection(opts.db, opts.masterKey, row.id);
       const res = await execSshWithMgmtTunnelFallback(opts.sshExec, conn, {
         remoteScript: READ_OWNER_SCRIPT,
         timeoutMs: 8_000,
+        readyTimeoutMs: 8_000,
+        maxAttempts: 2,
       });
-      if (res.code !== 0) return maxEpoch;
+      if (res.code !== 0) {
+        opts.onNodeProbed?.(node, {
+          reachable: false,
+          epoch: null,
+          detail: `ssh exit ${res.code}`,
+        });
+        return localEpoch;
+      }
       const owner = parseOwnerJson(res.stdout);
-      return owner?.epoch ?? maxEpoch;
-    } catch {
-      return maxEpoch;
+      const epoch = owner?.epoch ?? null;
+      opts.onNodeProbed?.(node, {
+        reachable: true,
+        epoch,
+        detail: epoch != null ? `epoch=${epoch}` : "no owner stamp",
+      });
+      return epoch ?? localEpoch;
+    } catch (e) {
+      const detail = e instanceof Error ? e.message : String(e);
+      opts.onNodeProbed?.(node, { reachable: false, epoch: null, detail });
+      return localEpoch;
     }
   });
   const epochs = await Promise.all(probes);

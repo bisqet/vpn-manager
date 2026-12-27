@@ -56,6 +56,23 @@ describe("mgmtTunnelTransport SSH fallback", () => {
     expect(attempts).toBe(1);
   });
 
+  test("maxAttempts caps direct fallback retries", async () => {
+    const calls: unknown[] = [];
+    const sshExec: SshExecFn = async (args) => {
+      calls.push(args.host);
+      throw new Error("Connection lost before handshake");
+    };
+    await expect(
+      execSshWithMgmtTunnelFallback(sshExec, targetViaTunnel, {
+        remoteScript: "true",
+        timeoutMs: 3_000,
+        readyTimeoutMs: 50,
+        maxAttempts: 2,
+      }),
+    ).rejects.toThrow();
+    expect(calls.length).toBe(2);
+  });
+
   test("classifies handshake errors as transport not auth", () => {
     expect(isSshTransportError("Connection lost before handshake")).toBe(true);
     expect(isNetworkUnreachableSshError("Connection lost before handshake")).toBe(true);

@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import type { Database as DatabaseType } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
+import { lookup } from "node:dns/promises";
 import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
@@ -16,6 +17,7 @@ import {
   getPanelControlPlane,
   isPrimaryPanel,
   promotePanelControlPlane,
+  recordLastPromote,
   recordLastTransfer,
   setPanelRole,
   setStandbyMirrorConfig,
@@ -114,11 +116,15 @@ export type PanelTransferPreflightResult = {
   dnsReminders: string[];
 };
 
+export type TransferStepNodeRef = { profileId: number; label: string };
+
 export type TransferStepLog = {
   step: string;
-  status: "ok" | "skipped" | "fail" | "warning";
+  status: "running" | "ok" | "skipped" | "fail" | "warning";
   detail: string;
   durationMs: number;
+  at?: string;
+  node?: TransferStepNodeRef;
 };
 
 export type LocalExecFn = (args: {
@@ -657,10 +663,30 @@ export function recordTransferStep(
   detail: string,
   started: number,
   onRecorded?: (step: TransferStepLog) => void,
+  node?: TransferStepNodeRef,
 ) {
-  const entry: TransferStepLog = { step, status, detail, durationMs: Date.now() - started };
+  const entry: TransferStepLog = {
+    step,
+    status,
+    detail,
+    durationMs: status === "running" ? 0 : Date.now() - started,
+    at: new Date().toISOString(),
+    ...(node ? { node } : {}),
+  };
   steps.push(entry);
   onRecorded?.(entry);
+}
+
+export function logPanelPromoteStep(
+  jobId: string,
+  step: string,
+  status: TransferStepLog["status"],
+  detail: string,
+  node?: TransferStepNodeRef,
+) {
+  const nodeLabel = node?.label ?? "-";
+  const safe = detail.replace(/[\r\n]+/g, " ").slice(0, 400);
+  console.log(`[panel-promote] ${jobId} ${step} ${status} ${nodeLabel} ${safe}`);
 }
 
 export async function syncEnvAndServiceToTarget(
@@ -1433,16 +1459,59 @@ export class PanelPromoteConflictError extends Error {
   }
 }
 
+async function subscriptionDnsReminderForPromote(
+  db: DatabaseType,
+  panelHost: string,
+): Promise<string | null> {
+  const { effectiveSubscriptionBaseUrl } = resolveEffectiveSubscriptionBaseUrl(db);
+  const subHost = parseSubscriptionNginxHostname(effectiveSubscriptionBaseUrl);
+  if (!subHost) return null;
+  try {
+    const [subRecords, panelRecords] = await Promise.all([
+      lookup(subHost, { all: true }),
+      lookup(panelHost, { all: true }).catch(() => [] as { address: string }[]),
+    ]);
+    const panelIps = new Set(panelRecords.map((r) => r.address));
+    const matches = subRecords.some((r) => panelIps.has(r.address));
+    if (!matches) {
+      return `Update DNS for ${subHost} (subscription base URL) to point at the new panel (${panelHost}).`;
+    }
+  } catch {
+    return `Update DNS for ${subHost} (subscription base URL) to point at the new panel (${panelHost}).`;
+  }
+  return null;
+}
+
 export async function promoteStandbyPanel(
   db: DatabaseType,
   deps: PanelTransferDeps,
-  opts?: { instanceId?: string },
+  opts?: { instanceId?: string; jobId?: string },
 ) {
+  const jobId = opts?.jobId ?? "local";
+  const steps: TransferStepLog[] = [];
+  const startedAll = Date.now();
+  const record = (
+    step: string,
+    status: TransferStepLog["status"],
+    detail: string,
+    t0: number,
+    node?: TransferStepNodeRef,
+  ) => {
+    logPanelPromoteStep(jobId, step, status, detail, node);
+    recordTransferStep(steps, step, status, detail, t0, deps.onStepRecorded, node);
+  };
+
+  let t = Date.now();
+  record("promote_started", "running", "Promotion started", t);
+  record("promote_started", "ok", "Promotion started", t);
+
   if (isPrimaryPanel(db)) {
     throw new PanelPromoteConflictError("ALREADY_PRIMARY", "Panel is already primary");
   }
   const before = getPanelControlPlane(db);
   const identityPath = panelIdentityPathFromDeps(deps);
+  t = Date.now();
+  record("resolve_identity", "running", "Resolving local panel identity", t);
   const identity = await resolveLocalPanelIdentity(db, {
     masterKey: deps.masterKey,
     sshExec: deps.sshExec,
@@ -1452,13 +1521,37 @@ export async function promoteStandbyPanel(
   const localProfileId = identity.profileId;
   const panelHost = identity.panelHost;
   const formerPrimaryProfileId = resolveFormerPrimaryProfileId(db, before);
+  record(
+    "resolve_identity",
+    "ok",
+    `host=${panelHost} profile=${localProfileId ?? "none"}`,
+    t,
+  );
 
+  t = Date.now();
+  record("epoch_probe", "running", "Probing owner epochs on reachable nodes", t);
   const highestEpoch = await highestOwnerEpochOnReachableProfiles({
     db,
     masterKey: deps.masterKey,
     sshExec: deps.sshExec,
+    overallDeadlineMs: 15_000,
+    onNodeProbed: (node, result) => {
+      record(
+        "epoch_probe",
+        result.reachable ? "ok" : "warning",
+        result.detail,
+        t,
+        node,
+      );
+    },
   });
+  record("epoch_probe", "ok", `highest epoch ${highestEpoch}`, t);
+
   const nextEpoch = highestEpoch + 1;
+  record("epoch_selected", "ok", `using epoch ${nextEpoch}`, Date.now());
+
+  t = Date.now();
+  record("db_promoted", "running", "Promoting control plane in database", t);
   const instanceId = opts?.instanceId ?? randomUUID();
   const row = promotePanelControlPlane(db, { instanceId, epoch: nextEpoch });
   updateEnabledMgmtTunnelPanelHosts(db, panelHost);
@@ -1475,7 +1568,11 @@ export async function promoteStandbyPanel(
       mirror.standby_panel_host === panelHost)
   ) {
     clearStandbyMirrorConfig(db);
-  } else if (before.standby_source_url && formerPrimaryProfileId != null && formerPrimaryProfileId !== localProfileId) {
+  } else if (
+    before.standby_source_url &&
+    formerPrimaryProfileId != null &&
+    formerPrimaryProfileId !== localProfileId
+  ) {
     const { host, port } = panelHostPortFromUrl(before.standby_source_url);
     setStandbyMirrorConfig(db, {
       targetProfileId: formerPrimaryProfileId,
@@ -1486,6 +1583,12 @@ export async function promoteStandbyPanel(
   } else if (!before.standby_source_url) {
     clearStandbyMirrorConfig(db);
   }
+  record("db_promoted", "ok", `instance ${row.instance_id}`, t);
+
+  const warnings: string[] = [];
+  const dnsReminders: string[] = [];
+  const dnsNote = await subscriptionDnsReminderForPromote(db, panelHost);
+  if (dnsNote) dnsReminders.push(dnsNote);
 
   const repoint = await repointMgmtTunnels({
     db,
@@ -1494,31 +1597,75 @@ export async function promoteStandbyPanel(
     newPanelHost: panelHost,
     runPortalLocally: true,
     primaryProfileId: localProfileId ?? undefined,
+    steps,
+    onStepRecorded: deps.onStepRecorded,
+    cutoverAlreadySucceeded: true,
+    postScheduleDelayMs: 0,
   });
+  warnings.push(...repoint.warnings);
+  if (!repoint.ok) {
+    warnings.push(repoint.detail);
+  }
 
+  t = Date.now();
+  record("stamp_nodes", "running", "Stamping owner on reachable profiles", t);
   const stampResults = await stampOwnerOnReachableProfiles({
     db,
     masterKey: deps.masterKey,
     sshExec: deps.sshExec,
     instanceId: row.instance_id,
     epoch: row.epoch,
+    onNodeStamped: (node, result) => {
+      record(
+        "stamp_node",
+        result.ok ? "ok" : "warning",
+        result.detail,
+        t,
+        node,
+      );
+    },
   });
+  const stampedOk = stampResults.filter((r) => r.ok).length;
+  record(
+    "stamp_nodes",
+    stampedOk === stampResults.length ? "ok" : "warning",
+    `${stampedOk}/${stampResults.length} stamped`,
+    t,
+  );
 
   if (
-    repointFullySucceeded(repoint) &&
     formerPrimaryProfileId != null &&
     (localProfileId == null || formerPrimaryProfileId !== localProfileId)
   ) {
+    t = Date.now();
+    record("disable_former_portal", "running", `profile ${formerPrimaryProfileId}`, t);
     try {
       const formerSsh = await resolveProfileSshConnection(db, deps.masterKey, formerPrimaryProfileId);
       await execSshWithMgmtTunnelFallback(deps.sshExec, formerSsh, {
         remoteScript: `systemctl disable --now ${MGMT_PORTAL_SERVICE_NAME} 2>/dev/null || true`,
-        timeoutMs: 30_000,
+        timeoutMs: 15_000,
+        readyTimeoutMs: 8_000,
+        maxAttempts: 1,
       });
-    } catch {
-      /* best-effort */
+      record("disable_former_portal", "ok", "former portal service disabled", t);
+    } catch (e) {
+      const detail = e instanceof Error ? e.message : String(e);
+      warnings.push(`disable former portal: ${detail}`);
+      record("disable_former_portal", "warning", detail, t);
     }
   }
 
-  return { before, after: row, stampResults, repoint };
+  const durationMs = Date.now() - startedAll;
+  record("promote_finished", "ok", `completed in ${durationMs}ms`, startedAll);
+
+  return {
+    before,
+    after: row,
+    stampResults,
+    repoint,
+    steps,
+    warnings,
+    dnsReminders,
+    durationMs,
+  };
 }

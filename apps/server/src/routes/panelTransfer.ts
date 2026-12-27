@@ -3,7 +3,9 @@ import { Hono } from "hono";
 import {
   getPanelControlPlane,
   isPrimaryPanel,
+  parseLastPromote,
   parseLastTransfer,
+  recordLastPromote,
   standbyMirrorFromRow,
 } from "../panel/controlPlaneDb";
 import {
@@ -24,6 +26,7 @@ import {
   beginPanelTransferJob,
   failPanelTransferJob,
   finishPanelTransferJob,
+  getActivePanelTransferJob,
   getPanelTransferJob,
   panelTransferJobBusy,
   pushPanelTransferJobStep,
@@ -50,6 +53,8 @@ function statusDto(db: Database) {
     lastFencedAt: row.last_fenced_at,
     lastFencedReason: row.last_fenced_reason,
     lastTransfer: parseLastTransfer(row.last_transfer_json),
+    lastPromote: parseLastPromote(row.last_promote_json),
+    activeJob: getActivePanelTransferJob(),
     standbyMirror: standbyMirrorFromRow(row),
   };
 }
@@ -382,16 +387,40 @@ export function panelTransferRoutes(db: Database, opts: PanelTransferRouteOption
       databasePath: opts.databasePath,
       masterKey: opts.masterKey,
       copyFileToRemote: buildCopyFileToRemoteViaSsh(opts.sshExec),
+      onStepRecorded: (step) => pushPanelTransferJobStep(jobId, step),
     });
     void (async () => {
       try {
-        const promoted = await promoteStandbyPanel(db, deps, { instanceId: body.instanceId });
-        finishPanelTransferJob(jobId, {
-          ...statusDto(db),
-          stampResults: promoted.stampResults,
-          repoint: promoted.repoint,
-          previousEpoch: promoted.before.epoch,
-        }, true);
+        const promoted = await promoteStandbyPanel(db, deps, {
+          instanceId: body.instanceId,
+          jobId,
+        });
+        recordLastPromote(db, {
+          at: new Date().toISOString(),
+          jobId,
+          durationMs: promoted.durationMs,
+          steps: promoted.steps,
+          result: {
+            stampResults: promoted.stampResults,
+            repoint: promoted.repoint,
+            warnings: promoted.warnings,
+            dnsReminders: promoted.dnsReminders,
+            previousEpoch: promoted.before.epoch,
+            epoch: promoted.after.epoch,
+          },
+        });
+        finishPanelTransferJob(
+          jobId,
+          {
+            ...statusDto(db),
+            stampResults: promoted.stampResults,
+            repoint: promoted.repoint,
+            warnings: promoted.warnings,
+            dnsReminders: promoted.dnsReminders,
+            previousEpoch: promoted.before.epoch,
+          },
+          true,
+        );
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         failPanelTransferJob(jobId, msg);

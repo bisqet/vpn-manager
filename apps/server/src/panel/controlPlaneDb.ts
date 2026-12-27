@@ -22,6 +22,7 @@ export type PanelControlPlaneRow = {
   last_standby_sync_status: StandbySyncStatus;
   last_standby_sync_error: string | null;
   last_transfer_json: string | null;
+  last_promote_json: string | null;
   primary_public_panel_url: string | null;
   standby_source_profile_id: number | null;
   updated_at: string;
@@ -134,6 +135,32 @@ export function recordLastTransfer(db: Database, summary: PanelTransferSummary):
   db.query(
     `UPDATE panel_control_plane SET last_transfer_json = ?, updated_at = datetime('now') WHERE id = 1`,
   ).run(JSON.stringify(summary));
+}
+
+export type PanelPromotePersisted = {
+  at: string;
+  jobId: string;
+  durationMs: number;
+  steps: unknown[];
+  result: unknown;
+};
+
+export function recordLastPromote(db: Database, summary: PanelPromotePersisted): void {
+  getPanelControlPlane(db);
+  db.query(
+    `UPDATE panel_control_plane SET last_promote_json = ?, updated_at = datetime('now') WHERE id = 1`,
+  ).run(JSON.stringify(summary));
+}
+
+export function parseLastPromote(
+  raw: string | null,
+): PanelPromotePersisted | null {
+  if (!raw?.trim()) return null;
+  try {
+    return JSON.parse(raw) as PanelPromotePersisted;
+  } catch {
+    return null;
+  }
 }
 
 export function setStandbyTargetProfile(db: Database, profileId: number | null): void {

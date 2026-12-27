@@ -551,11 +551,20 @@ export function renderMgmtBridgeRepointScheduleScript(args: {
   const dialPort = Math.max(1, Math.min(65535, Math.floor(args.panelDialPort)));
   const backupFile = `/etc/vpn-manager-mgmt/bridge.json.repoint-bak-${safeId}`;
   const jobPath = `/etc/vpn-manager-mgmt/repoint-${safeId}.sh`;
+  const statusPath = `/etc/vpn-manager-mgmt/repoint-${safeId}.status`;
   const detachedBody = renderMgmtBridgeRepointDetachedJobScript(safeId);
   return `set -euo pipefail
 SERVICE=${MGMT_BRIDGE_SERVICE_NAME}
 if ! systemctl cat "$SERVICE" >/dev/null 2>&1; then
   echo BRIDGE_REPOINT_SKIP=not_installed
+  exit 0
+fi
+NEW_CFG=${shellSingleQuote(newCfg)}
+BACKUP=${shellSingleQuote(backupFile)}
+JOB_PATH=${shellSingleQuote(jobPath)}
+STATUS_PATH=${shellSingleQuote(statusPath)}
+if [ -f "$JOB_PATH" ] || [ -f "$STATUS_PATH" ]; then
+  echo BRIDGE_REPOINT_SCHEDULED repoint_id=${safeId} idempotent=1
   exit 0
 fi
 OLD_PID=$(systemctl show -p MainPID --value "$SERVICE" 2>/dev/null || echo 0)
@@ -568,13 +577,6 @@ if [ -z "$XRAY_BIN" ]; then
   exit 1
 fi
 install -d -m 700 /etc/vpn-manager-mgmt
-rm -f /etc/vpn-manager-mgmt/repoint-*.status 2>/dev/null || true
-rm -f /etc/vpn-manager-mgmt/repoint-*.ack 2>/dev/null || true
-rm -f /etc/vpn-manager-mgmt/repoint-*.sh 2>/dev/null || true
-rm -f /etc/vpn-manager-mgmt/bridge.json.repoint-bak-* 2>/dev/null || true
-NEW_CFG=${shellSingleQuote(newCfg)}
-BACKUP=${shellSingleQuote(backupFile)}
-JOB_PATH=${shellSingleQuote(jobPath)}
 cat > "$NEW_CFG" <<'VPN_MANAGER_BRIDGE_REPOINT_EOF'
 ${args.bridgeConfigJson}
 VPN_MANAGER_BRIDGE_REPOINT_EOF

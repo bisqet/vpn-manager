@@ -774,6 +774,9 @@ async function runSuite(docker: string, runIndex: number) {
     if (promoteJob.status !== "ok") {
       fail(`promote job failed: ${promoteJob.errorDetail ?? JSON.stringify(promoteJob)}`);
     }
+    if (!Array.isArray(promoteJob.steps) || promoteJob.steps.length < 2) {
+      fail(`promote job should record steps (got ${promoteJob.steps?.length ?? 0})`);
+    }
     const promote = { json: promoteJob.result as Record<string, unknown> };
     const epochAfterPromote = Number(promote.json?.epoch ?? 0);
     if (epochAfterPromote <= epochAfterXfer) {

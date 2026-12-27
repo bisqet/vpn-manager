@@ -13,6 +13,11 @@ export type StandbyMirrorStatus = {
   lastSyncError: string | null;
 };
 
+export type PanelTransferActiveJob = {
+  id: string;
+  kind: PanelTransferJob["kind"];
+};
+
 export type PanelTransferStatus = {
   instanceId: string;
   role: "primary" | "standby";
@@ -29,6 +34,14 @@ export type PanelTransferStatus = {
     newEpoch: number;
     targetInstanceId: string;
   } | null;
+  lastPromote: {
+    at: string;
+    jobId: string;
+    durationMs: number;
+    steps: TransferStep[];
+    result: unknown;
+  } | null;
+  activeJob: PanelTransferActiveJob | null;
   standbyMirror: StandbyMirrorStatus | null;
 };
 
@@ -61,9 +74,11 @@ export type PanelTransferPreflight = {
 
 export type TransferStep = {
   step: string;
-  status: "ok" | "skipped" | "fail" | "warning";
+  status: "running" | "ok" | "skipped" | "fail" | "warning";
   detail: string;
   durationMs: number;
+  at?: string;
+  node?: { profileId: number; label: string };
 };
 
 export type PanelTransferJob = {
