@@ -1,5 +1,11 @@
 import { useEffect, useState, type CSSProperties, type FormEvent } from "react";
 import { ApiError, apiFetch } from "../api/client";
+import {
+  buildDisplayedCdnOriginWarning,
+  cdnPathDiffersFromPrefill,
+  resolveCdnPathForDisplay,
+  type MgmtTunnelCdnEndpointHint,
+} from "./reverseTunnelCdnUi";
 import { YandexCdnVisualGuide } from "./YandexCdnVisualGuide";
 
 export type MgmtTunnelMode = "none" | "vless-reality" | "cdn-ws";
@@ -44,12 +50,6 @@ type MgmtTunnelSetupGuide = {
     hostHeader: string | null;
     panelLoopbackOriginPort: number;
   };
-};
-
-type MgmtTunnelCdnEndpointHint = {
-  deliveryDomain: string;
-  originServerLabel: string;
-  originIsPanel: boolean;
 };
 
 type MgmtTunnelGetResponse = {
@@ -157,23 +157,6 @@ async function copyText(text: string): Promise<boolean> {
     // fall through
   }
   return false;
-}
-
-function resolveCdnPathForDisplay(formPath: string, panelDefaultPath: string): string {
-  const trimmed = formPath.trim() || panelDefaultPath.trim();
-  if (!trimmed) return panelDefaultPath;
-  return trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
-}
-
-function liveCdnOriginWarning(
-  cdnDomain: string,
-  endpoints: MgmtTunnelCdnEndpointHint[],
-): string | null {
-  const trimmed = cdnDomain.trim();
-  if (!trimmed) return null;
-  const match = endpoints.find((e) => e.deliveryDomain.toLowerCase() === trimmed.toLowerCase());
-  if (!match || match.originIsPanel) return null;
-  return `CDN endpoint for ${match.deliveryDomain} uses origin server “${match.originServerLabel}”. For a CDN WebSocket management tunnel, the CDN origin must be this panel server.`;
 }
 
 function mergeSetupGuide(
@@ -375,7 +358,7 @@ export function ReverseTunnelModal({
         setRealitySni(data.tunnel?.realitySni || data.panelDefaults.realitySni || "www.microsoft.com");
         setPanelDefaultCdnPath(data.panelDefaults.cdnPath);
         setCdnDomain(data.tunnel?.cdnDomain ?? "");
-        setCdnPath(data.tunnel?.cdnPath ?? data.panelDefaults.cdnPath ?? "");
+        setCdnPath(data.panelDefaults.cdnPath ?? "");
         setCdnOriginPort(
           String(data.tunnel?.cdnOriginPort ?? data.panelDefaults.cdnOriginPort ?? 24444),
         );
@@ -434,6 +417,11 @@ export function ReverseTunnelModal({
         setActionError("Panel origin port must be between 1024 and 65535.");
         return;
       }
+      const pathForValidate = resolveCdnPathForDisplay(cdnPath, panelDefaultCdnPath);
+      if (pathForValidate === "/") {
+        setActionError("WebSocket path must not be / (use a path under the site root).");
+        return;
+      }
     }
 
     setSaving(true);
@@ -449,7 +437,9 @@ export function ReverseTunnelModal({
           : {
               mode: "cdn-ws" as const,
               cdnDomain: cdnDomain.trim(),
-              ...(cdnPath.trim() ? { cdnPath: cdnPath.trim() } : {}),
+              ...(cdnPathDiffersFromPrefill(cdnPath, panelDefaultCdnPath)
+                ? { cdnPath: resolveCdnPathForDisplay(cdnPath, panelDefaultCdnPath) }
+                : {}),
               cdnOriginPort: Number(cdnOriginPort),
               ...(panelHost.trim() ? { panelHost: panelHost.trim() } : {}),
             };
@@ -471,7 +461,10 @@ export function ReverseTunnelModal({
         setNginxError(res.nginxError ?? null);
         setCdnOriginWarning(res.cdnOriginWarning ?? null);
         if (res.cdnEndpoints) setCdnEndpointHints(res.cdnEndpoints);
-        if (res.tunnel.cdnPath) setCdnPath(res.tunnel.cdnPath);
+        if (res.tunnel.cdnPath) {
+          setPanelDefaultCdnPath(res.tunnel.cdnPath);
+          setCdnPath(res.tunnel.cdnPath);
+        }
       }
       if (!res.portalApply.applied && res.portalApply.error) {
         setPortalWarning(
@@ -554,8 +547,12 @@ export function ReverseTunnelModal({
     cdnOriginPort,
     panelDefaultCdnPath,
   });
-  const displayedCdnOriginWarning =
-    cdnOriginWarning ?? liveCdnOriginWarning(cdnDomain, cdnEndpointHints);
+  const displayedCdnOriginWarning = buildDisplayedCdnOriginWarning({
+    typedDomain: cdnDomain,
+    savedDomain: currentTunnel?.cdnDomain,
+    serverWarning: cdnOriginWarning,
+    endpoints: cdnEndpointHints,
+  });
   const cdnDeliveryLabel =
     guide.cdn.deliveryDomain ?? (cdnDomain.trim() || "your CDN delivery domain from the form above");
   const liveNginxSnippet =

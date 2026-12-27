@@ -401,4 +401,162 @@ describe("ReverseTunnelModal", () => {
     expect(container.textContent).toContain("Copy nginx snippet");
     expect(container.textContent).not.toContain("Manual nginx config");
   });
+
+  it("omits cdnPath on save when field matches panel default (stale tunnel row ignored)", async () => {
+    const panelPath = "/aaaabbbbccccddddeeeeffff000011112222";
+    const stalePath = "/stale-old-path-from-disabled-tunnel";
+    const postBodies: unknown[] = [];
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      if (method === "POST" && body) postBodies.push(body);
+
+      if (method === "GET" && url.endsWith("/api/profiles/9/mgmt-tunnel")) {
+        return new Response(
+          JSON.stringify({
+            profile: { id: 9, label: "Stale", host: "203.0.113.99", sshPort: 22 },
+            tunnel: {
+              profileId: 9,
+              mode: "cdn-ws",
+              enabled: false,
+              localPort: 22155,
+              reverseDomain: "srv-9.mgmt.internal",
+              panelHost: "panel.example.test",
+              realityPort: null,
+              realitySni: null,
+              cdnDomain: "cdn-stale.example.test",
+              cdnPath: stalePath,
+              cdnOriginPort: 24444,
+            },
+            panelDefaults: {
+              panelHost: "panel.example.test",
+              realityPort: 24443,
+              realitySni: "www.microsoft.com",
+              realityPublicKey: "pubkey123",
+              realityShortId: "a1b2c3d4",
+              cdnOriginPort: 24444,
+              cdnPath: panelPath,
+            },
+            nginxSnippet: `location ${panelPath} { proxy_pass http://127.0.0.1:24444; }`,
+            cdnEndpoints: [],
+            cdnOriginWarning: null,
+            uninstallCommand: "sudo systemctl disable --now vpn-manager-mgmt-bridge.service",
+            setupGuide: {
+              targetServerLabel: "Stale",
+              targetServerHost: "203.0.113.99",
+              targetServerSshPort: 22,
+              panelPublicHost: "panel.example.test",
+              bridgeSystemdUnit: "vpn-manager-mgmt-bridge.service",
+              portalSystemdUnit: "vpn-manager-mgmt-portal.service",
+              vlessReality: { portalTcpPort: 24443, targetSni: "www.microsoft.com" },
+              cdn: {
+                deliveryDomain: "cdn-stale.example.test",
+                originHost: "panel.example.test",
+                originHttpsPort: 443,
+                webSocketPath: panelPath,
+                hostHeader: "cdn-stale.example.test",
+                panelLoopbackOriginPort: 24444,
+              },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      if (method === "POST" && url.endsWith("/api/profiles/9/mgmt-tunnel")) {
+        return new Response(
+          JSON.stringify({
+            tunnel: {
+              profileId: 9,
+              mode: "cdn-ws",
+              enabled: true,
+              localPort: 22155,
+              reverseDomain: "srv-9.mgmt.internal",
+              panelHost: "panel.example.test",
+              cdnDomain: body?.cdnDomain ?? "cdn-stale.example.test",
+              cdnPath: panelPath,
+              cdnOriginPort: 24444,
+            },
+            bootstrapToken: "tok_stale",
+            bootstrapUrl: "https://panel.example.test/api/mgmt-tunnel/bootstrap/tok_stale",
+            bootstrapCommand: "curl -fsSL https://panel.example.test/api/mgmt-tunnel/bootstrap/tok_stale | sudo bash",
+            inlineScript: "#!/bin/sh\necho ok",
+            inlineCommand: "sudo bash <<'EOF'\necho ok\nEOF",
+            bootstrapExpiresAt: "2026-12-21T16:15:00.000Z",
+            nginxSnippet: `location ${panelPath} { proxy_pass http://127.0.0.1:24444; }`,
+            uninstallCommand: "sudo systemctl disable --now vpn-manager-mgmt-bridge.service",
+            setupGuide: {
+              targetServerLabel: "Stale",
+              targetServerHost: "203.0.113.99",
+              targetServerSshPort: 22,
+              panelPublicHost: "panel.example.test",
+              bridgeSystemdUnit: "vpn-manager-mgmt-bridge.service",
+              portalSystemdUnit: "vpn-manager-mgmt-portal.service",
+              vlessReality: { portalTcpPort: 24443, targetSni: "www.microsoft.com" },
+              cdn: {
+                deliveryDomain: "cdn-stale.example.test",
+                originHost: "panel.example.test",
+                originHttpsPort: 443,
+                webSocketPath: panelPath,
+                hostHeader: "cdn-stale.example.test",
+                panelLoopbackOriginPort: 24444,
+              },
+            },
+            nginxConfigured: true,
+            portalApply: { applied: true, activeTunnels: 1 },
+            cdnEndpoints: [],
+            cdnOriginWarning: null,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+
+      return new Response("{}", { status: 404 });
+    }) as typeof fetch;
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(
+        <ReverseTunnelModal
+          profile={{
+            id: 9,
+            label: "Stale",
+            host: "203.0.113.99",
+            sshPort: 22,
+            serverStatusError: null,
+            mgmtTunnel: { enabled: false, mode: "cdn-ws", localPort: 22155, cdnDomain: "cdn-stale.example.test" },
+          }}
+          onClose={() => {}}
+          onTunnelChanged={async () => {}}
+          onTestConnection={async () => ({ reachable: true, transport: "cdn" })}
+        />,
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    const pathInput = container.querySelector('input[placeholder="Generated on save"], input[placeholder*="aaaabbbb"]') as HTMLInputElement | null;
+    const wsInput =
+      pathInput ??
+      ([...container.querySelectorAll("input")] as HTMLInputElement[]).find((el) => el.value === panelPath);
+    expect(wsInput?.value).toBe(panelPath);
+
+    const enableBtn = [...container.querySelectorAll("button")].find((b) =>
+      b.textContent?.includes("Enable & generate command"),
+    );
+    await act(async () => {
+      enableBtn!.click();
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    const cdnPost = postBodies.find(
+      (b) => typeof b === "object" && b != null && (b as { mode?: string }).mode === "cdn-ws",
+    ) as { cdnPath?: string; mode: string } | undefined;
+    expect(cdnPost).toBeDefined();
+    expect(cdnPost?.cdnPath).toBeUndefined();
+  });
 });

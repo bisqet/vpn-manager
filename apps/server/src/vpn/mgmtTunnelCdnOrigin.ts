@@ -1,12 +1,23 @@
 import type { Database } from "bun:sqlite";
-import { readPanelIdentityFile, PANEL_IDENTITY_PATH } from "../panel/panelIdentity";
-import { findLocalPanelProfileId } from "../panel/panelLocalProfile";
-import type { SshExecFn } from "./sshExec";
+import {
+  PANEL_IDENTITY_PATH,
+  readNginxPanelHostPort,
+  readPanelIdentityFile,
+} from "../panel/panelIdentity";
+import { findLocalProfileIdByHostIpOnly, profileIdForPanelHost } from "../panel/panelLocalProfile";
 
 export type MgmtTunnelCdnEndpointHint = {
   deliveryDomain: string;
   originServerLabel: string;
   originIsPanel: boolean;
+};
+
+export type MgmtTunnelLocalResolveDeps = {
+  panelIdentityPath?: string;
+  localExec?: (args: {
+    cmd: string[];
+    timeoutMs?: number;
+  }) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
 };
 
 function profileOriginLabel(
@@ -18,6 +29,11 @@ function profileOriginLabel(
       .query<{ label: string }, [number]>(`SELECT label FROM vpn_profiles WHERE id = ?`)
       .get(profileId) ?? null
   );
+}
+
+export function hasAnyCdnEndpoints(db: Database): boolean {
+  const row = db.query<{ c: number }, []>(`SELECT COUNT(*) AS c FROM cdn_endpoints`).get();
+  return (row?.c ?? 0) > 0;
 }
 
 export function listMgmtTunnelCdnEndpointHints(
@@ -41,23 +57,13 @@ export function listMgmtTunnelCdnEndpointHints(
   });
 }
 
+/** Local-only panel profile resolution (identity file → nginx host → local IPs). No remote SSH. */
 export async function resolvePanelProfileIdForMgmtTunnel(
   db: Database,
-  deps?: {
-    masterKey: Uint8Array;
-    sshExec?: SshExecFn;
-    panelIdentityPath?: string;
-    localExec?: (args: {
-      cmd: string[];
-      timeoutMs?: number;
-    }) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
-  },
+  deps?: MgmtTunnelLocalResolveDeps,
 ): Promise<number | null> {
-  const identity = await readPanelIdentityFile(deps?.panelIdentityPath ?? PANEL_IDENTITY_PATH);
-  if (identity?.profileId != null) return identity.profileId;
-  if (!deps?.masterKey || !deps.sshExec) return null;
   const localExec =
-    deps.localExec ??
+    deps?.localExec ??
     (async (args) => {
       const proc = Bun.spawn(args.cmd, { stdout: "pipe", stderr: "pipe" });
       const [stdout, stderr] = await Promise.all([
@@ -67,12 +73,27 @@ export async function resolvePanelProfileIdForMgmtTunnel(
       const exitCode = await proc.exited;
       return { exitCode, stdout, stderr };
     });
-  return findLocalPanelProfileId(db, {
-    masterKey: deps.masterKey,
-    sshExec: deps.sshExec,
-    localExec,
-    panelIdentityPath: deps.panelIdentityPath,
-  });
+
+  const identityPath = deps?.panelIdentityPath ?? PANEL_IDENTITY_PATH;
+  const identity = await readPanelIdentityFile(identityPath);
+  if (identity?.profileId != null) {
+    return identity.profileId;
+  }
+
+  if (identity) {
+    const fromIp = await findLocalProfileIdByHostIpOnly(db, localExec);
+    if (fromIp != null) return fromIp;
+  }
+
+  const nginx = await readNginxPanelHostPort(localExec);
+  if (nginx) {
+    const fromNginxHost = profileIdForPanelHost(db, nginx.host);
+    if (fromNginxHost != null) return fromNginxHost;
+    const fromIp = await findLocalProfileIdByHostIpOnly(db, localExec);
+    if (fromIp != null) return fromIp;
+  }
+
+  return findLocalProfileIdByHostIpOnly(db, localExec);
 }
 
 export function buildMgmtTunnelCdnOriginWarning(
@@ -106,14 +127,22 @@ export type MgmtTunnelCdnWarningPayload = {
   cdnEndpoints: MgmtTunnelCdnEndpointHint[];
 };
 
-export function buildMgmtTunnelCdnWarningPayload(
+export async function buildMgmtTunnelCdnWarningPayload(
   db: Database,
-  input: { cdnDomain?: string | null; panelProfileId: number | null },
-): MgmtTunnelCdnWarningPayload {
-  const cdnEndpoints = listMgmtTunnelCdnEndpointHints(db, input.panelProfileId);
+  input: {
+    cdnDomain?: string | null;
+    localDeps?: MgmtTunnelLocalResolveDeps;
+  },
+): Promise<MgmtTunnelCdnWarningPayload> {
+  if (!hasAnyCdnEndpoints(db)) {
+    return { cdnOriginWarning: null, cdnEndpoints: [] };
+  }
+
+  const panelProfileId = await resolvePanelProfileIdForMgmtTunnel(db, input.localDeps);
+  const cdnEndpoints = listMgmtTunnelCdnEndpointHints(db, panelProfileId);
   const cdnDomain = (input.cdnDomain ?? "").trim();
   const cdnOriginWarning = cdnDomain
-    ? buildMgmtTunnelCdnOriginWarning(db, { cdnDomain, panelProfileId: input.panelProfileId })
+    ? buildMgmtTunnelCdnOriginWarning(db, { cdnDomain, panelProfileId })
     : null;
   return { cdnOriginWarning, cdnEndpoints };
 }

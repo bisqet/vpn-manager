@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
-import { DEFAULT_MGMT_CDN_PATH } from "./mgmtTunnelDb";
+import { DEFAULT_MGMT_CDN_PATH, ensureMgmtTunnelPanelSettings } from "./mgmtTunnelDb";
 
 /** Legacy read fallback for rows written before panel-level paths; never used for new writes. */
 export function normalizeCdnPath(raw: string | null | undefined): string {
@@ -13,10 +13,28 @@ export function generateMgmtCdnPath(): string {
   return `/${randomBytes(16).toString("hex")}`;
 }
 
+export const CDN_PATH_ROOT_REJECTED = "WebSocket path must not be / (nginx would match the site root)";
+
 export function formatCdnPathInput(raw: string | null | undefined): string | null {
   const trimmed = (raw ?? "").trim();
   if (!trimmed) return null;
-  return trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  const path = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  if (path === "/") return null;
+  return path;
+}
+
+export function validateCdnPathForWrite(
+  raw: string | null | undefined,
+): { ok: true; path: string } | { ok: false; error: string } {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) {
+    return { ok: false, error: "Path is required" };
+  }
+  const path = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  if (path === "/") {
+    return { ok: false, error: CDN_PATH_ROOT_REJECTED };
+  }
+  return { ok: true, path };
 }
 
 export function adoptLegacyPanelCdnPath(db: Database): string {
@@ -53,7 +71,7 @@ export function setPanelCdnPath(db: Database, path: string): void {
   ).run(path);
 }
 
-/** Ensures a persisted panel CDN WebSocket path exists; generates one when still unset. */
+/** Ensures a persisted panel CDN WebSocket path exists; settings row must already exist. */
 export function ensurePanelCdnPath(db: Database): string {
   const existing = getPanelCdnPathRaw(db);
   if (existing) {
@@ -62,6 +80,15 @@ export function ensurePanelCdnPath(db: Database): string {
   const adopted = adoptLegacyPanelCdnPath(db);
   setPanelCdnPath(db, adopted);
   return adopted;
+}
+
+/** Creates panel settings when missing, then ensures a stable persisted CDN path. */
+export async function ensurePanelCdnPathPersisted(
+  db: Database,
+  masterKey: Uint8Array,
+): Promise<string> {
+  await ensureMgmtTunnelPanelSettings(db, masterKey);
+  return ensurePanelCdnPath(db);
 }
 
 export function listOtherEnabledCdnWsTunnels(db: Database, excludeProfileId: number) {
@@ -83,17 +110,22 @@ export function resolveCdnWsTunnelPath(
   input: { profileId: number; requestedPath?: string | null },
 ): ResolveCdnWsPathResult {
   const panelPath = ensurePanelCdnPath(db);
-  const formatted = formatCdnPathInput(input.requestedPath);
-
-  if (!formatted) {
+  const trimmedRequest = (input.requestedPath ?? "").trim();
+  if (!trimmedRequest) {
     return { ok: true, path: panelPath };
   }
+
+  const validated = validateCdnPathForWrite(input.requestedPath);
+  if (!validated.ok) {
+    return { ok: false, error: validated.error };
+  }
+  const formatted = validated.path;
 
   const others = listOtherEnabledCdnWsTunnels(db, input.profileId);
   if (others.length > 0 && formatted !== panelPath) {
     return {
       ok: false,
-      error: `All CDN WebSocket management tunnels share one WebSocket path on this panel (currently ${panelPath}). Change the shared path in panel settings or use the same path.`,
+      error: `All enabled CDN WebSocket management tunnels on this panel share one path (currently ${panelPath}). Disable the other enabled CDN tunnel(s) before changing the shared path.`,
     };
   }
 

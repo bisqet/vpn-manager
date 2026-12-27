@@ -187,7 +187,6 @@ export function updateMgmtTunnelPanelDefaults(
     realityPort?: number;
     realitySni?: string;
     cdnOriginPort?: number;
-    cdnPath?: string;
   },
 ): void {
   const sets: string[] = [];
@@ -207,10 +206,6 @@ export function updateMgmtTunnelPanelDefaults(
   if (patch.cdnOriginPort !== undefined) {
     sets.push("cdn_origin_port = ?");
     params.push(patch.cdnOriginPort);
-  }
-  if (patch.cdnPath !== undefined) {
-    sets.push("cdn_path = ?");
-    params.push(patch.cdnPath);
   }
   if (sets.length === 0) return;
   sets.push("updated_at = datetime('now')");

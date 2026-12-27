@@ -528,6 +528,6 @@ describe("mgmtTunnel HTTP routes", () => {
     });
     expect(conflict.status).toBe(409);
     const conflictBody = (await conflict.json()) as { error: string };
-    expect(conflictBody.error).toContain("share one WebSocket path");
+    expect(conflictBody.error).toContain("Disable the other enabled CDN tunnel");
   });
 });

@@ -4,7 +4,9 @@ import { encryptVpnPassword } from "../crypto/vpnSecret";
 import { migrateMgmtTunnelPanelCdnPathIfNeeded } from "../db/migrateMgmtTunnelPanelCdnPath";
 import {
   buildMgmtTunnelCdnOriginWarning,
+  buildMgmtTunnelCdnWarningPayload,
   listMgmtTunnelCdnEndpointHints,
+  resolvePanelProfileIdForMgmtTunnel,
 } from "./mgmtTunnelCdnOrigin";
 import {
   DEFAULT_MGMT_CDN_PATH,
@@ -14,10 +16,12 @@ import {
 import {
   adoptLegacyPanelCdnPath,
   ensurePanelCdnPath,
+  ensurePanelCdnPathPersisted,
   generateMgmtCdnPath,
   normalizeCdnPath,
   resolveCdnWsTunnelPath,
   setPanelCdnPath,
+  validateCdnPathForWrite,
 } from "./mgmtTunnelCdnPath";
 
 const TEST_MASTER_KEY = new Uint8Array(32).fill(9);
@@ -148,6 +152,21 @@ describe("mgmtTunnelCdnPath", () => {
     const path = adoptLegacyPanelCdnPath(db);
     expect(path).toMatch(/^\/[0-9a-f]{32}$/);
   });
+
+  test("validateCdnPathForWrite rejects root path", () => {
+    expect(validateCdnPathForWrite("/").ok).toBe(false);
+    expect(validateCdnPathForWrite("").ok).toBe(false);
+    expect(validateCdnPathForWrite("/custom-segment").ok).toBe(true);
+  });
+
+  test("ensurePanelCdnPathPersisted is stable when panel settings row was missing", async () => {
+    const db = openMgmtDb();
+    db.query(`DELETE FROM mgmt_tunnel_panel_settings`).run();
+    const a = await ensurePanelCdnPathPersisted(db, TEST_MASTER_KEY);
+    const b = await ensurePanelCdnPathPersisted(db, TEST_MASTER_KEY);
+    expect(a).toBe(b);
+    expect(a).toMatch(/^\/[0-9a-f]{32}$/);
+  });
 });
 
 describe("mgmtTunnelCdnOrigin", () => {
@@ -204,5 +223,31 @@ describe("mgmtTunnelCdnOrigin", () => {
     const hints = listMgmtTunnelCdnEndpointHints(db, 1);
     expect(hints).toHaveLength(1);
     expect(hints[0]?.originIsPanel).toBe(true);
+  });
+
+  test("resolvePanelProfileIdForMgmtTunnel matches local IP without SSH", async () => {
+    const db = openMgmtDb();
+    const enc = await encryptVpnPassword(TEST_MASTER_KEY, "pw");
+    db.query(
+      `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+       VALUES ('Panel host', '10.88.99.1', 22, 'root', ?, ?)`,
+    ).run(enc.ciphertext, enc.nonce);
+
+    const id = await resolvePanelProfileIdForMgmtTunnel(db, {
+      localExec: async () => ({
+        exitCode: 0,
+        stdout: "10.88.99.1 192.168.1.1",
+        stderr: "",
+      }),
+    });
+    expect(id).toBe(1);
+  });
+
+  test("buildMgmtTunnelCdnWarningPayload skips when no cdn_endpoints rows", async () => {
+    const db = openMgmtDb();
+    const payload = await buildMgmtTunnelCdnWarningPayload(db, {
+      cdnDomain: "missing.example.test",
+    });
+    expect(payload).toEqual({ cdnOriginWarning: null, cdnEndpoints: [] });
   });
 });
