@@ -235,7 +235,7 @@ async function waitForMgmtTunnelBanner(
   const portCheck = await composeExec(
     docker,
     composeService,
-    `ss -ltn sport = :${localPort} || ss -ltn | grep ${localPort} || echo NO_LISTEN`,
+    `ss -ltn | grep -E ':${localPort}\\b' || echo NO_LISTEN`,
     15_000,
   );
   fail(
@@ -488,6 +488,14 @@ async function runSuite(docker: string, runIndex: number) {
 
     const mgmtTunnel = await requireMgmtTunnelForRepoint(source, standbyProfileId);
     let tunnelLocalPort = mgmtTunnel.localPort;
+    await waitForBridgeRealityEstablished(docker, 90_000);
+    await waitForMgmtTunnelBanner(
+      docker,
+      "source-panel",
+      tunnelLocalPort,
+      "after tunnel bootstrap",
+      120_000,
+    );
 
     const pfStandby = await source.postPreflight({
       targetProfileId: standbyProfileId,
