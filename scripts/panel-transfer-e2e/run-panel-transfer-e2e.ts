@@ -274,6 +274,22 @@ async function runSuite(docker: string, runIndex: number) {
 
     await requireMgmtTunnelForRepoint(source, standbyProfileId);
 
+    const pfStandby = await source.postPreflight({
+      targetProfileId: standbyProfileId,
+      targetPanelHost: STANDBY_TARGET.panelHost,
+      targetPanelPort: STANDBY_TARGET.panelPort,
+    });
+    if (pfStandby.status !== 200) {
+      fail(`standby preflight HTTP ${pfStandby.status}: ${pfStandby.text.slice(0, 500)}`);
+    }
+    const failedPf = (
+      (pfStandby.json as { checks?: { id: string; status: string; detail?: string }[] } | null)
+        ?.checks ?? []
+    ).filter((c) => c.status === "fail" && c.id !== "existing_panel");
+    if (!(pfStandby.json as { ok?: boolean })?.ok || failedPf.length > 0) {
+      fail(`standby preflight failed: ${JSON.stringify(failedPf.length ? failedPf : pfStandby.json)}`);
+    }
+
     const cfg = await source.postStandbyConfigure({
       targetProfileId: standbyProfileId,
       targetPanelHost: STANDBY_TARGET.panelHost,
@@ -286,7 +302,10 @@ async function runSuite(docker: string, runIndex: number) {
     }
     const cfgJob = await pollPanelJob(source, String(cfg.json.jobId));
     if (cfgJob.status !== "ok") {
-      fail(`standby configure job failed: ${JSON.stringify(cfgJob)}`);
+      const detail = (cfgJob as { errorDetail?: string }).errorDetail;
+      fail(
+        `standby configure job failed: ${detail ? `${detail} — ` : ""}${JSON.stringify(cfgJob)}`,
+      );
     }
     log("standby configure OK");
 

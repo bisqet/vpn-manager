@@ -13,9 +13,9 @@ log() {
   echo "[panel-e2e-bootstrap] $*" >&2
 }
 
-if [ ! -s /etc/machine-id ]; then
-  systemd-machine-id-setup
-fi
+# Preflight rejects targets that share this host's machine-id; each container must be distinct.
+rm -f /etc/machine-id /var/lib/dbus/machine-id 2>/dev/null || true
+systemd-machine-id-setup
 
 git config --global --add safe.directory /opt/vpn-manager 2>/dev/null || true
 

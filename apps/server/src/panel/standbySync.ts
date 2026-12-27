@@ -118,7 +118,14 @@ export async function configureStandbyMirror(
     };
   }
   if (!preflight.ok || preflight.checks.some((c) => c.status === "fail" && c.id !== "existing_panel")) {
-    return { ok: false, code: "PREFLIGHT_FAILED", steps };
+    const failedChecks = preflight.checks.filter(
+      (c) => c.status === "fail" && c.id !== "existing_panel",
+    );
+    const detail =
+      failedChecks.length > 0
+        ? failedChecks.map((c) => `${c.id}: ${c.detail}`).join("; ")
+        : "Preflight checks failed";
+    return { ok: false, code: "PREFLIGHT_FAILED", steps, detail };
   }
 
   const ssh = await resolveProfileSshConnection(db, deps.masterKey, opts.targetProfileId);
