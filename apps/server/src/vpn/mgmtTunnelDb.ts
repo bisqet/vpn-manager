@@ -208,6 +208,15 @@ export function updateMgmtTunnelPanelDefaults(
   db.query(`UPDATE mgmt_tunnel_panel_settings SET ${sets.join(", ")} WHERE id = 1`).run(...params);
 }
 
+/** Repoint: bridge config reads per-tunnel panel_host — update enabled rows before render. */
+export function updateEnabledMgmtTunnelPanelHosts(db: Database, panelHost: string): void {
+  db.query(
+    `UPDATE vpn_profile_mgmt_tunnels
+     SET panel_host = ?, updated_at = datetime('now')
+     WHERE enabled = 1 AND mode != 'none'`,
+  ).run(panelHost);
+}
+
 export function getProfileMgmtTunnel(
   db: Database,
   profileId: number,

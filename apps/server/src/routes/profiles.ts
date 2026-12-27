@@ -630,7 +630,14 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
     }),
   );
 
-  app.route("/", profileMgmtTunnelRoutes(db, { masterKey: env.masterKey, localExec: options.mgmtTunnelLocalExec }));
+  app.route(
+    "/",
+    profileMgmtTunnelRoutes(db, {
+      masterKey: env.masterKey,
+      localExec: options.mgmtTunnelLocalExec,
+      sshExec: options.sshExec,
+    }),
+  );
 
   return app;
 }

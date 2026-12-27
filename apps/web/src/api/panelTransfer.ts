@@ -61,7 +61,7 @@ export type PanelTransferPreflight = {
 
 export type TransferStep = {
   step: string;
-  status: "ok" | "skipped" | "fail";
+  status: "ok" | "skipped" | "fail" | "warning";
   detail: string;
   durationMs: number;
 };
@@ -175,7 +175,7 @@ export function deleteStandbyMirror() {
 }
 
 export function postStandbySyncNow() {
-  return apiFetch<{ ok: boolean; error?: string }>("/api/panel-transfer/standby/sync-now", {
+  return apiFetch<{ jobId?: string; status?: "running" }>("/api/panel-transfer/standby/sync-now", {
     method: "POST",
     body: {},
   });

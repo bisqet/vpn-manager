@@ -7,6 +7,7 @@ import {
   getProfileMgmtTunnel,
   listEnabledMgmtTunnelsWithSshPort,
   updateMgmtTunnelPanelDefaults,
+  updateEnabledMgmtTunnelPanelHosts,
   type ProfileMgmtTunnelRow,
 } from "../vpn/mgmtTunnelDb";
 import { normalizeCdnPath } from "../vpn/mgmtTunnelConfig";
@@ -76,6 +77,7 @@ async function copyXrayToTargetIfMissing(
 export function renderDetachedBridgeRestartScript(inlineScript: string): string {
   const b64 = Buffer.from(inlineScript, "utf8").toString("base64");
   const unitSuffix = Math.random().toString(36).slice(2, 10);
+  const unitName = `vpnmgr-bridge-repoint-${unitSuffix}`;
   return `set -euo pipefail
 BRIDGE_BACKUP=""
 if [ -f /etc/vpn-manager-mgmt/bridge.json ]; then
@@ -95,8 +97,12 @@ chmod +x "$TMP"
 # Apply config and validate without restarting (restart kills the SSH session).
 sed -i '/^systemctl enable --now vpn-manager-mgmt-bridge\\.service$/d;/^systemctl restart vpn-manager-mgmt-bridge\\.service$/d' "$TMP"
 bash "$TMP" </dev/null
-systemd-run --unit="vpnmgr-bridge-repoint-${unitSuffix}" --on-active=2s systemctl restart vpn-manager-mgmt-bridge.service
-sleep 3
+systemd-run --unit="${unitName}" --on-active=2s systemctl restart vpn-manager-mgmt-bridge.service
+for i in $(seq 1 45); do
+  st=$(systemctl show -p ActiveState --value "${unitName}" 2>/dev/null || echo inactive)
+  case "$st" in inactive|failed|dead) break ;; esac
+  sleep 1
+done
 if ! systemctl is-active --quiet vpn-manager-mgmt-bridge.service 2>/dev/null; then
   echo BRIDGE_REPOINT_FAIL=service_inactive >&2
   restore_bridge
@@ -145,6 +151,7 @@ export async function repointMgmtTunnels(opts: {
   const warnings: string[] = [];
   const perTunnel: RepointMgmtTunnelResult["perTunnel"] = [];
   updateMgmtTunnelPanelDefaults(opts.db, { panelHost: opts.newPanelHost });
+  updateEnabledMgmtTunnelPanelHosts(opts.db, opts.newPanelHost);
 
   const enabled = listEnabledMgmtTunnelsWithSshPort(opts.db);
   if (enabled.length === 0) {

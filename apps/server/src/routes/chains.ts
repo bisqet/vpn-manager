@@ -26,6 +26,8 @@ import {
 import { getAppSettings } from "../db/appSettings";
 import { buildExportV2, ExportNotFoundError } from "../export/buildExport";
 import { buildPanelHttpsUrl } from "../net/panelAddress";
+import { assertCanMutateRemoteNode } from "../panel/panelRemoteFence";
+import { mapPanelFenceError } from "../panel/panelFenceHttp";
 import { buildSshExecUsingSpawn } from "../vpn/sshExec";
 import { compensateCreatedInbounds } from "../xui/compensateChainProvision";
 import { dialHostForVpnProfile } from "../xui/dialHostForVpnProfile";
@@ -882,6 +884,38 @@ export function chainsRoutes(
     }
 
     const knownHostsFile = getAppSettings(db).sshKnownHostsFile ?? undefined;
+
+    const fenceHop = async (hop: (typeof hopProfiles)[number]) => {
+      const password = await decryptVpnPassword(
+        env.masterKey,
+        hop.ssh_password_ciphertext,
+        hop.ssh_password_nonce,
+      );
+      const endpoint = await resolveProfileSshEndpoint(db, hop.id, {
+        host: hop.host,
+        port: hop.ssh_port,
+      });
+      await assertCanMutateRemoteNode({
+        db,
+        sshExec,
+        ssh: {
+          host: endpoint.host,
+          port: endpoint.port,
+          user: hop.ssh_user,
+          password,
+        },
+      });
+    };
+
+    try {
+      if (entryHop) await fenceHop(entryHop);
+      if (exitHop && exitHop.id !== entryHop?.id) await fenceHop(exitHop);
+    } catch (e) {
+      const fenced = mapPanelFenceError(c, e);
+      if (fenced) return fenced;
+      throw e;
+    }
+
     const tasks: Array<Promise<TeardownHostResult>> = [];
 
     const teardownScope =

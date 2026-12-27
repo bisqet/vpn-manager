@@ -30,10 +30,15 @@ import {
   applyMgmtTunnelPortal,
   type LocalExecFn,
 } from "../vpn/mgmtTunnelPortalApply";
+import { assertCanMutateRemoteNode } from "../panel/panelRemoteFence";
+import { mapPanelFenceError } from "../panel/panelFenceHttp";
+import { resolveProfileSshConnection } from "../panel/profileSshConn";
+import type { SshExecFn } from "../vpn/sshExec";
 
 export type MgmtTunnelRoutesOptions = {
   masterKey: Uint8Array;
   localExec?: LocalExecFn;
+  sshExec?: SshExecFn;
 };
 
 const hostSchema = z
@@ -216,6 +221,17 @@ export function profileMgmtTunnelRoutes(db: Database, opts: MgmtTunnelRoutesOpti
     const profile = getProfileBasic(db, id);
     if (!profile) return c.json({ error: "Profile not found" }, 404);
 
+    if (opts.sshExec) {
+      try {
+        const ssh = await resolveProfileSshConnection(db, opts.masterKey, id);
+        await assertCanMutateRemoteNode({ db, sshExec: opts.sshExec, ssh });
+      } catch (e) {
+        const fenced = mapPanelFenceError(c, e);
+        if (fenced) return fenced;
+        throw e;
+      }
+    }
+
     let rawBody: unknown;
     try {
       rawBody = await c.req.json();
@@ -350,6 +366,17 @@ export function profileMgmtTunnelRoutes(db: Database, opts: MgmtTunnelRoutesOpti
 
     const profile = getProfileBasic(db, id);
     if (!profile) return c.json({ error: "Profile not found" }, 404);
+
+    if (opts.sshExec) {
+      try {
+        const ssh = await resolveProfileSshConnection(db, opts.masterKey, id);
+        await assertCanMutateRemoteNode({ db, sshExec: opts.sshExec, ssh });
+      } catch (e) {
+        const fenced = mapPanelFenceError(c, e);
+        if (fenced) return fenced;
+        throw e;
+      }
+    }
 
     disableProfileMgmtTunnel(db, id);
     const portalApply = await applyMgmtTunnelPortal({

@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import type { Database as DatabaseType } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAppSettings, resolveEffectiveSubscriptionBaseUrl } from "../db/appSettings";
@@ -27,6 +27,7 @@ import { repointMgmtTunnels } from "./repointMgmtTunnels";
 import {
   DEFAULT_MGMT_CDN_PATH,
   listEnabledMgmtTunnelsWithSshPort,
+  updateEnabledMgmtTunnelPanelHosts,
 } from "../vpn/mgmtTunnelDb";
 import { normalizeCdnPath, renderCdnNginxLocationSnippet } from "../vpn/mgmtTunnelConfig";
 import { buildMgmtTunnelNginxSnippetFile } from "../vpn/mgmtTunnelNginxApply";
@@ -37,6 +38,8 @@ import {
   rollbackCutoverPreferSinglePrimary,
 } from "./panelCutoverRollback";
 import { renderWalSafeDbSwapScript } from "./panelDbSwap";
+import { isValidPanelHostOverride } from "./panelHostOverride";
+import { findLocalPanelProfileId, panelHostPortFromUrl } from "./panelLocalProfile";
 import { buildLocalPrimaryPanelUrl, setPrimaryPublicPanelUrl } from "./panelPublicUrl";
 import {
   MGMT_CDN_DEDICATED_VHOST_PATH,
@@ -96,7 +99,7 @@ export type PanelTransferPreflightResult = {
 
 export type TransferStepLog = {
   step: string;
-  status: "ok" | "skipped" | "fail";
+  status: "ok" | "skipped" | "fail" | "warning";
   detail: string;
   durationMs: number;
 };
@@ -297,7 +300,7 @@ export async function runPanelTransferPreflight(
   }
   if (opts.targetPanelHost?.trim()) {
     const th = opts.targetPanelHost.trim();
-    const hostOk = th.length > 0 && !/\s/.test(th);
+    const hostOk = isValidPanelHostOverride(th);
     checks.push({
       id: "target_panel_host",
       label: "Target panel host override",
@@ -664,27 +667,6 @@ export async function syncEnvAndServiceToTarget(
       syncDetail += `${pair.local}: ${e instanceof Error ? e.message : String(e)}; `;
     }
   }
-  try {
-    const names = await readdir(configDir);
-    for (const name of names) {
-      if (name === "env" || name === "start.ts" || name === "vpn-manager.service") continue;
-      const local = `${configDir}/${name}`;
-      if (!existsSync(local)) continue;
-      try {
-        await deps.copyFileToRemote({
-          ssh,
-          localPath: local,
-          remotePath: `/etc/vpn-manager/${name}`,
-          mode: 0o644,
-        });
-      } catch (e) {
-        syncOk = false;
-        syncDetail += `${local}: ${e instanceof Error ? e.message : String(e)}; `;
-      }
-    }
-  } catch {
-    /* ignore readdir errors */
-  }
   return { ok: syncOk, detail: syncDetail || "synced" };
 }
 
@@ -926,19 +908,27 @@ export async function pushDbSnapshotToTarget(
   localSnapPath: string,
   opts: { appPort: number; webBasePathSlug: string },
 ): Promise<void> {
-  await deps.copyFileToRemote({
-    ssh,
-    localPath: localSnapPath,
-    remotePath: "/var/lib/vpn-manager/vpn-manager.sqlite.incoming",
-    mode: 0o600,
-  });
-  const swapScript = `set -e
+  const incomingPath = "/var/lib/vpn-manager/vpn-manager.sqlite.incoming";
+  const cleanupIncoming = `rm -f '${incomingPath}' 2>/dev/null || true`;
+  try {
+    await deps.copyFileToRemote({
+      ssh,
+      localPath: localSnapPath,
+      remotePath: incomingPath,
+      mode: 0o600,
+    });
+    const swapScript = `set -e
 mkdir -p /var/lib/vpn-manager
 chmod 700 /var/lib/vpn-manager 2>/dev/null || true
 ${renderWalSafeDbSwapScript({ appPort: opts.appPort, webBasePathSlug: opts.webBasePathSlug })}`;
-  const swapRes = await remoteExec(deps.sshExec, ssh, swapScript, 180_000);
-  if (swapRes.exitCode !== 0 || !swapRes.stdout.includes("SWAP_OK")) {
-    throw new Error(swapRes.stderr || swapRes.stdout || "DB swap failed");
+    const swapRes = await remoteExec(deps.sshExec, ssh, swapScript, 180_000);
+    if (swapRes.exitCode !== 0 || !swapRes.stdout.includes("SWAP_OK")) {
+      await remoteExec(deps.sshExec, ssh, cleanupIncoming, 30_000).catch(() => undefined);
+      throw new Error(swapRes.stderr || swapRes.stdout || "DB swap failed");
+    }
+  } catch (e) {
+    await remoteExec(deps.sshExec, ssh, cleanupIncoming, 30_000).catch(() => undefined);
+    throw e;
   }
 }
 
@@ -1237,6 +1227,7 @@ echo BACKUP_OK`;
       slugPrefix: webBasePathPrefix(slug),
       stepName: "rollback_source",
       neutralizeTarget: true,
+      onStepRecorded: deps.onStepRecorded,
     });
     return { ok: false, code: "STEP_FAILED", steps, preflight, detail: "atomic_cutover failed" };
   }
@@ -1268,7 +1259,7 @@ echo BACKUP_OK`;
   const stamped = stampResults.filter((r) => r.ok).length;
   const stampPartial = stamped < stampResults.length;
   const stampStatus: TransferStepLog["status"] =
-    stamped === stampResults.length ? "ok" : stamped > 0 ? "ok" : "fail";
+    stamped === stampResults.length ? "ok" : stamped > 0 ? "warning" : "fail";
   if (stampPartial) {
     nginxWarnings.push(
       `Owner stamp partial: ${stamped}/${stampResults.length} nodes updated; review unreachable hosts.`,
@@ -1292,6 +1283,7 @@ echo BACKUP_OK`;
       primarySsh: ssh,
       primaryProfileId: opts.targetProfileId,
       steps,
+      onStepRecorded: deps.onStepRecorded,
     });
     nginxWarnings.push(...repoint.warnings);
     if (!repoint.ok) {
@@ -1372,7 +1364,7 @@ export async function promoteStandbyPanel(
   }
 
   const row = bumpPanelEpoch(db, { instanceId: opts?.instanceId });
-  updateMgmtTunnelPanelDefaultsInDb(db, panelHost);
+  updateEnabledMgmtTunnelPanelHosts(db, panelHost);
 
   let formerPrimaryProfileId: number | null = null;
   if (before.standby_source_url) {
@@ -1389,20 +1381,22 @@ export async function promoteStandbyPanel(
     }
   }
 
+  const localProfileId = await findLocalPanelProfileId(db, {
+    masterKey: deps.masterKey,
+    sshExec: deps.sshExec,
+    localExec: (args) => deps.localExec({ ...args, cmd: args.cmd }),
+  });
+
   if (formerPrimaryProfileId != null) {
-    const selfProfile = db
-      .query<{ id: number }, []>(`SELECT id FROM vpn_profiles ORDER BY id LIMIT 1`)
-      .get();
-    if (selfProfile && formerPrimaryProfileId === selfProfile.id) {
+    if (localProfileId != null && formerPrimaryProfileId === localProfileId) {
       clearStandbyMirrorConfig(db);
-    } else {
+    } else if (before.standby_source_url) {
+      const { host, port } = panelHostPortFromUrl(before.standby_source_url);
       setStandbyMirrorConfig(db, {
         targetProfileId: formerPrimaryProfileId,
-        panelUrl: before.standby_source_url!,
-        panelHost: new URL(before.standby_source_url!).hostname,
-        panelPort: new URL(before.standby_source_url!).port
-          ? Number(new URL(before.standby_source_url!).port)
-          : 443,
+        panelUrl: before.standby_source_url,
+        panelHost: host,
+        panelPort: port,
       });
     }
   } else if (before.standby_target_profile_id != null) {
@@ -1425,10 +1419,4 @@ export async function promoteStandbyPanel(
     epoch: row.epoch,
   });
   return { before, after: row, stampResults, repoint };
-}
-
-function updateMgmtTunnelPanelDefaultsInDb(db: DatabaseType, panelHost: string): void {
-  db.query(
-    `UPDATE vpn_profile_mgmt_tunnels SET panel_host = ? WHERE enabled = 1 AND mode != 'none'`,
-  ).run(panelHost);
 }

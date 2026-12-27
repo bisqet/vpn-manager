@@ -165,7 +165,13 @@ export default function PanelTransferSection() {
   });
 
   const syncNowMutation = useMutation({
-    mutationFn: postStandbySyncNow,
+    mutationFn: async () => {
+      const started = await postStandbySyncNow();
+      if (started.jobId) {
+        return pollPanelTransferJobUntilDone(started.jobId);
+      }
+      return started;
+    },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: panelTransferStatusQueryKey });
     },

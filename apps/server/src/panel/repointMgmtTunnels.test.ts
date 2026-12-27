@@ -31,6 +31,9 @@ exit 0
 case "$1" in
   is-active) exit 0 ;;
   restart) exit 0 ;;
+  show)
+    if [ "$2" = "-p" ] && [ "$3" = "ActiveState" ]; then echo inactive; fi
+    exit 0 ;;
 esac
 exit 0
 `,

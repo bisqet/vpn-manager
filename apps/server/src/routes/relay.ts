@@ -595,6 +595,8 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       const updated = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id)!;
       return c.json({ relayPair: toDto(updated) });
     } catch (e) {
+      const fenced = mapPanelFenceError(c, e);
+      if (fenced) return fenced;
       const msg = e instanceof Error ? e.message : String(e);
       return c.json({ error: msg }, 500);
     }

@@ -72,6 +72,7 @@ export async function rollbackCutoverPreferSinglePrimary(opts: {
   slugPrefix: string;
   stepName: "rollback_source" | "rollback_primary";
   neutralizeTarget: boolean;
+  onStepRecorded?: (step: TransferStepLog) => void;
 }): Promise<{ restoredSource: boolean; detail: string }> {
   let neutralized = !opts.neutralizeTarget;
   let neutralDetail = "skipped";
@@ -99,6 +100,7 @@ export async function rollbackCutoverPreferSinglePrimary(opts: {
       "fail",
       `Could not confirm target is no longer primary (${neutralDetail}). Keep source fenced; promote the intended primary manually.`,
       t0,
+      opts.onStepRecorded,
     );
     return {
       restoredSource: false,
@@ -120,6 +122,7 @@ export async function rollbackCutoverPreferSinglePrimary(opts: {
     "ok",
     `restored source primary epoch=${restoreEpoch} after cutover failure`,
     t0,
+    opts.onStepRecorded,
   );
   return { restoredSource: true, detail: "source restored" };
 }

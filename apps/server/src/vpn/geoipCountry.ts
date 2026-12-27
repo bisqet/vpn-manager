@@ -14,8 +14,14 @@ function hostSkipsGeoLookup(host: string): boolean {
   if (a === 0) return true;
   if (a === 192 && b === 168) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 198 && b === 51) return true;
-  if (a === 203 && b === 0) return true;
+  if (a === 198 && b === 51) {
+    const c = Number(m[3]);
+    return c >= 100 && c <= 103;
+  }
+  if (a === 203 && b === 0) {
+    const c = Number(m[3]);
+    return c === 113;
+  }
   if (a === 198 && b >= 18 && b <= 19) return true;
   if (a >= 224) return true;
   return false;
@@ -31,7 +37,7 @@ export async function lookupCountryCodeForHost(host: string): Promise<string | n
   const url = `http://ip-api.com/json/${encodeURIComponent(bare)}?fields=status,countryCode`;
   try {
     const res = await fetch(url, {
-      signal: AbortSignal.timeout(2_500),
+      signal: AbortSignal.timeout(6_000),
       headers: { "User-Agent": "vpn-manager/1.0" },
     });
     if (!res.ok) return null;

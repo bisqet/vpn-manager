@@ -317,16 +317,18 @@ export function panelTransferRoutes(db: Database, opts: PanelTransferRouteOption
       databasePath: opts.databasePath,
       masterKey: opts.masterKey,
       copyFileToRemote: buildCopyFileToRemoteViaSsh(opts.sshExec),
+      onStepRecorded: (step) => pushPanelTransferJobStep(jobId, step),
     });
-    try {
-      const result = await syncStandbySnapshotOnce(db, deps);
-      finishPanelTransferJob(jobId, result, result.ok, result.ok ? undefined : result.error);
-      return c.json({ ...result, jobId }, result.ok ? 200 : 400);
-    } catch (e) {
-      const detail = e instanceof Error ? e.message : String(e);
-      failPanelTransferJob(jobId, detail);
-      return c.json({ ok: false, error: detail, jobId }, 500);
-    }
+    void (async () => {
+      try {
+        const result = await syncStandbySnapshotOnce(db, deps);
+        finishPanelTransferJob(jobId, result, result.ok, result.ok ? undefined : result.error);
+      } catch (e) {
+        const detail = e instanceof Error ? e.message : String(e);
+        failPanelTransferJob(jobId, detail);
+      }
+    })();
+    return c.json({ jobId, status: "running" }, 202);
   });
 
   app.post("/standby/switch-primary", async (c) => {

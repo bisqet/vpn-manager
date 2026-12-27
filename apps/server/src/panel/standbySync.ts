@@ -16,6 +16,7 @@ import {
   renderReadTargetControlPlaneScript,
   rollbackCutoverPreferSinglePrimary,
 } from "./panelCutoverRollback";
+import { findLocalPanelProfileId, panelHostPortFromUrl } from "./panelLocalProfile";
 import { buildLocalPrimaryPanelUrl, requirePublicPrimaryPanelUrl } from "./panelPublicUrl";
 import { repointMgmtTunnels } from "./repointMgmtTunnels";
 import { stampOwnerOnReachableProfiles } from "./ownerFence";
@@ -167,13 +168,14 @@ echo BACKUP_OK`;
       return { ok: false, code: "STEP_FAILED", steps, detail: "backup_existing_target failed" };
     }
   } else {
-    recordTransferStep(steps, "backup_existing_target", "skipped", "n/a", t);
+    recordStep(deps, steps, "backup_existing_target", "skipped", "n/a", t);
   }
 
   t = Date.now();
   if (preflight.missingTools.length > 0 && bootstrapMissingDeps) {
     const bootstrapRes = await remoteExec(deps, ssh, renderBootstrapDepsScript(preflight.missingTools), 600_000);
-    recordTransferStep(
+    recordStep(
+      deps,
       steps,
       "bootstrap_deps",
       bootstrapRes.exitCode === 0 ? "ok" : "fail",
@@ -184,7 +186,7 @@ echo BACKUP_OK`;
       return { ok: false, code: "STEP_FAILED", steps, detail: "bootstrap_deps failed" };
     }
   } else {
-    recordTransferStep(steps, "bootstrap_deps", "skipped", "skipped", t);
+    recordStep(deps, steps, "bootstrap_deps", "skipped", "skipped", t);
   }
 
   t = Date.now();
@@ -228,7 +230,7 @@ echo BACKUP_OK`;
 
   t = Date.now();
   const sync = await syncEnvAndServiceToTarget(deps, ssh);
-  recordTransferStep(steps, "sync_env_and_service", sync.ok ? "ok" : "fail", sync.detail, t);
+  recordStep(deps, steps, "sync_env_and_service", sync.ok ? "ok" : "fail", sync.detail, t);
   if (!sync.ok) {
     return { ok: false, code: "STEP_FAILED", steps, detail: "sync_env_and_service failed" };
   }
@@ -243,12 +245,12 @@ echo BACKUP_OK`;
     subscriptionBaseUrl: resolveEffectiveSubscriptionBaseUrl(db).effectiveSubscriptionBaseUrl,
   });
   if (!nginx.ok) {
-    recordTransferStep(steps, "configure_nginx", "fail", nginx.detail, t);
+    recordStep(deps, steps, "configure_nginx", "fail", nginx.detail, t);
     return { ok: false, code: "STEP_FAILED", steps, detail: nginx.detail };
   }
   warnings.push(...nginx.warnings);
   dnsReminders.push(...nginx.dnsReminders);
-  recordTransferStep(steps, "configure_nginx", "ok", "nginx reloaded", t);
+  recordStep(deps, steps, "configure_nginx", "ok", "nginx reloaded", t);
 
   t = Date.now();
   const escapedUrl = primaryUrl.replace(/'/g, "''");
@@ -262,12 +264,12 @@ echo BACKUP_OK`;
   try {
     await pushDbSnapshotToTarget(deps, ssh, standbySnap, { appPort, webBasePathSlug: slug });
   } catch (e) {
-    recordTransferStep(steps, "stage_db_and_verify", "fail", e instanceof Error ? e.message : String(e), t);
+    recordStep(deps, steps, "stage_db_and_verify", "fail", e instanceof Error ? e.message : String(e), t);
     return { ok: false, code: "STEP_FAILED", steps, detail: "health check failed" };
   } finally {
     await deps.localExec({ cmd: ["rm", "-f", standbySnap], timeoutMs: 10_000 }).catch(() => {});
   }
-  recordTransferStep(steps, "stage_db_and_verify", "ok", "health ok", t);
+  recordStep(deps, steps, "stage_db_and_verify", "ok", "health ok", t);
 
   setStandbyMirrorConfig(db, {
     targetProfileId: opts.targetProfileId,
@@ -351,12 +353,15 @@ export async function syncStandbySnapshotOnce(
           remotePath: remoteArchive,
           mode: 0o600,
         });
-        await remoteExec(
+        const restageRes = await remoteExec(
           deps,
           ssh,
           renderStageCodeFromArchiveScript(remoteArchive, staged.commitSha),
           600_000,
         );
+        if (restageRes.exitCode !== 0) {
+          throw new Error(restageRes.stderr || restageRes.stdout || "restage failed");
+        }
       } finally {
         await deps.localExec({ cmd: ["rm", "-f", staged.localPath], timeoutMs: 10_000 }).catch(() => {});
         await remoteExec(
@@ -387,44 +392,6 @@ export async function syncStandbySnapshotOnce(
   } finally {
     await deps.localExec({ cmd: ["rm", "-f", standbySnap], timeoutMs: 10_000 }).catch(() => {});
   }
-}
-
-async function findLocalPanelProfileId(
-  db: Database,
-  deps: StandbySyncDeps,
-): Promise<number | null> {
-  const localIdRes = await deps.localExec({ cmd: ["cat", "/etc/machine-id"], timeoutMs: 5_000 });
-  const localMachine = localIdRes.stdout.trim();
-  const localIps = new Set<string>(["127.0.0.1"]);
-  try {
-    const ipRes = await deps.localExec({ cmd: ["bash", "-c", "hostname -I"], timeoutMs: 5_000 });
-    for (const ip of ipRes.stdout.trim().split(/\s+/)) {
-      if (ip) localIps.add(ip);
-    }
-  } catch {
-    /* ignore */
-  }
-  const profiles = db
-    .query<{ id: number; host: string; panel_hostname: string }, []>(
-      `SELECT id, host, panel_hostname FROM vpn_profiles`,
-    )
-    .all();
-  for (const p of profiles) {
-    if (p.host && localIps.has(p.host)) return p.id;
-    if (p.panel_hostname && localIps.has(p.panel_hostname)) return p.id;
-  }
-  if (localMachine) {
-    for (const p of profiles) {
-      try {
-        const ssh = await resolveProfileSshConnection(db, deps.masterKey, p.id);
-        const res = await remoteExec(deps, ssh, "cat /etc/machine-id 2>/dev/null || true", 15_000);
-        if (res.stdout.trim() === localMachine) return p.id;
-      } catch {
-        continue;
-      }
-    }
-  }
-  return null;
 }
 
 export type SwitchPrimaryResult =
@@ -529,6 +496,7 @@ export async function switchPrimaryToStandby(
         slugPrefix: webBasePathPrefix(slug),
         stepName: "rollback_primary",
         neutralizeTarget: true,
+        onStepRecorded: deps.onStepRecorded,
       });
     } else {
       setPanelRole(db, {
@@ -546,7 +514,11 @@ export async function switchPrimaryToStandby(
   }
 
   const postCutoverWarnings: string[] = [];
-  const oldPrimaryProfileId = await findLocalPanelProfileId(db, deps);
+  const oldPrimaryProfileId = await findLocalPanelProfileId(db, {
+    masterKey: deps.masterKey,
+    sshExec: deps.sshExec,
+    localExec: (args) => deps.localExec({ ...args, cmd: args.cmd }),
+  });
   clearStandbyMirrorConfig(db);
 
   if (oldPrimaryProfileId != null && sshTarget && formerPrimaryUrl) {
@@ -616,7 +588,7 @@ echo RELINK_OK`;
     deps,
     steps,
     "stamp_managed_nodes",
-    stamped === stampResults.length ? "ok" : "ok",
+    stamped === stampResults.length ? "ok" : stamped > 0 ? "warning" : "fail",
     `${stamped}/${stampResults.length} stamped${stamped < stampResults.length ? " (partial)" : ""}`,
     t,
   );

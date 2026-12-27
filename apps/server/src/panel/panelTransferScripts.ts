@@ -58,7 +58,7 @@ fi`);
 export function renderStageCodeScript(remoteBundle: string): string {
   const escapedBundle = remoteBundle.replace(/'/g, "'\\''");
   return `set -e
-install -d -m 755 /opt/vpn-manager
+if [ ! -d /opt/vpn-manager ]; then install -d -m 755 /opt/vpn-manager; else mkdir -p /opt/vpn-manager; fi
 cd /opt/vpn-manager
 if [ -d .git ]; then
   git fetch '${escapedBundle}' HEAD < /dev/null
@@ -142,7 +142,7 @@ if [ -f "$LE_CERT" ] && [ -f "$LE_KEY" ]; then
   echo SSL_SELF_SIGNED=0
   exit 0
 fi
-install -d -m 700 /etc/vpn-manager/tls
+if [ ! -d /etc/vpn-manager/tls ]; then install -d -m 700 /etc/vpn-manager/tls; else mkdir -p /etc/vpn-manager/tls; fi
 if [ -f "$SELF_CERT" ] && [ -f "$SELF_KEY" ] && openssl x509 -checkend 86400 -noout -in "$SELF_CERT" 2>/dev/null; then
   echo SSL_CERT=$SELF_CERT
   echo SSL_KEY=$SELF_KEY
@@ -169,16 +169,28 @@ export function renderInstallCopiedTlsScript(opts: {
   hostname: string;
   certBodyB64: string;
   keyBodyB64: string;
+  renewalTreeTarB64?: string;
 }): string {
   const safe = safeTlsFileHost(opts.hostname);
   const dir = `/etc/vpn-manager/tls/imported-${safe}`;
   const dirEsc = dir.replace(/'/g, "'\\''");
+  const renewalBlock = opts.renewalTreeTarB64
+    ? `
+if command -v tar >/dev/null 2>&1; then
+  mkdir -p /etc/letsencrypt
+  echo '${opts.renewalTreeTarB64}' | base64 -d | tar -xzf - -C /etc/letsencrypt
+  echo RENEWAL_TREE=restored
+else
+  echo RENEWAL_TREE=skipped_no_tar
+fi`
+    : "\necho RENEWAL_TREE=not_copied";
   return `set -euo pipefail
 install -d -m 755 '${dirEsc}'
 echo '${opts.certBodyB64}' | base64 -d > '${dirEsc}/fullchain.pem'
 echo '${opts.keyBodyB64}' | base64 -d > '${dirEsc}/privkey.pem'
 chmod 644 '${dirEsc}/fullchain.pem'
 chmod 600 '${dirEsc}/privkey.pem'
+${renewalBlock}
 echo SSL_CERT=${dir}/fullchain.pem
 echo SSL_KEY=${dir}/privkey.pem
 echo SSL_SELF_SIGNED=0

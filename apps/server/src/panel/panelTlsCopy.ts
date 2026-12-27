@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { readFile, realpath } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -19,7 +20,12 @@ async function remoteExec(
 /** Read valid Let's Encrypt PEMs for hostname on the panel host (source). */
 export async function readLocalLetsEncryptPems(
   hostname: string,
-): Promise<{ certPem: string; keyPem: string; renewalWarning?: string } | null> {
+): Promise<{
+  certPem: string;
+  keyPem: string;
+  renewalWarning?: string;
+  renewalTreeTarB64?: string;
+} | null> {
   const liveDir = join("/etc/letsencrypt/live", hostname);
   if (!existsSync(liveDir)) return null;
   try {
@@ -44,11 +50,27 @@ export async function readLocalLetsEncryptPems(
       return null;
     }
     let renewalWarning: string | undefined;
+    let renewalTreeTarB64: string | undefined;
     const renewalConf = join("/etc/letsencrypt/renewal", `${hostname}.conf`);
-    if (!existsSync(renewalConf)) {
+    const archiveDir = join("/etc/letsencrypt/archive", hostname);
+    const liveDir = join("/etc/letsencrypt/live", hostname);
+    if (existsSync(renewalConf) && existsSync(archiveDir)) {
+      const paths = [`renewal/${hostname}.conf`, `archive/${hostname}`];
+      if (existsSync(liveDir)) paths.push(`live/${hostname}`);
+      const tar = spawnSync(
+        "tar",
+        ["-czf", "-", "-C", "/etc/letsencrypt", ...paths],
+        { encoding: "buffer", maxBuffer: 32 * 1024 * 1024 },
+      );
+      if (tar.status === 0 && tar.stdout?.length) {
+        renewalTreeTarB64 = Buffer.from(tar.stdout).toString("base64");
+      } else {
+        renewalWarning = `Could not pack certbot renewal tree for ${hostname}; imported cert only.`;
+      }
+    } else {
       renewalWarning = `No certbot renewal config for ${hostname}; copied cert may not renew on target until DNS points here.`;
     }
-    return { certPem, keyPem, renewalWarning };
+    return { certPem, keyPem, renewalWarning, renewalTreeTarB64 };
   } catch {
     return null;
   }
@@ -58,12 +80,13 @@ export async function installCopiedSubscriptionTlsOnTarget(
   deps: PanelTransferDeps,
   ssh: ProfileSshTarget,
   hostname: string,
-  pem: { certPem: string; keyPem: string },
+  pem: { certPem: string; keyPem: string; renewalTreeTarB64?: string },
 ): Promise<{ ok: boolean; certPath?: string; keyPath?: string; trusted: boolean; detail: string }> {
   const script = renderInstallCopiedTlsScript({
     hostname,
     certBodyB64: Buffer.from(pem.certPem, "utf8").toString("base64"),
     keyBodyB64: Buffer.from(pem.keyPem, "utf8").toString("base64"),
+    renewalTreeTarB64: pem.renewalTreeTarB64,
   });
   const installRes = await remoteExec(deps, ssh, script, 180_000);
   if (installRes.exitCode !== 0) {
@@ -100,6 +123,8 @@ echo CERTBOT_HOOK_OK`;
     certPath: kv.SSL_CERT,
     keyPath: kv.SSL_KEY,
     trusted: kv.SSL_SELF_SIGNED !== "1",
-    detail: "Copied Let's Encrypt certificate to target",
+    detail: pem.renewalTreeTarB64
+      ? "Copied Let's Encrypt certificate and certbot renewal tree to target"
+      : "Copied Let's Encrypt certificate to target (renewal tree not available; renew may require re-issue)",
   };
 }
