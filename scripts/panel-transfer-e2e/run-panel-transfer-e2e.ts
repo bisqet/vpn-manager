@@ -135,10 +135,8 @@ function renderSshBannerProbeScript(localPort: number, attempts = 20): string {
   return `set -euo pipefail
 PORT=${localPort}
 for i in $(seq 1 ${attempts}); do
-  if exec 3<>/dev/tcp/127.0.0.1/$PORT 2>/dev/null; then
-    IFS= read -r -t 2 -n 12 line <&3 || true
-    exec 3<&-
-    case "$line" in SSH-*) echo BANNER_OK; exit 0 ;; esac
+  if head=$(timeout 2 bash -c "exec 3<>/dev/tcp/127.0.0.1/$PORT && head -c 12 <&3" 2>/dev/null); then
+    case "$head" in SSH-*) echo BANNER_OK; exit 0 ;; esac
   fi
   sleep 1
 done
@@ -666,13 +664,22 @@ async function runCutoverFailureSuite(docker: string) {
     const force = await composeExec(
       docker,
       "source-panel",
-      `echo VPN_MANAGER_PANEL_TRANSFER_FORCE_CUTOVER_FAIL=1 >> /etc/vpn-manager/env && systemctl restart vpn-manager.service`,
+      `set -euo pipefail
+install -d -m 755 /etc/systemd/system/vpn-manager.service.d
+cat > /etc/systemd/system/vpn-manager.service.d/cutover-fail.conf <<'EOF'
+[Service]
+Environment=VPN_MANAGER_PANEL_TRANSFER_FORCE_CUTOVER_FAIL=1
+EOF
+systemctl daemon-reload
+systemctl restart vpn-manager.service
+sleep 10
+systemctl is-active vpn-manager.service
+`,
       120_000,
     );
     if (force.exitCode !== 0) {
       fail(`force cutover fail env: ${force.stderr || force.stdout}`);
     }
-    await Bun.sleep(5_000);
 
     const source = createPanelApiClient({
       localHttpsPort: SOURCE.localHttpsPort,
@@ -731,11 +738,18 @@ async function main() {
   const runs = Math.max(1, Number(process.env.PANEL_E2E_RUNS ?? "3"));
   await mkdir("/tmp", { recursive: true }).catch(() => undefined);
 
-  if (process.env.PANEL_E2E_SKIP_CUTOVER_FAIL !== "1") {
-    await runCutoverFailureSuite(docker);
-  }
-
   const results: { run: number; ok: boolean; error?: string }[] = [];
+  if (process.env.PANEL_E2E_SKIP_CUTOVER_FAIL !== "1") {
+    try {
+      await runCutoverFailureSuite(docker);
+      results.push({ run: 0, ok: true });
+      log("cutover failure suite: PASS");
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      results.push({ run: 0, ok: false, error: `cutover-fail: ${msg}` });
+      console.error(`[panel-transfer-e2e] cutover failure suite: FAIL — ${msg}`);
+    }
+  }
   for (let run = 1; run <= runs; run++) {
     try {
       await runSuite(docker, run);
