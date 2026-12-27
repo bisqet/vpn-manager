@@ -9,6 +9,7 @@ import { cdnFallbackEndpointSchema, type CdnFallbackEndpoint } from "../relay/cd
 import {
   CdnDomainConflictError,
   persistRelayPairCdnUpdate,
+  stripClientOnlyCdnPatch,
   writeRelayPairConfigAndSecrets,
   writeRelayPairConfigOnly,
 } from "../relay/cdnFallback/routePersist";
@@ -23,6 +24,7 @@ import { withDefaultRelayConfig } from "../relay/defaults";
 import { ensureVisionRealityMaterial, generateRelayPairSecrets } from "../relay/keys";
 import { relayPairConfigSchema } from "../relay/types";
 import { releasePortsForPair } from "../relay/portAllocator";
+import { renderManagedCdnTeardownShellForExit } from "../relay/cdnFallback/cdnTeardown";
 import {
   buildChainTeardownScript,
   pairTeardownScope,
@@ -640,11 +642,15 @@ export function chainsRoutes(
       if (body.cdnFallback === null) {
         parsedCdnFallbackPatch = null;
       } else if (isRecord(body.cdnFallback)) {
-        const raw = body.cdnFallback;
+        const parsed = cdnFallbackEndpointSchema.partial().safeParse(stripClientOnlyCdnPatch(body.cdnFallback));
+        if (!parsed.success) {
+          return c.json({ error: "Invalid cdnFallback configuration" }, 400);
+        }
+        const raw = parsed.data;
         if (raw.enabled === true && typeof raw.deliveryDomain === "string" && !raw.deliveryDomain.trim()) {
           return c.json({ error: "Delivery domain is required when CDN bypass is enabled" }, 400);
         }
-        parsedCdnFallbackPatch = raw as Partial<CdnFallbackEndpoint>;
+        parsedCdnFallbackPatch = raw;
       } else {
         return c.json({ error: "Invalid cdnFallback configuration" }, 400);
       }
@@ -1014,11 +1020,22 @@ export function chainsRoutes(
     }
 
     if (exitHop && exitHop.id !== entryHop?.id) {
+      const cdnExitShell =
+        pairRow != null
+          ? await renderManagedCdnTeardownShellForExit(
+              db,
+              env.masterKey,
+              pairRow.id,
+              exitHop.id,
+              parsedConfig,
+            )
+          : "";
       const exitScript = buildChainTeardownScript(
         parsedConfig,
         "exit",
         exitHop.ssh_port,
         teardownScope,
+        { exitAppendShell: cdnExitShell },
       );
       tasks.push(
         decryptVpnPassword(

@@ -5,7 +5,7 @@ import { fetchCdnDomains, type CdnDomainSuggestionDto } from "../api/cdnDomains"
 import { CdnBypassSetupGuide, type CdnBypassProvider } from "./CdnBypassSetupGuide";
 
 export function newRandomCdnXhttpPath(): string {
-  const bytes = new Uint8Array(8);
+  const bytes = new Uint8Array(4);
   crypto.getRandomValues(bytes);
   const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
   return `/assets/v2/${hex}`;
@@ -18,6 +18,7 @@ type CdnInstructionsSecrets = {
 export type CdnBypassChainEditorProps = {
   entryProfileId: number | null;
   exitProfileId: number | null;
+  exitLabel?: string;
   originHost?: string;
   provider: CdnBypassProvider;
   onProviderChange: (provider: CdnBypassProvider) => void;
@@ -29,6 +30,11 @@ export type CdnBypassChainEditorProps = {
   relayPairId?: number | null;
   showEdgeTokenReveal?: boolean;
   disabled?: boolean;
+  /** Create-chain form only: prefill from existingShared once; never overwrite relay panel fields. */
+  createFormMode?: boolean;
+  onAttachCdnEndpoint?: (cdnEndpointId: number) => void;
+  attachedCdnEndpointId?: number | null;
+  onClearCdnEndpoint?: () => void;
 };
 
 function mapProviderFromApi(raw: string): CdnBypassProvider {
@@ -45,9 +51,22 @@ function suggestionApplyReuseMode(s: CdnDomainSuggestionDto, currentDomain: stri
   );
 }
 
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator?.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // fall through
+  }
+  return false;
+}
+
 export function CdnBypassChainEditor({
   entryProfileId,
   exitProfileId,
+  exitLabel = "this exit",
   originHost = "",
   provider,
   onProviderChange,
@@ -58,6 +77,10 @@ export function CdnBypassChainEditor({
   relayPairId,
   showEdgeTokenReveal = false,
   disabled = false,
+  createFormMode = false,
+  onAttachCdnEndpoint,
+  attachedCdnEndpointId = null,
+  onClearCdnEndpoint,
 }: CdnBypassChainEditorProps) {
   const profilePairKey =
     entryProfileId != null && exitProfileId != null
@@ -68,11 +91,13 @@ export function CdnBypassChainEditor({
   const domainDirtyRef = useRef(false);
   const pathDirtyRef = useRef(false);
   const lastPairKeyRef = useRef<string | null>(null);
+  const createPrefilledRef = useRef(false);
   const deliveryDomainRef = useRef(deliveryDomain);
   deliveryDomainRef.current = deliveryDomain;
 
   const [revealSecrets, setRevealSecrets] = useState(false);
   const [reuseMode, setReuseMode] = useState(false);
+  const [edgeTokenCopied, setEdgeTokenCopied] = useState(false);
 
   useEffect(() => {
     if (profilePairKey !== lastPairKeyRef.current) {
@@ -81,6 +106,7 @@ export function CdnBypassChainEditor({
       domainDirtyRef.current = false;
       pathDirtyRef.current = false;
       setReuseMode(false);
+      createPrefilledRef.current = false;
     }
   }, [profilePairKey]);
 
@@ -102,46 +128,58 @@ export function CdnBypassChainEditor({
   });
 
   useEffect(() => {
-    const data = domainsQuery.data;
-    if (!data) return;
-
-    if (data.existingShared?.deliveryDomain && !domainDirtyRef.current) {
-      onDeliveryDomainChange(data.existingShared.deliveryDomain);
+    if (!createFormMode || createPrefilledRef.current) return;
+    const shared = domainsQuery.data?.existingShared;
+    if (!shared?.deliveryDomain) return;
+    createPrefilledRef.current = true;
+    onDeliveryDomainChange(shared.deliveryDomain);
+    if (shared.provider) {
+      onProviderChange(mapProviderFromApi(shared.provider));
     }
-
-    const shareable = data.domainsOnExit.filter((d) => d.shareable);
-    if (!domainDirtyRef.current && !deliveryDomainRef.current.trim() && shareable.length === 1) {
-      const s = shareable[0]!;
-      onDeliveryDomainChange(s.domain);
-      if (!providerDirtyRef.current) {
-        onProviderChange(mapProviderFromApi(s.provider));
-      }
-      if (!pathDirtyRef.current) {
-        onXhttpPathChange(s.suggestedPath);
-      }
-      setReuseMode(suggestionApplyReuseMode(s, s.domain));
+    if (shared.xhttpPath) {
+      onXhttpPathChange(shared.xhttpPath);
     }
-  }, [domainsQuery.data, onDeliveryDomainChange, onProviderChange, onXhttpPathChange]);
+    if (shared.cdnEndpointId != null && onAttachCdnEndpoint) {
+      onAttachCdnEndpoint(shared.cdnEndpointId);
+    }
+  }, [
+    createFormMode,
+    domainsQuery.data,
+    onAttachCdnEndpoint,
+    onDeliveryDomainChange,
+    onProviderChange,
+    onXhttpPathChange,
+  ]);
 
   useEffect(() => {
-    const shareable = domainsQuery.data?.domainsOnExit.filter((d) => d.shareable) ?? [];
     const trimmed = deliveryDomain.trim();
     if (!trimmed) {
       setReuseMode(false);
       return;
     }
-    const s = shareable.find((d) => d.domain.toLowerCase() === trimmed.toLowerCase());
+    const s = domainsQuery.data?.domainsOnExit.find(
+      (d) => d.shareable && d.domain.toLowerCase() === trimmed.toLowerCase(),
+    );
     setReuseMode(s ? suggestionApplyReuseMode(s, trimmed) : false);
   }, [deliveryDomain, domainsQuery.data]);
 
-  function applySuggestion(s: CdnDomainSuggestionDto) {
+  function applyDomainSuggestion(s: CdnDomainSuggestionDto) {
     domainDirtyRef.current = true;
     pathDirtyRef.current = true;
     providerDirtyRef.current = true;
     onDeliveryDomainChange(s.domain);
     onProviderChange(mapProviderFromApi(s.provider));
     onXhttpPathChange(s.suggestedPath);
-    setReuseMode(s.shareable && (s.usedPaths.length > 0 || Boolean(s.cdnEndpointId)));
+  }
+
+  function applyReuseSuggestion(s: CdnDomainSuggestionDto) {
+    if (s.cdnEndpointId != null && onAttachCdnEndpoint) {
+      onAttachCdnEndpoint(s.cdnEndpointId);
+      onDeliveryDomainChange(s.domain);
+      return;
+    }
+    applyDomainSuggestion(s);
+    setReuseMode(suggestionApplyReuseMode(s, s.domain));
   }
 
   function handleProviderChange(v: CdnBypassProvider) {
@@ -152,13 +190,8 @@ export function CdnBypassChainEditor({
   function handleDomainChange(v: string) {
     domainDirtyRef.current = true;
     onDeliveryDomainChange(v);
-    const match = domainsQuery.data?.domainsOnExit.find(
-      (d) => d.domain.toLowerCase() === v.trim().toLowerCase() && d.shareable,
-    );
-    if (match) {
-      setReuseMode(suggestionApplyReuseMode(match, v));
-    } else {
-      setReuseMode(false);
+    if (attachedCdnEndpointId != null && onClearCdnEndpoint) {
+      onClearCdnEndpoint();
     }
   }
 
@@ -167,9 +200,26 @@ export function CdnBypassChainEditor({
     onXhttpPathChange(v);
   }
 
-  const otherOrigins = domainsQuery.data?.domainsOnOtherOrigins ?? [];
+  const trimmedDomain = deliveryDomain.trim().toLowerCase();
   const suggestions = domainsQuery.data?.domainsOnExit ?? [];
-  const shareableSuggestions = suggestions.filter((s) => s.shareable);
+  const matchingShareable = suggestions.find(
+    (s) => s.shareable && s.domain.toLowerCase() === trimmedDomain && trimmedDomain.length > 0,
+  );
+  const otherOriginMatch =
+    trimmedDomain.length > 0
+      ? (domainsQuery.data?.domainsOnOtherOrigins ?? []).find(
+          (o) => o.domain.toLowerCase() === trimmedDomain,
+        )
+      : undefined;
+
+  const providerLabel =
+    provider === "yandex-cdn"
+      ? "Yandex Cloud CDN"
+      : provider === "vk-cdn"
+        ? "VK Cloud CDN"
+        : "Other CDN";
+
+  const edgeTokenValue = instructionsQuery.data?.secretsPreview.edgeToken?.trim() ?? "";
 
   return (
     <div style={rootStyle} data-testid="cdn-bypass-chain-editor">
@@ -179,37 +229,46 @@ export function CdnBypassChainEditor({
         </p>
       ) : null}
 
-      {otherOrigins.length > 0 ? (
-        <div style={warnBoxStyle} data-testid="cdn-other-origin-warning">
-          <strong>Delivery domains on other exits:</strong>{" "}
-          {otherOrigins
-            .map((o) => `${o.domain} (${o.originLabel})`)
-            .slice(0, 4)
-            .join("; ")}
-          {otherOrigins.length > 4 ? ` (+${otherOrigins.length - 4} more)` : ""}. A CDN origin must point at
-          this chain&apos;s exit server.
+      {createFormMode && domainsQuery.data?.existingShared?.deliveryDomain ? (
+        <p style={sharedHintStyle} data-testid="cdn-existing-shared-hint">
+          CDN settings are shared with relay pair #{domainsQuery.data.existingShared.relayPairId} on this
+          entry/exit path. Prefilled below — save applies to the same shared delivery domain.
+        </p>
+      ) : null}
+
+      {attachedCdnEndpointId != null ? (
+        <a role="status" style={attachedEndpointStyle} data-testid="cdn-attached-endpoint">
+          Will use dedicated CDN endpoint #{attachedCdnEndpointId}.{" "}
+          {onClearCdnEndpoint ? (
+            <button type="button" style={linkButtonStyle} onClick={() => onClearCdnEndpoint()}>
+              Undo
+            </button>
+          ) : null}
+        </a>
+      ) : null}
+
+      {matchingShareable && matchingShareable.usedPaths.length > 0 ? (
+        <div style={reuseBannerStyle} data-testid="cdn-domain-reuse-banner">
+          <span>
+            <code>{matchingShareable.domain}</code> is already used on <strong>{exitLabel}</strong>.
+          </span>
+          <button
+            type="button"
+            disabled={disabled}
+            style={reuseButtonStyle}
+            data-testid="cdn-use-domain-button"
+            onClick={() => applyReuseSuggestion(matchingShareable)}
+          >
+            Use this domain
+          </button>
         </div>
       ) : null}
 
-      {shareableSuggestions.length > 0 ? (
-        <div style={suggestionRowStyle}>
-          <span style={suggestionLabelStyle}>Suggested on this exit:</span>
-          <div style={suggestionButtonsStyle}>
-            {shareableSuggestions.map((s) => (
-              <button
-                key={s.domain}
-                type="button"
-                disabled={disabled}
-                data-testid={`cdn-suggestion-${s.domain}`}
-                onClick={() => applySuggestion(s)}
-                style={suggestionButtonStyle}
-                title={s.reason}
-              >
-                {s.domain}
-                {s.usedPaths.length > 0 ? " · share path" : " · new"}
-              </button>
-            ))}
-          </div>
+      {otherOriginMatch ? (
+        <div style={warnBoxStyle} data-testid="cdn-other-origin-warning">
+          <strong>{otherOriginMatch.domain}</strong> is already configured on exit{" "}
+          <strong>{otherOriginMatch.originLabel}</strong>. A CDN delivery domain must point at this chain&apos;s
+          exit server.
         </div>
       ) : null}
 
@@ -233,7 +292,7 @@ export function CdnBypassChainEditor({
           </span>
           <select
             value={provider}
-            disabled={disabled}
+            disabled={disabled || attachedCdnEndpointId != null}
             onChange={(e) => handleProviderChange(e.target.value as CdnBypassProvider)}
             style={inputStyle}
           >
@@ -250,7 +309,7 @@ export function CdnBypassChainEditor({
           <input
             type="text"
             placeholder="cdn.example.com"
-            disabled={disabled}
+            disabled={disabled || attachedCdnEndpointId != null}
             value={deliveryDomain}
             onChange={(e) => handleDomainChange(e.target.value)}
             style={inputStyle}
@@ -264,7 +323,7 @@ export function CdnBypassChainEditor({
           <input
             type="text"
             placeholder="/assets/v2/…"
-            disabled={disabled}
+            disabled={disabled || attachedCdnEndpointId != null}
             value={xhttpPath}
             onChange={(e) => handlePathChange(e.target.value)}
             style={inputStyle}
@@ -274,6 +333,7 @@ export function CdnBypassChainEditor({
 
       <CdnBypassSetupGuide
         provider={provider}
+        providerLabel={providerLabel}
         originHost={originHost}
         deliveryDomain={deliveryDomain}
         xhttpPath={xhttpPath}
@@ -281,26 +341,63 @@ export function CdnBypassChainEditor({
       />
 
       {showEdgeTokenReveal && relayPairId ? (
-        <div style={edgeTokenBoxStyle}>
-          <label style={edgeTokenLabelStyle}>
-            <input
-              type="checkbox"
-              checked={revealSecrets}
-              onChange={(e) => setRevealSecrets(e.target.checked)}
-            />
-            Reveal X-Edge-Token for origin lockdown tests
-          </label>
-          {instructionsQuery.data ? (
-            <p style={edgeTokenValueStyle}>
-              X-Edge-Token:{" "}
-              <code data-testid="cdn-edge-token-preview">
-                {instructionsQuery.data.secretsPreview.edgeToken || "—"}
-              </code>
-            </p>
-          ) : instructionsQuery.isError ? (
-            <p style={fieldHintStyle}>Save CDN settings and apply once to generate edge token instructions.</p>
-          ) : null}
-        </div>
+        <EdgeTokenRevealBox
+          revealSecrets={revealSecrets}
+          onRevealChange={setRevealSecrets}
+          edgeTokenValue={edgeTokenValue}
+          instructionsLoading={instructionsQuery.isLoading}
+          instructionsError={instructionsQuery.isError}
+          edgeTokenCopied={edgeTokenCopied}
+          onCopy={async () => {
+            if (!edgeTokenValue) return;
+            const ok = await copyText(edgeTokenValue);
+            if (ok) {
+              setEdgeTokenCopied(true);
+              setTimeout(() => setEdgeTokenCopied(false), 2000);
+            }
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function EdgeTokenRevealBox(props: {
+  revealSecrets: boolean;
+  onRevealChange: (v: boolean) => void;
+  edgeTokenValue: string;
+  instructionsLoading: boolean;
+  instructionsError: boolean;
+  edgeTokenCopied: boolean;
+  onCopy: () => void;
+}) {
+  const {
+    revealSecrets,
+    onRevealChange,
+    edgeTokenValue,
+    instructionsLoading,
+    instructionsError,
+    edgeTokenCopied,
+    onCopy,
+  } = props;
+  return (
+    <div style={edgeTokenBoxStyle}>
+      <label style={edgeTokenLabelStyle}>
+        <input type="checkbox" checked={revealSecrets} onChange={(e) => onRevealChange(e.target.checked)} />
+        Reveal X-Edge-Token for origin lockdown tests
+      </label>
+      {edgeTokenValue ? (
+        <p style={edgeTokenValueStyle}>
+          X-Edge-Token:{" "}
+          <code data-testid="cdn-edge-token-preview">{edgeTokenValue}</code>{" "}
+          <button type="button" style={guideCopyButtonStyle} data-testid="cdn-edge-token-copy" onClick={() => void onCopy()}>
+            {edgeTokenCopied ? "Copied!" : "Copy"}
+          </button>
+        </p>
+      ) : instructionsError ? (
+        <p style={fieldHintStyle}>Save CDN settings and apply once to generate edge token instructions.</p>
+      ) : instructionsLoading && revealSecrets ? (
+        <p style={fieldHintStyle}>Loading…</p>
       ) : null}
     </div>
   );
@@ -319,31 +416,29 @@ const fieldsGridStyle: CSSProperties = {
 
 const fieldLabelStyle: CSSProperties = {
   display: "grid",
-  gap: "6px",
-  fontSize: "14px",
-  fontWeight: 500,
+  gap: "4px",
+  fontSize: "13px",
+  fontWeight: 600,
   color: "#111827",
 };
 
 const fieldHintStyle: CSSProperties = {
-  fontSize: "12px",
-  color: "#6b7280",
+  fontSize: "11px",
   fontWeight: 400,
+  color: "#6b7280",
 };
 
 const inputStyle: CSSProperties = {
-  borderRadius: "10px",
+  padding: "8px 10px",
+  borderRadius: "8px",
   border: "1px solid #d1d5db",
-  padding: "9px 11px",
   fontSize: "14px",
-  color: "#111827",
-  background: "#ffffff",
 };
 
 const warnStyle: CSSProperties = {
-  margin: 0,
-  fontSize: "13px",
+  fontSize: "12px",
   color: "#b45309",
+  margin: 0,
 };
 
 const warnBoxStyle: CSSProperties = {
@@ -351,37 +446,8 @@ const warnBoxStyle: CSSProperties = {
   color: "#92400e",
   background: "#fffbeb",
   border: "1px solid #fde68a",
-  borderRadius: "10px",
+  borderRadius: "8px",
   padding: "8px 10px",
-  lineHeight: 1.45,
-};
-
-const suggestionRowStyle: CSSProperties = {
-  display: "grid",
-  gap: "6px",
-};
-
-const suggestionLabelStyle: CSSProperties = {
-  fontSize: "12px",
-  fontWeight: 600,
-  color: "#374151",
-};
-
-const suggestionButtonsStyle: CSSProperties = {
-  display: "flex",
-  flexWrap: "wrap",
-  gap: "6px",
-};
-
-const suggestionButtonStyle: CSSProperties = {
-  borderRadius: "999px",
-  border: "1px solid #cbd5e1",
-  background: "#ffffff",
-  color: "#0f172a",
-  padding: "4px 10px",
-  fontSize: "12px",
-  fontWeight: 600,
-  cursor: "pointer",
 };
 
 const unavailableListStyle: CSSProperties = {
@@ -389,15 +455,60 @@ const unavailableListStyle: CSSProperties = {
   paddingLeft: "18px",
   fontSize: "12px",
   color: "#6b7280",
-  display: "grid",
-  gap: "4px",
+};
+
+const reuseBannerStyle: CSSProperties = {
+  display: "flex",
+  flexWrap: "wrap",
+  alignItems: "center",
+  gap: "10px",
+  padding: "8px 10px",
+  borderRadius: "8px",
+  background: "#ecfdf5",
+  border: "1px solid #a7f3d0",
+  fontSize: "13px",
+};
+
+const reuseButtonStyle: CSSProperties = {
+  borderRadius: "8px",
+  border: "1px solid #059669",
+  background: "#ffffff",
+  color: "#047857",
+  padding: "4px 10px",
+  fontSize: "12px",
+  fontWeight: 600,
+  cursor: "pointer",
+};
+
+const sharedHintStyle: CSSProperties = {
+  margin: 0,
+  fontSize: "12px",
+  color: "#1e40af",
+  background: "#eff6ff",
+  border: "1px solid #bfdbfe",
+  borderRadius: "8px",
+  padding: "8px 10px",
+};
+
+const attachedEndpointStyle: CSSProperties = {
+  margin: 0,
+  fontSize: "13px",
+  color: "#065f46",
+};
+
+const linkButtonStyle: CSSProperties = {
+  border: "none",
+  background: "none",
+  color: "#047857",
+  textDecoration: "underline",
+  cursor: "pointer",
+  padding: 0,
+  fontSize: "inherit",
 };
 
 const edgeTokenBoxStyle: CSSProperties = {
-  fontSize: "13px",
-  color: "#374151",
-  padding: "8px 10px",
-  borderRadius: "10px",
+  padding: "10px",
+  borderRadius: "8px",
   border: "1px solid #e5e7eb",
   background: "#f9fafb",
 };
@@ -406,12 +517,23 @@ const edgeTokenLabelStyle: CSSProperties = {
   display: "flex",
   alignItems: "center",
   gap: "8px",
+  fontSize: "13px",
   fontWeight: 500,
-  cursor: "pointer",
 };
 
 const edgeTokenValueStyle: CSSProperties = {
   margin: "8px 0 0",
   fontSize: "12px",
   wordBreak: "break-all",
+};
+
+const guideCopyButtonStyle: CSSProperties = {
+  borderRadius: "6px",
+  border: "1px solid #cbd5e1",
+  background: "#ffffff",
+  color: "#0f172a",
+  padding: "2px 8px",
+  fontSize: "11px",
+  fontWeight: 600,
+  cursor: "pointer",
 };

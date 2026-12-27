@@ -149,6 +149,7 @@ function deleteChain(id: number, cleanupServers: boolean) {
 function ensureChainRelay(
   chainId: number,
   body: {
+    cdnEndpointId?: number | null;
     cdnFallback?: {
       enabled: boolean;
       provider?: "yandex-cdn" | "vk-cdn" | "custom";
@@ -280,6 +281,7 @@ export default function ChainsPage() {
   const [chainName, setChainName] = useState("");
   const [hopRows, setHopRows] = useState<HopRow[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
+  const [relayPanelAlert, setRelayPanelAlert] = useState<string | null>(null);
   const userRequestedCreateRef = useRef(false);
   const editorLoadedTargetRef = useRef<string | null>(null);
   const createHopsUserEditedRef = useRef(false);
@@ -290,6 +292,7 @@ export default function ChainsPage() {
   );
   const [createCdnDomain, setCreateCdnDomain] = useState("");
   const [createCdnPath, setCreateCdnPath] = useState(() => newRandomCdnXhttpPath());
+  const [createCdnEndpointId, setCreateCdnEndpointId] = useState<number | null>(null);
 
   const profiles = profilesQuery.data ?? EMPTY_VPN_PROFILES;
   const chains = chainsQuery.data ?? EMPTY_CHAINS;
@@ -695,6 +698,7 @@ export default function ChainsPage() {
     setCreateCdnDomain("");
     setCreateCdnProvider("yandex-cdn");
     setCreateCdnPath(newRandomCdnXhttpPath());
+    setCreateCdnEndpointId(null);
     if (catalogKindIds.length > 0) {
       setDraftEnabledKinds(new Set(catalogKindIds));
     } else {
@@ -729,6 +733,7 @@ export default function ChainsPage() {
     setCreateCdnDomain("");
     setCreateCdnProvider("yandex-cdn");
     setCreateCdnPath(newRandomCdnXhttpPath());
+    setCreateCdnEndpointId(null);
   }
 
   function markCreateHopsEdited() {
@@ -797,34 +802,43 @@ export default function ChainsPage() {
     };
 
     if (editorState.mode === "create") {
-      if (result.payload.vpnProfileIds.length === 2 && createCdnEnabled && !createCdnDomain.trim()) {
+      if (
+        result.payload.vpnProfileIds.length === 2 &&
+        createCdnEnabled &&
+        createCdnEndpointId == null &&
+        !createCdnDomain.trim()
+      ) {
         setFormError("Delivery domain is required when Whitelist / CDN bypass is enabled.");
         return;
       }
       const created = await createMutation.mutateAsync(savePayload);
       let nextChain = created;
       if (result.payload.vpnProfileIds.length === 2) {
-        try {
-          const ensured = await ensureChainRelay(
-            created.id,
-            createCdnEnabled
+        const relayBody =
+          createCdnEndpointId != null
+            ? { cdnEndpointId: createCdnEndpointId, cdnFallback: { enabled: false as const } }
+            : createCdnEnabled
               ? {
                   cdnFallback: {
-                    enabled: true,
+                    enabled: true as const,
                     provider: createCdnProvider,
                     deliveryDomain: createCdnDomain.trim(),
                     xhttpPath: createCdnPath.trim() || newRandomCdnXhttpPath(),
                   },
                 }
-              : {},
-          );
+              : {};
+        try {
+          const ensured = await ensureChainRelay(created.id, relayBody);
           nextChain = ensured.chain;
           await queryClient.invalidateQueries({ queryKey: chainsQueryKey });
+          await queryClient.invalidateQueries({ queryKey: ["cdn-domains"] });
         } catch (err) {
-          setFormError(getErrorMessage(err));
           await queryClient.invalidateQueries({ queryKey: chainsQueryKey });
           userRequestedCreateRef.current = false;
           loadChainIntoEditor(created);
+          setRelayPanelAlert(
+            `Chain created, but CDN settings were not saved: ${getErrorMessage(err)}`,
+          );
           return;
         }
       }
@@ -1063,6 +1077,12 @@ export default function ChainsPage() {
         )}
       </section>
 
+      {relayPanelAlert ? (
+        <div style={{ ...errorStyle, marginBottom: "12px" }} role="alert" data-testid="relay-panel-alert">
+          {relayPanelAlert}
+        </div>
+      ) : null}
+
       {!isCreateMode && selectedChain && selectedChain.hops.length === 2 ? (
         <ChainRelayPanel
           chainId={selectedChain.id}
@@ -1239,6 +1259,10 @@ export default function ChainsPage() {
                 <CdnBypassChainEditor
                   entryProfileId={createHopProfileIds.entryProfileId}
                   exitProfileId={createHopProfileIds.exitProfileId}
+                  exitLabel={
+                    profiles.find((p) => p.id === createHopProfileIds.exitProfileId)?.label ??
+                    "this exit"
+                  }
                   originHost={createExitHost}
                   provider={createCdnProvider}
                   onProviderChange={setCreateCdnProvider}
@@ -1246,6 +1270,13 @@ export default function ChainsPage() {
                   onDeliveryDomainChange={setCreateCdnDomain}
                   xhttpPath={createCdnPath}
                   onXhttpPathChange={setCreateCdnPath}
+                  createFormMode
+                  attachedCdnEndpointId={createCdnEndpointId}
+                  onAttachCdnEndpoint={(id) => {
+                    setCreateCdnEndpointId(id);
+                    setCreateCdnEnabled(true);
+                  }}
+                  onClearCdnEndpoint={() => setCreateCdnEndpointId(null)}
                   disabled={isSaving}
                 />
               ) : null}

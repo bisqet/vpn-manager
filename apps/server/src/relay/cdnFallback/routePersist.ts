@@ -7,6 +7,16 @@ import type { CdnFallbackEndpoint } from "./schema";
 
 export { CdnDomainConflictError };
 
+export function stripClientOnlyCdnPatch(
+  patch: Partial<CdnFallbackEndpoint> | null | undefined,
+): Partial<CdnFallbackEndpoint> | null | undefined {
+  if (patch == null || typeof patch !== "object") return patch;
+  const { scopedHostFiles: _s, ...rest } = patch as Partial<CdnFallbackEndpoint> & {
+    scopedHostFiles?: boolean;
+  };
+  return rest;
+}
+
 export async function loadOwnerEdgeTokenForShare(
   db: Database,
   masterKey: Uint8Array,
@@ -62,6 +72,46 @@ export async function prepareCdnFallbackForRoute(
   });
 }
 
+async function propagateSharedCdnFieldsToPeers(
+  db: Database,
+  masterKey: Uint8Array,
+  exitProfileId: number,
+  domain: string,
+  sourcePairId: number,
+  fields: Pick<CdnFallbackEndpoint, "provider" | "originLockdown">,
+  edgeTokenHex?: string,
+): Promise<void> {
+  const peers = embeddedPairsOnExitDomain(db, exitProfileId, domain).filter(
+    (p) => p.relayPairId !== sourcePairId && !p.skipNginxOrigin,
+  );
+  for (const peer of peers) {
+    const row = db
+      .query<{ config_json: string; secrets_ciphertext: Uint8Array; secrets_nonce: Uint8Array }, [number]>(
+        "SELECT config_json, secrets_ciphertext, secrets_nonce FROM relay_pairs WHERE id = ?",
+      )
+      .get(peer.relayPairId);
+    if (!row) continue;
+    const config = JSON.parse(row.config_json) as RelayPairConfig;
+    if (!config.cdnFallback?.enabled) continue;
+    const nextConfig: RelayPairConfig = {
+      ...config,
+      cdnFallback: {
+        ...config.cdnFallback,
+        provider: fields.provider,
+        originLockdown: fields.originLockdown,
+      },
+    };
+    let secrets = await decryptRelaySecrets(masterKey, row.secrets_ciphertext, row.secrets_nonce);
+    if (edgeTokenHex) {
+      secrets = { ...secrets, cdnEdgeTokenHex: edgeTokenHex };
+    }
+    const enc = await encryptRelaySecrets(masterKey, secrets);
+    db.query(
+      `UPDATE relay_pairs SET config_json = ?, secrets_ciphertext = ?, secrets_nonce = ?, updated_at = datetime('now') WHERE id = ?`,
+    ).run(JSON.stringify(nextConfig), enc.ciphertext, enc.nonce, peer.relayPairId);
+  }
+}
+
 export async function persistRelayPairCdnUpdate(
   db: Database,
   masterKey: Uint8Array,
@@ -79,16 +129,42 @@ export async function persistRelayPairCdnUpdate(
   secretsGenerated: boolean;
   wroteSecrets: boolean;
 }> {
-  const prepared = await prepareCdnFallbackForRoute(db, masterKey, input);
+  const sanitizedPatch = stripClientOnlyCdnPatch(input.patch);
+  const prepared = await prepareCdnFallbackForRoute(db, masterKey, {
+    ...input,
+    patch: sanitizedPatch,
+  });
   const config: RelayPairConfig = {
     ...input.config,
     ...(prepared.cdnFallback !== undefined ? { cdnFallback: prepared.cdnFallback } : {}),
   };
+  const domain = prepared.cdnFallback?.deliveryDomain;
+  const peerCount =
+    domain != null
+      ? embeddedPairsOnExitDomain(db, input.exitProfileId, domain).filter(
+          (p) => p.relayPairId !== input.relayPairId && !p.skipNginxOrigin,
+        ).length
+      : 0;
+  const sharingUpdate = peerCount > 0 && sanitizedPatch != null;
+  if (sharingUpdate && prepared.cdnFallback?.enabled && domain) {
+    await propagateSharedCdnFieldsToPeers(
+      db,
+      masterKey,
+      input.exitProfileId,
+      domain,
+      input.relayPairId,
+      {
+        provider: prepared.cdnFallback.provider,
+        originLockdown: prepared.cdnFallback.originLockdown,
+      },
+      prepared.secrets.cdnEdgeTokenHex,
+    );
+  }
   return {
     config,
     secrets: prepared.secrets,
     secretsGenerated: prepared.generated,
-    wroteSecrets: prepared.generated,
+    wroteSecrets: prepared.generated || prepared.edgeTokenCopied,
   };
 }
 

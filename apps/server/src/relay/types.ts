@@ -253,6 +253,8 @@ export const relayPairSecretsSchema = z.object({
   entryFastJsonSnapshot: z.string().optional(),
   /** CDN origin edge token (32 hex chars). */
   cdnEdgeTokenHex: z.string().optional(),
+  /** Stable tier-6 VLESS id for shared-domain CDN sharers (set when copying owner edge token). */
+  cdnTier6VlessUuid: z.string().optional(),
   cdnVlessencServerDecryption: z.string().optional(),
   cdnVlessencClientEncryption: z.string().optional(),
   /** Exit Xray sidecar VLESS encryption keypair (mlkem768x25519plus.native X25519 auth). */

@@ -35,6 +35,9 @@ export type CdnDomainsQueryResponse = {
     chainIds: number[];
     deliveryDomain: string | null;
     providerLabel: string | null;
+    provider?: string;
+    xhttpPath?: string;
+    cdnEndpointId?: number;
   };
 };
 
@@ -70,13 +73,8 @@ export function buildCdnDomainsResponse(
   if (relayPairRow) {
     existingRelayPairId = relayPairRow.id;
     const cfg = relayPairConfigSchema.parse(JSON.parse(relayPairRow.config_json));
-    const cf = cfg.cdnEndpointId
-      ? getCdnEndpointRow(db, cfg.cdnEndpointId)
-      : null;
-    const effective =
-      cf != null
-        ? rowToCdnFallbackShape(cf)
-        : activeCdnFallback(cfg);
+    const epRow = cfg.cdnEndpointId ? getCdnEndpointRow(db, cfg.cdnEndpointId) : null;
+    const effective = epRow != null ? rowToCdnFallbackShape(epRow) : activeCdnFallback(cfg);
     if (effective?.enabled) {
       const domain = cdnDeliveryDomainResolved(effective);
       existingShared = {
@@ -84,6 +82,9 @@ export function buildCdnDomainsResponse(
         chainIds: chainIdsForEntryExit(db, entryProfileId, exitProfileId),
         deliveryDomain: domain ?? null,
         providerLabel: cdnProviderDisplayLabel(effective.provider),
+        provider: effective.provider,
+        xhttpPath: effective.xhttpPath,
+        cdnEndpointId: cfg.cdnEndpointId ?? undefined,
       };
     }
   }
@@ -92,6 +93,15 @@ export function buildCdnDomainsResponse(
   for (const entry of inventory) {
     if (seenDomains.has(entry.domain)) continue;
     seenDomains.add(entry.domain);
+
+    const managedPeers = embeddedPairsOnExitDomain(db, exitProfileId, entry.domain).filter(
+      (p) => !p.skipNginxOrigin,
+    );
+    const onlyRequestingPair =
+      relayPairRow != null &&
+      managedPeers.length === 1 &&
+      managedPeers[0]!.relayPairId === relayPairRow.id;
+    if (onlyRequestingPair) continue;
 
     const usedPaths = [...entry.usedPaths];
     const suggestedPath = suggestFreshCdnXhttpPath(usedPaths);
@@ -118,10 +128,7 @@ export function buildCdnDomainsResponse(
       continue;
     }
 
-    const managedPeers = embeddedPairsOnExitDomain(db, exitProfileId, entry.domain).filter(
-      (p) => !p.skipNginxOrigin,
-    );
-  if (entry.skipNginxOrigin && managedPeers.length === 0) {
+    if (entry.skipNginxOrigin && managedPeers.length === 0) {
       domainsOnExit.push({
         domain: entry.domain,
         provider: entry.provider,
@@ -141,29 +148,6 @@ export function buildCdnDomainsResponse(
       usedPaths,
       suggestedPath,
       shareable: true,
-    });
-  }
-
-  const endpointOnly = listCdnEndpointRows(db).filter((ep) => ep.origin_profile_id === exitProfileId);
-  for (const ep of endpointOnly) {
-    const domain = ep.delivery_domain.trim().toLowerCase();
-    if (seenDomains.has(domain)) continue;
-    const referenced = db
-      .query<{ c: number }, [number]>(
-        `SELECT COUNT(*) AS c FROM relay_pairs
-         WHERE CAST(json_extract(config_json, '$.cdnEndpointId') AS INTEGER) = ?`,
-      )
-      .get(ep.id)?.c;
-    if ((referenced ?? 0) > 0) continue;
-    seenDomains.add(domain);
-    domainsOnExit.push({
-      domain,
-      provider: ep.provider,
-      providerLabel: cdnProviderDisplayLabel(ep.provider),
-      usedPaths: [ep.xhttp_path],
-      suggestedPath: suggestFreshCdnXhttpPath([ep.xhttp_path]),
-      shareable: true,
-      cdnEndpointId: ep.id,
     });
   }
 

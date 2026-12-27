@@ -1,73 +1,134 @@
 import type { Database } from "bun:sqlite";
 import { decryptRelaySecrets } from "../relaySecretsCrypto";
 import type { MasterKey } from "../../env";
-import type { RelayPairSecrets } from "../types";
-import { embeddedCdnPairsOnExit, embeddedPairsOnExitDomain, resolveNginxConfNameForPair } from "./domains";
+import type { RelayPairConfig, RelayPairSecrets } from "../types";
+import { effectiveCdnFallback } from "../../cdnEndpoints/effective";
+import {
+  embeddedCdnPairsOnExit,
+  embeddedManagedCdnPairsOnExitDomain,
+  embeddedPairsOnExitDomain,
+} from "./domains";
 import { renderCdnNginxOriginForRoutes, type CdnNginxRoute } from "./render";
-import { cdnDeliveryDomainResolved } from "./schema";
+import { activeCdnFallback, cdnDeliveryDomainResolved } from "./schema";
+
+const CDN_NGINX_HEADER = "# vpn-manager CDN origin (";
+
+function referencedNginxConfNames(db: Database, exitProfileId: number): Set<string> {
+  const names = new Set<string>();
+  for (const p of embeddedCdnPairsOnExit(db, exitProfileId)) {
+    if (p.skipNginxOrigin) continue;
+    const name = p.cdnFallback.nginxConfName?.trim();
+    if (name) names.add(name);
+  }
+  return names;
+}
 
 export async function mergeCdnNginxIntoExitDesired(
   db: Database,
   masterKey: MasterKey,
   exitProfileId: number,
   applyingPairId: number,
+  applyingConfig: RelayPairConfig,
+  applyingSecrets: RelayPairSecrets,
   exitDesired: Record<string, string>,
-): Promise<void> {
-  const managed = embeddedCdnPairsOnExit(db, exitProfileId).filter((p) => !p.skipNginxOrigin);
-  if (managed.length === 0) return;
-
-  const domains = new Set<string>();
-  for (const p of managed) {
-    const d = cdnDeliveryDomainResolved(p.cdnFallback);
-    if (d) domains.add(d.toLowerCase());
+  exitActual?: Record<string, string>,
+): Promise<string[]> {
+  const touchedPaths: string[] = [];
+  const applyingCf = effectiveCdnFallback(db, applyingConfig);
+  if (applyingConfig.cdnEndpointId != null && applyingConfig.cdnEndpointId > 0) {
+    return touchedPaths;
+  }
+  if (applyingCf?.skipNginxOrigin) {
+    return touchedPaths;
   }
 
-  for (const domain of domains) {
-    const pairs = embeddedPairsOnExitDomain(db, exitProfileId, domain).filter((p) => !p.skipNginxOrigin);
-    if (pairs.length === 0) continue;
+  const domainsToMerge = new Set<string>();
+  if (applyingCf?.enabled) {
+    const d = cdnDeliveryDomainResolved(applyingCf);
+    if (d) domainsToMerge.add(d.toLowerCase());
+  }
 
+  const storedRow = db
+    .query<{ config_json: string }, [number]>("SELECT config_json FROM relay_pairs WHERE id = ?")
+    .get(applyingPairId);
+  if (storedRow) {
+    const storedConfig = JSON.parse(storedRow.config_json) as RelayPairConfig;
+    const prevCf = activeCdnFallback(storedConfig);
+    const prevDomain = prevCf ? cdnDeliveryDomainResolved(prevCf) : undefined;
+    if (prevDomain && applyingCf) {
+      const cur = cdnDeliveryDomainResolved(applyingCf);
+      if (cur && cur.toLowerCase() !== prevDomain.toLowerCase()) {
+        domainsToMerge.add(prevDomain.toLowerCase());
+      }
+    }
+    if (prevCf && !applyingCf?.enabled && prevDomain) {
+      domainsToMerge.add(prevDomain.toLowerCase());
+    }
+  }
+
+  for (const domain of domainsToMerge) {
+    const pairs = embeddedManagedCdnPairsOnExitDomain(db, exitProfileId, domain);
     const routes: CdnNginxRoute[] = [];
     let token = "";
     for (const pair of pairs) {
-      const row = db
-        .query<{ secrets_ciphertext: Uint8Array; secrets_nonce: Uint8Array }, [number]>(
-          "SELECT secrets_ciphertext, secrets_nonce FROM relay_pairs WHERE id = ?",
-        )
-        .get(pair.relayPairId);
-      if (!row?.secrets_ciphertext || !row.secrets_nonce) continue;
-      const secrets: RelayPairSecrets = await decryptRelaySecrets(
-        masterKey,
-        row.secrets_ciphertext,
-        row.secrets_nonce,
-      );
+      const cf =
+        pair.relayPairId === applyingPairId && applyingCf?.enabled ? applyingCf : pair.cdnFallback;
+      let secrets: RelayPairSecrets = applyingSecrets;
+      if (pair.relayPairId !== applyingPairId) {
+        const row = db
+          .query<{ secrets_ciphertext: Uint8Array; secrets_nonce: Uint8Array }, [number]>(
+            "SELECT secrets_ciphertext, secrets_nonce FROM relay_pairs WHERE id = ?",
+          )
+          .get(pair.relayPairId);
+        if (!row?.secrets_ciphertext || !row.secrets_nonce) continue;
+        secrets = await decryptRelaySecrets(masterKey, row.secrets_ciphertext, row.secrets_nonce);
+      }
       const edge = secrets.cdnEdgeTokenHex?.trim();
       if (edge && !token) token = edge;
-      const cf = pair.cdnFallback;
       routes.push({
         path: cf.xhttpPath,
         upstream: `http://${cf.xrayCdnListenHost}:${cf.xrayCdnListenPort}`,
         originLockdown: cf.originLockdown,
       });
     }
-    if (routes.length === 0 || !token) continue;
+    if (routes.length === 0 || !token) {
+      const confNames = embeddedPairsOnExitDomain(db, exitProfileId, domain)
+        .filter((p) => !p.skipNginxOrigin)
+        .map((p) => p.cdnFallback.nginxConfName);
+      for (const name of new Set(confNames)) {
+        const p = `/etc/nginx/conf.d/${name}`;
+        delete exitDesired[p];
+        touchedPaths.push(p);
+      }
+      continue;
+    }
 
-    const anchor = pairs[0]!;
-    const nginxConfName = resolveNginxConfNameForPair(
-      db,
-      exitProfileId,
-      domain,
-      anchor.relayPairId,
-      anchor.cdnFallback,
-    );
-    exitDesired[`/etc/nginx/conf.d/${nginxConfName}`] = renderCdnNginxOriginForRoutes(domain, token, routes);
+    const anchor =
+      pairs.find((p) => p.relayPairId === applyingPairId) ??
+      pairs.find((p) => !p.skipNginxOrigin) ??
+      pairs[0]!;
+    const nginxConfName =
+      applyingPairId === anchor.relayPairId && applyingCf
+        ? applyingCf.nginxConfName
+        : anchor.cdnFallback.nginxConfName;
+    const confPath = `/etc/nginx/conf.d/${nginxConfName}`;
+    exitDesired[confPath] = renderCdnNginxOriginForRoutes(domain, token, routes);
+    touchedPaths.push(confPath);
+  }
 
-    for (const pair of pairs) {
-      const solo = pair.cdnFallback.nginxConfName;
-      if (solo !== nginxConfName) {
-        delete exitDesired[`/etc/nginx/conf.d/${solo}`];
+  const refs = referencedNginxConfNames(db, exitProfileId);
+  if (exitActual) {
+    for (const [path, content] of Object.entries(exitActual)) {
+      if (!path.startsWith("/etc/nginx/conf.d/vpn-manager-cdn") || !path.endsWith(".conf")) continue;
+      const first = content.split("\n")[0] ?? "";
+      if (!first.startsWith(CDN_NGINX_HEADER)) continue;
+      const base = path.slice("/etc/nginx/conf.d/".length);
+      if (!refs.has(base)) {
+        delete exitDesired[path];
+        touchedPaths.push(path);
       }
     }
   }
 
-  void applyingPairId;
+  return touchedPaths;
 }

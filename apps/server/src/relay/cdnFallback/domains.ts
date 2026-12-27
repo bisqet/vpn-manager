@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { getCdnEndpointRow } from "../../cdnEndpoints/db";
 import { rowToCdnFallbackShape } from "../../cdnEndpoints/schema";
 import { relayPairConfigSchema } from "../types";
@@ -50,7 +50,7 @@ export function listCdnDomainInventory(db: Database): CdnDomainInventoryEntry[] 
     if (config.cdnEndpointId != null && config.cdnEndpointId > 0) continue;
     const cf = activeCdnFallback(config);
     if (!cf) continue;
-    const domain = cdnDeliveryDomainResolved(cf)!;
+    const domain = normalizeDeliveryDomain(cdnDeliveryDomainResolved(cf)!)!;
     const key = `${row.exit_profile_id}:${domain}`;
     const existing = entries.get(key);
     const path = cf.xhttpPath;
@@ -230,19 +230,74 @@ export function nginxConfNameForDomain(domain: string): string {
   return `vpn-manager-cdn-${slug || "origin"}.conf`;
 }
 
+export function embeddedManagedCdnPairsOnExitDomain(
+  db: Database,
+  exitProfileId: number,
+  domain: string,
+): EmbeddedCdnPairRef[] {
+  const norm = normalizeDeliveryDomain(domain);
+  if (!norm) return [];
+  const out: EmbeddedCdnPairRef[] = [];
+  const rows = db
+    .query<
+      { id: number; entry_profile_id: number; exit_profile_id: number; config_json: string; apply_status: string },
+      [number]
+    >("SELECT id, entry_profile_id, exit_profile_id, config_json, apply_status FROM relay_pairs WHERE exit_profile_id = ?")
+    .all(exitProfileId);
+  for (const row of rows) {
+    if (row.apply_status === "removed") continue;
+    const config = relayPairConfigSchema.parse(JSON.parse(row.config_json));
+    if (config.cdnEndpointId != null && config.cdnEndpointId > 0) continue;
+    const cf = activeCdnFallback(config);
+    if (!cf || cf.skipNginxOrigin) continue;
+    if (cdnDeliveryDomainResolved(cf)?.toLowerCase() !== norm) continue;
+    out.push({
+      relayPairId: row.id,
+      entryProfileId: row.entry_profile_id,
+      exitProfileId: row.exit_profile_id,
+      cdnFallback: cf,
+      skipNginxOrigin: false,
+    });
+  }
+  return out;
+}
+
 export function resolveNginxConfNameForPair(
   db: Database,
   exitProfileId: number,
   domain: string,
   pairId: number,
   cf: CdnFallbackEndpoint,
+  existing?: CdnFallbackEndpoint,
 ): string {
   if (cf.skipNginxOrigin) return cf.nginxConfName;
-  const managed = embeddedPairsOnExitDomain(db, exitProfileId, domain).filter((p) => !p.skipNginxOrigin);
-  if (managed.length <= 1) {
-    return cf.nginxConfName;
+  if (existing?.nginxConfName && existing.nginxConfName !== "vpn-manager-cdn-origin.conf") {
+    const prevDomain = normalizeDeliveryDomain(cdnDeliveryDomainResolved(existing) ?? "");
+    if (prevDomain === normalizeDeliveryDomain(domain)) {
+      return existing.nginxConfName;
+    }
   }
-  return nginxConfNameForDomain(domain);
+  const peers = embeddedPairsOnExitDomain(db, exitProfileId, domain).filter(
+    (p) => p.relayPairId !== pairId && !p.skipNginxOrigin,
+  );
+  if (peers.length > 0) {
+    return peers[0]!.cdnFallback.nginxConfName;
+  }
+  const othersOnExit = embeddedCdnPairsOnExit(db, exitProfileId).filter(
+    (p) => p.relayPairId !== pairId && !p.skipNginxOrigin,
+  );
+  const anyUsesOrigin = othersOnExit.some((p) => p.cdnFallback.nginxConfName === "vpn-manager-cdn-origin.conf");
+  if (anyUsesOrigin) {
+    const slug =
+      domain
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 48) || "origin";
+    const hash = createHash("sha256").update(domain.toLowerCase()).digest("hex").slice(0, 6);
+    return `vpn-manager-cdn-${slug}-${hash}.conf`;
+  }
+  return "vpn-manager-cdn-origin.conf";
 }
 
 export function cdnEndpointShapeForAttach(db: Database, cdnEndpointId: number): CdnFallbackEndpoint | null {

@@ -8,7 +8,7 @@ import {
   CDN_HEALTHCHECK_PROBE_DOMAINS,
   type CdnFallbackEndpoint,
 } from "./schema";
-import { cdnProbeScriptPath, cdnQuotaGuardScriptPath } from "./hostPaths";
+import { cdnProbeScriptPath, cdnQuotaGuardScriptPath, cdnQuotaGuardUnitBase } from "./hostPaths";
 
 export const CDN_NGINX_CONF_PATH = "/etc/nginx/conf.d/vpn-manager-cdn-origin.conf";
 export const XRAY_CDN_CONFIG_PATH = "/etc/vpn-relay/xray-cdn.json";
@@ -21,13 +21,6 @@ export const CDN_QUOTA_GUARD_SCRIPT_PATH = "/usr/local/lib/cdn-quota-guard/guard
 const SYSTEMD = "/etc/systemd/system";
 
 export type CdnSubscriber = { token: string; disabled: boolean; displayName?: string };
-
-export type AppendCdnFallbackOpts = {
-  relayPairId?: number;
-  exitProfileId?: number;
-  edgeTokenOwnerPairId?: number;
-  multiCdnOnExit?: boolean;
-};
 
 export function xhttpExtra(cf: CdnFallbackEndpoint): Record<string, unknown> {
   return {
@@ -42,7 +35,7 @@ export function renderXrayCdnJson(
   cf: CdnFallbackEndpoint,
   secrets: RelayPairSecrets,
   subscribers: CdnSubscriber[],
-  opts?: { config?: RelayPairConfig; relayPairId?: number; edgeTokenOwnerPairId?: number },
+  opts?: { config?: RelayPairConfig },
 ): string {
   const clients = subscribers
     .filter((s) => !s.disabled)
@@ -52,10 +45,7 @@ export function renderXrayCdnJson(
       flow: "",
     }));
   if (opts?.config && usesXrayTieredBackbone(opts.config) && secrets.cdnEdgeTokenHex?.trim()) {
-    const id = backboneTier6CdnVlessUuid(secrets, {
-      relayPairId: opts.relayPairId,
-      edgeTokenOwnerPairId: opts.edgeTokenOwnerPairId,
-    });
+    const id = backboneTier6CdnVlessUuid(secrets);
     if (!clients.some((c) => c.id === id)) {
       clients.push({
         id,
@@ -261,20 +251,7 @@ export function renderCdnNginxOriginForRoutes(
   const tokenEsc = token.replace(/'/g, "\\'");
   const prepRoutes = routes.filter((r) => r.originLockdown === "prep");
   const httpBlocks = prepRoutes
-    .map((r) => {
-      const pathEsc = r.path.replace(/'/g, "\\'");
-      return `
-  location ^~ ${pathEsc}/ {
-    proxy_http_version 1.1;
-    proxy_set_header Host $host;
-    proxy_pass ${r.upstream};
-  }
-  location = ${pathEsc} {
-    proxy_http_version 1.1;
-    proxy_set_header Host $host;
-    proxy_pass ${r.upstream};
-  }`;
-    })
+    .map((r) => renderProxyLocationBlock(r.path, r.upstream, edgeVar, "prep"))
     .join("");
   const httpsLocations = routes.map((r) => renderProxyLocationBlock(r.path, r.upstream, edgeVar, r.originLockdown)).join("");
 
@@ -354,11 +331,15 @@ export function renderCdnQuotaGuardScript(opts: {
   serviceName: string;
   monthlyQuotaGb: number;
   port: number;
+  stateFile?: string;
+  nftTable?: string;
 }): string {
   const iface = opts.wanInterface.replace(/[^a-zA-Z0-9_.-]/g, "") || "ens3";
   const svc = `${opts.serviceName}.service`;
   const limitBytes = Math.round(opts.monthlyQuotaGb * 1_000_000_000);
   const port = Math.trunc(opts.port);
+  const stateFile = opts.stateFile ?? "/var/lib/cdn-quota-guard/state.json";
+  const nftTable = (opts.nftTable ?? "cdnquota").replace(/[^a-zA-Z0-9_]/g, "_") || "cdnquota";
   return `#!/usr/bin/env python3
 """vpn-manager CDN monthly traffic quota guard (nftables counters)."""
 import datetime
@@ -366,10 +347,11 @@ import json
 import os
 import subprocess
 
-STATE = "/var/lib/cdn-quota-guard/state.json"
+STATE = "${stateFile}"
 IFACE = "${iface}"
 SVC = "${svc}"
 PORT = ${port}
+NFT_TABLE = "inet ${nftTable}"
 DEF_LIMIT = ${limitBytes}
 
 def log(m):
@@ -411,19 +393,19 @@ def save(s):
     os.replace(tmp, STATE)
 
 def ensure_rules():
-    if sh("nft", "list", "table", "inet", "cdnquota").returncode == 0:
+    if sh("nft", "list", "table", NFT_TABLE).returncode == 0:
         return
-    rules = f"""table inet cdnquota {{
+    rules = f"""table {NFT_TABLE} {{
   counter cdn_tx {{}}
   counter cdn_rx {{}}
   chain acct_out {{ type filter hook output priority -150; policy accept; oifname "{IFACE}" tcp sport {PORT} counter name "cdn_tx"; }}
   chain acct_in {{ type filter hook input priority -150; policy accept; iifname "{IFACE}" tcp dport {PORT} counter name "cdn_rx"; }}
 }}"""
     subprocess.run(["nft", "-f", "-"], input=rules, text=True, check=True)
-    log("created nft table inet cdnquota")
+    log(f"created table {NFT_TABLE}")
 
 def read_reset():
-    out = sh("nft", "-j", "reset", "counters", "table", "inet", "cdnquota", check=True).stdout
+    out = sh("nft", "-j", "reset", "counters", "table", NFT_TABLE, check=True).stdout
     vals = {}
     for obj in json.loads(out).get("nftables", []):
         c = obj.get("counter")
@@ -556,45 +538,42 @@ export function appendCdnFallbackExitFiles(
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
   subscribers: CdnSubscriber[],
-  appendOpts?: AppendCdnFallbackOpts,
 ): void {
   const cf = activeCdnFallback(config);
   if (!cf) return;
   if (!secrets.cdnEdgeTokenHex || !secrets.cdnVlessencServerDecryption || !secrets.cdnVlessencClientEncryption) {
     throw new Error("cdn fallback: missing secrets (enable via API to generate)");
   }
-  const multiCdnOnExit = appendOpts?.multiCdnOnExit === true;
   const xrayConfigPath = xrayCdnConfigPath(cf.serviceName);
   const nginxConfPath = `/etc/nginx/conf.d/${cf.nginxConfName}`;
   if (!cf.skipXrayService) {
-    files[xrayConfigPath] = renderXrayCdnJson(cf, secrets, subscribers, {
-      config,
-      relayPairId: appendOpts?.relayPairId,
-      edgeTokenOwnerPairId: appendOpts?.edgeTokenOwnerPairId ?? appendOpts?.relayPairId,
-    });
+    files[xrayConfigPath] = renderXrayCdnJson(cf, secrets, subscribers, { config });
     files[`${SYSTEMD}/${cf.serviceName}.service`] = renderXrayCdnService(xrayConfigPath);
   }
-  if (!cf.skipNginxOrigin) {
-    files[nginxConfPath] = renderCdnNginxOrigin(cf, secrets);
-  }
-  if (cf.hcDelayEnabled) {
+  if (cf.hcDelayEnabled && cf.scopedHostFiles !== true) {
     files[CDN_HC_DELAY_CONFIG_PATH] = renderCdnHcDelayJson(cf);
     files[CDN_HC_DELAY_SCRIPT_PATH] = renderCdnHcDelayPython(cf);
     files[`${SYSTEMD}/cdn-hc-delay.service`] = renderCdnHcDelayService();
     files[`${SYSTEMD}/cdn-hc-delay-xray.service`] = renderCdnHcDelayXrayService();
   }
-  const probePath = cdnProbeScriptPath(cf.serviceName, multiCdnOnExit);
+  const probePath = cdnProbeScriptPath(cf.serviceName, cf);
   files[probePath] = renderCdnProbeScript(cf, secrets);
   if (cf.quotaGuardEnabled) {
-    const quotaScriptPath = cdnQuotaGuardScriptPath(cf.serviceName, multiCdnOnExit);
+    const quotaScriptPath = cdnQuotaGuardScriptPath(cf.serviceName, cf);
+    const scoped = cf.scopedHostFiles === true;
     files[quotaScriptPath] = renderCdnQuotaGuardScript({
-      wanInterface: config.exitAddresses.wanInterface ?? "ens3",
+      wanInterface: scoped ? "lo" : (config.exitAddresses.wanInterface ?? "ens3"),
       serviceName: cf.serviceName,
       monthlyQuotaGb: cf.monthlyQuotaGb,
-      port: cf.quotaGuardPort,
+      port: scoped ? cf.xrayCdnListenPort : cf.quotaGuardPort,
+      stateFile: scoped
+        ? `/var/lib/cdn-quota-guard/state-${cf.serviceName}.json`
+        : "/var/lib/cdn-quota-guard/state.json",
+      nftTable: scoped
+        ? `cdnquota_${cf.serviceName.replace(/[^a-zA-Z0-9_]/g, "_")}`
+        : "cdnquota",
     });
-    const quotaUnit =
-      !multiCdnOnExit && cf.serviceName === "xray-cdn" ? "cdn-quota-guard" : `cdn-quota-guard-${cf.serviceName}`;
+    const quotaUnit = cdnQuotaGuardUnitBase(cf.serviceName, cf);
     files[`${SYSTEMD}/${quotaUnit}.service`] = renderCdnQuotaGuardService(quotaScriptPath);
     files[`${SYSTEMD}/${quotaUnit}.timer`] = renderCdnQuotaGuardTimer(
       cf.quotaGuardInterval,

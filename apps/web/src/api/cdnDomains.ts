@@ -21,7 +21,10 @@ export type CdnDomainsQueryResponse = {
     relayPairId: number;
     chainIds: number[];
     deliveryDomain: string | null;
+    provider?: string | null;
     providerLabel: string | null;
+    xhttpPath?: string | null;
+    cdnEndpointId?: number | null;
   };
 };
 

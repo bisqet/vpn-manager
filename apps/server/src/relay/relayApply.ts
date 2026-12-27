@@ -38,8 +38,10 @@ import { exitActiveStackDriftPaths, filterChangedFiles, relayBackupPathsForSide 
 import { activeCdnFallback } from "./cdnFallback/schema";
 import { effectiveCdnSecrets, withEffectiveCdnConfig } from "../cdnEndpoints/effective";
 import { mergeCdnNginxIntoExitDesired } from "./cdnFallback/nginxMerge";
-import { computeCdnRenderAppend } from "./cdnFallback/renderContext";
+import { renderCdnOriginPreflightShell } from "./cdnFallback/originPreflight";
+import { ensureCdnPortReservationsOnApply } from "./cdnFallback/persist";
 import { ensureCdnFallbackSecrets } from "./cdnFallback/secrets";
+import { cdnDeliveryDomainResolved } from "./cdnFallback/schema";
 import { relayPairConfigSchema } from "./types";
 import { assertRelayApplyHealthOrThrow } from "./healthProbe";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
@@ -124,8 +126,13 @@ export async function applyRelayPair(opts: {
     storedConfig,
     await decryptRelaySecrets(opts.masterKey, row.secrets_ciphertext, row.secrets_nonce),
   );
-  const ensuredCdnSecrets = ensureCdnFallbackSecrets(secrets);
-  secrets = ensuredCdnSecrets.secrets;
+  const embeddedCdnActive =
+    activeCdnFallback(storedConfig) != null &&
+    (storedConfig.cdnEndpointId == null || storedConfig.cdnEndpointId <= 0);
+  if (embeddedCdnActive) {
+    const ensuredCdnSecrets = ensureCdnFallbackSecrets(secrets);
+    secrets = ensuredCdnSecrets.secrets;
+  }
 
   let persistedConfig = storedConfig;
   if (!storedConfig.adoption && usesXrayTieredBackbone(storedConfig)) {
@@ -236,7 +243,6 @@ export async function applyRelayPair(opts: {
   const skipExitSubsPipeline = config.adoption?.skipExitSubsPipeline === true;
   const subscriberApply = opts.subscriberApply;
 
-  const cdnAppend = computeCdnRenderAppend(opts.db, opts.relayPairId, row.exit_profile_id, config);
   const desiredState = await buildRelayDesiredState({
     db: opts.db,
     relayPairId: opts.relayPairId,
@@ -248,20 +254,26 @@ export async function applyRelayPair(opts: {
     entryTarget,
     exitTarget,
     subscriberApply,
-    cdnAppend,
   });
   secrets = desiredState.secrets;
   const entryDesired = desiredState.entryDesired;
   const exitDesired = desiredState.exitDesired;
-  await mergeCdnNginxIntoExitDesired(
+  const entryActual = desiredState.entryActual;
+  const exitActual = desiredState.exitActual;
+  const activeCfForPorts = activeCdnFallback(config);
+  if (activeCfForPorts?.scopedHostFiles === true) {
+    ensureCdnPortReservationsOnApply(opts.db, row.exit_profile_id, opts.relayPairId, activeCfForPorts);
+  }
+  const cdnNginxTouched = await mergeCdnNginxIntoExitDesired(
     opts.db,
     opts.masterKey,
     row.exit_profile_id,
     opts.relayPairId,
+    config,
+    secrets,
     exitDesired,
+    exitActual,
   );
-  const entryActual = desiredState.entryActual;
-  const exitActual = desiredState.exitActual;
   const backboneActive = desiredState.backboneActive;
   const renderCtx = config.allocatedPorts
     ? buildRelayRenderContext({
@@ -277,7 +289,9 @@ export async function applyRelayPair(opts: {
     exitProfileId: row.exit_profile_id,
   };
   const entryBackupPaths = relayBackupPathsForSide("entry", config, secrets, renderCtx, pairIds);
-  const exitBackupPaths = relayBackupPathsForSide("exit", config, secrets, renderCtx, pairIds);
+  const exitBackupPaths = [
+    ...new Set([...relayBackupPathsForSide("exit", config, secrets, renderCtx, pairIds), ...cdnNginxTouched]),
+  ].sort();
 
   const entryChanged = filterChangedFiles(entryDesired, entryActual);
   const exitChanged = filterChangedFiles(exitDesired, exitActual);
@@ -329,6 +343,26 @@ export async function applyRelayPair(opts: {
 
   await runPhases(opts.sshExec, entryTarget, buildEntryPreflightPhases(phaseOpts), "entry preflight");
   await runPhases(opts.sshExec, exitTarget, buildExitPreflightPhases(phaseOpts), "exit preflight");
+  if (!dockerE2e && activeCdn && !activeCdn.skipNginxOrigin) {
+    const deliveryDomain = cdnDeliveryDomainResolved(activeCdn);
+    if (deliveryDomain) {
+      await runPhases(
+        opts.sshExec,
+        exitTarget,
+        [
+          {
+            id: "cdn_origin_preflight",
+            script: renderCdnOriginPreflightShell({
+              deliveryDomain,
+              nginxConfPath: `/etc/nginx/conf.d/${activeCdn.nginxConfName}`,
+              serverLabel: exitProfile.host,
+            }),
+          },
+        ],
+        "cdn origin preflight",
+      );
+    }
+  }
 
   if (entryChangedSet.size > 0) {
     await runPhases(

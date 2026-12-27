@@ -686,11 +686,17 @@ fi`);
 /**
  * Generates an idempotent bash script to tear down ONLY one chain's Entry or Exit artifacts.
  */
+export type ChainTeardownScriptExtras = {
+  /** Inserted on exit side before nginx cleanup (e.g. managed CDN nginx rewrite). */
+  exitAppendShell?: string;
+};
+
 export function buildChainTeardownScript(
   config: RelayPairConfig | null | undefined,
   side: TeardownSide,
   sshPort = 22,
   scope?: PairTeardownScope,
+  extras?: ChainTeardownScriptExtras,
 ): string {
   const plan = buildChainTeardownPlan(config, side, sshPort, scope);
   const entryPorts = side === "entry" ? collectChainEntryPorts(config, sshPort) : [];
@@ -710,6 +716,9 @@ export function buildChainTeardownScript(
         sshPort,
       });
 
+  const exitCdn =
+    side === "exit" && extras?.exitAppendShell?.trim() ? extras.exitAppendShell.trim() : "";
+
   return [
     "#!/usr/bin/env bash",
     isolated ? "set -euo pipefail" : "set -u",
@@ -717,6 +726,7 @@ export function buildChainTeardownScript(
     `# vpn-manager chain teardown (${side})${isolated ? ` pair p${scope!.pairId}` : ""}`,
     buildStaticUnitsShell(plan.units),
     buildPathsShell(plan.paths),
+    exitCdn,
     buildNginxCleanupShell(plan.nginxPaths, isolated),
     firewall,
     "systemctl daemon-reload 2>/dev/null || true",

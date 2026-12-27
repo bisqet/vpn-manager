@@ -1,6 +1,5 @@
 import { RELAY_ETC_DIR } from "./defaults";
 import { renderEntryProvisionExtras, renderExitProvisionExtras } from "./provisionTemplates";
-import type { AppendCdnFallbackOpts } from "./cdnFallback/render";
 import { renderBackboneWatchShell } from "./backboneWatch";
 import { renderEntryRelayFirewallScript } from "./entryRelayFirewall";
 import { renderRatholeClientToml, renderRatholeServerToml, validateRatholeServicePorts } from "./ratholeToml";
@@ -117,7 +116,6 @@ export function renderExitRelayFiles(
   ctx?: RelayRenderContext,
   pairIds?: Partial<RelayRenderPairIds>,
   effectiveBackboneMode?: EffectiveBackboneNetworkMode,
-  cdnAppend?: AppendCdnFallbackOpts,
 ): RelayRenderedBundle {
   const backbone = bb(config);
   const files: Record<string, string> = {};
@@ -139,13 +137,7 @@ export function renderExitRelayFiles(
       files,
       filterSkippedPaths(
         config,
-        renderExitProvisionExtras(config, secrets, [], opts, pathCtx, {
-          relayPairId: pairIds?.pairId,
-          exitProfileId: pairIds?.exitProfileId,
-          edgeTokenOwnerPairId: cdnAppend?.edgeTokenOwnerPairId ?? pairIds?.pairId,
-          multiCdnOnExit: cdnAppend?.multiCdnOnExit,
-          ...cdnAppend,
-        }),
+        renderExitProvisionExtras(config, secrets, [], opts, pathCtx),
       ),
     );
     return { files };
@@ -181,13 +173,7 @@ export function renderExitRelayFiles(
     files,
     filterSkippedPaths(
       config,
-      renderExitProvisionExtras(config, secrets, [], opts, pathCtx, {
-        relayPairId: pairIds?.pairId,
-        exitProfileId: pairIds?.exitProfileId,
-        edgeTokenOwnerPairId: cdnAppend?.edgeTokenOwnerPairId ?? pairIds?.pairId,
-        multiCdnOnExit: cdnAppend?.multiCdnOnExit,
-        ...cdnAppend,
-      }),
+      renderExitProvisionExtras(config, secrets, [], opts, pathCtx),
     ),
   );
   return { files };

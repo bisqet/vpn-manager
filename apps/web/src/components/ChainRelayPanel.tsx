@@ -564,6 +564,7 @@ export function ChainRelayPanel({
     },
     onSuccess: async () => {
       await onChainUpdated();
+      await queryClient.invalidateQueries({ queryKey: ["cdn-domains"] });
       setActionMessage(
         cdnEnabled
           ? "Whitelist / CDN bypass saved. Click Apply to update servers and subscriptions."
@@ -1175,6 +1176,7 @@ export function ChainRelayPanel({
               <CdnBypassChainEditor
                 entryProfileId={entryProfileId}
                 exitProfileId={exitProfileId}
+                exitLabel={exitLabel}
                 originHost={exitHost}
                 provider={cdnProvider}
                 onProviderChange={setCdnProvider}
@@ -1184,6 +1186,10 @@ export function ChainRelayPanel({
                 onXhttpPathChange={setCdnPath}
                 relayPairId={relayPairId}
                 showEdgeTokenReveal={Boolean(relay?.cdnFallbackEnabled)}
+                onAttachCdnEndpoint={(id) => {
+                  setCdnEndpointId(id);
+                  setCdnEnabled(true);
+                }}
               />
             ) : !cdnEnabled ? (
               <p style={{ margin: 0, fontSize: "13px", color: "#6b7280" }}>

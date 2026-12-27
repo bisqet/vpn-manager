@@ -18,8 +18,17 @@ describe("cdnDomains routes", () => {
     db.query("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)").run("s", 1, Date.now() + 60_000);
     db.query(
       `INSERT INTO vpn_profiles (id, label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
-       VALUES (1, 'entry', '198.51.100.1', 22, 'root', ?, ?), (2, 'exit', '203.0.113.2', 22, 'root', ?, ?)`,
-    ).run(new Uint8Array(1), new Uint8Array(1), new Uint8Array(1), new Uint8Array(1));
+       VALUES (1, 'entry', '198.51.100.1', 22, 'root', ?, ?),
+              (2, 'exit', '203.0.113.2', 22, 'root', ?, ?),
+              (3, 'entry-b', '198.51.100.3', 22, 'root', ?, ?)`,
+    ).run(
+      new Uint8Array(1),
+      new Uint8Array(1),
+      new Uint8Array(1),
+      new Uint8Array(1),
+      new Uint8Array(1),
+      new Uint8Array(1),
+    );
   });
 
   test("GET /api/cdn-domains returns shareable domain on exit", async () => {
@@ -38,8 +47,21 @@ describe("cdnDomains routes", () => {
     );
     db.query(
       `INSERT INTO relay_pairs (name, entry_profile_id, exit_profile_id, config_json, secrets_ciphertext, secrets_nonce)
-       VALUES ('c', 1, 2, ?, ?, ?)`,
-    ).run(JSON.stringify(cfg), new Uint8Array(1), new Uint8Array(2));
+       VALUES ('c', 1, 2, ?, ?, ?),
+              ('other', 3, 2, ?, ?, ?)`,
+    ).run(
+      JSON.stringify(cfg),
+      new Uint8Array(1),
+      new Uint8Array(2),
+      JSON.stringify(
+        relayPairConfigSchema.parse({
+          ...cfg,
+          cdnFallback: { ...cfg.cdnFallback!, xhttpPath: "/assets/v2/def" },
+        }),
+      ),
+      new Uint8Array(3),
+      new Uint8Array(4),
+    );
 
     const app = createApp(db, { masterKey, databasePath: ":memory:" });
     const res = await app.request("/api/cdn-domains?exitProfileId=2&entryProfileId=1", {
@@ -49,7 +71,9 @@ describe("cdnDomains routes", () => {
     const body = (await res.json()) as {
       domainsOnExit: Array<{ domain: string; shareable: boolean; suggestedPath: string }>;
     };
-    expect(body.domainsOnExit.some((d) => d.domain === "edge.example.test" && d.shareable)).toBe(true);
+    expect(
+      body.domainsOnExit.some((d) => d.domain === "edge.example.test" && d.shareable && d.usedPaths.length >= 2),
+    ).toBe(true);
     expect(body.domainsOnExit[0]?.suggestedPath).toMatch(/^\/assets\/v2\/[a-f0-9]+$/);
   });
 });

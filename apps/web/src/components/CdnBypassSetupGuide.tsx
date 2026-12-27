@@ -5,6 +5,7 @@ export type CdnBypassProvider = "yandex-cdn" | "vk-cdn" | "custom";
 
 export type CdnBypassSetupGuideProps = {
   provider: CdnBypassProvider;
+  providerLabel: string;
   originHost: string;
   deliveryDomain: string;
   xhttpPath: string;
@@ -47,6 +48,7 @@ function GuideValueCopy(props: {
 
 export function CdnBypassSetupGuide({
   provider,
+  providerLabel,
   originHost,
   deliveryDomain,
   xhttpPath,
@@ -66,105 +68,122 @@ export function CdnBypassSetupGuide({
 
   return (
     <details data-testid="cdn-setup-guide" style={instructionsDetailsStyle}>
-      <summary style={instructionsSummaryStyle}>CDN provider setup guide</summary>
+      <summary style={instructionsSummaryStyle}>How to set up {providerLabel}</summary>
       {reuseMode ? (
-        <p style={hintTextStyle}>
+        <p style={hintTextStyle} data-testid="cdn-reuse-mode-hint">
           You are <strong>reusing an existing delivery domain</strong> on this exit. You do not need to
-          create a new CDN resource in the provider console — add a new XHTTP path location on the origin
-          (VPN Manager applies nginx on <strong>Apply chain</strong>) and match that path below.
+          create a new CDN resource — VPN Manager merges your route on <strong>Apply chain</strong>.
         </p>
       ) : (
         <p style={hintTextStyle}>
           Create the CDN resource in your provider console first, then paste the delivery hostname and path
-          into the fields above. Origin TLS on port 443 is expected (relay / Let&apos;s Encrypt on the exit).
+          into the fields above. Before <strong>Apply chain</strong>, the exit server needs a Let&apos;s Encrypt
+          certificate at <code>/etc/letsencrypt/live/&lt;domain&gt;/</code> for the delivery domain.
         </p>
       )}
 
-      {provider === "yandex-cdn" ? (
+      {!reuseMode && provider === "yandex-cdn" ? (
         <>
           <p style={hintTextStyle}>
             Yandex Cloud CDN does not issue Let&apos;s Encrypt inside the CDN wizard. In{" "}
             <strong>Certificate Manager</strong>, create a managed <strong>Let&apos;s Encrypt</strong>{" "}
             certificate for the delivery domain, complete DNS validation, and wait until status is{" "}
-            <strong>Issued</strong> before creating the CDN resource.
+            <strong>Issued</strong> before creating the CDN resource. See{" "}
+            <a
+              href="https://yandex.cloud/en/docs/cdn/operations/resources/create-resource"
+              target="_blank"
+              rel="noreferrer"
+            >
+              Creating a CDN resource
+            </a>
+            .
           </p>
           <YandexCdnVisualGuide mode="cdn-bypass" />
         </>
       ) : null}
 
-      {provider === "vk-cdn" ? (
+      {!reuseMode && provider === "vk-cdn" ? (
         <ol style={providerWalkthroughStyle}>
           <li>
-            Open the{" "}
+            Follow{" "}
+            <a
+              href="https://cloud.vk.ru/docs/en/networks/cdn/instructions/create-resource"
+              target="_blank"
+              rel="noreferrer"
+            >
+              VK Cloud: create a CDN resource
+            </a>{" "}
+            (console:{" "}
             <a href="https://msk.cloud.vk.com/app/" target="_blank" rel="noreferrer">
               VK Cloud Console
-            </a>{" "}
-            and refer to the{" "}
-            <a href="https://cloud.vk.com/docs/en/networks/cdn" target="_blank" rel="noreferrer">
-              VK Cloud CDN docs
             </a>
-            .
+            ).
           </li>
           <li>
-            Go to <strong>CDN</strong> → <strong>Origin group</strong> and set the exit server as origin.
+            Origin: <strong>HTTPS</strong> on port <strong>443</strong>; set <strong>Host</strong> / SNI to the
+            delivery domain.
           </li>
+          <li>Disable caching and compression on the XHTTP path; allow <strong>GET</strong>.</li>
           <li>
-            Use <strong>HTTPS</strong> on port <strong>443</strong>.
+            Add a static origin request header <code>X-Edge-Token</code> (value from VPN Manager after save).
           </li>
-          <li>
-            Set the <strong>Host</strong> header the edge sends to origin to your delivery domain.
-          </li>
-          <li>Copy the CDN delivery domain into <strong>Delivery domain</strong> above.</li>
+          <li>Create an <strong>unproxied</strong> CNAME from your delivery domain to the CDN target hostname.</li>
         </ol>
       ) : null}
 
-      {provider === "custom" ? (
+      {!reuseMode && provider === "custom" ? (
         <p style={providerGenericIntroStyle}>
-          Point the CDN origin to your exit server over HTTPS on port 443, forward WebSocket upgrades on
-          the XHTTP path, set <code>Host</code> / SNI to the delivery hostname, and paste that hostname
-          into <strong>Delivery domain</strong>.
+          Point the CDN origin to your exit server over <strong>HTTPS on port 443</strong>. Set{" "}
+          <code>Host</code> / SNI to the delivery hostname, disable caching and compression on the XHTTP path,
+          allow <strong>GET</strong>, add a static origin header <code>X-Edge-Token</code>, and create an
+          unproxied <strong>CNAME</strong> to the CDN target. Paste the delivery hostname into{" "}
+          <strong>Delivery domain</strong>.
         </p>
       ) : null}
 
-      <div style={cdnCopyValuesHeadingStyle}>Copy these values</div>
-      <ul style={instructionsSubListStyle}>
-        <li>
-          Origin host:{" "}
-          <GuideValueCopy
-            copyKey="cdn-origin-host"
-            value={originHost || "<exit server host>"}
-            copiedKey={copiedKey}
-            onCopy={handleCopy}
-          />
-        </li>
-        <li>
-          Origin port:{" "}
-          <GuideValueCopy
-            copyKey="cdn-origin-port"
-            value="443"
-            copiedKey={copiedKey}
-            onCopy={handleCopy}
-          />
-        </li>
-        <li>
-          XHTTP path:{" "}
-          <GuideValueCopy
-            copyKey="cdn-xhttp-path"
-            value={effectivePath}
-            copiedKey={copiedKey}
-            onCopy={handleCopy}
-          />
-        </li>
-        <li>
-          Host / SNI to origin:{" "}
-          <GuideValueCopy
-            copyKey="cdn-host-header"
-            value={deliveryForHeader}
-            copiedKey={copiedKey}
-            onCopy={handleCopy}
-          />
-        </li>
-      </ul>
+      {!reuseMode ? (
+        <>
+          <div style={cdnCopyValuesHeadingStyle}>Copy these values</div>
+          <ul style={instructionsSubListStyle}>
+            <li>
+              Origin host:{" "}
+              <GuideValueCopy
+                copyKey="cdn-origin-host"
+                value={originHost || "<exit server host>"}
+                copiedKey={copiedKey}
+                onCopy={handleCopy}
+              />
+            </li>
+            <li>
+              Origin port:{" "}
+              <GuideValueCopy
+                copyKey="cdn-origin-port"
+                value="443"
+                copiedKey={copiedKey}
+                onCopy={handleCopy}
+              />
+            </li>
+            <li>
+              XHTTP path:{" "}
+              <GuideValueCopy
+                copyKey="cdn-xhttp-path"
+                value={effectivePath}
+                copiedKey={copiedKey}
+                onCopy={handleCopy}
+              />
+            </li>
+            <li>
+              Host / SNI to origin:{" "}
+              <GuideValueCopy
+                copyKey="cdn-host-header"
+                value={deliveryForHeader}
+                copiedKey={copiedKey}
+                onCopy={handleCopy}
+              />
+            </li>
+          </ul>
+        </>
+      ) : null}
     </details>
   );
 }

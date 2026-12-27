@@ -22,7 +22,8 @@ import { provisionPendingRelaySubscribersForChain } from "../users/userProvision
 import { withDefaultRelayConfig } from "../relay/defaults";
 import { redactRelayConfigForApi } from "../relay/relayDto";
 import { cdnFallbackEndpointSchema } from "../relay/cdnFallback/schema";
-import { buildCdnProviderInstructions } from "../relay/cdnFallback/instructions";
+import { buildCdnProviderInstructions, cdnProbeRemotePath } from "../relay/cdnFallback/instructions";
+import { stripClientOnlyCdnPatch } from "../relay/cdnFallback/routePersist";
 import { maskSecret } from "../relay/cdnFallback/secrets";
 import {
   CdnDomainConflictError,
@@ -32,6 +33,7 @@ import {
 import { pickSubscriptionFormat, SUBSCRIPTION_FORMAT_FILES } from "../relay/subscriptionUa";
 import { buildEntryRelayApplyPhases, buildExitRelayApplyPhases } from "../relay/applyPhases";
 import { releasePortsForPair } from "../relay/portAllocator";
+import { renderManagedCdnTeardownShellForExit } from "../relay/cdnFallback/cdnTeardown";
 import { buildChainTeardownScript, pairTeardownScope } from "../relay/relayTeardown";
 import { activeCdnFallback } from "../relay/cdnFallback/schema";
 import { usesXrayTieredBackbone } from "../relay/xrayTieredBackbone/transport";
@@ -515,9 +517,18 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
           remoteScript: buildChainTeardownScript(config, "entry", entryProfile.ssh_port, scope),
           timeoutMs: 120_000,
         });
+        const cdnExitShell = await renderManagedCdnTeardownShellForExit(
+          db,
+          opts.masterKey,
+          id,
+          row.exit_profile_id,
+          config,
+        );
         await opts.sshExec({
           ...exitSsh,
-          remoteScript: buildChainTeardownScript(config, "exit", exitProfile.ssh_port, scope),
+          remoteScript: buildChainTeardownScript(config, "exit", exitProfile.ssh_port, scope, {
+            exitAppendShell: cdnExitShell,
+          }),
           timeoutMs: 120_000,
         });
         releasePortsForPair(db, id, {
@@ -1202,10 +1213,14 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     let secrets = await decryptRelaySecrets(opts.masterKey, row.secrets_ciphertext, row.secrets_nonce);
     const patchRaw = (body as { cdnFallback?: unknown }).cdnFallback ?? body;
   try {
-    const patch =
+    const parsedPatch =
       patchRaw === null
-        ? null
-        : cdnFallbackEndpointSchema.partial().parse(patchRaw);
+        ? { success: true as const, data: null }
+        : cdnFallbackEndpointSchema.partial().safeParse(stripClientOnlyCdnPatch(patchRaw as Record<string, unknown>));
+    if (!parsedPatch.success) {
+      return c.json({ error: "Invalid cdnFallback configuration" }, 400);
+    }
+    const patch = parsedPatch.data;
     if (
       patch &&
       typeof patch === "object" &&
@@ -1290,13 +1305,17 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       user: exitProfile.ssh_user,
       password,
       timeoutMs: 45_000,
-      remoteScript: `set -euo pipefail
-if [ ! -x /usr/local/sbin/vpn-cdn-probe.sh ]; then
-  echo "vpn-cdn-probe.sh not deployed yet — click Apply first." >&2
+      remoteScript: (() => {
+        const probePath = cdnProbeRemotePath(config).replace(/'/g, "'\\''");
+        return `set -euo pipefail
+PROBE='${probePath}'
+if [ ! -x "$PROBE" ]; then
+  echo "CDN probe script not deployed yet — click Apply first." >&2
   exit 127
 fi
-/usr/local/sbin/vpn-cdn-probe.sh
-`,
+bash "$PROBE"
+`;
+      })(),
     });
     return c.json({
       ok: r.code === 0,
