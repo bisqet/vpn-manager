@@ -39,7 +39,8 @@ log "role=source — production layout + systemd vpn-manager"
 
 install -d -m 755 /etc/vpn-manager /var/lib/vpn-manager /etc/vpn-manager/tls
 cp /etc/vpn-manager/env.template /etc/vpn-manager/env
-chmod 644 /etc/vpn-manager/env /etc/vpn-manager/start.ts
+chmod 600 /etc/vpn-manager/env
+chmod 644 /etc/vpn-manager/start.ts
 
 SAFE_HOST=$(echo "$PANEL_HOST" | tr -c 'a-zA-Z0-9._-' '_')
 CERT="/etc/vpn-manager/tls/${SAFE_HOST}.crt"

@@ -2,7 +2,7 @@
 
 Optional lab test for **panel transfer** and **hot-standby mirror** (fix-spec-3). It exercises real **systemd** inside privileged Docker containers (`/sbin/init`), real SSH from the source panel to TEST-NET targets, nginx TLS, subscription vhosts, standby/sync/transfer/switch/promote flows, and **HTTP API job polling** on the source panel.
 
-This harness is **not** wired into CI by default.
+CI runs on pull requests that touch panel transfer code (see `.github/workflows/panel-transfer-e2e.yml`).
 
 ## Safety / test-only credentials
 
@@ -37,9 +37,9 @@ Published ports (localhost only):
 
 | Service | SSH | HTTPS (nginx) |
 |---------|-----|----------------|
-| source-panel | `127.0.0.1:22210` | `127.0.0.1:12050` |
-| standby-target | `127.0.0.1:22211` | `127.0.0.1:12053` |
-| transfer-target | `127.0.0.1:22212` | `127.0.0.1:12054` |
+| source-panel | `127.0.0.1:22210` | `127.0.0.1:12443` (container nginx `:443`) |
+| standby-target | `127.0.0.1:22211` | `127.0.0.1:12453` |
+| transfer-target | `127.0.0.1:22212` | `127.0.0.1:12454` |
 
 ## Run
 
@@ -78,5 +78,5 @@ First run builds images and may take several minutes per target (`stage_code` ru
 
 - **`docker: command not found`** — install Docker and ensure the daemon is running.
 - **`permission denied` on `/var/run/docker.sock`** — the driver retries with `sudo docker`.
-- **Port already in use** — stop services on `22210`–`22212` or `12050`–`12054`, or edit `docker-compose.yml`.
+- **Port already in use** — stop services on `22210`–`22212` or `12443`–`12454`, or edit `docker-compose.yml`.
 - **Transfer step `stage_code` slow** — expected; targets clone/bundle from the source repo on each provision.

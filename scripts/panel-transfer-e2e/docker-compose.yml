@@ -2,6 +2,14 @@
 # Root SSH password is test-only: panel-e2e-test (see README).
 name: panel-transfer-e2e
 
+x-e2e-extra-hosts: &e2e-extra-hosts
+  extra_hosts:
+    - "panel-source.example.test:203.0.113.10"
+    - "panel-standby.example.test:203.0.113.11"
+    - "panel-transfer.example.test:203.0.113.12"
+    - "sub.example.test:203.0.113.10"
+    - "cdn-mgmt.example.test:203.0.113.10"
+
 x-e2e-common: &e2e-common
   build:
     context: ../..
@@ -16,6 +24,7 @@ x-e2e-common: &e2e-common
   networks:
     panel_e2e: {}
   stop_signal: SIGRTMIN+3
+  <<: *e2e-extra-hosts
 
 services:
   source-panel:
@@ -24,7 +33,7 @@ services:
     environment:
       PANEL_E2E_ROLE: source
       PANEL_E2E_PANEL_HOST: panel-source.example.test
-      PANEL_E2E_PANEL_PORT: "2053"
+      PANEL_E2E_PANEL_PORT: "443"
       PANEL_E2E_WEB_SLUG: e2epanel
       PANEL_E2E_SUB_BASE: https://sub.example.test
     networks:
@@ -32,7 +41,7 @@ services:
         ipv4_address: 203.0.113.10
     ports:
       - "127.0.0.1:22210:22"
-      - "127.0.0.1:12050:2053"
+      - "127.0.0.1:12443:443"
 
   standby-target:
     <<: *e2e-common
@@ -44,7 +53,7 @@ services:
         ipv4_address: 203.0.113.11
     ports:
       - "127.0.0.1:22211:22"
-      - "127.0.0.1:12053:2053"
+      - "127.0.0.1:12453:443"
 
   transfer-target:
     <<: *e2e-common
@@ -56,7 +65,7 @@ services:
         ipv4_address: 203.0.113.12
     ports:
       - "127.0.0.1:22212:22"
-      - "127.0.0.1:12054:2053"
+      - "127.0.0.1:12454:443"
 
 networks:
   panel_e2e:

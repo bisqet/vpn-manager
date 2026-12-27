@@ -12,7 +12,10 @@ export function createPanelApiClient(opts: {
 }) {
   const slug = opts.webBaseSlug ?? E2E_WEB_BASE_SLUG;
   const localPort = opts.localHttpsPort ?? SOURCE.localHttpsPort;
-  const origin = `https://${opts.panelHost}:${opts.panelPort}`;
+  const origin =
+    opts.panelPort === 443
+      ? `https://${opts.panelHost}`
+      : `https://${opts.panelHost}:${opts.panelPort}`;
   const prefix = slug ? `/${slug}` : "";
   const basePath = `${prefix}/api`;
 
@@ -30,7 +33,10 @@ export function createPanelApiClient(opts: {
       headers.set("content-type", "application/json");
     }
     headers.set("origin", origin);
-    headers.set("host", `${opts.panelHost}:${opts.panelPort}`);
+    headers.set(
+      "host",
+      opts.panelPort === 443 ? opts.panelHost : `${opts.panelHost}:${opts.panelPort}`,
+    );
 
     const url = `https://127.0.0.1:${localPort}${basePath}${path}`;
     const res = await fetch(url, { ...init, headers });
@@ -142,12 +148,16 @@ export async function pollPanelJob(
 export async function curlHttps(opts: {
   localPort: number;
   host: string;
-  panelPort: number;
+  /** TLS port for the Host header (default 443 — omit suffix when 443). */
+  tlsPort?: number;
   path: string;
   method?: string;
 }): Promise<{ status: number; body: string }> {
   const { spawn } = await import("node:child_process");
   const method = opts.method ?? "GET";
+  const tlsPort = opts.tlsPort ?? 443;
+  const hostHeader =
+    tlsPort === 443 ? opts.host : `${opts.host}:${tlsPort}`;
   const url = `https://127.0.0.1:${opts.localPort}${opts.path}`;
   return new Promise((resolve, reject) => {
     const args = [
@@ -159,7 +169,7 @@ export async function curlHttps(opts: {
       "-X",
       method,
       "-H",
-      `Host: ${opts.host}:${opts.panelPort}`,
+      `Host: ${hostHeader}`,
       url,
     ];
     const child = spawn("curl", args, { stdio: ["ignore", "pipe", "pipe"] });

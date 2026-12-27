@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Panel transfer E2E harness (fix-spec-3): real systemd containers, source panel HTTP API only.
+ * Panel transfer E2E harness: real systemd containers, source panel HTTP API + target probes.
  */
 import { spawn } from "node:child_process";
 import { mkdir } from "node:fs/promises";
@@ -11,6 +11,7 @@ import {
   E2E_SSH_PASSWORD,
   E2E_SUBSCRIPTION_TOKEN,
   E2E_SUB_HOST,
+  NGINX_TLS_PORT,
   SOURCE,
   STANDBY_TARGET,
   TRANSFER_TARGET,
@@ -24,6 +25,7 @@ import {
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
 const COMPOSE_FILE = join(import.meta.dir, "docker-compose.yml");
+const COMPOSE_LOG_FILE = join(import.meta.dir, "panel-transfer-e2e-compose.log");
 
 type CmdResult = { exitCode: number; stdout: string; stderr: string };
 
@@ -92,17 +94,29 @@ async function compose(docker: string, args: string[]) {
   return res;
 }
 
-async function waitForSourcePanel(client: PanelApiClient, attempts = 60) {
+async function dumpComposeLogs(docker: string) {
+  const res = await runCmd(
+    [...dockerCmd(docker), "compose", "-f", COMPOSE_FILE, "logs", "--no-color", "--timestamps"],
+    { cwd: REPO_ROOT, timeoutMs: 120_000 },
+  );
+  const body = `${res.stdout}\n${res.stderr}`.trim();
+  if (body) {
+    await Bun.write(COMPOSE_LOG_FILE, `${body}\n`);
+    log(`wrote compose logs to ${COMPOSE_LOG_FILE}`);
+  }
+}
+
+async function waitForPanelLogin(client: PanelApiClient, label: string, attempts = 60) {
   for (let i = 1; i <= attempts; i++) {
     try {
       await client.login(E2E_ADMIN_USER, E2E_ADMIN_PASS);
-      log(`source panel login OK (attempt ${i})`);
+      log(`${label} panel login OK (attempt ${i})`);
       return;
     } catch {
       await Bun.sleep(3_000);
     }
   }
-  fail("source panel did not become ready");
+  fail(`${label} panel did not become ready`);
 }
 
 async function assertRole(client: PanelApiClient, role: string, label: string) {
@@ -111,13 +125,35 @@ async function assertRole(client: PanelApiClient, role: string, label: string) {
   if (r.json?.role !== role) {
     fail(`${label}: expected role=${role}, got ${JSON.stringify(r.json)}`);
   }
+  const epoch = Number(r.json?.epoch ?? NaN);
+  if (!Number.isFinite(epoch) || epoch < 1) {
+    fail(`${label}: invalid epoch in role response ${JSON.stringify(r.json)}`);
+  }
+  const isPrimary = r.json?.isPrimary;
+  if (role === "primary" && isPrimary !== true) {
+    fail(`${label}: expected isPrimary=true, got ${JSON.stringify(r.json)}`);
+  }
+  if (role === "standby" && isPrimary !== false) {
+    fail(`${label}: expected isPrimary=false, got ${JSON.stringify(r.json)}`);
+  }
 }
 
-async function assertSubscriptionVhost(localPort: number, panelPort: number) {
+async function assertStandbyFence(client: PanelApiClient, label: string) {
+  const blocked = await client.patchSettings({ acmeEmail: `fence-${Date.now()}@example.test` });
+  if (blocked.status !== 409) {
+    fail(`${label}: standby mutating PATCH expected 409, got ${blocked.status}`);
+  }
+  if ((blocked.json as { code?: string })?.code !== "PANEL_STANDBY") {
+    fail(`${label}: expected PANEL_STANDBY, got ${blocked.text}`);
+  }
+  log(`${label}: mutating PATCH blocked (PANEL_STANDBY)`);
+}
+
+async function assertSubscriptionVhost(localPort: number) {
   const root = await curlHttps({
     localPort,
     host: E2E_SUB_HOST,
-    panelPort,
+    tlsPort: NGINX_TLS_PORT,
     path: "/",
   });
   if (root.status !== 404) {
@@ -126,13 +162,51 @@ async function assertSubscriptionVhost(localPort: number, panelPort: number) {
   const sub = await curlHttps({
     localPort,
     host: E2E_SUB_HOST,
-    panelPort,
+    tlsPort: NGINX_TLS_PORT,
     path: `/sub/${E2E_SUBSCRIPTION_TOKEN}?format=raw`,
   });
   if (sub.status !== 200) {
     fail(`/sub expected 200, got ${sub.status}`);
   }
-  log(`subscription vhost OK on port ${localPort} (/ 404, /sub 200)`);
+  log(`subscription vhost OK on published :${localPort} -> nginx ${NGINX_TLS_PORT} (/ 404, /sub 200)`);
+}
+
+function targetPanelClient(target: typeof STANDBY_TARGET) {
+  return createPanelApiClient({
+    localHttpsPort: target.localHttpsPort,
+    panelHost: target.panelHost,
+    panelPort: target.panelPort,
+  });
+}
+
+async function requireMgmtTunnelForRepoint(
+  client: PanelApiClient,
+  profileId: number,
+): Promise<void> {
+  const mgmt = await client.postMgmtTunnel(profileId, {
+    mode: "cdn-ws",
+    cdnDomain: "cdn-mgmt.example.test",
+    panelHost: SOURCE.panelHost,
+  });
+  if (mgmt.status !== 200) {
+    fail(`mgmt tunnel POST: HTTP ${mgmt.status} ${mgmt.text.slice(0, 400)}`);
+  }
+  const tunnel = (mgmt.json as { tunnel?: { id?: number; mode?: string } } | null)?.tunnel;
+  if (!tunnel?.id) {
+    fail(`mgmt tunnel POST missing tunnel row: ${mgmt.text.slice(0, 400)}`);
+  }
+  if (tunnel.mode !== "cdn-ws") {
+    fail(`mgmt tunnel expected cdn-ws, got ${tunnel.mode}`);
+  }
+  const nginxConfigured = (mgmt.json as { nginxConfigured?: boolean })?.nginxConfigured;
+  const nginxError = (mgmt.json as { nginxError?: string })?.nginxError;
+  if (nginxConfigured === false && nginxError) {
+    log(`mgmt tunnel nginx apply partial (${nginxError}) — repoint step must still run`);
+  } else if (nginxConfigured !== true && nginxError) {
+    fail(`mgmt tunnel nginx failed without tunnel row: ${nginxError}`);
+  } else {
+    log("mgmt tunnel POST OK");
+  }
 }
 
 async function runSuite(docker: string, runIndex: number) {
@@ -151,7 +225,7 @@ async function runSuite(docker: string, runIndex: number) {
   });
 
   try {
-    await waitForSourcePanel(source);
+    await waitForPanelLogin(source, "source");
     await assertRole(source, "primary", "initial");
 
     const status0 = await source.getStatus();
@@ -190,13 +264,7 @@ async function runSuite(docker: string, runIndex: number) {
     }
     const transferProfileId = Number((transferProfile.json as { id?: number })?.id);
 
-    await source.postMgmtTunnel(standbyProfileId, {
-      mode: "cdn-ws",
-      cdnDomain: "cdn-mgmt.example.test",
-      panelHost: SOURCE.panelHost,
-    }).catch(() => {
-      /* portal/nginx apply may be partial in lab — DB row still enables repoint step */
-    });
+    await requireMgmtTunnelForRepoint(source, standbyProfileId);
 
     const cfg = await source.postStandbyConfigure({
       targetProfileId: standbyProfileId,
@@ -220,7 +288,12 @@ async function runSuite(docker: string, runIndex: number) {
     }
     log("standby sync-now OK");
 
-    await assertSubscriptionVhost(STANDBY_TARGET.localHttpsPort, STANDBY_TARGET.panelPort);
+    const standbyClient = targetPanelClient(STANDBY_TARGET);
+    await waitForPanelLogin(standbyClient, "standby mirror target");
+    await assertRole(standbyClient, "standby", "standby mirror target");
+    await assertStandbyFence(standbyClient, "standby mirror target");
+
+    await assertSubscriptionVhost(STANDBY_TARGET.localHttpsPort);
 
     const xfer = await source.postExecute({
       targetProfileId: transferProfileId,
@@ -244,28 +317,42 @@ async function runSuite(docker: string, runIndex: number) {
     }
     log("panel transfer execute OK");
 
-    await assertRole(source, "standby", "after transfer");
-    const blocked = await source.patchSettings({ acmeEmail: "blocked@example.test" });
-    if (blocked.status !== 409) {
-      fail(`standby mutating POST expected 409, got ${blocked.status}`);
+    const statusAfterXfer = await source.getStatus();
+    if (statusAfterXfer.json?.role !== "standby") {
+      fail(`status should show standby after transfer, got ${JSON.stringify(statusAfterXfer.json)}`);
     }
-    if ((blocked.json as { code?: string })?.code !== "PANEL_STANDBY") {
-      fail(`expected PANEL_STANDBY, got ${blocked.text}`);
+    const epochAfterXfer = Number(statusAfterXfer.json?.epoch ?? 0);
+    if (epochAfterXfer <= epoch0) {
+      fail(
+        `transfer should bump epoch (${epoch0} -> ${epochAfterXfer}), status=${JSON.stringify(statusAfterXfer.json)}`,
+      );
     }
-    log("standby mutating POST blocked (PANEL_STANDBY)");
 
-    const statusFenced = await source.getStatus();
-    if (statusFenced.json?.role !== "standby") {
-      fail("status should show standby after transfer");
+    const transferClient = targetPanelClient(TRANSFER_TARGET);
+    await waitForPanelLogin(transferClient, "transfer target");
+    await assertRole(transferClient, "primary", "transfer target after execute");
+    const transferEpoch = Number((await transferClient.getRole()).json?.epoch ?? 0);
+    if (transferEpoch !== epochAfterXfer) {
+      fail(`transfer target epoch ${transferEpoch} should match source standby epoch ${epochAfterXfer}`);
     }
+    const transferMut = await transferClient.patchSettings({
+      acmeEmail: "transfer-primary@example.test",
+    });
+    if (transferMut.status !== 200) {
+      fail(`transfer target mutating PATCH expected 200, got ${transferMut.status}`);
+    }
+    log("transfer target primary login + mutating PATCH OK");
+
+    await assertRole(source, "standby", "source after transfer");
+    await assertStandbyFence(source, "source after transfer");
 
     const promote = await source.postPromote({});
     if (promote.status !== 200) {
       fail(`promote failed: ${promote.status} ${promote.text}`);
     }
     const epochAfterPromote = Number(promote.json?.epoch ?? 0);
-    if (epochAfterPromote <= epoch0) {
-      fail(`promote should bump epoch (${epoch0} -> ${epochAfterPromote})`);
+    if (epochAfterPromote <= epochAfterXfer) {
+      fail(`promote should bump epoch (${epochAfterXfer} -> ${epochAfterPromote})`);
     }
     await assertRole(source, "primary", "after promote");
     log("promote OK (epoch bumped)");
@@ -290,6 +377,10 @@ async function runSuite(docker: string, runIndex: number) {
     const promote2 = await source.postPromote({});
     if (promote2.status !== 200) {
       fail(`second promote failed: ${promote2.status}`);
+    }
+    const epochAfterPromote2 = Number(promote2.json?.epoch ?? 0);
+  if (epochAfterPromote2 <= epochAfterPromote) {
+      fail(`second promote should bump epoch (${epochAfterPromote} -> ${epochAfterPromote2})`);
     }
     await assertRole(source, "primary", "after second promote");
 
@@ -318,15 +409,21 @@ async function runSuite(docker: string, runIndex: number) {
     }
     await assertRole(source, "standby", "after switch-primary");
     const fenced = await source.getStatus();
-    if (!fenced.json?.lastFencedReason) {
-      log("note: lastFencedReason empty after switch (still standby)");
-    } else {
-      log(`fence reason: ${fenced.json.lastFencedReason}`);
+    if (fenced.json?.role !== "standby") {
+      fail(`switch-primary should leave source standby, got ${JSON.stringify(fenced.json)}`);
     }
-    log(`run ${runIndex} passed`);
+    const epochAfterSwitch = Number(fenced.json?.epoch ?? 0);
+    if (epochAfterSwitch <= epochAfterPromote2) {
+      fail(`switch-primary should advance epoch (${epochAfterPromote2} -> ${epochAfterSwitch})`);
+    }
+    await assertStandbyFence(source, "source after switch-primary");
+  } catch (e) {
+    await dumpComposeLogs(docker).catch(() => undefined);
+    throw e;
   } finally {
     await compose(docker, ["down", "-v"]).catch(() => undefined);
   }
+  log(`run ${runIndex} passed`);
 }
 
 async function main() {
