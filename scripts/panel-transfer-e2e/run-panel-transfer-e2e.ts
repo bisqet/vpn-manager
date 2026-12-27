@@ -196,9 +196,12 @@ async function requireMgmtTunnelForRepoint(
   if (mgmt.status !== 200) {
     fail(`mgmt tunnel POST: HTTP ${mgmt.status} ${mgmt.text.slice(0, 400)}`);
   }
-  const tunnel = (mgmt.json as { tunnel?: { id?: number; mode?: string } } | null)?.tunnel;
-  if (!tunnel?.id) {
+  const tunnel = (mgmt.json as { tunnel?: { profileId?: number; mode?: string } } | null)?.tunnel;
+  if (!tunnel?.profileId) {
     fail(`mgmt tunnel POST missing tunnel row: ${mgmt.text.slice(0, 400)}`);
+  }
+  if (tunnel.profileId !== profileId) {
+    fail(`mgmt tunnel profileId mismatch: expected ${profileId}, got ${tunnel.profileId}`);
   }
   if (tunnel.mode !== "cdn-ws") {
     fail(`mgmt tunnel expected cdn-ws, got ${tunnel.mode}`);

@@ -39,6 +39,10 @@ log "role=source — production layout + systemd vpn-manager"
 
 install -d -m 755 /etc/vpn-manager /var/lib/vpn-manager /etc/vpn-manager/tls
 cp /etc/vpn-manager/env.template /etc/vpn-manager/env
+{
+  echo "VPN_MANAGER_PANEL_HOST=${PANEL_HOST}"
+  echo "VPN_MANAGER_PANEL_PORT=${PANEL_PORT}"
+} >> /etc/vpn-manager/env
 chmod 600 /etc/vpn-manager/env
 chmod 644 /etc/vpn-manager/start.ts
 
@@ -76,7 +80,8 @@ bun scripts/panel-transfer-e2e/docker/render-source-nginx.ts \
 
 nginx -t
 systemctl enable nginx.service vpn-manager.service
-systemctl restart nginx.service
-systemctl restart vpn-manager.service
+# Blocking restart deadlocks: this unit is Before=nginx.service until the oneshot exits.
+systemctl start --no-block nginx.service
+systemctl start --no-block vpn-manager.service
 
-log "source bootstrap done (vpn-manager + nginx active)"
+log "source bootstrap done (vpn-manager + nginx starting)"
