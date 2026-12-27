@@ -36,6 +36,29 @@ function formatEnabledProtocols(
   return "—";
 }
 
+function formatLastApplied(lastApplyAt: string | null | undefined): {
+  display: string;
+  title?: string;
+} {
+  const raw = lastApplyAt?.trim();
+  if (!raw) {
+    return { display: "Never" };
+  }
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) {
+    return { display: raw, title: raw };
+  }
+  return { display: parsed.toLocaleString(), title: raw };
+}
+
+function formatApplyErrorMessage(lastApplyError: string | null | undefined): string {
+  const trimmed = lastApplyError?.trim();
+  if (trimmed) {
+    return trimmed;
+  }
+  return "Apply failed without an error message.";
+}
+
 function formatCdnStatus(chain: Chain): string {
   const relay = chain.relay;
   if (!relay) {
@@ -52,14 +75,18 @@ export function ChainDetailsHeader({ chain, protocolCatalog }: ChainDetailsHeade
   const route = chainRouteLabel(chain);
   const isTwoHop = chain.hops.length === 2;
   const status = isTwoHop ? statusBadgeInfo(chain.relay) : null;
+  const showSubscribers = chain.hops.length <= 2;
   const subscriberLabel =
     chain.relay != null
       ? `${chain.relay.subscriberCount} ${
           chain.relay.subscriberCount === 1 ? "subscriber" : "subscribers"
         }`
       : "—";
-
-  const showApplyError = chain.relay?.applyStatus === "error" && chain.relay.lastApplyError;
+  const lastApplied = formatLastApplied(chain.relay?.lastApplyAt);
+  const applyErrorMessage =
+    chain.relay?.applyStatus === "error"
+      ? formatApplyErrorMessage(chain.relay.lastApplyError)
+      : null;
 
   return (
     <section className="vm-card" style={cardStyle}>
@@ -82,10 +109,12 @@ export function ChainDetailsHeader({ chain, protocolCatalog }: ChainDetailsHeade
           <dt style={detailLabelStyle}>Route</dt>
           <dd style={detailValueStyle}>{route}</dd>
         </div>
-        <div style={detailItemStyle}>
-          <dt style={detailLabelStyle}>Subscribers</dt>
-          <dd style={detailValueStyle}>{subscriberLabel}</dd>
-        </div>
+        {showSubscribers ? (
+          <div style={detailItemStyle}>
+            <dt style={detailLabelStyle}>Subscribers</dt>
+            <dd style={detailValueStyle}>{subscriberLabel}</dd>
+          </div>
+        ) : null}
         <div style={detailItemStyle}>
           <dt style={detailLabelStyle}>Enabled protocols</dt>
           <dd style={detailValueStyle}>
@@ -98,16 +127,18 @@ export function ChainDetailsHeader({ chain, protocolCatalog }: ChainDetailsHeade
             <dd style={detailValueStyle}>{formatCdnStatus(chain)}</dd>
           </div>
         ) : null}
-        {chain.relay?.lastApplyAt ? (
+        {isTwoHop ? (
           <div style={detailItemStyle}>
             <dt style={detailLabelStyle}>Last applied</dt>
-            <dd style={detailValueStyle}>{chain.relay.lastApplyAt}</dd>
+            <dd style={detailValueStyle} title={lastApplied.title}>
+              {lastApplied.display}
+            </dd>
           </div>
         ) : null}
       </dl>
 
-      {showApplyError ? (
-        <div style={errorBoxStyle}>Last apply error: {chain.relay!.lastApplyError}</div>
+      {applyErrorMessage ? (
+        <div style={errorBoxStyle}>Last apply error: {applyErrorMessage}</div>
       ) : null}
 
       {chain.hops.length === 1 ? (

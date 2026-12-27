@@ -1,5 +1,5 @@
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { CSSProperties, FormEvent, KeyboardEvent as ReactKeyboardEvent } from "react";
+import type { CSSProperties, FormEvent } from "react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ApiError, apiFetch } from "../api/client";
@@ -97,15 +97,13 @@ function editorTargetKey(state: EditorState): string {
   return `${state.mode}:${state.chainId}`;
 }
 
+const CHAIN_ID_PARAM_PATTERN = /^[1-9]\d*$/;
+
 function parseChainIdParam(value: string | null): number | null {
-  if (!value) {
+  if (!value || !CHAIN_ID_PARAM_PATTERN.test(value)) {
     return null;
   }
-  const parsed = Number.parseInt(value, 10);
-  if (!Number.isFinite(parsed) || parsed <= 0) {
-    return null;
-  }
-  return parsed;
+  return Number(value);
 }
 
 const EMPTY_VPN_PROFILES: VpnProfile[] = [];
@@ -448,7 +446,22 @@ export default function ChainsPage() {
       return;
     }
 
-    const paramId = parseChainIdParam(searchParams.get("chain"));
+    const rawChainParam = searchParams.get("chain");
+    const paramId = parseChainIdParam(rawChainParam);
+    if (rawChainParam !== null && paramId === null) {
+      if (chains.length === 0) {
+        syncChainQueryParam(null);
+        return;
+      }
+      const preferred = chains.find((c) => c.relay) ?? chains[0];
+      syncChainQueryParam(preferred.id);
+      if (userRequestedCreateRef.current && editorState.mode === "create") {
+        return;
+      }
+      editorLoadedTargetRef.current = editorTargetKey({ mode: "view", chainId: preferred.id });
+      setEditorState({ mode: "view", chainId: preferred.id });
+      return;
+    }
     if (paramId === null) {
       return;
     }
@@ -631,9 +644,16 @@ export default function ChainsPage() {
   }, [editorState, hopRows, sortedHopsForDiagram]);
 
   function openChainInView(chain: Chain) {
+    if (editorState.mode === "edit" && editorState.chainId === chain.id) {
+      return;
+    }
     userRequestedCreateRef.current = false;
     setEditorState({ mode: "view", chainId: chain.id });
     syncChainQueryParam(chain.id);
+  }
+
+  function handleChainCardBackgroundClick(chain: Chain) {
+    openChainInView(chain);
   }
 
   function openChainInViewAfterSave(chain: Chain) {
@@ -641,13 +661,6 @@ export default function ChainsPage() {
     editorLoadedTargetRef.current = editorTargetKey({ mode: "view", chainId: chain.id });
     setEditorState({ mode: "view", chainId: chain.id });
     syncChainQueryParam(chain.id);
-  }
-
-  function handleChainCardKeyDown(event: ReactKeyboardEvent<HTMLElement>, chain: Chain) {
-    if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      openChainInView(chain);
-    }
   }
 
   useLayoutEffect(() => {
@@ -1041,11 +1054,7 @@ export default function ChainsPage() {
                   <article
                     key={chain.id}
                     className="vm-chain-rail-card"
-                    tabIndex={0}
-                    aria-label={`View chain ${chain.name}`}
-                    aria-current={isSelected ? "true" : undefined}
-                    onClick={() => openChainInView(chain)}
-                    onKeyDown={(event) => handleChainCardKeyDown(event, chain)}
+                    onClick={() => handleChainCardBackgroundClick(chain)}
                     style={{
                       ...chainCardStyle,
                       borderColor: isSelected ? "#111827" : "#e5e7eb",
@@ -1053,15 +1062,23 @@ export default function ChainsPage() {
                       minWidth: "240px",
                       flex: "0 0 auto",
                       cursor: "pointer",
-                      outline: "none",
                     }}
                   >
                     <div className="vm-chain-rail-card-content" style={chainCardContentStyle}>
                       <div>
                         <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                          <h3 id={`chain-card-name-${chain.id}`} style={chainNameStyle}>
+                          <button
+                            type="button"
+                            className="vm-chain-card-name-btn"
+                            aria-current={isSelected ? "true" : undefined}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              openChainInView(chain);
+                            }}
+                            style={chainNameButtonStyle}
+                          >
                             {chain.name}
-                          </h3>
+                          </button>
                           {chain.hops.length === 2 ? (() => {
                             const st = statusBadgeInfo(chain.relay);
                             return (
@@ -1186,6 +1203,7 @@ export default function ChainsPage() {
 
       {!isCreateMode && selectedChain && selectedChain.hops.length === 2 ? (
         <ChainRelayPanel
+          key={selectedChain.id}
           chainId={selectedChain.id}
           chainName={selectedChain.name}
           hopCount={selectedChain.hops.length}
@@ -1200,7 +1218,11 @@ export default function ChainsPage() {
 
       {!isCreateMode && selectedChain && selectedChain.hops.length > 2 ? (
         <section className="vm-card" style={cardStyle}>
-          <ChainSegmentTunnelPanel chainId={selectedChain.id} hopCount={selectedChain.hops.length} />
+          <ChainSegmentTunnelPanel
+            key={selectedChain.id}
+            chainId={selectedChain.id}
+            hopCount={selectedChain.hops.length}
+          />
         </section>
       ) : null}
 
@@ -1912,6 +1934,18 @@ const chainNameStyle: CSSProperties = {
   margin: 0,
   fontSize: "1rem",
   color: "#111827",
+};
+
+const chainNameButtonStyle: CSSProperties = {
+  ...chainNameStyle,
+  display: "inline",
+  border: "none",
+  background: "transparent",
+  padding: 0,
+  cursor: "pointer",
+  textAlign: "left",
+  font: "inherit",
+  fontWeight: 600,
 };
 
 const chainMetaStyle: CSSProperties = {

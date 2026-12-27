@@ -392,6 +392,12 @@ pre {
   }
 }
 
+.vm-chain-card-name-btn:focus-visible {
+  outline: 2px solid #111827;
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
 @media (max-width: 639px) {
   .vm-chain-rail-card {
     min-width: min(280px, calc(100vw - 64px)) !important;

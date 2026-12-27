@@ -582,6 +582,17 @@ describe("ChainsPage chain view mode", () => {
     });
   }
 
+  function makeNoRelayChain() {
+    return mockChainListItem({
+      id: 8,
+      name: "Legacy chain",
+      hops: [
+        { id: 30, position: 0, vpnProfileId: 1, label: "RU Entry" },
+        { id: 31, position: 1, vpnProfileId: 2, label: "DE Exit" },
+      ],
+    });
+  }
+
   afterEach(() => {
     if (root) {
       act(() => root?.unmount());
@@ -633,6 +644,15 @@ describe("ChainsPage chain view mode", () => {
     globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/generate-profile") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            vlessShareLink: "vless://example",
+            subscriptionUrl: "https://example.com/sub",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
       if (url.includes("/api/chains/9") && init?.method === "PATCH") {
         const body = JSON.parse(String(init.body)) as { name: string };
         const updated = { ...makeSecondChain(), name: body.name };
@@ -668,6 +688,26 @@ describe("ChainsPage chain view mode", () => {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });
+      }
+      if (url.endsWith("/api/users")) {
+        return new Response(JSON.stringify({ users: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/api/observability/")) {
+        return new Response(
+          JSON.stringify({
+            relayPairId: 1,
+            profiles: [],
+            collectedAt: new Date().toISOString(),
+            chainId: 7,
+            hopCount: 2,
+            segments: [],
+            rollup: { pct24h: null, segmentCount: 0, unhealthySegments: 0 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
       }
       if (url.endsWith("/api/chains")) {
         return new Response(JSON.stringify(chainsState), {
@@ -717,6 +757,22 @@ describe("ChainsPage chain view mode", () => {
     return container!.querySelector('[data-testid="chain-details-heading"]');
   }
 
+  function chainNameButton(card: Element) {
+    return card.querySelector(".vm-chain-card-name-btn") as HTMLButtonElement;
+  }
+
+  async function keyActivate(element: HTMLElement, key: "Enter" | " ") {
+    await act(async () => {
+      element.focus();
+      element.dispatchEvent(
+        new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+      );
+      if (element.tagName === "BUTTON" && (key === "Enter" || key === " ")) {
+        element.click();
+      }
+    });
+  }
+
   it("opens the first chain in view mode on load", async () => {
     await renderChains("/chains", [makeTwoHopChain()]);
     expect(container!.textContent).toContain("Chain details");
@@ -734,16 +790,100 @@ describe("ChainsPage chain view mode", () => {
     expect(chainDetailsTitle()?.textContent).toBe("Second chain");
   });
 
-  it("activates chain view with keyboard Enter", async () => {
+  it("opens view mode from the chain name button with keyboard", async () => {
     await renderChains("/chains", [makeTwoHopChain(), makeSecondChain()]);
-    const second = chainCard("Second chain") as HTMLElement;
-    second.focus();
-    await act(async () => {
-      second.dispatchEvent(
-        new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
-      );
-    });
+    const nameBtn = chainNameButton(chainCard("Second chain")!);
+    nameBtn.focus();
+    await keyActivate(nameBtn, "Enter");
     expect(chainDetailsTitle()?.textContent).toBe("Second chain");
+  });
+
+  it("activates Edit with keyboard without opening view mode", async () => {
+    await renderChains("/chains", [makeTwoHopChain(), makeSecondChain()]);
+    const secondCard = chainCard("Second chain")!;
+    const editBtn = Array.from(secondCard.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "Edit",
+    ) as HTMLButtonElement;
+    editBtn.focus();
+    await keyActivate(editBtn, "Enter");
+    expect(container!.textContent).toContain("Edit chain");
+    expect(container!.textContent).not.toContain("Chain details");
+  });
+
+  it("activates Delete with keyboard without opening view mode", async () => {
+    await renderChains("/chains", [makeTwoHopChain(), makeSecondChain()]);
+    const firstCard = chainCard("RU -> DE")!;
+    const deleteBtn = Array.from(firstCard.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "Delete",
+    ) as HTMLButtonElement;
+    deleteBtn.focus();
+    await keyActivate(deleteBtn, " ");
+    expect(container!.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(container!.textContent).toContain("Chain details");
+  });
+
+  it("activates Generate profile with keyboard without opening view mode", async () => {
+    await renderChains("/chains", [makeTwoHopChain(), makeNoRelayChain()]);
+    const legacyCard = chainCard("Legacy chain")!;
+    const generateBtn = Array.from(legacyCard.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "Generate profile",
+    ) as HTMLButtonElement;
+    generateBtn.focus();
+    await keyActivate(generateBtn, "Enter");
+    expect(legacyCard.querySelector('[role="dialog"]')).toBeNull();
+    expect(container!.textContent).toContain("Chain details");
+    expect(container!.textContent).toContain("RU -> DE");
+  });
+
+  it("ignores card background clicks while editing the same chain", async () => {
+    await renderChains("/chains", [makeTwoHopChain()]);
+    const card = chainCard("RU -> DE")!;
+    const editBtn = Array.from(card.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "Edit",
+    );
+    await act(async () => {
+      editBtn!.click();
+    });
+    const nameInput = container!.querySelector("label input") as HTMLInputElement;
+    const prototype = Object.getPrototypeOf(nameInput) as HTMLInputElement;
+    const descriptor = Object.getOwnPropertyDescriptor(prototype, "value");
+    await act(async () => {
+      descriptor?.set?.call(nameInput, "Unsaved");
+      nameInput.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      card.click();
+    });
+    expect(container!.textContent).toContain("Edit chain");
+    expect((container!.querySelector("label input") as HTMLInputElement).value).toBe("Unsaved");
+  });
+
+  it("clears relay panel draft fields when switching chains", async () => {
+    await renderChains("/chains", [makeTwoHopChain(), makeSecondChain()]);
+    const newUserInputs = () =>
+      Array.from(
+        container!.querySelectorAll<HTMLInputElement>(
+          'input[placeholder="New user name (e.g. phone, laptop)"]',
+        ),
+      );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(newUserInputs().length).toBeGreaterThan(0);
+    const prototype = Object.getPrototypeOf(newUserInputs()[0]) as HTMLInputElement;
+    const descriptor = Object.getOwnPropertyDescriptor(prototype, "value");
+    await act(async () => {
+      descriptor?.set?.call(newUserInputs()[0], "phone-draft");
+      newUserInputs()[0].dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+    expect(newUserInputs()[0].value).toBe("phone-draft");
+    await act(async () => {
+      chainCard("Second chain")!.click();
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(newUserInputs()[0].value).toBe("");
   });
 
   it("does not switch to view when action buttons are clicked", async () => {
