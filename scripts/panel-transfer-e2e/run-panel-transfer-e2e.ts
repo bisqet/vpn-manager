@@ -125,8 +125,11 @@ for f in /etc/vpn-manager-mgmt/portal.json /etc/vpn-manager-mgmt/bridge.json; do
   CFG="$f" python3 -c "import json, os; data=json.load(open(os.environ['CFG']));
 out=data.get('outbounds') or []
 for o in out:
-  if o.get('tag')=='local-ssh':
+  tag=o.get('tag')
+  if tag=='local-ssh':
     print('bridge dial address:', o.get('settings',{}).get('address'), 'port:', o.get('settings',{}).get('port'))
+  if tag=='tunnel':
+    print('bridge tunnel outbound:', json.dumps(o.get('settings')))
 inb=data.get('inbounds') or []
 for i in inb:
   print('portal listen port:', i.get('port'))"
@@ -450,16 +453,21 @@ async function assertPrimaryPublicPanelUrlOnHost(
   const res = await composeExec(
     docker,
     composeService,
-    `set -euo pipefail
+    `set +e
 url=$(sqlite3 /var/lib/vpn-manager/vpn-manager.sqlite "SELECT primary_public_panel_url FROM panel_control_plane WHERE id=1")
-test "$url" = '${esc}'
-echo PRIMARY_URL_OK`,
+if [ "$url" = '${esc}' ]; then
+  echo PRIMARY_URL_OK
+  exit 0
+fi
+echo "PRIMARY_URL_MISMATCH expected='${esc}' actual='$url'"
+exit 1`,
     30_000,
   );
   if (res.exitCode !== 0 || !res.stdout.includes("PRIMARY_URL_OK")) {
-    fail(
-      `${label}: primary_public_panel_url expected ${expectedUrl}, got ${(res.stderr || res.stdout).trim().slice(0, 300)}`,
-    );
+    const mismatch = res.stdout.includes("PRIMARY_URL_MISMATCH")
+      ? res.stdout.trim()
+      : (res.stderr || res.stdout).trim();
+    fail(`${label}: primary_public_panel_url expected ${expectedUrl}; ${mismatch.slice(0, 400)}`);
   }
   log(`${label}: primary_public_panel_url OK (${expectedUrl})`);
 }
@@ -915,51 +923,55 @@ async function runSuite(docker: string, runIndex: number) {
       { waitRepointStatus: true },
     );
 
-    const selfMirrorCfg = await source.postStandbyConfigure({
-      targetProfileId: standbyProfileId,
-      targetPanelHost: STANDBY_TARGET.panelHost,
-      targetPanelPort: STANDBY_TARGET.panelPort,
+    const transferMirrorCfg = await source.postStandbyConfigure({
+      targetProfileId: transferProfileId,
+      targetPanelHost: TRANSFER_TARGET.panelHost,
+      targetPanelPort: TRANSFER_TARGET.panelPort,
       conflictStrategy: "backup_and_replace",
       bootstrapMissingDeps: true,
       primaryPanelUrl: `https://${SOURCE.panelHost}/${E2E_WEB_BASE_SLUG}/`,
     });
-    if (selfMirrorCfg.status !== 202 || !selfMirrorCfg.json?.jobId) {
-      fail(`self-promote mirror configure: ${selfMirrorCfg.status} ${selfMirrorCfg.text}`);
+    if (transferMirrorCfg.status !== 202 || !transferMirrorCfg.json?.jobId) {
+      fail(`transfer mirror configure for self-promote: ${transferMirrorCfg.status} ${transferMirrorCfg.text}`);
     }
-    const selfMirrorJob = await pollPanelJob(source, String(selfMirrorCfg.json.jobId));
-    if (selfMirrorJob.status !== "ok") {
-      fail(`self-promote mirror configure failed: ${JSON.stringify(selfMirrorJob)}`);
+    const transferMirrorJob = await pollPanelJob(source, String(transferMirrorCfg.json.jobId));
+    if (transferMirrorJob.status !== "ok") {
+      fail(`transfer mirror configure failed: ${JSON.stringify(transferMirrorJob)}`);
     }
-    const standbyMirrorClient = targetPanelClient(STANDBY_TARGET);
-    await waitForPanelLogin(standbyMirrorClient, "standby mirror for self-promote");
-    await assertRole(standbyMirrorClient, "standby", "standby mirror before self-promote");
-    const selfPromoteStart = await standbyMirrorClient.postPromote({});
+    const transferMirrorClient = targetPanelClient(TRANSFER_TARGET);
+    await waitForPanelLogin(transferMirrorClient, "transfer target standby mirror");
+    await assertRole(transferMirrorClient, "standby", "transfer target before self-promote");
+    const selfPromoteStart = await transferMirrorClient.postPromote({});
     if (selfPromoteStart.status !== 202 || !selfPromoteStart.json?.jobId) {
-      fail(`standby mirror self-promote: ${selfPromoteStart.status} ${selfPromoteStart.text}`);
+      fail(`transfer target self-promote: ${selfPromoteStart.status} ${selfPromoteStart.text}`);
     }
     const selfPromoteJob = await pollPanelJob(
-      standbyMirrorClient,
+      transferMirrorClient,
       String(selfPromoteStart.json.jobId),
     );
     if (selfPromoteJob.status !== "ok") {
       fail(
-        `standby mirror self-promote failed: ${selfPromoteJob.errorDetail ?? JSON.stringify(selfPromoteJob)}`,
+        `transfer target self-promote failed: ${selfPromoteJob.errorDetail ?? JSON.stringify(selfPromoteJob)}`,
       );
     }
-    await assertRole(standbyMirrorClient, "primary", "standby mirror after self-promote");
-    await waitForMgmtTunnelBanner(
-      docker,
-      "standby-target",
-      tunnelLocalPort,
-      "after standby mirror self-promote",
+    await assertRole(transferMirrorClient, "primary", "transfer target after self-promote");
+    await waitForBridgeRepointOkOnNode(
+      STANDBY_TARGET.sshPort,
+      "after transfer target self-promote (node bridge)",
+      120_000,
     );
     await assertBridgePanelHostOnNode(
       STANDBY_TARGET.sshPort,
-      STANDBY_TARGET.panelHost,
-      "after standby mirror self-promote",
-      { waitRepointStatus: true },
+      TRANSFER_TARGET.panelHost,
+      "after transfer target self-promote (bridge node)",
     );
-    log("switch-primary bridge verification, promote-after-switch, and standby self-promote OK");
+    await waitForMgmtTunnelBanner(
+      docker,
+      "transfer-target",
+      tunnelLocalPort,
+      "after transfer target self-promote",
+    );
+    log("switch-primary bridge verification, promote-after-switch, and transfer-target self-promote OK");
   } catch (e) {
     await dumpFailureDiagnostics(docker).catch(() => undefined);
     throw e;

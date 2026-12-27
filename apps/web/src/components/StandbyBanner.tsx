@@ -10,10 +10,33 @@ import {
 
 type PromoteResult = {
   repoint?: {
+    ok?: boolean;
+    detail?: string;
+    warnings?: string[];
     perTunnel?: Array<{ ok: boolean; detail: string; label?: string }>;
   };
   stampResults?: Array<{ ok: boolean; detail: string; name?: string }>;
 };
+
+function collectPromoteWarningLines(result: PromoteResult | undefined): string[] {
+  const lines: string[] = [];
+  const repoint = result?.repoint;
+  if (repoint?.warnings?.length) {
+    lines.push(...repoint.warnings);
+  }
+  if (repoint?.ok === false && repoint.detail?.trim()) {
+    lines.push(repoint.detail.trim());
+  }
+  for (const t of (repoint?.perTunnel ?? []).filter((x) => !x.ok)) {
+    const label = t.label?.trim() || "node";
+    lines.push(`${label}: ${t.detail}`);
+  }
+  for (const s of (result?.stampResults ?? []).filter((x) => !x.ok)) {
+    const label = s.name?.trim() || "node";
+    lines.push(`${label}: ${s.detail || "stamp failed"}`);
+  }
+  return lines;
+}
 
 export default function StandbyBanner() {
   const queryClient = useQueryClient();
@@ -22,12 +45,19 @@ export default function StandbyBanner() {
   const [promoteError, setPromoteError] = useState<string | null>(null);
   const [promoteWarnings, setPromoteWarnings] = useState<string | null>(null);
   const [promoteSuccess, setPromoteSuccess] = useState(false);
-  const [dismissed, setDismissed] = useState(false);
   const statusQuery = useQuery({
     queryKey: panelTransferStatusQueryKey,
     queryFn: fetchPanelTransferStatus,
     refetchInterval: promoteJob?.status === "running" ? 2_000 : 60_000,
   });
+
+  const clearPromoteFeedback = () => {
+    setPromoteJob(null);
+    setPromoteError(null);
+    setPromoteWarnings(null);
+    setPromoteSuccess(false);
+    setConfirmPromote(false);
+  };
 
   const promoteMutation = useMutation({
     mutationFn: async () => {
@@ -47,16 +77,7 @@ export default function StandbyBanner() {
         return;
       }
       setPromoteSuccess(true);
-      const result = job.result as PromoteResult | undefined;
-      const lines: string[] = [];
-      const badTunnels = (result?.repoint?.perTunnel ?? []).filter((t) => !t.ok);
-      for (const t of badTunnels) {
-        lines.push(t.detail);
-      }
-      const badStamps = (result?.stampResults ?? []).filter((s) => !s.ok);
-      for (const s of badStamps) {
-        lines.push(s.detail || `stamp failed: ${s.name ?? "node"}`);
-      }
+      const lines = collectPromoteWarningLines(job.result as PromoteResult | undefined);
       if (lines.length) setPromoteWarnings(lines.join(" "));
     },
     onError: (e: Error) => {
@@ -66,13 +87,11 @@ export default function StandbyBanner() {
 
   const status = statusQuery.data;
   const promoting = promoteJob?.status === "running" || promoteMutation.isPending;
-  if (!status || dismissed) return null;
+  const promoteFeedbackVisible =
+    promoteSuccess || promoteError != null || promoteWarnings != null;
+  if (!status) return null;
   const showBanner =
-    status.role === "standby" ||
-    promoting ||
-    promoteError != null ||
-    promoteWarnings != null ||
-    promoteSuccess;
+    status.role === "standby" || promoting || promoteFeedbackVisible;
   if (!showBanner) return null;
 
   const headline = promoting
@@ -113,8 +132,8 @@ export default function StandbyBanner() {
             </button>
           </span>
         ) : null}
-        {(promoteSuccess || promoteError || promoteWarnings) && !promoting ? (
-          <button type="button" style={cancelStyle} onClick={() => setDismissed(true)}>
+        {promoteFeedbackVisible && !promoting ? (
+          <button type="button" style={cancelStyle} onClick={clearPromoteFeedback}>
             Dismiss
           </button>
         ) : null}

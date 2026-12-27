@@ -53,7 +53,6 @@ import {
 import { renderWalSafeDbSwapScript } from "./panelDbSwap";
 import { isValidPanelHostOverride } from "./panelHostOverride";
 import {
-  findLocalPanelProfileId,
   panelHostPortFromUrl,
 } from "./panelLocalProfile";
 import {
@@ -1055,8 +1054,7 @@ export async function executePanelTransfer(
   };
   const localIdentity = await tryResolveLocalPanelIdentity(db, lookupDeps);
   const persistedUrl = getPersistedPrimaryPublicPanelUrl(db);
-  const sourceProfileId = localIdentity?.profileId
-    ?? (await findLocalPanelProfileId(db, lookupDeps));
+  const sourceProfileId = localIdentity?.profileId ?? null;
   if (localIdentity) {
     await writePanelIdentityFile(
       { panelUrl: localIdentity.panelUrl, profileId: sourceProfileId },
@@ -1451,15 +1449,7 @@ export async function promoteStandbyPanel(
     localExec: (args) => deps.localExec({ ...args, cmd: args.cmd }),
     panelIdentityPath: identityPath,
   });
-  const lookupDeps = {
-    masterKey: deps.masterKey,
-    sshExec: deps.sshExec,
-    localExec: (args: { cmd: string[]; timeoutMs?: number }) =>
-      deps.localExec({ ...args, cmd: args.cmd }),
-    panelIdentityPath: identityPath,
-  };
-  const localProfileId =
-    identity.profileId ?? (await findLocalPanelProfileId(db, lookupDeps));
+  const localProfileId = identity.profileId;
   const panelHost = identity.panelHost;
   const formerPrimaryProfileId = resolveFormerPrimaryProfileId(db, before);
 

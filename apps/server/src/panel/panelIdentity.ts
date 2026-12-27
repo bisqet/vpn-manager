@@ -5,11 +5,7 @@ import { buildRecommendedPanelUrl } from "./panelPublicUrl";
 import { getAppSettings } from "../db/appSettings";
 import { normalizeWebBasePathSlug } from "../security/webBasePath";
 import type { LocalProfileLookupDeps } from "./panelLocalProfile";
-import {
-  findLocalProfileIdByMachineOrIp,
-  findLocalPanelProfileId,
-  profileIdForPanelHost,
-} from "./panelLocalProfile";
+import { findLocalProfileIdByMachineOrIp, profileIdForPanelHost } from "./panelLocalProfile";
 import { resolveProfileSshConnection } from "./profileSshConn";
 import { execSshWithMgmtTunnelFallback } from "../vpn/mgmtTunnelTransport";
 import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
@@ -151,11 +147,15 @@ export async function tryResolveLocalPanelIdentity(
   if (fromFile) {
     try {
       const u = new URL(fromFile.panelUrl);
+      let profileId = fromFile.profileId;
+      if (profileId == null) {
+        profileId = await findLocalProfileIdByMachineOrIp(db, d);
+      }
       return {
         panelUrl: fromFile.panelUrl,
         panelHost: u.hostname,
         panelPort: u.port ? Number(u.port) : u.protocol === "http:" ? 80 : 443,
-        profileId: fromFile.profileId,
+        profileId,
       };
     } catch {
       /* fall through */

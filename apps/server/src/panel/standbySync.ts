@@ -17,11 +17,10 @@ import {
   renderReadTargetControlPlaneScript,
   rollbackCutoverPreferSinglePrimary,
 } from "./panelCutoverRollback";
-import { findLocalPanelProfileId, panelHostPortFromUrl } from "./panelLocalProfile";
+import { panelHostPortFromUrl } from "./panelLocalProfile";
 import { panelPublicHealthCheckPath } from "./panelNginx";
 import {
   panelIdentityPathFromDeps,
-  PANEL_IDENTITY_PATH,
   tryResolveLocalPanelIdentity,
   writePanelIdentityFile,
   writePanelIdentityOnRemote,
@@ -151,10 +150,15 @@ export async function configureStandbyMirror(
   const settings = getAppSettings(db);
   const slug = normalizeWebBasePathSlug(settings.webBasePath);
   const appPort = deps.localAppPort ?? DEFAULT_APP_PORT;
+  const identityPath = panelIdentityPathFromDeps(deps);
   let primaryUrl = opts.primaryPanelUrl?.trim() ?? "";
   if (!primaryUrl) {
     try {
-      primaryUrl = await requirePublicPrimaryPanelUrl(db, { localAppPort: appPort });
+      primaryUrl = await requirePublicPrimaryPanelUrl(db, {
+        localAppPort: appPort,
+        panelIdentityPath: identityPath,
+        sourceConfigDir: deps.sourceConfigDir,
+      });
     } catch (e) {
       return {
         ok: false,
@@ -174,7 +178,6 @@ export async function configureStandbyMirror(
   const warnings = [...preflight.warnings];
   const dnsReminders = [...preflight.dnsReminders];
 
-  const identityPath = panelIdentityPathFromDeps(deps);
   const lookupDeps = {
     masterKey: deps.masterKey,
     sshExec: deps.sshExec,
@@ -184,8 +187,7 @@ export async function configureStandbyMirror(
   };
   const localIdentity = await tryResolveLocalPanelIdentity(db, lookupDeps);
   const persistedUrl = getPersistedPrimaryPublicPanelUrl(db);
-  const sourceProfileId =
-    localIdentity?.profileId ?? (await findLocalPanelProfileId(db, lookupDeps));
+  const sourceProfileId = localIdentity?.profileId ?? null;
   if (localIdentity) {
     await writePanelIdentityFile(
       { panelUrl: localIdentity.panelUrl, profileId: sourceProfileId },
@@ -372,14 +374,16 @@ export async function syncStandbySnapshotOnce(
     sourceConfigDir: deps.sourceConfigDir,
   });
   const identityPath = panelIdentityPathFromDeps(deps);
-  const sourceProfileId =
-    (await findLocalPanelProfileId(db, {
-      masterKey: deps.masterKey,
-      sshExec: deps.sshExec,
-      localExec: (args: { cmd: string[]; timeoutMs?: number }) =>
-        deps.localExec({ ...args, cmd: args.cmd }),
-      panelIdentityPath: identityPath,
-    })) ?? null;
+  const lookupDeps = {
+    masterKey: deps.masterKey,
+    sshExec: deps.sshExec,
+    localExec: (args: { cmd: string[]; timeoutMs?: number }) =>
+      deps.localExec({ ...args, cmd: args.cmd }),
+    panelIdentityPath: identityPath,
+    sourceConfigDir: deps.sourceConfigDir,
+  };
+  const localIdentity = await tryResolveLocalPanelIdentity(db, lookupDeps);
+  const sourceProfileId = localIdentity?.profileId ?? null;
   const standbySnap = `/tmp/vpn-manager-standby-sync-${Date.now()}.sqlite`;
   const settings = getAppSettings(db);
   const slug = normalizeWebBasePathSlug(settings.webBasePath);
@@ -519,8 +523,21 @@ export async function switchPrimaryToStandby(
   let sshTarget: ProfileSshTarget | null = null;
   const newPrimaryHost = row.standby_panel_host ?? new URL(standbyUrl).hostname;
   let formerPrimaryUrl = "";
+  const identityPath = panelIdentityPathFromDeps(deps);
+  const switchLookupDeps = {
+    masterKey: deps.masterKey,
+    sshExec: deps.sshExec,
+    localExec: (args: { cmd: string[]; timeoutMs?: number }) =>
+      deps.localExec({ ...args, cmd: args.cmd }),
+    panelIdentityPath: identityPath,
+    sourceConfigDir: deps.sourceConfigDir,
+  };
   try {
-    formerPrimaryUrl = await requirePublicPrimaryPanelUrl(db, { localAppPort: appPort });
+    formerPrimaryUrl = await requirePublicPrimaryPanelUrl(db, {
+      localAppPort: appPort,
+      panelIdentityPath: identityPath,
+      sourceConfigDir: deps.sourceConfigDir,
+    });
   } catch {
     formerPrimaryUrl = "";
   }
@@ -604,11 +621,8 @@ export async function switchPrimaryToStandby(
   }
 
   const postCutoverWarnings: string[] = [];
-  const oldPrimaryProfileId = await findLocalPanelProfileId(db, {
-    masterKey: deps.masterKey,
-    sshExec: deps.sshExec,
-    localExec: (args) => deps.localExec({ ...args, cmd: args.cmd }),
-  });
+  const localBeforeSwitch = await tryResolveLocalPanelIdentity(db, switchLookupDeps);
+  const oldPrimaryProfileId = localBeforeSwitch?.profileId ?? null;
   clearStandbyMirrorConfig(db);
 
   if (oldPrimaryProfileId != null && sshTarget && formerPrimaryUrl) {

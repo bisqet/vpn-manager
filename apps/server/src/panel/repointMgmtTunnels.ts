@@ -103,18 +103,6 @@ export async function waitForLocalSshBanner(
   return false;
 }
 
-export async function waitForLocalSshBannerAbsent(
-  probe: LocalPortProbeFn,
-  port: number,
-  timeoutMs: number,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (!(await probe(port, 400))) return;
-    await new Promise((r) => setTimeout(r, 500));
-  }
-}
-
 export function renderRemoteSshBannerWaitScript(localPort: number, deadlineSec = 60): string {
   return `set -euo pipefail
 PORT=${localPort}
@@ -224,30 +212,6 @@ async function waitForBannerOnPrimary(
   return res.code === 0 && res.stdout.includes("BANNER_OK");
 }
 
-async function waitForStaleBannerClearBeforeRepoint(
-  deps: PanelTransferDeps,
-  localPort: number,
-  opts: { runPortalLocally?: boolean; primarySsh?: ProfileSshTarget },
-): Promise<void> {
-  const probe = async (): Promise<boolean> => {
-    if (opts.runPortalLocally) {
-      return defaultProbeLocalPort(localPort, 400);
-    }
-    if (!opts.primarySsh) return false;
-    const res = await execSshWithMgmtTunnelFallback(deps.sshExec, opts.primarySsh, {
-      remoteScript: renderRemoteSshBannerWaitScript(localPort, 2),
-      timeoutMs: 10_000,
-    });
-    return res.code === 0 && res.stdout.includes("BANNER_OK");
-  };
-  if (!(await probe())) return;
-  const deadline = Date.now() + 20_000;
-  while (Date.now() < deadline) {
-    if (!(await probe())) return;
-    await new Promise((r) => setTimeout(r, 500));
-  }
-}
-
 function parseRepointSchedule(stdout: string): {
   scheduled: boolean;
   skipped?: string;
@@ -275,6 +239,8 @@ export async function repointMgmtTunnels(opts: {
   cutoverAlreadySucceeded?: boolean;
   /** Test hook: override SSH banner probe on new primary. */
   bannerProbe?: LocalPortProbeFn;
+  /** Delay after scheduling repoint before banner probe (default 7s). */
+  postScheduleDelayMs?: number;
 }): Promise<RepointMgmtTunnelResult> {
   const warnings: string[] = [];
   const perTunnel: RepointMgmtTunnelResult["perTunnel"] = [];
@@ -375,8 +341,6 @@ export async function repointMgmtTunnels(opts: {
     warnings.push("CDN WebSocket tunnels: point CDN origin to the new panel host.");
   }
 
-  const repoRoot = opts.deps.repoRoot ?? process.cwd();
-
   for (const t of enabled) {
     const profile = opts.db
       .query<{ id: number; label: string }, [number]>(
@@ -423,11 +387,6 @@ export async function repointMgmtTunnels(opts: {
       const dialPort =
         tunnelRow.reality_port ?? panel.realityPort ?? DEFAULT_MGMT_REALITY_PORT;
 
-      await waitForStaleBannerClearBeforeRepoint(opts.deps, localPort, {
-        runPortalLocally: opts.runPortalLocally,
-        primarySsh: opts.primarySsh,
-      });
-
       const scheduleScript = renderMgmtBridgeRepointScheduleScript({
         bridgeConfigJson: JSON.stringify(bridgeConfig, null, 2),
         repointId,
@@ -461,7 +420,10 @@ export async function repointMgmtTunnels(opts: {
       }
 
       const scheduledId = parsed.repointId!;
-      await new Promise((r) => setTimeout(r, 7_000));
+      const postDelay = opts.postScheduleDelayMs ?? 7_000;
+      if (postDelay > 0) {
+        await new Promise((r) => setTimeout(r, postDelay));
+      }
 
       const bannerOk = await waitForBannerOnPrimary(opts.deps, localPort, {
         runPortalLocally: opts.runPortalLocally,
@@ -477,14 +439,18 @@ export async function repointMgmtTunnels(opts: {
           scheduledId,
           REPOINT_ACK_POLL_MS,
         );
+        const loc = `host=${dialHost} port=${dialPort} local_port=${localPort}`;
+        const detail =
+          restored.detail.startsWith("BRIDGE_REPOINT_FAIL")
+            ? restored.detail.includes("host=")
+              ? restored.detail
+              : `${restored.detail} ${loc}`
+            : `BRIDGE_REPOINT_FAIL=no_ssh_banner ${loc}`;
         perTunnel.push({
           profileId: t.profile_id,
           label,
           ok: false,
-          detail:
-            restored.detail.startsWith("BRIDGE_REPOINT_FAIL")
-              ? restored.detail
-              : `BRIDGE_REPOINT_FAIL=no_ssh_banner host=${dialHost} port=${dialPort} local_port=${localPort}`,
+          detail,
         });
         continue;
       }
@@ -493,7 +459,6 @@ export async function repointMgmtTunnels(opts: {
         runPortalLocally: !!opts.runPortalLocally,
         sshExec: opts.deps.sshExec,
         primarySsh: opts.primarySsh,
-        repoRoot,
         tunnelLocalPort: localPort,
         creds: nodeCreds,
       });
