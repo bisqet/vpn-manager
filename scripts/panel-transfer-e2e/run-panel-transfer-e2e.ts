@@ -23,6 +23,7 @@ import {
   pollPanelJob,
   type PanelApiClient,
 } from "./panelApiClient";
+import { buildSshExecUsingSshpass } from "./sshpassExec";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
 const COMPOSE_FILE = join(import.meta.dir, "docker-compose.yml");
@@ -185,6 +186,26 @@ function targetPanelClient(target: typeof STANDBY_TARGET) {
   });
 }
 
+async function bootstrapMgmtBridgeOnTarget(
+  inlineScript: string,
+  target: { sshPort: number },
+): Promise<void> {
+  const ssh = buildSshExecUsingSshpass();
+  const res = await ssh({
+    host: "127.0.0.1",
+    port: target.sshPort,
+    user: "root",
+    password: E2E_SSH_PASSWORD,
+    remoteScript: inlineScript,
+    timeoutMs: 600_000,
+  });
+  if (res.code !== 0) {
+    fail(
+      `mgmt bridge bootstrap failed: exit ${res.code} ${(res.stderr || res.stdout).slice(0, 600)}`,
+    );
+  }
+}
+
 async function requireMgmtTunnelForRepoint(
   client: PanelApiClient,
   profileId: number,
@@ -210,7 +231,12 @@ async function requireMgmtTunnelForRepoint(
   if (portalApplied !== true) {
     fail(`mgmt tunnel portal not applied: ${mgmt.text.slice(0, 400)}`);
   }
-  log("mgmt tunnel POST OK (vless-reality)");
+  const inlineScript = (mgmt.json as { inlineScript?: string }).inlineScript;
+  if (!inlineScript?.includes("vpn-manager-mgmt-bridge.service")) {
+    fail("mgmt tunnel POST missing inline bridge bootstrap script");
+  }
+  await bootstrapMgmtBridgeOnTarget(inlineScript, STANDBY_TARGET);
+  log("mgmt tunnel POST OK (vless-reality + bridge on standby target)");
 }
 
 async function runSuite(docker: string, runIndex: number) {

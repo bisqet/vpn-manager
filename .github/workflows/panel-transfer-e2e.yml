@@ -20,6 +20,8 @@ jobs:
         run: bun install
       - name: Docker info
         run: docker info
+      - name: Install sshpass (bridge bootstrap from GHA host)
+        run: sudo apt-get update -y && sudo apt-get install -y sshpass
       - name: Panel transfer systemd E2E (3 runs)
         env:
           PANEL_E2E_RUNS: "3"

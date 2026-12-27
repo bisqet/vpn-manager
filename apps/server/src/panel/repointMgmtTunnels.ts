@@ -97,13 +97,22 @@ chmod +x "$TMP"
 # Apply config and validate without restarting (restart kills the SSH session).
 sed -i '/^systemctl enable --now vpn-manager-mgmt-bridge\\.service$/d;/^systemctl restart vpn-manager-mgmt-bridge\\.service$/d' "$TMP"
 bash "$TMP" </dev/null
-systemd-run --unit="${unitName}" --on-active=2s systemctl restart vpn-manager-mgmt-bridge.service
+systemd-run --unit="${unitName}" --on-active=3s bash -lc 'systemctl enable vpn-manager-mgmt-bridge.service 2>/dev/null || true; systemctl restart vpn-manager-mgmt-bridge.service'
 for i in $(seq 1 45); do
   st=$(systemctl show -p ActiveState --value "${unitName}" 2>/dev/null || echo inactive)
   case "$st" in inactive|failed|dead) break ;; esac
   sleep 1
 done
-if ! systemctl is-active --quiet vpn-manager-mgmt-bridge.service 2>/dev/null; then
+BRIDGE_ACTIVE=0
+for i in $(seq 1 60); do
+  if systemctl is-active --quiet vpn-manager-mgmt-bridge.service 2>/dev/null; then
+    BRIDGE_ACTIVE=1
+    break
+  fi
+  sleep 1
+done
+if [ "$BRIDGE_ACTIVE" -ne 1 ]; then
+  systemctl status vpn-manager-mgmt-bridge.service --no-pager -n 5 2>&1 | tail -n 15 >&2 || true
   echo BRIDGE_REPOINT_FAIL=service_inactive >&2
   restore_bridge
   exit 1
