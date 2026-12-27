@@ -36,8 +36,8 @@ PATCHED_ADD_LINE_RE = re.compile(
 )
 
 
-def _is_patched(text: str) -> bool:
-    return MARKER in text and "_cdn_xray_profiles(px, u)" in text
+def _is_add_line_patched(text: str) -> bool:
+    return PATCHED_ADD_LINE_RE.search(text) is not None
 
 
 def _validate_cdn_link_present(text: str) -> None:
@@ -132,17 +132,21 @@ def _validate_syntax(text: str, path: Path) -> None:
 
 def patch_text(text: str) -> str:
     _validate_cdn_link_present(text)
-    if _is_patched(text):
+    if _is_add_line_patched(text):
         return text
+    if MARKER in text:
+        return _replace_add_line(text)
     text = _insert_helper(text)
     return _replace_add_line(text)
 
 
 def unpatch_text(text: str) -> str:
-    if not _is_patched(text) and "_cdn_xray_profiles" not in text:
+    if not _is_add_line_patched(text) and MARKER not in text:
         return text
-    text = _remove_helper_block(text)
-    text = _restore_add_line(text)
+    if MARKER in text:
+        text = _remove_helper_block(text)
+    if _is_add_line_patched(text):
+        text = _restore_add_line(text)
     if "_cdn_xray_profiles" in text:
         raise SystemExit("error: unpatch left _cdn_xray_profiles references")
     return text
@@ -180,7 +184,7 @@ def cmd_dry_run(build_path: Path) -> int:
 def cmd_apply(build_path: Path, backup_path: Path | None) -> int:
     original_bytes = build_path.read_bytes()
     original_text = original_bytes.decode("utf-8")
-    already_patched = _is_patched(original_text)
+    already_patched = _is_add_line_patched(original_text)
 
     try:
         patched_text = patch_text(original_text)
@@ -196,7 +200,12 @@ def cmd_apply(build_path: Path, backup_path: Path | None) -> int:
 
     backup_file = backup_path or build_path.with_name(build_path.name + BACKUP_SUFFIX)
     if not already_patched and not backup_file.exists():
+        st = build_path.stat()
         backup_file.write_bytes(original_bytes)
+        try:
+            os.chmod(backup_file, st.st_mode)
+        except OSError:
+            os.chmod(backup_file, 0o600)
 
     _atomic_write_preserve(build_path, patched_text)
     print("patched")
@@ -206,7 +215,7 @@ def cmd_apply(build_path: Path, backup_path: Path | None) -> int:
 def cmd_unpatch(build_path: Path, backup_path: Path | None) -> int:
     backup_file = backup_path or build_path.with_name(build_path.name + BACKUP_SUFFIX)
     current = build_path.read_text(encoding="utf-8")
-    if not _is_patched(current) and "_cdn_xray_profiles" not in current:
+    if not _is_add_line_patched(current) and MARKER not in current and "_cdn_xray_profiles" not in current:
         print("not-patched")
         return 0
 

@@ -1,6 +1,16 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -34,6 +44,39 @@ describe("patch_cdn_build.py", () => {
     expect(r.stdout.trim()).toBe("would-patch");
     const after = listFiles(dir);
     expect(after.sort()).toEqual(before.sort());
+  });
+
+  test("backup file mode matches build.py mode", () => {
+    const dir = mkdtempSync(join(tmpdir(), "legacy-relay-backup-mode-"));
+    tempDirs.push(dir);
+    cpSync(FIXTURE_BUILD, join(dir, "build.py"));
+    const buildPy = join(dir, "build.py");
+    const backup = join(dir, "build.py.vpnmgr-legacy-relay.bak");
+    chmodSync(buildPy, 0o600);
+    const buildMode = statSync(buildPy).mode & 0o777;
+    expect(spawnSync("python3", [PATCH_PY, buildPy, "--backup", backup], { encoding: "utf8" }).status).toBe(0);
+    expect(statSync(backup).mode & 0o777).toBe(buildMode);
+  });
+
+  test("repairs add() call when helper exists but xray.json line is still unpatched", () => {
+    const dir = mkdtempSync(join(tmpdir(), "legacy-relay-repair-add-"));
+    tempDirs.push(dir);
+    cpSync(FIXTURE_BUILD, join(dir, "build.py"));
+    const buildPy = join(dir, "build.py");
+    expect(spawnSync("python3", [PATCH_PY, buildPy], { encoding: "utf8" }).status).toBe(0);
+    let text = readFileSync(buildPy, "utf8");
+    text = text.replace(
+      /json\.dumps\(_cdn_xray_profiles\(px, u\), ensure_ascii=False\)/,
+      "json.dumps([px],ensure_ascii=False)",
+    );
+    writeFileSync(buildPy, text);
+    expect(text).toContain("def _cdn_xray_profiles(px, u):");
+
+    const apply = spawnSync("python3", [PATCH_PY, buildPy], { encoding: "utf8" });
+    expect(apply.status).toBe(0);
+    const finalText = readFileSync(buildPy, "utf8");
+    expect(finalText.match(/def _cdn_xray_profiles\(px, u\):/g)?.length).toBe(1);
+    expect(finalText).toContain("json.dumps(_cdn_xray_profiles(px, u), ensure_ascii=False)");
   });
 
   test("cmd_apply validates before backup; re-apply does not refresh backup bytes", () => {
