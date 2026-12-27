@@ -15,6 +15,8 @@ This harness is **not** wired into CI by default.
 
 Do not reuse these passwords outside an isolated lab network.
 
+Targets must run the panel with a `start.ts` that **re-exports** the server default export (see `fixtures/host-etc/vpn-manager/start.ts`). Importing `apps/server/src/index.ts` alone does not open Bun’s HTTP listener.
+
 ## Prerequisites (host)
 
 - **Docker** with a running daemon (`docker info` succeeds)

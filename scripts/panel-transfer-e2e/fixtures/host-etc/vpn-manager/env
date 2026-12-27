@@ -6,3 +6,5 @@ DATABASE_PATH=/var/lib/vpn-manager/vpn-manager.sqlite
 # Dev-safe master key placeholder; harness substitutes __E2E_MASTER_KEY_HEX__ at runtime.
 VPN_MANAGER_MASTER_KEY=__E2E_MASTER_KEY_HEX__
 TRUST_PROXY=1
+VPN_MANAGER_MONITORING_DISABLED=1
+VPN_MANAGER_PANEL_TRANSFER_DISABLE_ACME=1

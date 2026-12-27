@@ -1,4 +1,8 @@
 import type { Database } from "bun:sqlite";
+import { PanelFencedError } from "../panel/ownerFence";
+import { isPrimaryPanel } from "../panel/controlPlaneDb";
+import { assertCanMutateRemoteNode } from "../panel/panelRemoteFence";
+import { resolveProfileSshConnection } from "../panel/profileSshConn";
 import { decryptVpnPassword } from "../crypto/vpnSecret";
 import {
   buildProfileSshTarget,
@@ -99,6 +103,19 @@ export async function applyRelayPair(opts: {
     >("SELECT * FROM relay_pairs WHERE id = ?")
     .get(opts.relayPairId);
   if (!row) throw new Error("relay pair not found");
+
+  if (!isPrimaryPanel(opts.db)) {
+    throw new PanelFencedError({
+      localEpoch: 0,
+      remoteEpoch: 0,
+      remoteInstanceId: "local",
+      message: "Relay apply requires primary panel",
+    });
+  }
+  for (const profileId of [row.entry_profile_id, row.exit_profile_id]) {
+    const ssh = await resolveProfileSshConnection(opts.db, opts.masterKey, profileId);
+    await assertCanMutateRemoteNode({ db: opts.db, sshExec: opts.sshExec, ssh });
+  }
 
   const storedConfig = relayPairConfigSchema.parse(JSON.parse(row.config_json) as RelayPairConfig);
   let secrets = effectiveCdnSecrets(

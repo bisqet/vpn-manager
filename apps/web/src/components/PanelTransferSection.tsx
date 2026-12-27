@@ -6,11 +6,13 @@ import {
   deleteStandbyMirror,
   fetchPanelTransferStatus,
   panelTransferStatusQueryKey,
+  pollPanelTransferJobUntilDone,
   postPanelTransferExecute,
   postPanelTransferPreflight,
   postStandbyMirrorConfigure,
   postStandbySyncNow,
   postSwitchPrimaryToStandby,
+  type PanelTransferJob,
   type PanelTransferPreflight,
   type TransferStep,
 } from "../api/panelTransfer";
@@ -79,19 +81,26 @@ export default function PanelTransferSection() {
   });
 
   const executeMutation = useMutation({
-    mutationFn: () =>
-      postPanelTransferExecute({
+    mutationFn: async () => {
+      const started = await postPanelTransferExecute({
         targetProfileId: Number(targetProfileId),
         targetPanelHost: targetPanelHost.trim() || undefined,
         targetPanelPort: Number(targetPanelPort) || undefined,
         conflictStrategy: preflight?.existingPanel.detected ? "backup_and_replace" : undefined,
         retireSource,
         updateMgmtTunnels,
-      }),
-    onSuccess: (data) => {
-      setTransferSteps(data.steps);
-      setNewPanelUrl(data.newPanelUrl);
-      setError(null);
+      });
+      return pollPanelTransferJobUntilDone(started.jobId);
+    },
+    onSuccess: (job: PanelTransferJob) => {
+      setTransferSteps(job.steps);
+      const result = job.result as { ok?: boolean; newPanelUrl?: string; detail?: string } | undefined;
+      if (job.status === "ok" && result?.newPanelUrl) {
+        setNewPanelUrl(result.newPanelUrl);
+        setError(null);
+      } else {
+        setError(job.errorDetail ?? result?.detail ?? "Transfer failed");
+      }
       void queryClient.invalidateQueries({ queryKey: panelTransferStatusQueryKey });
     },
     onError: (e) => {
@@ -125,14 +134,20 @@ export default function PanelTransferSection() {
   });
 
   const configureStandbyMutation = useMutation({
-    mutationFn: () =>
-      postStandbyMirrorConfigure({
+    mutationFn: async () => {
+      const started = await postStandbyMirrorConfigure({
         targetProfileId: Number(standbyProfileId),
         targetPanelHost: standbyPanelHost.trim() || undefined,
         targetPanelPort: Number(standbyPanelPort) || undefined,
         conflictStrategy: standbyPreflight?.existingPanel.detected ? "backup_and_replace" : undefined,
-      }),
-    onSuccess: () => {
+      });
+      return pollPanelTransferJobUntilDone(started.jobId);
+    },
+    onSuccess: (job) => {
+      if (job.status !== "ok") {
+        setStandbyError(job.errorDetail ?? "Setup failed");
+        return;
+      }
       setStandbyError(null);
       void queryClient.invalidateQueries({ queryKey: panelTransferStatusQueryKey });
     },
@@ -156,12 +171,20 @@ export default function PanelTransferSection() {
   });
 
   const switchPrimaryMutation = useMutation({
-    mutationFn: postSwitchPrimaryToStandby,
-    onSuccess: (data) => {
+    mutationFn: async () => {
+      const started = await postSwitchPrimaryToStandby();
+      return pollPanelTransferJobUntilDone(started.jobId);
+    },
+    onSuccess: (job) => {
+      const result = job.result as { ok?: boolean; newPanelUrl?: string } | undefined;
+      if (job.status !== "ok" || !result?.newPanelUrl) {
+        setStandbyError(job.errorDetail ?? "Switch failed");
+        return;
+      }
       setSwitchConfirm(false);
       setStandbyError(null);
       void queryClient.invalidateQueries({ queryKey: panelTransferStatusQueryKey });
-      window.location.href = data.newPanelUrl;
+      window.location.href = result.newPanelUrl;
     },
     onError: (e) => {
       setStandbyError(e instanceof ApiError ? e.message : "Switch failed");

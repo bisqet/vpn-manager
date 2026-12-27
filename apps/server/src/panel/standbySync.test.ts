@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { migrate } from "../db/migrate";
 import { encryptVpnPassword } from "../crypto/vpnSecret";
 import { getPanelControlPlane } from "./controlPlaneDb";
-import type { PanelTransferDeps } from "./panelTransfer";
+import { defaultPanelTransferDeps, type PanelTransferDeps } from "./panelTransfer";
 import { configureStandbyMirror, switchPrimaryToStandby, syncStandbySnapshotOnce } from "./standbySync";
 import type { SshExecFn } from "../vpn/sshExec";
 
@@ -52,14 +53,29 @@ function happySshExec(): SshExecFn {
     if (remoteScript.includes("nginx -t")) {
       return { exitCode: 0, stdout: "NGINX_OK\n", stderr: "" };
     }
+    if (
+      remoteScript.includes("PRAGMA integrity_check") ||
+      remoteScript.includes("vpn-manager.sqlite.incoming")
+    ) {
+      return { exitCode: 0, stdout: "SWAP_OK\n", stderr: "" };
+    }
+    if (remoteScript.includes("SELECT role||")) {
+      return { exitCode: 0, stdout: "standby|1|remote\n", stderr: "" };
+    }
+    if (remoteScript.includes("UPDATE panel_control_plane SET role='standby'")) {
+      return { exitCode: 0, stdout: "REMOTE_ROLE=standby\n200", stderr: "" };
+    }
     if (remoteScript.includes("curl")) {
       return { exitCode: 0, stdout: "200", stderr: "" };
+    }
+    if (remoteScript.includes("cat /etc/machine-id")) {
+      return { exitCode: 0, stdout: "remote-test-machine-id\n", stderr: "" };
     }
     if (remoteScript.includes("git clone") || remoteScript.includes("bun install")) {
       return { exitCode: 0, stdout: "STAGE_CODE_OK\n", stderr: "" };
     }
-    if (remoteScript.includes("systemctl") || remoteScript.includes("SWAP_OK")) {
-      return { exitCode: 0, stdout: "SWAP_OK\n", stderr: "" };
+    if (remoteScript.includes("systemctl")) {
+      return { exitCode: 0, stdout: "ok", stderr: "" };
     }
     return { exitCode: 0, stdout: "ok", stderr: "" };
   };
@@ -71,6 +87,11 @@ describe("standbySync", () => {
   let deps: PanelTransferDeps;
 
   beforeEach(async () => {
+    const configDir = join("/tmp", `standby-cfg-${Date.now()}`);
+    await mkdir(configDir, { recursive: true });
+    await Bun.write(join(configDir, "env"), "PORT=3000\n");
+    await Bun.write(join(configDir, "start.ts"), "// start\n");
+    await Bun.write(join(configDir, "vpn-manager.service"), "[Service]\n");
     dbPath = join("/tmp", `standby-sync-${Date.now()}-${Math.random()}.sqlite`);
     db = new Database(dbPath);
     db.exec("PRAGMA foreign_keys = ON;");
@@ -81,15 +102,15 @@ describe("standbySync", () => {
        VALUES (?, ?, 22, 'root', ?, ?)`,
     ).run("standby", "198.51.100.55", enc.ciphertext, enc.nonce);
     db.query(`UPDATE app_settings SET vpn_ssh_enabled = 1 WHERE id = 1`).run();
-    deps = {
+    deps = defaultPanelTransferDeps({
       sshExec: happySshExec(),
-      localExec: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
-      copyFileToRemote: async () => {},
       databasePath: dbPath,
       masterKey,
+      copyFileToRemote: async () => {},
       localAppPort: 3000,
       repoRoot: process.cwd(),
-    };
+      sourceConfigDir: configDir,
+    });
   });
 
   test("preflight warns on missing tools and configure runs bootstrap_deps", async () => {

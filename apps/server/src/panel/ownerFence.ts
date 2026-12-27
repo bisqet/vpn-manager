@@ -91,10 +91,24 @@ export async function checkAndStampNodeOwner(opts: {
     remoteScript: READ_OWNER_SCRIPT,
     timeoutMs: 30_000,
   });
-  if (readRes.exitCode !== 0) {
+  const readCode = readRes.code ?? (readRes as { exitCode?: number }).exitCode ?? 0;
+  if (readCode !== 0) {
     throw new Error(readRes.stderr || "Failed to read owner stamp on remote node");
   }
   const remote = parseOwnerJson(readRes.stdout);
+  const trimmed = readRes.stdout.trim();
+  if (trimmed && trimmed !== "{}" && remote == null) {
+    setPanelRole(opts.db, {
+      role: "standby",
+      lastFencedReason: "Remote owner.json is malformed; failing closed",
+    });
+    throw new PanelFencedError({
+      localEpoch: local.epoch,
+      remoteEpoch: 0,
+      remoteInstanceId: "malformed",
+      message: "Remote owner.json is malformed",
+    });
+  }
 
   if (shouldFenceLocal(local, remote)) {
     setPanelRole(opts.db, {
@@ -123,7 +137,8 @@ export async function checkAndStampNodeOwner(opts: {
     remoteScript: WRITE_OWNER_SCRIPT(payloadB64),
     timeoutMs: 30_000,
   });
-  if (writeRes.exitCode !== 0) {
+  const writeCode = writeRes.code ?? (writeRes as { exitCode?: number }).exitCode ?? 0;
+  if (writeCode !== 0) {
     throw new Error(writeRes.stderr || "Failed to write owner stamp");
   }
   return parseOwnerJson(writeRes.stdout) ?? stamp;
@@ -159,6 +174,23 @@ export async function stampOwnerOnReachableProfiles(opts: {
     const name = row.label;
     try {
       const conn = await resolveProfileSshConnection(opts.db, opts.masterKey, row.id);
+      const readRes = await execSshWithMgmtTunnelFallback(opts.sshExec, conn, {
+        remoteScript: READ_OWNER_SCRIPT,
+        timeoutMs: 30_000,
+      });
+      const readCode = readRes.code ?? (readRes as { exitCode?: number }).exitCode ?? 0;
+      if (readCode === 0) {
+        const remote = parseOwnerJson(readRes.stdout);
+        if (remote && remote.epoch > opts.epoch) {
+          results.push({
+            profileId: row.id,
+            name,
+            ok: false,
+            detail: `skip: remote epoch ${remote.epoch} > ${opts.epoch}`,
+          });
+          continue;
+        }
+      }
       const stamp: OwnerStamp = {
         instanceId: opts.instanceId,
         epoch: opts.epoch,
@@ -169,7 +201,8 @@ export async function stampOwnerOnReachableProfiles(opts: {
         remoteScript: WRITE_OWNER_SCRIPT(payloadB64),
         timeoutMs: 30_000,
       });
-      if (writeRes.exitCode !== 0) {
+      const writeCode = writeRes.code ?? (writeRes as { exitCode?: number }).exitCode ?? 0;
+      if (writeCode !== 0) {
         results.push({
           profileId: row.id,
           name,

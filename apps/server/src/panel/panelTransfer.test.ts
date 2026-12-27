@@ -8,6 +8,7 @@ import { encryptVpnPassword } from "../crypto/vpnSecret";
 import { renderPanelNginxRollbackScript } from "./panelNginx";
 import {
   buildRecommendedPanelUrl,
+  defaultPanelTransferDeps,
   executePanelTransfer,
   runPanelTransferPreflight,
   type PanelTransferDeps,
@@ -59,8 +60,23 @@ function happySshExec(): SshExecFn {
     if (remoteScript.includes("nginx -t")) {
       return { exitCode: 0, stdout: "NGINX_OK\n", stderr: "" };
     }
+    if (
+      remoteScript.includes("PRAGMA integrity_check") ||
+      remoteScript.includes("vpn-manager.sqlite.incoming")
+    ) {
+      return { exitCode: 0, stdout: "SWAP_OK\n", stderr: "" };
+    }
+    if (remoteScript.includes("SELECT role||")) {
+      return { exitCode: 0, stdout: "primary|2|keep-me\n", stderr: "" };
+    }
+    if (remoteScript.includes("UPDATE panel_control_plane SET role='standby'")) {
+      return { exitCode: 0, stdout: "REMOTE_ROLE=standby\n200", stderr: "" };
+    }
     if (remoteScript.includes("curl")) {
       return { exitCode: 0, stdout: "200", stderr: "" };
+    }
+    if (remoteScript.includes("cat /etc/machine-id")) {
+      return { exitCode: 0, stdout: "remote-test-machine-id\n", stderr: "" };
     }
     if (remoteScript.includes("git clone")) {
       return { exitCode: 0, stdout: "STAGE_CODE_OK\n", stderr: "" };
@@ -83,15 +99,14 @@ describe("panelTransfer", () => {
     db.exec("PRAGMA foreign_keys = ON;");
     migrate(db);
     await seedProfile(db);
-    deps = {
+    deps = defaultPanelTransferDeps({
       sshExec: happySshExec(),
-      localExec: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
-      copyFileToRemote: async () => {},
       databasePath: dbPath,
       masterKey,
+      copyFileToRemote: async () => {},
       localAppPort: 3000,
       repoRoot: process.cwd(),
-    };
+    });
   });
 
   test("preflight warns when runtime tools are missing", async () => {
@@ -168,10 +183,11 @@ describe("panelTransfer", () => {
   test("execute runs staged steps with backup_and_replace and bumps epoch in cutover", async () => {
     const tmpDir = join("/tmp", `pt-${Date.now()}`);
     await mkdir(join(tmpDir, "etc/vpn-manager"), { recursive: true });
-    await mkdir(join(tmpDir, "systemd"), { recursive: true });
+    await mkdir(join(tmpDir, "etc/vpn-manager"), { recursive: true });
     await writeFile(join(tmpDir, "etc/vpn-manager/env"), "PORT=3000\n", "utf8");
     await writeFile(join(tmpDir, "etc/vpn-manager/start.ts"), "// start\n", "utf8");
-    await writeFile(join(tmpDir, "systemd/vpn-manager.service"), "[Service]\n", "utf8");
+    await writeFile(join(tmpDir, "etc/vpn-manager/vpn-manager.service"), "[Service]\n", "utf8");
+    deps = { ...deps, sourceConfigDir: join(tmpDir, "etc/vpn-manager") };
 
     deps.sshExec = async (args) => {
       if (args.remoteScript.includes("HAS_UNIT=")) {
@@ -211,8 +227,11 @@ describe("panelTransfer", () => {
 
   test("atomic_cutover failure rolls local source back to primary", async () => {
     deps.sshExec = async (args) => {
-      if (args.remoteScript.includes("systemctl restart vpn-manager.service")) {
-        return { exitCode: 1, stdout: "500", stderr: "fail" };
+      if (
+        args.remoteScript.includes("curl -sk") &&
+        args.remoteScript.includes("Origin:")
+      ) {
+        return { exitCode: 0, stdout: "503", stderr: "" };
       }
       return happySshExec()(args);
     };
@@ -258,8 +277,8 @@ describe("panelTransfer", () => {
     if (!result.ok) {
       expect(result.steps.some((s) => s.step === "configure_nginx" && s.status === "fail")).toBe(true);
     }
-    expect(nginxApplyScript).toContain("conf.d/vpn-manager-sub-sub.example.test.conf");
-    expect(rollbackScript).toContain("vpn-manager-sub-sub.example.test");
+    expect(nginxApplyScript).toContain("conf.d/vpn-manager-sub-domain.conf");
+    expect(rollbackScript).toContain("vpn-manager-sub-domain.conf");
     expect(rollbackScript).toContain("sites-available");
   });
 });

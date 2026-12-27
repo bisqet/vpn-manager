@@ -16,6 +16,7 @@ stop() {
     fi
     rm -f "$PIDFILE"
   fi
+  pkill -f "/etc/vpn-manager/start.ts" 2>/dev/null || true
 }
 
 start() {

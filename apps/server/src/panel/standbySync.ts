@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
-import { getAppSettings } from "../db/appSettings";
-import { normalizeWebBasePathSlug } from "../security/webBasePath";
+import { getAppSettings, resolveEffectiveSubscriptionBaseUrl } from "../db/appSettings";
+import { normalizeWebBasePathSlug, webBasePathPrefix } from "../security/webBasePath";
 import {
   clearStandbyMirrorConfig,
   getPanelControlPlane,
@@ -10,9 +10,15 @@ import {
   setPanelRole,
   setStandbyMirrorConfig,
 } from "./controlPlaneDb";
+import {
+  captureSourcePanelState,
+  parseTargetControlPlaneRow,
+  renderReadTargetControlPlaneScript,
+  rollbackCutoverPreferSinglePrimary,
+} from "./panelCutoverRollback";
+import { buildLocalPrimaryPanelUrl } from "./panelPublicUrl";
 import { stampOwnerOnReachableProfiles } from "./ownerFence";
 import {
-  buildLocalPrimaryPanelUrl,
   pushDbSnapshotToTarget,
   recordTransferStep,
   runPanelTransferPreflight,
@@ -36,7 +42,9 @@ async function remoteExec(
   remoteScript: string,
   timeoutMs = 120_000,
 ) {
-  return execSshWithMgmtTunnelFallback(deps.sshExec, ssh, { remoteScript, timeoutMs });
+  const res = await execSshWithMgmtTunnelFallback(deps.sshExec, ssh, { remoteScript, timeoutMs });
+  const exitCode = res.code ?? (res as { exitCode?: number }).exitCode ?? 0;
+  return { exitCode, stdout: res.stdout, stderr: res.stderr };
 }
 
 export type StandbySyncDeps = PanelTransferDeps;
@@ -112,6 +120,11 @@ export async function configureStandbyMirror(
 systemctl stop vpn-manager.service 2>/dev/null || true
 if [ -f /var/lib/vpn-manager/vpn-manager.sqlite ]; then
   mv /var/lib/vpn-manager/vpn-manager.sqlite /var/lib/vpn-manager/vpn-manager.sqlite.pre-standby-${ts}.bak
+  for ext in -wal -shm -journal; do
+    if [ -f /var/lib/vpn-manager/vpn-manager.sqlite"\$ext" ]; then
+      mv -f /var/lib/vpn-manager/vpn-manager.sqlite"\$ext" /var/lib/vpn-manager/vpn-manager.sqlite.pre-standby-${ts}.bak"\$ext"
+    fi
+  done
 fi
 echo BACKUP_OK`;
     const res = await remoteExec(deps, ssh, script, 120_000);
@@ -173,7 +186,7 @@ echo BACKUP_OK`;
     panelPort: preflight.targetPanelPort,
     appPort,
     webBasePathSlug: slug,
-    subscriptionBaseUrl: settings.subscriptionBaseUrl,
+    subscriptionBaseUrl: resolveEffectiveSubscriptionBaseUrl(db).effectiveSubscriptionBaseUrl,
   });
   if (!nginx.ok) {
     recordTransferStep(steps, "configure_nginx", "fail", nginx.detail, t);
@@ -190,14 +203,17 @@ echo BACKUP_OK`;
     db,
     deps.databasePath,
     standbySnap,
-    `UPDATE panel_control_plane SET role = 'standby', standby_source_url = '${escapedUrl}', updated_at = datetime('now') WHERE id = 1;`,
+    `UPDATE panel_control_plane SET role = 'standby', standby_source_url = '${escapedUrl}', standby_target_profile_id = NULL, updated_at = datetime('now') WHERE id = 1;`,
   );
-  await pushDbSnapshotToTarget(deps, ssh, standbySnap);
-  const healthOk = await verifyPanelHealthOnTarget(deps, ssh, appPort, settings.webBasePath);
-  recordTransferStep(steps, "stage_db_and_verify", healthOk ? "ok" : "fail", `health=${healthOk}`, t);
-  if (!healthOk) {
+  try {
+    await pushDbSnapshotToTarget(deps, ssh, standbySnap, { appPort, webBasePathSlug: slug });
+  } catch (e) {
+    recordTransferStep(steps, "stage_db_and_verify", "fail", e instanceof Error ? e.message : String(e), t);
     return { ok: false, code: "STEP_FAILED", steps, detail: "health check failed" };
+  } finally {
+    await deps.localExec({ cmd: ["rm", "-f", standbySnap], timeoutMs: 10_000 }).catch(() => {});
   }
+  recordTransferStep(steps, "stage_db_and_verify", "ok", "health ok", t);
 
   setStandbyMirrorConfig(db, {
     targetProfileId: opts.targetProfileId,
@@ -232,23 +248,39 @@ export async function syncStandbySnapshotOnce(
   const primaryUrl = buildLocalPrimaryPanelUrl(db, { localAppPort: deps.localAppPort });
   const escapedUrl = primaryUrl.replace(/'/g, "''");
   const standbySnap = `/tmp/vpn-manager-standby-sync-${Date.now()}.sqlite`;
+  const settings = getAppSettings(db);
+  const slug = normalizeWebBasePathSlug(settings.webBasePath);
+  const appPort = deps.localAppPort ?? DEFAULT_APP_PORT;
 
   try {
+    const ssh = await resolveProfileSshConnection(db, deps.masterKey, row.standby_target_profile_id);
+    const localMachine = await remoteExec(deps, ssh, `cat /etc/machine-id 2>/dev/null || echo`, 15_000);
+    const localIdRes = await deps.localExec({ cmd: ["cat", "/etc/machine-id"], timeoutMs: 5_000 });
+    if (
+      localMachine.stdout.trim() &&
+      localIdRes.stdout.trim() &&
+      localMachine.stdout.trim() === localIdRes.stdout.trim()
+    ) {
+      throw new Error("refusing to sync standby onto local machine");
+    }
+    const remoteRow = await remoteExec(deps, ssh, renderReadTargetControlPlaneScript(), 60_000);
+    const targetPlane = parseTargetControlPlaneRow(remoteRow.stdout);
+    const localPlane = getPanelControlPlane(db);
+    if (targetPlane?.role === "primary" && targetPlane.epoch > localPlane.epoch) {
+      setPanelRole(db, {
+        role: "standby",
+        lastFencedReason: `Standby target has primary epoch ${targetPlane.epoch} > local ${localPlane.epoch}`,
+      });
+      throw new Error("local panel fenced: standby target has newer primary epoch");
+    }
     await vacuumIntoSnapshot(
       db,
       deps.databasePath,
       standbySnap,
-      `UPDATE panel_control_plane SET role = 'standby', standby_source_url = '${escapedUrl}', updated_at = datetime('now') WHERE id = 1;`,
+      `UPDATE panel_control_plane SET role = 'standby', standby_source_url = '${escapedUrl}', standby_target_profile_id = NULL, updated_at = datetime('now') WHERE id = 1;`,
     );
-    const ssh = await resolveProfileSshConnection(db, deps.masterKey, row.standby_target_profile_id);
-    await pushDbSnapshotToTarget(deps, ssh, standbySnap, { incomingSwap: true });
-    const settings = getAppSettings(db);
-    const healthOk = await verifyPanelHealthOnTarget(
-      deps,
-      ssh,
-      deps.localAppPort ?? DEFAULT_APP_PORT,
-      settings.webBasePath,
-    );
+    await pushDbSnapshotToTarget(deps, ssh, standbySnap, { appPort, webBasePathSlug: slug });
+    const healthOk = await verifyPanelHealthOnTarget(deps, ssh, appPort, settings.webBasePath);
     if (!healthOk) {
       throw new Error("standby health check failed after sync");
     }
@@ -258,6 +290,8 @@ export async function syncStandbySnapshotOnce(
     const message = e instanceof Error ? e.message : String(e);
     recordStandbySyncResult(db, { status: "error", error: message });
     return { ok: false, error: message };
+  } finally {
+    await deps.localExec({ cmd: ["rm", "-f", standbySnap], timeoutMs: 10_000 }).catch(() => {});
   }
 }
 
@@ -293,6 +327,7 @@ export async function switchPrimaryToStandby(
   const appPort = deps.localAppPort ?? DEFAULT_APP_PORT;
   const dnsReminders: string[] = [];
 
+  const capturedSource = captureSourcePanelState(db);
   let t = Date.now();
   setPanelRole(db, {
     role: "standby",
@@ -303,6 +338,7 @@ export async function switchPrimaryToStandby(
 
   t = Date.now();
   const cutoverSnap = `/tmp/vpn-manager-switch-primary-${Date.now()}.sqlite`;
+  let sshTarget: ProfileSshTarget | null = null;
   const patch = `UPDATE panel_control_plane SET
     role = 'primary',
     epoch = ${nextEpoch},
@@ -316,9 +352,12 @@ export async function switchPrimaryToStandby(
   WHERE id = 1;`;
   try {
     await vacuumIntoSnapshot(db, deps.databasePath, cutoverSnap, patch);
-    const ssh = await resolveProfileSshConnection(db, deps.masterKey, row.standby_target_profile_id);
-    await pushDbSnapshotToTarget(deps, ssh, cutoverSnap, { incomingSwap: true });
-    const healthOk = await verifyPanelHealthOnTarget(deps, ssh, appPort, settings.webBasePath);
+    sshTarget = await resolveProfileSshConnection(db, deps.masterKey, row.standby_target_profile_id);
+    await pushDbSnapshotToTarget(deps, sshTarget, cutoverSnap, {
+      appPort,
+      webBasePathSlug: slug,
+    });
+    const healthOk = await verifyPanelHealthOnTarget(deps, sshTarget, appPort, settings.webBasePath);
     if (!healthOk) {
       throw new Error("new primary health check failed");
     }
@@ -326,20 +365,26 @@ export async function switchPrimaryToStandby(
   } catch (e) {
     const detail = e instanceof Error ? e.message : String(e);
     recordTransferStep(steps, "promote_standby", "fail", detail, t);
-    const tRollback = Date.now();
-    setPanelRole(db, {
-      role: "primary",
-      standbySourceUrl: null,
-      lastFencedReason: null,
-    });
-    recordTransferStep(
-      steps,
-      "rollback_primary",
-      "ok",
-      "restored local role=primary after promote_standby failure",
-      tRollback,
-    );
+    if (sshTarget) {
+      await rollbackCutoverPreferSinglePrimary({
+        db,
+        deps,
+        ssh: sshTarget,
+        steps,
+        captured: capturedSource,
+        attemptedEpoch: nextEpoch,
+        appPort,
+        slugPrefix: webBasePathPrefix(slug),
+        stepName: "rollback_primary",
+        neutralizeTarget: true,
+      });
+    } else {
+      setPanelRole(db, { role: "primary", standbySourceUrl: null, lastFencedReason: null });
+      recordTransferStep(steps, "rollback_primary", "ok", "restored local primary (no ssh)", Date.now());
+    }
     return { ok: false, code: "STEP_FAILED", steps, detail };
+  } finally {
+    await deps.localExec({ cmd: ["rm", "-f", cutoverSnap], timeoutMs: 10_000 }).catch(() => {});
   }
 
   clearStandbyMirrorConfig(db);
@@ -360,7 +405,8 @@ export async function switchPrimaryToStandby(
     t,
   );
 
-  if (settings.subscriptionBaseUrl.trim()) {
+  const { effectiveSubscriptionBaseUrl } = resolveEffectiveSubscriptionBaseUrl(db);
+  if (effectiveSubscriptionBaseUrl.trim()) {
     dnsReminders.push(
       `Point subscription and panel DNS to the new primary host (${row.standby_panel_host ?? "standby target"}).`,
     );
@@ -402,6 +448,8 @@ export function startStandbySyncScheduler(db: Database, deps: StandbySyncDeps): 
     schedulerRunning = true;
     try {
       await syncStandbySnapshotOnce(db, deps);
+    } catch (e) {
+      console.error("standby sync scheduler tick failed", e);
     } finally {
       schedulerRunning = false;
     }

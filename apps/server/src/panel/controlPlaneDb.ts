@@ -22,6 +22,8 @@ export type PanelControlPlaneRow = {
   last_standby_sync_status: StandbySyncStatus;
   last_standby_sync_error: string | null;
   last_transfer_json: string | null;
+  primary_public_panel_url: string | null;
+  standby_source_profile_id: number | null;
   updated_at: string;
 };
 

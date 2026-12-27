@@ -46,14 +46,16 @@ describe("panelNginx", () => {
       appPort: 3000,
       sslCertPath: "/etc/letsencrypt/live/sub.example.test/fullchain.pem",
       sslKeyPath: "/etc/letsencrypt/live/sub.example.test/privkey.pem",
+      subscriptionBaseUrl: "https://sub.example.test",
     });
     expect(vhost).toContain("server_name sub.example.test");
     expect(vhost).toContain("listen 443 ssl http2");
-    expect(vhost).toContain("location /sub/");
+    expect(vhost).toContain("location ^~ /sub/");
+    expect(vhost).toContain("location = /");
     expect(vhost).toContain("proxy_pass http://127.0.0.1:3000/sub/");
     expect(vhost).toContain('proxy_set_header X-Forwarded-Proto https');
     expect(subscriptionNginxVhostPath("sub.example.test")).toBe(
-      "/etc/nginx/conf.d/vpn-manager-sub-sub.example.test.conf",
+      "/etc/nginx/conf.d/vpn-manager-sub-domain.conf",
     );
   });
 
@@ -67,7 +69,7 @@ describe("panelNginx", () => {
       sslKeyPath: "/etc/vpn-manager/tls/panel.example.test.key",
     });
     expect(vhost).toContain('proxy_set_header Upgrade $http_upgrade;');
-    expect(vhost).toContain('proxy_set_header Connection "upgrade";');
+    expect(vhost).toContain("proxy_set_header Connection $connection_upgrade;");
     expect(vhost).toContain("proxy_read_timeout 3600s");
   });
 });
