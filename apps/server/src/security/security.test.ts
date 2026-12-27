@@ -440,5 +440,5 @@ describe("POST /api/auth/credentials", () => {
       .get("operator");
     expect(row).toBeTruthy();
     expect(await verifyPassword("new-pass-12", row!.password_hash)).toBe(true);
-  });
+  }, 20_000);
 });

@@ -7,6 +7,12 @@ import { readFileSync } from "node:fs";
 import { migrate } from "../../../apps/server/src/db/migrate";
 import { hashPassword } from "../../../apps/server/src/auth/password";
 import { decodeMasterKey } from "../../../apps/server/src/crypto/masterKey";
+import { attachFieldCodec } from "../../../apps/server/src/db/fieldCodec";
+import {
+  findVpnUserIdBySubscriptionToken,
+  insertVpnUserWithToken,
+} from "../../../apps/server/src/db/vpnUserTokens";
+import { finalizeDatabaseSecrets } from "../../../apps/server/src/db/migrateSecretFields";
 
 const E2E_ADMIN_USER = "panel-e2e-admin";
 const E2E_ADMIN_PASS = "panel-e2e-admin-pass";
@@ -33,6 +39,7 @@ const masterKey = decodeMasterKey(env.VPN_MANAGER_MASTER_KEY ?? "");
 const db = new Database(dbPath);
 db.exec("PRAGMA foreign_keys = ON;");
 migrate(db);
+attachFieldCodec(db, masterKey);
 
 db.query(`UPDATE app_settings SET vpn_ssh_enabled = 1 WHERE id = 1`).run();
 
@@ -47,14 +54,16 @@ if (!existing) {
   );
 }
 
-const vpnUser = db
-  .query<{ id: string }, [string]>(`SELECT id FROM vpn_users WHERE subscription_token = ?`)
-  .get(E2E_SUB_TOKEN);
-if (!vpnUser) {
-  db.query(
-    `INSERT INTO vpn_users (id, name, subscription_token, enabled) VALUES (?, ?, ?, 1)`,
-  ).run("e2e-vpn-user-1", "e2e-subscriber", E2E_SUB_TOKEN);
+if (!findVpnUserIdBySubscriptionToken(db, E2E_SUB_TOKEN)) {
+  insertVpnUserWithToken(db, {
+    id: "e2e-vpn-user-1",
+    name: "e2e-subscriber",
+    subscriptionToken: E2E_SUB_TOKEN,
+    enabled: true,
+  });
 }
+
+finalizeDatabaseSecrets(db, masterKey);
 
 const webSlug = (process.env.WEB_BASE_PATH ?? process.env.PANEL_E2E_WEB_SLUG ?? "e2epanel").replace(/^\/+|\/+$/g, "");
 const panelHost = process.env.PANEL_E2E_PANEL_HOST ?? "panel-source.example.test";
