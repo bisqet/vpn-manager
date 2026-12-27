@@ -93,6 +93,13 @@ function ChainsUsedList({ entry }: { entry: ProtocolProfileCatalogEntry }) {
           <Link style={chainLinkStyle} to={`/chains?chain=${chain.id}`}>
             #{chain.id} {chain.name}
           </Link>
+          {entry.kind === "cdn" && chain.cdnDeliveryDomain ? (
+            <span style={chainCdnMetaStyle}>
+              {" "}
+              — {chain.cdnDeliveryDomain}
+              {chain.cdnProviderLabel ? ` (${chain.cdnProviderLabel})` : null}
+            </span>
+          ) : null}
         </li>
       ))}
     </ul>
@@ -140,4 +147,5 @@ const chainsBlockStyle: CSSProperties = {
 const chainsTitleStyle: CSSProperties = { fontSize: "0.8rem", fontWeight: 600, marginBottom: "8px" };
 const chainListStyle: CSSProperties = { margin: 0, paddingLeft: "18px", display: "grid", gap: "4px" };
 const chainLinkStyle: CSSProperties = { color: "#2563eb", textDecoration: "none", fontWeight: 500 };
+const chainCdnMetaStyle: CSSProperties = { fontSize: "0.88rem", color: "#4b5563", fontWeight: 400 };
 const mutedStyle: CSSProperties = { margin: 0, color: "#6b7280", fontSize: "0.9rem" };
