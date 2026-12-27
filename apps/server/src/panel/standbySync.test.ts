@@ -7,7 +7,12 @@ import { encryptVpnPassword } from "../crypto/vpnSecret";
 import { getPanelControlPlane } from "./controlPlaneDb";
 import { setPrimaryPublicPanelUrl } from "./panelPublicUrl";
 import { defaultPanelTransferDeps, type PanelTransferDeps } from "./panelTransfer";
-import { configureStandbyMirror, switchPrimaryToStandby, syncStandbySnapshotOnce } from "./standbySync";
+import {
+  buildStandbyTargetSnapshotSql,
+  configureStandbyMirror,
+  switchPrimaryToStandby,
+  syncStandbySnapshotOnce,
+} from "./standbySync";
 import type { SshExecFn } from "../vpn/sshExec";
 
 const masterKey = new Uint8Array(32).fill(4);
@@ -106,6 +111,13 @@ function happySshExec(): SshExecFn {
     return { code: 0, stdout: "ok", stderr: "" };
   };
 }
+
+describe("buildStandbyTargetSnapshotSql", () => {
+  test("clears last_promote_json on standby targets", () => {
+    const sql = buildStandbyTargetSnapshotSql("https://panel.example.test/", 2);
+    expect(sql).toContain("last_promote_json = NULL");
+  });
+});
 
 describe("standbySync", () => {
   let db: Database;

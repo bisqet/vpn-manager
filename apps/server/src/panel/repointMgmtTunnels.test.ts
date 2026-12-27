@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -28,7 +28,7 @@ describe("mgmt bridge repoint renderers", () => {
     expect(script).toContain("BRIDGE_REPOINT_SCHEDULED repoint_id=p99-test");
     expect(script).toContain("repoint-p99-test.status");
     expect(script).toContain("idempotent=1");
-    expect(script).toContain("flock -n 9");
+    expect(script).toContain("flock -w");
     expect(script).toContain("repoint-p99-test.lock");
     expect(script).toContain("RESUME=0");
     expect(script).not.toContain("rm -f /etc/vpn-manager-mgmt/repoint-*.sh");
@@ -97,6 +97,88 @@ describe("waitForLocalSshBanner", () => {
   test("returns false when probe never succeeds", async () => {
     const ok = await waitForLocalSshBanner(async () => false, 12_345, 1_200);
     expect(ok).toBe(false);
+  });
+});
+
+function rewriteRepointScheduleForRoot(script: string, root: string): string {
+  const mgmt = join(root, "etc/vpn-manager-mgmt");
+  return script
+    .replaceAll("/etc/vpn-manager-mgmt", mgmt)
+    .replaceAll("/usr/local/bin/xray", join(root, "bin/xray"))
+    .replaceAll("/usr/bin/xray", join(root, "bin/xray-missing"));
+}
+
+function installRepointScheduleHarness(root: string, systemdRunExit: number) {
+  const mgmt = join(root, "etc/vpn-manager-mgmt");
+  mkdirSync(mgmt, { recursive: true });
+  const bin = join(root, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(
+    join(bin, "xray"),
+    "#!/bin/sh\nexit 0\n",
+    { mode: 0o755 },
+  );
+  writeFileSync(
+    join(bin, "systemctl"),
+    "#!/bin/sh\ncase \"$1\" in\ncat) exit 0;;\nshow) echo MainPID=42; exit 0;;\nesac\nexit 0\n",
+    { mode: 0o755 },
+  );
+  writeFileSync(
+    join(bin, "systemd-run"),
+    `#!/bin/sh\nexit ${systemdRunExit}\n`,
+    { mode: 0o755 },
+  );
+}
+
+describe("renderMgmtBridgeRepointScheduleScript resume behaviour", () => {
+  test("resume with existing backup swaps in new config and keeps backup bytes", () => {
+    const root = mkdtempSync(join(tmpdir(), "repoint-resume-"));
+    installRepointScheduleHarness(root, 0);
+    const mgmt = join(root, "etc/vpn-manager-mgmt");
+    writeFileSync(join(mgmt, "bridge.json"), '{"live":"old"}');
+    writeFileSync(join(mgmt, "bridge.json.repoint-bak-behave-test"), "BACKUP_BYTES");
+    const script = rewriteRepointScheduleForRoot(
+      renderMgmtBridgeRepointScheduleScript({
+        repointId: "behave-test",
+        bridgeConfigJson: '{"live":"new"}',
+        panelDialHost: "panel.example.test",
+        panelDialPort: 24443,
+      }),
+      root,
+    );
+    const path = join(root, "run.sh");
+    writeFileSync(path, script, { mode: 0o755 });
+    const res = spawnSync("bash", [path], {
+      env: { ...process.env, PATH: `${join(root, "bin")}:${process.env.PATH}` },
+    });
+    expect(res.status).toBe(0);
+    expect(readFileSync(join(mgmt, "bridge.json"), "utf8")).toContain('"new"');
+    expect(readFileSync(join(mgmt, "bridge.json.repoint-bak-behave-test"), "utf8")).toBe("BACKUP_BYTES");
+  });
+
+  test("failed systemd-run restores old config and removes backup", () => {
+    const root = mkdtempSync(join(tmpdir(), "repoint-fail-"));
+    installRepointScheduleHarness(root, 1);
+    const mgmt = join(root, "etc/vpn-manager-mgmt");
+    writeFileSync(join(mgmt, "bridge.json"), '{"live":"old"}');
+    const script = rewriteRepointScheduleForRoot(
+      renderMgmtBridgeRepointScheduleScript({
+        repointId: "fail-test",
+        bridgeConfigJson: '{"live":"new"}',
+        panelDialHost: "panel.example.test",
+        panelDialPort: 24443,
+      }),
+      root,
+    );
+    const path = join(root, "run.sh");
+    writeFileSync(path, script, { mode: 0o755 });
+    const res = spawnSync("bash", [path], {
+      env: { ...process.env, PATH: `${join(root, "bin")}:${process.env.PATH}` },
+    });
+    expect(res.status).toBe(1);
+    expect(readFileSync(join(mgmt, "bridge.json"), "utf8")).toContain('"old"');
+    expect(existsSync(join(mgmt, "bridge.json.repoint-bak-fail-test"))).toBe(false);
+    expect(existsSync(join(mgmt, "repoint-fail-test.sh"))).toBe(false);
   });
 });
 

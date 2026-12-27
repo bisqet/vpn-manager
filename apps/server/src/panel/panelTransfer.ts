@@ -23,6 +23,7 @@ import {
   setStandbyMirrorConfig,
   setStandbySourceProfileId,
   setStandbyTargetProfile,
+  sqlClearLastPromoteField,
 } from "./controlPlaneDb";
 import { stampOwnerOnReachableProfiles } from "./ownerFence";
 import { readLocalLetsEncryptPems, installCopiedSubscriptionTlsOnTarget } from "./panelTlsCopy";
@@ -764,18 +765,16 @@ export async function resolveLocalCommitSha(
 
 const STAGE_ARCHIVE_TAR_EXCLUDES = [
   "node_modules",
-  "apps/web/dist",
-  "dist",
-  "build",
+  "./apps/web/dist",
+  "./apps/server/data",
+  "./data",
+  "./reference",
+  "./.superpowers",
+  "./.worktrees",
+  "./tools/xray",
   ".vpn-manager-staged-commit",
   ".env",
   ".env.*",
-  "data",
-  "apps/server/data",
-  "reference",
-  ".superpowers",
-  ".worktrees",
-  "tools/xray",
   ".DS_Store",
   "Thumbs.db",
   "*.sqlite",
@@ -1401,7 +1400,7 @@ echo BACKUP_OK`;
       db,
       deps.databasePath,
       standbySnap,
-      `UPDATE panel_control_plane SET role = 'standby', standby_target_profile_id = NULL, updated_at = datetime('now') WHERE id = 1;`,
+      `UPDATE panel_control_plane SET role = 'standby', standby_target_profile_id = NULL, ${sqlClearLastPromoteField()} updated_at = datetime('now') WHERE id = 1;`,
     );
     await pushDbSnapshotToTarget(deps, ssh, standbySnap, { appPort, webBasePathSlug: slug });
   } catch (e) {
@@ -1435,6 +1434,7 @@ echo BACKUP_OK`;
     standby_panel_host = NULL,
     standby_panel_port = NULL,
     standby_source_profile_id = NULL,
+    ${sqlClearLastPromoteField()}
     updated_at = datetime('now')
   WHERE id = 1;
   ${buildMgmtTunnelPanelHostPatchSql(preflight.targetHost)}`;

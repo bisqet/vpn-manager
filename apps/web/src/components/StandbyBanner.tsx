@@ -4,6 +4,7 @@ import {
   fetchPanelTransferJob,
   fetchPanelTransferStatus,
   panelTransferStatusQueryKey,
+  postDismissLastPromote,
   postPanelTransferPromote,
   type PanelTransferJob,
   type PanelTransferStatus,
@@ -24,7 +25,6 @@ type PromoteResult = {
 };
 
 const PROMOTE_POLL_MS = 1500;
-const DISMISSED_LAST_PROMOTE_KEY = "vpn-manager-dismissed-last-promote-job-id";
 
 function formatStepTime(at?: string): string {
   if (!at) return "";
@@ -68,17 +68,13 @@ function currentRunningStep(steps: TransferStep[]): TransferStep | undefined {
   return undefined;
 }
 
-function readDismissedPromoteJobId(): string | null {
-  try {
-    return localStorage.getItem(DISMISSED_LAST_PROMOTE_KEY);
-  } catch {
-    return null;
-  }
-}
-
 function promoteResultFromLast(status: PanelTransferStatus["lastPromote"]): PromoteResult | undefined {
   if (!status?.result || typeof status.result !== "object") return undefined;
   return status.result as PromoteResult;
+}
+
+function lastPromoteFailed(status: PanelTransferStatus["lastPromote"]): boolean {
+  return status?.status === "fail";
 }
 
 export default function StandbyBanner() {
@@ -90,9 +86,6 @@ export default function StandbyBanner() {
   const [promoteWarnings, setPromoteWarnings] = useState<string[]>([]);
   const [promoteSuccess, setPromoteSuccess] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
-  const [dismissedPromoteJobId, setDismissedPromoteJobId] = useState<string | null>(() =>
-    readDismissedPromoteJobId(),
-  );
 
   const applyTerminalPromoteJob = useCallback((job: PanelTransferJob) => {
     if (job.status === "fail") {
@@ -123,15 +116,18 @@ export default function StandbyBanner() {
     status?.activeJob?.kind === "promote" ? status.activeJob.id : null;
   const pollJobId = trackedPromoteJobId ?? activePromoteJobId;
 
+  useEffect(() => {
+    if (activePromoteJobId && trackedPromoteJobId == null) {
+      setTrackedPromoteJobId(activePromoteJobId);
+    }
+  }, [activePromoteJobId, trackedPromoteJobId]);
+
   const isPromoteInFlight =
     pollJobId != null && (promoteJob == null || promoteJob.status === "running");
 
   const lastPromote = status?.lastPromote ?? null;
   const showPersistedLastPromote =
-    lastPromote != null &&
-    lastPromote.jobId !== dismissedPromoteJobId &&
-    pollJobId !== lastPromote.jobId &&
-    !isPromoteInFlight;
+    lastPromote != null && pollJobId !== lastPromote.jobId && !isPromoteInFlight;
 
   useEffect(() => {
     if (!pollJobId) return undefined;
@@ -190,6 +186,13 @@ export default function StandbyBanner() {
     },
   });
 
+  const dismissMutation = useMutation({
+    mutationFn: async (jobId: string) => postDismissLastPromote(jobId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: panelTransferStatusQueryKey });
+    },
+  });
+
   useEffect(() => {
     const running = promoteJob?.status === "running" || pollJobId != null;
     if (!running) return undefined;
@@ -205,15 +208,15 @@ export default function StandbyBanner() {
     setPromoteJob({
       id: lastPromote.jobId,
       kind: "promote",
-      status: promoteResultFromLast(lastPromote)?.error ? "fail" : "ok",
+      status: lastPromoteFailed(lastPromote) ? "fail" : "ok",
       steps: lastPromote.steps ?? [],
       result: lastPromote.result,
       startedAt: lastPromote.at,
       finishedAt: lastPromote.at,
     });
     const result = promoteResultFromLast(lastPromote);
-    if (result?.error) {
-      setPromoteError(result.error);
+    if (lastPromoteFailed(lastPromote)) {
+      setPromoteError(result?.error ?? "Promotion failed");
       setPromoteSuccess(false);
     } else {
       setPromoteSuccess(true);
@@ -225,12 +228,7 @@ export default function StandbyBanner() {
   const clearPromoteFeedback = () => {
     const jobId = promoteJob?.id ?? lastPromote?.jobId ?? null;
     if (jobId) {
-      try {
-        localStorage.setItem(DISMISSED_LAST_PROMOTE_KEY, jobId);
-      } catch {
-        /* ignore */
-      }
-      setDismissedPromoteJobId(jobId);
+      dismissMutation.mutate(jobId);
     }
     setPromoteJob(null);
     setTrackedPromoteJobId(null);
@@ -254,6 +252,8 @@ export default function StandbyBanner() {
   const showBanner =
     status.role === "standby" || isPromoteInFlight || promoteFeedbackVisible || showPersistedLastPromote;
   if (!showBanner) return null;
+
+  const canOfferPromote = status.role === "standby" && !isPromoteInFlight && !promoteSuccess;
 
   const headline = isPromoteInFlight
     ? "Promoting to primary…"
@@ -281,11 +281,11 @@ export default function StandbyBanner() {
             Open active panel
           </a>
         ) : null}
-        {!isPromoteInFlight && !promoteSuccess && !confirmPromote && status.role === "standby" ? (
+        {canOfferPromote && !confirmPromote ? (
           <button type="button" className="vm-standby-banner-btn" onClick={() => setConfirmPromote(true)}>
             Promote to Primary
           </button>
-        ) : !isPromoteInFlight && !promoteSuccess && confirmPromote ? (
+        ) : canOfferPromote && confirmPromote ? (
           <span className="vm-standby-banner-confirm">
             <span>Take over as primary panel?</span>
             <button
@@ -302,7 +302,12 @@ export default function StandbyBanner() {
           </span>
         ) : null}
         {promoteFeedbackVisible && !isPromoteInFlight ? (
-          <button type="button" className="vm-standby-banner-btn-secondary" onClick={clearPromoteFeedback}>
+          <button
+            type="button"
+            className="vm-standby-banner-btn-secondary"
+            disabled={dismissMutation.isPending}
+            onClick={clearPromoteFeedback}
+          >
             Dismiss
           </button>
         ) : null}

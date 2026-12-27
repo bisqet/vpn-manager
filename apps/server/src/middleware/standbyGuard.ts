@@ -11,6 +11,7 @@ function isStandbyAllowedPath(path: string, method: string): boolean {
   }
   if (
     normalized.endsWith("/panel-transfer/promote") ||
+    normalized.endsWith("/panel-transfer/last-promote/dismiss") ||
     normalized.endsWith("/panel-transfer/role")
   ) {
     return true;

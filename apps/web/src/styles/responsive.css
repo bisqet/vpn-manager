@@ -117,6 +117,13 @@ pre {
     flex-wrap: wrap;
     align-items: center;
   }
+
+  .vm-standby-banner-steps,
+  .vm-standby-banner-warnings,
+  .vm-standby-banner-error {
+    flex-basis: 100%;
+    width: 100%;
+  }
 }
 
 /* App Shell — Desktop (>= 900px) */
@@ -180,9 +187,13 @@ pre {
 /* Tablet & Mobile (< 900px) */
 @media (max-width: 899px) {
   .vm-app-shell {
-    max-height: none;
+    max-height: 100dvh;
     min-height: 100dvh;
-    overflow: visible;
+    overflow: hidden;
+  }
+
+  .vm-standby-banner-steps {
+    max-height: min(120px, 22dvh);
   }
 
   .vm-shell {
@@ -190,7 +201,7 @@ pre {
     flex-direction: column;
     flex: 1;
     min-height: 0;
-    overflow: visible;
+    overflow-y: auto;
     background: #e5e7eb;
   }
 

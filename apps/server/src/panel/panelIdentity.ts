@@ -254,48 +254,56 @@ export async function highestOwnerEpochOnReachableProfiles(opts: {
       });
       return localEpoch;
     }
-    const work = async (): Promise<number> => {
-      try {
-        const conn = await resolveProfileSshConnection(opts.db, opts.masterKey, row.id);
-        const res = await execSshWithMgmtTunnelFallback(opts.sshExec, conn, {
-          remoteScript: READ_OWNER_SCRIPT,
-          timeoutMs: Math.min(8_000, remainingMs),
-          readyTimeoutMs: Math.min(8_000, remainingMs),
-          maxAttempts: 2,
-        });
-        if (res.code !== 0) {
-          opts.onNodeProbed?.(node, {
-            reachable: false,
-            epoch: null,
-            detail: `ssh exit ${res.code}`,
-          });
-          return localEpoch;
-        }
-        const owner = parseOwnerJson(res.stdout);
-        const epoch = owner?.epoch ?? null;
-        opts.onNodeProbed?.(node, {
-          reachable: true,
-          epoch,
-          detail: epoch != null ? `epoch=${epoch}` : "no owner stamp",
-        });
-        return epoch ?? localEpoch;
-      } catch (e) {
-        const detail = e instanceof Error ? e.message : String(e);
-        opts.onNodeProbed?.(node, { reachable: false, epoch: null, detail });
-        return localEpoch;
-      }
-    };
-    const onDeadline = new Promise<number>((resolve) => {
-      setTimeout(() => {
-        opts.onNodeProbed?.(node, {
+    return await new Promise<number>((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const settle = (value: number, result: EpochProbeNodeResult) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        opts.onNodeProbed?.(node, result);
+        resolve(value);
+      };
+      timer = setTimeout(() => {
+        settle(localEpoch, {
           reachable: false,
           epoch: null,
           detail: "unreachable (epoch probe deadline)",
         });
-        resolve(localEpoch);
       }, remainingMs);
+      void (async () => {
+        try {
+          const conn = await resolveProfileSshConnection(opts.db, opts.masterKey, row.id);
+          if (settled) return;
+          const res = await execSshWithMgmtTunnelFallback(opts.sshExec, conn, {
+            remoteScript: READ_OWNER_SCRIPT,
+            timeoutMs: Math.min(8_000, remainingMs),
+            readyTimeoutMs: Math.min(8_000, remainingMs),
+            maxAttempts: 2,
+          });
+          if (settled) return;
+          if (res.code !== 0) {
+            settle(localEpoch, {
+              reachable: false,
+              epoch: null,
+              detail: `ssh exit ${res.code}`,
+            });
+            return;
+          }
+          const owner = parseOwnerJson(res.stdout);
+          const epoch = owner?.epoch ?? null;
+          settle(epoch ?? localEpoch, {
+            reachable: true,
+            epoch,
+            detail: epoch != null ? `epoch=${epoch}` : "no owner stamp",
+          });
+        } catch (e) {
+          if (settled) return;
+          const detail = e instanceof Error ? e.message : String(e);
+          settle(localEpoch, { reachable: false, epoch: null, detail });
+        }
+      })();
     });
-    return Promise.race([work(), onDeadline]);
   };
 
   const probes = rows.map((row) => probeOne(row));

@@ -10,6 +10,7 @@ import {
   setPanelRole,
   setStandbyMirrorConfig,
   setStandbySourceProfileId,
+  sqlClearLastPromoteField,
 } from "./controlPlaneDb";
 import {
   captureSourcePanelState,
@@ -59,7 +60,7 @@ export function buildStandbyTargetSnapshotSql(
 ): string {
   const escapedUrl = primaryUrl.replace(/'/g, "''");
   const sourceProfSql = sourceProfileId != null ? String(sourceProfileId) : "NULL";
-  return `UPDATE panel_control_plane SET role = 'standby', standby_source_url = '${escapedUrl}', standby_source_profile_id = ${sourceProfSql}, standby_target_profile_id = NULL, standby_panel_url = NULL, standby_panel_host = NULL, standby_panel_port = NULL, updated_at = datetime('now') WHERE id = 1;`;
+  return `UPDATE panel_control_plane SET role = 'standby', standby_source_url = '${escapedUrl}', standby_source_profile_id = ${sourceProfSql}, standby_target_profile_id = NULL, standby_panel_url = NULL, standby_panel_host = NULL, standby_panel_port = NULL, ${sqlClearLastPromoteField()} updated_at = datetime('now') WHERE id = 1;`;
 }
 
 async function remoteExec(
@@ -522,6 +523,7 @@ export async function switchPrimaryToStandby(
     standby_panel_host = NULL,
     standby_panel_port = NULL,
     standby_source_profile_id = NULL,
+    ${sqlClearLastPromoteField()}
     updated_at = datetime('now')
   WHERE id = 1;
   ${buildMgmtTunnelPanelHostPatchSql(newPrimaryHost)}`;

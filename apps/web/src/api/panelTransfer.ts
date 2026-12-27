@@ -40,6 +40,9 @@ export type PanelTransferStatus = {
     durationMs: number;
     steps: TransferStep[];
     result: unknown;
+    panelInstanceId: string;
+    panelEpoch: number;
+    status: "ok" | "fail";
   } | null;
   activeJob: PanelTransferActiveJob | null;
   standbyMirror: StandbyMirrorStatus | null;
@@ -164,6 +167,13 @@ export function postPanelTransferPromote(body?: { instanceId?: string }) {
   return apiFetch<{ jobId: string; status: "running" }>("/api/panel-transfer/promote", {
     method: "POST",
     body: body ?? {},
+  });
+}
+
+export function postDismissLastPromote(jobId: string) {
+  return apiFetch<{ ok: true }>("/api/panel-transfer/last-promote/dismiss", {
+    method: "POST",
+    body: { jobId },
   });
 }
 
