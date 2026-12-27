@@ -135,9 +135,13 @@ function renderSshBannerProbeScript(localPort: number, attempts = 20): string {
   return `set -euo pipefail
 PORT=${localPort}
 for i in $(seq 1 ${attempts}); do
-  if head=$(timeout 2 bash -c "exec 3<>/dev/tcp/127.0.0.1/$PORT && head -c 12 <&3" 2>/dev/null); then
-    case "$head" in SSH-*) echo BANNER_OK; exit 0 ;; esac
+  head=""
+  if command -v nc >/dev/null 2>&1; then
+    head=$(nc -w 2 127.0.0.1 "$PORT" </dev/null 2>/dev/null | head -c 12 || true)
+  else
+    head=$(bash -c "exec 3<>/dev/tcp/127.0.0.1/$PORT && head -c 12 <&3" 2>/dev/null || true)
   fi
+  case "$head" in SSH-*) echo BANNER_OK; exit 0 ;; esac
   sleep 1
 done
 exit 1
@@ -472,6 +476,25 @@ async function runSuite(docker: string, runIndex: number) {
     }
     log("standby sync-now OK");
 
+    await composeExec(
+      docker,
+      "source-panel",
+      `systemctl is-active vpn-manager-mgmt-portal.service && ss -lnt | grep -E ':(${mgmtTunnel.localPort}|24443)\\\\b' || (systemctl status vpn-manager-mgmt-portal.service --no-pager; exit 1)`,
+    ).then((r) => {
+      if (r.exitCode !== 0) {
+        fail(`source mgmt portal not listening: ${r.stderr || r.stdout}`);
+      }
+      log(`source mgmt portal sockets: ${r.stdout.trim().split("\n").pop()}`);
+    });
+    await composeExec(
+      docker,
+      "standby-target",
+      "systemctl is-active vpn-manager-mgmt-bridge.service || (systemctl status vpn-manager-mgmt-bridge.service --no-pager; exit 1)",
+    ).then((r) => {
+      if (r.exitCode !== 0) {
+        fail(`standby mgmt bridge inactive: ${r.stderr || r.stdout}`);
+      }
+    });
     await waitForMgmtTunnelBanner(
       SOURCE.sshPort,
       mgmtTunnel.localPort,
