@@ -12,6 +12,9 @@ import type { SshExecFn } from "../vpn/sshExec";
 
 const masterKey = new Uint8Array(32).fill(4);
 
+const MOCK_PANEL_COMMIT_SHA = "deadbeef1234567890deadbeef1234567890abcd";
+const REMOTE_STANDBY_COMMIT_SHA = "cafebabecafebabecafebabecafebabecafebabe";
+
 function happySshExec(): SshExecFn {
   return async ({ remoteScript }) => {
     if (remoteScript.includes("uname -sr")) {
@@ -60,8 +63,11 @@ function happySshExec(): SshExecFn {
     ) {
       return { code: 0, stdout: "SWAP_OK\n", stderr: "" };
     }
-    if (remoteScript.includes(".vpn-manager-staged-commit")) {
-      return { code: 0, stdout: "deadbeef\n", stderr: "" };
+    if (
+      remoteScript.includes(".vpn-manager-staged-commit") &&
+      remoteScript.includes("tr -d")
+    ) {
+      return { code: 0, stdout: `${REMOTE_STANDBY_COMMIT_SHA}\n`, stderr: "" };
     }
     if (remoteScript.includes("tar -xzf") || remoteScript.includes("STAGE_CODE_OK")) {
       return { code: 0, stdout: "STAGE_CODE_OK\n", stderr: "" };
@@ -144,9 +150,16 @@ describe("standbySync", () => {
       localExec: async ({ cmd }) => {
         const joined = cmd.join(" ");
         if (joined.includes("git rev-parse")) {
-          return { exitCode: 0, stdout: "deadbeef\n", stderr: "" };
+          return { exitCode: 0, stdout: `${MOCK_PANEL_COMMIT_SHA}\n`, stderr: "" };
         }
         if (joined.includes("git archive")) {
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (cmd[0] === "tar" && cmd.includes("-czf")) {
+          const oIdx = cmd.indexOf("-czf");
+          if (oIdx >= 0 && cmd[oIdx + 1]) {
+            await Bun.write(cmd[oIdx + 1], new Uint8Array([1, 2, 3]));
+          }
           return { exitCode: 0, stdout: "", stderr: "" };
         }
         if (cmd[0] === "cat" && cmd[1] === "/etc/machine-id") {
@@ -170,11 +183,73 @@ describe("standbySync", () => {
 
   test("syncStandbySnapshotOnce updates last sync status", async () => {
     await configureStandbyMirror(db, deps, { targetProfileId: 1 });
+    let codeArchiveUploads = 0;
+    deps = {
+      ...deps,
+      copyFileToRemote: async ({ localPath }) => {
+        if (localPath.includes("vpn-manager-code") || localPath.includes("tar.gz")) {
+          codeArchiveUploads += 1;
+        }
+      },
+    };
     const synced = await syncStandbySnapshotOnce(db, deps);
     expect(synced.ok).toBe(true);
+    expect(codeArchiveUploads).toBeGreaterThan(0);
     const row = getPanelControlPlane(db);
     expect(row.last_standby_sync_status).toBe("ok");
     expect(row.last_standby_sync_at).not.toBeNull();
+  });
+
+  test("archive-installed primary syncs standby with tar staging", async () => {
+    const archiveRoot = join("/tmp", `standby-archive-${Date.now()}`);
+    await mkdir(join(archiveRoot, "apps/server"), { recursive: true });
+    await Bun.write(join(archiveRoot, "package.json"), '{"name":"vpn-manager"}\n');
+    await Bun.write(join(archiveRoot, ".vpn-manager-staged-commit"), `${MOCK_PANEL_COMMIT_SHA}\n`);
+
+    let codeArchiveUploads = 0;
+    deps = {
+      ...deps,
+      repoRoot: archiveRoot,
+      copyFileToRemote: async ({ localPath }) => {
+        if (localPath.endsWith(".tar.gz")) codeArchiveUploads += 1;
+      },
+      localExec: async ({ cmd }) => {
+        if (cmd[0] === "tar" && cmd.includes("-czf")) {
+          const oIdx = cmd.indexOf("-czf");
+          if (oIdx >= 0 && cmd[oIdx + 1]) {
+            await Bun.write(cmd[oIdx + 1], new Uint8Array([9, 8, 7]));
+          }
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (cmd[0] === "cat" && cmd[1] === "/etc/machine-id") {
+          return { exitCode: 0, stdout: "local-test-machine-id\n", stderr: "" };
+        }
+        if (cmd[0] === "rm") {
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+    };
+
+    await configureStandbyMirror(db, deps, { targetProfileId: 1 });
+    const synced = await syncStandbySnapshotOnce(db, deps);
+    expect(synced.ok).toBe(true);
+    expect(codeArchiveUploads).toBeGreaterThan(0);
+  });
+
+  test("syncStandbySnapshotOnce fails when local revision cannot be resolved", async () => {
+    await configureStandbyMirror(db, deps, { targetProfileId: 1 });
+    const bareRoot = join("/tmp", `standby-norev-${Date.now()}`);
+    await mkdir(bareRoot, { recursive: true });
+    await Bun.write(join(bareRoot, "package.json"), "{}\n");
+    deps = { ...deps, repoRoot: bareRoot };
+    const synced = await syncStandbySnapshotOnce(db, deps);
+    expect(synced.ok).toBe(false);
+    const row = getPanelControlPlane(db);
+    expect(row.last_standby_sync_status).toBe("error");
+    if (!synced.ok) {
+      expect(synced.error).toContain("standby code sync blocked");
+    }
   });
 
   test("switchPrimaryToStandby rolls back local role when promote fails", async () => {

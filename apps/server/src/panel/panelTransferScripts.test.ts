@@ -3,6 +3,7 @@ import {
   missingToolIdsFromChecks,
   renderBootstrapDepsScript,
   renderResolvePanelTlsScript,
+  renderReadRemoteStagedCommitScript,
   renderStageCodeFromArchiveScript,
   renderStageCodeScript,
 } from "./panelTransferScripts";
@@ -44,6 +45,15 @@ describe("panelTransferScripts", () => {
     expect(script).toContain(".vpn-manager-staged-commit");
     expect(script).toContain("abc123");
     expect(script).toContain("bun --cwd apps/web build");
+  });
+
+  test("renderReadRemoteStagedCommitScript prefers marker over git", () => {
+    const script = renderReadRemoteStagedCommitScript();
+    expect(script).toContain("/opt/vpn-manager/.vpn-manager-staged-commit");
+    expect(script).toContain("git -C /opt/vpn-manager rev-parse HEAD");
+    expect(script.indexOf(".vpn-manager-staged-commit")).toBeLessThan(
+      script.indexOf("rev-parse HEAD"),
+    );
   });
 
   test("renderResolvePanelTlsScript falls back to self-signed paths", () => {

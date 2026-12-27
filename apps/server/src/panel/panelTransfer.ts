@@ -4,7 +4,8 @@ import { randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { readFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAppSettings, resolveEffectiveSubscriptionBaseUrl } from "../db/appSettings";
 import { ipToSslipIo } from "../relay/chainLink";
@@ -80,6 +81,7 @@ import {
   renderOpenFirewallPortsScript,
   renderPanelNginxWithTls,
   renderResolvePanelTlsScript,
+  renderReadRemoteStagedCommitScript,
   renderStageCodeFromArchiveScript,
 } from "./panelTransferScripts";
 import { getVpnProfileRow, resolveProfileSshConnection } from "./profileSshConn";
@@ -724,27 +726,148 @@ export async function syncEnvAndServiceToTarget(
   return { ok: syncOk, detail: syncDetail || "synced" };
 }
 
+const STAGED_COMMIT_SHA_RE = /^[0-9a-f]{40}$/i;
+
+export function normalizeStagedCommitSha(raw: string): string {
+  const sha = raw.trim();
+  if (!STAGED_COMMIT_SHA_RE.test(sha)) {
+    throw new Error(`Invalid staged commit SHA (expected 40 hex chars): ${sha.slice(0, 20)}`);
+  }
+  return sha.toLowerCase();
+}
+
+export async function resolveLocalCommitSha(
+  deps: PanelTransferDeps,
+  repoRoot: string,
+): Promise<string> {
+  const gitDir = join(repoRoot, ".git");
+  if (existsSync(gitDir)) {
+    const commitRes = await deps.localExec({
+      cmd: ["git", "rev-parse", "HEAD"],
+      cwd: repoRoot,
+      timeoutMs: 60_000,
+    });
+    if (commitRes.exitCode !== 0) {
+      throw new Error(commitRes.stderr || "git rev-parse failed");
+    }
+    return normalizeStagedCommitSha(commitRes.stdout);
+  }
+  const markerPath = join(repoRoot, ".vpn-manager-staged-commit");
+  if (existsSync(markerPath)) {
+    const contents = await readFile(markerPath, "utf8");
+    return normalizeStagedCommitSha(contents);
+  }
+  throw new Error(
+    `Cannot resolve panel code revision: no .git and no .vpn-manager-staged-commit under ${repoRoot}`,
+  );
+}
+
+const STAGE_ARCHIVE_TAR_EXCLUDES = [
+  "node_modules",
+  "apps/web/dist",
+  ".vpn-manager-staged-commit",
+  ".env",
+  "*.sqlite",
+  "*.sqlite-wal",
+  "*.sqlite-shm",
+  "*.sqlite-journal",
+];
+
+export async function readRemotePanelCommitSha(
+  deps: PanelTransferDeps,
+  ssh: ProfileSshTarget,
+): Promise<string | null> {
+  const res = await remoteExec(
+    deps.sshExec,
+    ssh,
+    renderReadRemoteStagedCommitScript(),
+    30_000,
+  );
+  if (res.exitCode !== 0) return null;
+  try {
+    return normalizeStagedCommitSha(res.stdout);
+  } catch {
+    return null;
+  }
+}
+
+export async function restagePanelCodeOnTarget(
+  deps: PanelTransferDeps,
+  ssh: ProfileSshTarget,
+  repoRoot: string,
+  opts?: { remoteArchiveBasename?: string },
+): Promise<string> {
+  const staged = await createStagedCommitArchive(deps, repoRoot);
+  const base = opts?.remoteArchiveBasename ?? "vpn-manager-code";
+  const remoteArchive = `/tmp/${base}-${Date.now()}.tar.gz`;
+  try {
+    await deps.copyFileToRemote({
+      ssh,
+      localPath: staged.localPath,
+      remotePath: remoteArchive,
+      mode: 0o600,
+    });
+    const stageRes = await remoteExec(
+      deps.sshExec,
+      ssh,
+      renderStageCodeFromArchiveScript(remoteArchive, staged.commitSha),
+      600_000,
+    );
+    if (stageRes.exitCode !== 0) {
+      throw new Error(stageRes.stderr || stageRes.stdout || "restage failed");
+    }
+    return staged.commitSha;
+  } finally {
+    await deps.localExec({ cmd: ["rm", "-f", staged.localPath], timeoutMs: 10_000 }).catch(() => {});
+    await remoteExec(
+      deps.sshExec,
+      ssh,
+      `rm -f '${remoteArchive.replace(/'/g, "'\\''")}' 2>/dev/null || true`,
+      30_000,
+    ).catch(() => undefined);
+  }
+}
+
+export async function ensureRemotePanelCodeMatchesLocal(
+  deps: PanelTransferDeps,
+  ssh: ProfileSshTarget,
+  repoRoot: string,
+  opts?: { remoteArchiveBasename?: string },
+): Promise<{ localSha: string; restaged: boolean }> {
+  const localSha = await resolveLocalCommitSha(deps, repoRoot);
+  const remoteSha = await readRemotePanelCommitSha(deps, ssh);
+  if (remoteSha === localSha) {
+    return { localSha, restaged: false };
+  }
+  await restagePanelCodeOnTarget(deps, ssh, repoRoot, opts);
+  return { localSha, restaged: true };
+}
+
 export async function createStagedCommitArchive(
   deps: PanelTransferDeps,
   repoRoot: string,
 ): Promise<{ localPath: string; commitSha: string }> {
-  const commitRes = await deps.localExec({
-    cmd: ["git", "rev-parse", "HEAD"],
-    cwd: repoRoot,
-    timeoutMs: 60_000,
-  });
-  if (commitRes.exitCode !== 0) {
-    throw new Error(commitRes.stderr || "git rev-parse failed");
-  }
-  const commitSha = commitRes.stdout.trim();
+  const commitSha = await resolveLocalCommitSha(deps, repoRoot);
   const localPath = `/tmp/vpn-manager-code-${Date.now()}.tar.gz`;
-  const archiveRes = await deps.localExec({
-    cmd: ["git", "archive", "--format=tar.gz", "-o", localPath, "HEAD"],
-    cwd: repoRoot,
-    timeoutMs: 300_000,
-  });
-  if (archiveRes.exitCode !== 0) {
-    throw new Error(archiveRes.stderr || "git archive failed");
+  if (existsSync(join(repoRoot, ".git"))) {
+    const archiveRes = await deps.localExec({
+      cmd: ["git", "archive", "--format=tar.gz", "-o", localPath, "HEAD"],
+      cwd: repoRoot,
+      timeoutMs: 300_000,
+    });
+    if (archiveRes.exitCode !== 0) {
+      throw new Error(archiveRes.stderr || "git archive failed");
+    }
+    return { localPath, commitSha };
+  }
+  const tarCmd = ["tar", "-czf", localPath, "-C", repoRoot];
+  for (const ex of STAGE_ARCHIVE_TAR_EXCLUDES) {
+    tarCmd.push(`--exclude=${ex}`);
+  }
+  tarCmd.push(".");
+  const tarRes = await deps.localExec({ cmd: tarCmd, timeoutMs: 300_000 });
+  if (tarRes.exitCode !== 0) {
+    throw new Error(tarRes.stderr || tarRes.stdout || "tar archive failed");
   }
   return { localPath, commitSha };
 }
