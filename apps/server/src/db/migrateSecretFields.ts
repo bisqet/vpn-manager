@@ -1,12 +1,12 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { decryptProtectedField, encryptProtectedField, protectedValueNeedsEncryption, tokenLookupHash } from "../crypto/fieldCipher";
+import { decryptProtectedField, encryptProtectedField, tokenLookupHash } from "../crypto/fieldCipher";
 import {
   attachFieldCodec,
-  getFieldCodec,
   requireFieldCodec,
   storedValueStillPlaintext,
 } from "./fieldCodec";
+import { backfillVpnUsersFromRelaySubscribers } from "./migrateVpnUsers";
 
 const MIGRATION_NAME = "secret_fields_at_rest_v1";
 
@@ -71,13 +71,16 @@ export function ensureHashColumns(db: Database): void {
   }
 }
 
-function migrateSessionIdsToHash(db: Database): void {
+function migrateSessionIdsToHash(db: Database): boolean {
   const rows = db.query<{ id: string }, []>("SELECT id FROM sessions").all();
+  let changed = false;
   for (const row of rows) {
     if (row.id.startsWith("sha256:")) continue;
     const hashed = `sha256:${createHash("sha256").update(row.id, "utf8").digest("hex")}`;
     db.query("UPDATE sessions SET id = ? WHERE id = ?").run(hashed, row.id);
+    changed = true;
   }
+  return changed;
 }
 
 function encryptPlainColumnValue(
@@ -92,6 +95,19 @@ function decryptStoredForVerify(fieldKey: Buffer, aad: string, stored: string): 
   return decryptProtectedField(fieldKey, aad, stored);
 }
 
+function tableHasColumn(db: Database, table: string, column: string): boolean {
+  const tableExists = db
+    .query<{ name: string }, []>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+    )
+    .get(table);
+  if (!tableExists) return false;
+  return db
+    .query<{ name: string }, []>(`PRAGMA table_info(${table})`)
+    .all()
+    .some((c) => c.name === column);
+}
+
 function sweepTableColumn(db: Database, spec: ColumnMigration): boolean {
   const { fieldKey, lookupKey } = requireFieldCodec(db);
   const rows = db
@@ -102,18 +118,13 @@ function sweepTableColumn(db: Database, spec: ColumnMigration): boolean {
   let changed = false;
   for (const row of rows) {
     if (row.value === null) continue;
-    let next = row.value;
-    let extraSets = "";
-    const params: (string | number)[] = [];
 
     if (storedValueStillPlaintext(row.value)) {
       const plaintext = row.value;
       const encrypted = encryptPlainColumnValue(fieldKey, spec.aad, plaintext);
       decryptStoredForVerify(fieldKey, spec.aad, encrypted);
-      next = encrypted;
-      params.push(next);
       db.query(`UPDATE ${spec.table} SET ${spec.column} = ? WHERE rowid = ?`).run(
-        next,
+        encrypted,
         row._sqlite_rowid,
       );
       changed = true;
@@ -148,7 +159,7 @@ function sweepTableColumn(db: Database, spec: ColumnMigration): boolean {
           `SELECT ${hashCol} AS h FROM ${spec.table} WHERE rowid = ?`,
         )
         .get(row._sqlite_rowid);
-      if (!existing?.h) {
+      if (!existing?.h || existing.h !== hash) {
         db.query(`UPDATE ${spec.table} SET ${hashCol} = ? WHERE rowid = ?`).run(
           hash,
           row._sqlite_rowid,
@@ -156,32 +167,25 @@ function sweepTableColumn(db: Database, spec: ColumnMigration): boolean {
         changed = true;
       }
     }
-    void extraSets;
   }
   return changed;
 }
 
-export function sweepPlaintextProtectedFields(db: Database): boolean {
-  if (!getFieldCodec(db)) return false;
-  ensureHashColumns(db);
+function sweepAllProtectedColumns(db: Database): boolean {
   let changed = false;
   for (const spec of PROTECTED_COLUMNS) {
-    const tableExists = db
-      .query<{ name: string }, []>(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
-      )
-      .get(spec.table);
-    if (!tableExists) continue;
-    const colExists = db
-      .query<{ name: string }, []>(`PRAGMA table_info(${spec.table})`)
-      .all()
-      .some((c) => c.name === spec.column);
-    if (!colExists) continue;
+    if (!tableHasColumn(db, spec.table, spec.column)) continue;
     if (sweepTableColumn(db, spec)) {
       changed = true;
     }
   }
   return changed;
+}
+
+export function sweepPlaintextProtectedFields(db: Database): boolean {
+  requireFieldCodec(db);
+  ensureHashColumns(db);
+  return sweepAllProtectedColumns(db);
 }
 
 function vacuumAndWalCheckpoint(db: Database): void {
@@ -196,32 +200,36 @@ export function finalizeDatabaseSecrets(db: Database, masterKey: Uint8Array): vo
   attachFieldCodec(db, masterKey);
   db.exec("PRAGMA secure_delete = ON");
   ensureHashColumns(db);
-  migrateSessionIdsToHash(db);
 
   const alreadyApplied = migrationAlreadyApplied(db);
-  let bulkChanged = false;
+  let changed = false;
 
   if (!alreadyApplied) {
     const tx = db.transaction(() => {
-      for (const spec of PROTECTED_COLUMNS) {
-        const tableExists = db
-          .query<{ name: string }, []>(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
-          )
-          .get(spec.table);
-        if (!tableExists) continue;
-        if (sweepTableColumn(db, spec)) {
-          bulkChanged = true;
-        }
+      if (sweepAllProtectedColumns(db)) {
+        changed = true;
       }
-      migrateSessionIdsToHash(db);
+      if (migrateSessionIdsToHash(db)) {
+        changed = true;
+      }
       db.query("INSERT INTO schema_migrations (name) VALUES (?)").run(MIGRATION_NAME);
+    });
+    tx();
+  } else {
+    const tx = db.transaction(() => {
+      if (sweepAllProtectedColumns(db)) {
+        changed = true;
+      }
+      if (migrateSessionIdsToHash(db)) {
+        changed = true;
+      }
     });
     tx();
   }
 
-  const swept = sweepPlaintextProtectedFields(db);
-  if (bulkChanged || swept) {
+  backfillVpnUsersFromRelaySubscribers(db);
+
+  if (changed) {
     vacuumAndWalCheckpoint(db);
   }
 }

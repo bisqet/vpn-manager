@@ -3,7 +3,6 @@ import {
   decodeProtectedColumn,
   encodeProtectedColumn,
   hashTokenForLookup,
-  getFieldCodec,
   requireFieldCodec,
 } from "./fieldCodec";
 
@@ -82,21 +81,13 @@ export function updateVpnUserSubscriptionToken(
 }
 
 export function findVpnUserIdBySubscriptionToken(db: Database, token: string): string | null {
-  const codec = getFieldCodec(db);
-  if (codec) {
-    const hash = hashTokenForLookup(db, token);
-    const row = db
-      .query<{ id: string }, [string]>(
-        "SELECT id FROM vpn_users WHERE subscription_token_hash = ?",
-      )
-      .get(hash);
-    return row?.id ?? null;
-  }
+  requireFieldCodec(db);
+  const hash = hashTokenForLookup(db, token);
   const row = db
     .query<{ id: string }, [string]>(
-      "SELECT id FROM vpn_users WHERE subscription_token = ?",
+      "SELECT id FROM vpn_users WHERE subscription_token_hash = ?",
     )
-    .get(token);
+    .get(hash);
   return row?.id ?? null;
 }
 

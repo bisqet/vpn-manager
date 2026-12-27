@@ -2,11 +2,7 @@ import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { migrate } from "./migrate";
-import {
-  finalizeDatabaseSecrets,
-  sweepPlaintextProtectedFields,
-} from "./migrateSecretFields";
-import { attachFieldCodec, getFieldCodec } from "./fieldCodec";
+import { finalizeDatabaseSecrets } from "./migrateSecretFields";
 import {
   deleteExpiredSessions,
   startSessionCleanupTimer,
@@ -28,15 +24,9 @@ export function prepareDatabaseForRuntime(
   masterKey: Uint8Array,
   opts?: { startTimer?: boolean },
 ): void {
-  if (!getFieldCodec(db)) {
-    finalizeDatabaseSecrets(db, masterKey);
-    deleteExpiredSessions(db);
-    if (opts?.startTimer) {
-      startSessionCleanupTimer(db);
-    }
-    return;
-  }
-  attachFieldCodec(db, masterKey);
-  sweepPlaintextProtectedFields(db);
+  finalizeDatabaseSecrets(db, masterKey);
   deleteExpiredSessions(db);
+  if (opts?.startTimer) {
+    startSessionCleanupTimer(db);
+  }
 }

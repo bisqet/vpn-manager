@@ -29,7 +29,7 @@ import {
 const TEST_MASTER_KEY = new Uint8Array(32).fill(9);
 
 function openMgmtDb() {
-  return openDatabase(":memory:");
+  return openDatabase(":memory:", TEST_MASTER_KEY);
 }
 
 async function seedProfile(db: ReturnType<typeof openDatabase>, label: string): Promise<number> {

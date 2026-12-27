@@ -35,10 +35,7 @@ export function encodeProtectedColumn(
   plaintext: string | null,
 ): string | null {
   if (plaintext === null) return null;
-  const codec = codecByDb.get(db);
-  if (!codec) {
-    return plaintext;
-  }
+  const codec = requireFieldCodec(db);
   return encryptProtectedField(codec.fieldKey, columnAad, plaintext);
 }
 
@@ -48,21 +45,12 @@ export function decodeProtectedColumn(
   stored: string | null,
 ): string | null {
   if (stored === null) return null;
-  const codec = codecByDb.get(db);
-  if (!codec) {
-    if (storedValueStillPlaintext(stored)) {
-      return stored;
-    }
-    throw new Error("Database field codec is not attached (VPN_MANAGER_MASTER_KEY required)");
-  }
+  const codec = requireFieldCodec(db);
   return decryptProtectedField(codec.fieldKey, columnAad, stored);
 }
 
 export function hashTokenForLookup(db: Database, token: string): string {
-  const codec = codecByDb.get(db);
-  if (!codec) {
-    return token;
-  }
+  const codec = requireFieldCodec(db);
   return tokenLookupHash(codec.lookupKey, token);
 }
 

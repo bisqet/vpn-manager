@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { getFieldCodec } from "./fieldCodec";
+import { requireFieldCodec } from "./fieldCodec";
 import { decodeRelaySubscriberToken } from "./relaySubscriberSecrets";
 import { findVpnUserIdBySubscriptionToken, insertVpnUserWithToken } from "./vpnUserTokens";
 
@@ -39,9 +39,7 @@ function findChainIdForHopPair(
  * preserving each subscriber's existing token as their unified subscription_token when unused.
  */
 export function backfillVpnUsersFromRelaySubscribers(db: Database): void {
-  if (!getFieldCodec(db)) {
-    return;
-  }
+  requireFieldCodec(db);
   const hasRelaySubs = db
     .query<{ name: string }, []>(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'relay_subscribers'",

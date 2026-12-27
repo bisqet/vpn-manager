@@ -5,8 +5,7 @@ import { upgradeWebSocket, websocket } from "hono/bun";
 import { getCookie } from "hono/cookie";
 import "./types";
 import { openDatabase } from "./db/client";
-import { attachFieldCodec, getFieldCodec } from "./db/fieldCodec";
-import { sweepPlaintextProtectedFields } from "./db/migrateSecretFields";
+import { prepareDatabaseForRuntime } from "./db/client";
 import { ensureAutoWebBasePath, getAppSettings } from "./db/appSettings";
 import type { Env } from "./env";
 import { loadEnv } from "./env";
@@ -71,10 +70,7 @@ export function createApp(
     security?: ResolvedSecurityConfig;
   },
 ) {
-  if (!getFieldCodec(db)) {
-    attachFieldCodec(db, env.masterKey);
-  }
-  sweepPlaintextProtectedFields(db);
+  prepareDatabaseForRuntime(db, env.masterKey);
 
   const security = options?.security ?? DEFAULT_TEST_SECURITY;
 

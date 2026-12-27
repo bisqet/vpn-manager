@@ -3,7 +3,8 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { migrate } from "../db/migrate";
+import { migrateTestDatabase } from "../db/testDatabase";
+import { upsertProfileMgmtTunnel } from "../vpn/mgmtTunnelDb";
 import { encryptVpnPassword } from "../crypto/vpnSecret";
 import type { SshExecFn } from "../vpn/sshExec";
 import { repointMgmtTunnels } from "./repointMgmtTunnels";
@@ -38,16 +39,20 @@ describe("repointMgmtTunnels tunnel local port", () => {
     const dbPath = join(mkdtempSync(join(tmpdir(), "repoint-tunnel-")), "vpn.sqlite");
     const db = new Database(dbPath);
     db.exec("PRAGMA foreign_keys = ON;");
-    migrate(db);
+    migrateTestDatabase(db, masterKey);
     getPanelControlPlane(db);
     const enc = await encryptVpnPassword(masterKey, "pw");
     db.query(
       `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
        VALUES ('node', '198.51.100.44', 22, 'root', ?, ?)`,
     ).run(enc.ciphertext, enc.nonce);
+    upsertProfileMgmtTunnel(db, {
+      profileId: 1,
+      mode: "vless-reality",
+      panelHost: "panel.example",
+    });
     db.query(
-      `INSERT INTO vpn_profile_mgmt_tunnels (profile_id, mode, enabled, local_port, client_uuid, reverse_domain, panel_host)
-       VALUES (1, 'vless-reality', 1, 22100, '00000000-0000-0000-0000-000000000002', 'r.example', 'panel.example')`,
+      `UPDATE vpn_profile_mgmt_tunnels SET enabled = 1, local_port = 22100, reverse_domain = 'r.example' WHERE profile_id = 1`,
     ).run();
     db.query(`UPDATE app_settings SET vpn_ssh_enabled = 1 WHERE id = 1`).run();
 

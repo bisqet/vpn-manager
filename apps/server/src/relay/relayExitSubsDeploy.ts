@@ -196,7 +196,7 @@ export async function buildExitSubsSftpFiles(input: {
     if (row.disabled) continue;
     users.push({ displayName: row.display_name, token: row.token });
     const base = `/root/vpn-subs/users/${row.token}`;
-    let links = row.linksB64 ? decodeLinksB64(row.linksB64) : "";
+    let links = row.linksB64?.trim() ? decodeLinksB64(row.linksB64) : "";
     let xrayText = row.xrayJson ?? "";
     let singText = row.singboxJson ?? "";
     let clashText = row.clashJson ?? "";

@@ -20,6 +20,11 @@ import {
   encodeCdnEndpointSecretsForStorage,
 } from "./rowSecrets";
 
+const CDN_ENDPOINT_SELECT_COLS = `id, label, provider, origin_profile_id, delivery_domain, cdn_cname_target, xhttp_path,
+  vlessenc_enabled, vlessenc_server_decryption, vlessenc_client_encryption, origin_lockdown, quota_guard_enabled,
+  monthly_quota_gb, listen_port, service_name, nginx_conf_name, roles_json, edge_token_hex, notes, last_test_json,
+  created_at, updated_at`;
+
 function randomVlessencSegment(): string {
   const bytes = new Uint8Array(32);
   crypto.getRandomValues(bytes);
@@ -77,13 +82,15 @@ export function countRelayPairsReferencingEndpoint(db: Database, endpointId: num
 }
 
 export function getCdnEndpointRow(db: Database, id: number): CdnEndpointRow | null {
-  const row = db.query<CdnEndpointRow, [number]>(`SELECT * FROM cdn_endpoints WHERE id = ?`).get(id);
+  const row = db
+    .query<CdnEndpointRow, [number]>(`SELECT ${CDN_ENDPOINT_SELECT_COLS} FROM cdn_endpoints WHERE id = ?`)
+    .get(id);
   return row ? decodeCdnEndpointRow(db, row) : null;
 }
 
 export function listCdnEndpointRows(db: Database): CdnEndpointRow[] {
   return db
-    .query<CdnEndpointRow, []>(`SELECT * FROM cdn_endpoints ORDER BY id ASC`)
+    .query<CdnEndpointRow, []>(`SELECT ${CDN_ENDPOINT_SELECT_COLS} FROM cdn_endpoints ORDER BY id ASC`)
     .all()
     .map((row) => decodeCdnEndpointRow(db, row));
 }

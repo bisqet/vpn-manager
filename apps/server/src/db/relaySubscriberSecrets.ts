@@ -3,7 +3,7 @@ import {
   decodeProtectedColumn,
   encodeProtectedColumn,
   hashTokenForLookup,
-  getFieldCodec,
+  requireFieldCodec,
 } from "./fieldCodec";
 
 export const RELAY_SUBSCRIBER_LINKS_FIELD = "links_b64_lines";
@@ -121,71 +121,6 @@ function encodeArtifactFields(
   };
 }
 
-export function upsertRelaySubscriberImportRow(
-  db: Database,
-  input: {
-    relayPairId: number;
-    displayName: string;
-    token: string;
-    linksB64Lines: string;
-    xrayJson: string;
-    singboxJson: string;
-    clashJson: string | null;
-    trafficUpload: number;
-    trafficDownload: number;
-    trafficTotal: number;
-    trafficExpire: number;
-  },
-): void {
-  const existingId = db
-    .query<{ id: number }, [number, string]>(
-      "SELECT id FROM relay_subscribers WHERE relay_pair_id = ? AND token_hash = ?",
-    )
-    .get(input.relayPairId, hashTokenForLookup(db, input.token));
-  if (existingId) {
-    db.query(
-      `UPDATE relay_subscribers SET
-         traffic_upload = ?,
-         traffic_download = ?,
-         traffic_total = ?,
-         traffic_expire = ?,
-         updated_at = datetime('now')
-       WHERE id = ?`,
-    ).run(
-      input.trafficUpload,
-      input.trafficDownload,
-      input.trafficTotal,
-      input.trafficExpire,
-      existingId.id,
-    );
-    return;
-  }
-  const id = insertRelaySubscriber(db, {
-    relayPairId: input.relayPairId,
-    displayName: input.displayName,
-    token: input.token,
-    linksB64Lines: input.linksB64Lines,
-    xrayJson: input.xrayJson,
-    singboxJson: input.singboxJson,
-    clashJson: input.clashJson,
-    disabled: 0,
-  });
-  db.query(
-    `UPDATE relay_subscribers SET
-       traffic_upload = ?,
-       traffic_download = ?,
-       traffic_total = ?,
-       traffic_expire = ?
-     WHERE id = ?`,
-  ).run(
-    input.trafficUpload,
-    input.trafficDownload,
-    input.trafficTotal,
-    input.trafficExpire,
-    id,
-  );
-}
-
 export function insertRelaySubscriber(
   db: Database,
   input: {
@@ -273,16 +208,11 @@ export function updateRelaySubscriberArtifactsByPairAndToken(
 }
 
 export function findRelaySubscriberIdByToken(db: Database, token: string): number | null {
-  if (getFieldCodec(db)) {
-    const hash = hashTokenForLookup(db, token);
-    const row = db
-      .query<{ id: number }, [string]>("SELECT id FROM relay_subscribers WHERE token_hash = ?")
-      .get(hash);
-    return row?.id ?? null;
-  }
+  requireFieldCodec(db);
+  const hash = hashTokenForLookup(db, token);
   const row = db
-    .query<{ id: number }, [string]>("SELECT id FROM relay_subscribers WHERE token = ?")
-    .get(token);
+    .query<{ id: number }, [string]>("SELECT id FROM relay_subscribers WHERE token_hash = ?")
+    .get(hash);
   return row?.id ?? null;
 }
 
@@ -291,20 +221,13 @@ export function findRelaySubscriberIdByPairAndToken(
   relayPairId: number,
   token: string,
 ): number | null {
-  if (getFieldCodec(db)) {
-    const hash = hashTokenForLookup(db, token);
-    const row = db
-      .query<{ id: number }, [number, string]>(
-        "SELECT id FROM relay_subscribers WHERE relay_pair_id = ? AND token_hash = ?",
-      )
-      .get(relayPairId, hash);
-    return row?.id ?? null;
-  }
+  requireFieldCodec(db);
+  const hash = hashTokenForLookup(db, token);
   const row = db
     .query<{ id: number }, [number, string]>(
-      "SELECT id FROM relay_subscribers WHERE relay_pair_id = ? AND token = ?",
+      "SELECT id FROM relay_subscribers WHERE relay_pair_id = ? AND token_hash = ?",
     )
-    .get(relayPairId, token);
+    .get(relayPairId, hash);
   return row?.id ?? null;
 }
 
@@ -638,23 +561,18 @@ export function upsertRelaySubscriberImportRow(
     const existingPair = db
       .query<{ relay_pair_id: number }, [number]>("SELECT relay_pair_id FROM relay_subscribers WHERE id = ?")
       .get(existingId);
-    if (existingPair?.relay_pair_id === input.relayPairId) {
-      updateRelaySubscriberArtifacts(db, existingId, {
-        linksB64Lines: input.linksB64Lines,
-        xrayJson: input.xrayJson,
-        singboxJson: input.singboxJson,
-        clashJson: input.clashJson,
-      });
-      db.query(
-        `UPDATE relay_subscribers SET traffic_upload = ?, traffic_download = ?, traffic_total = ?, traffic_expire = ?, updated_at = datetime('now') WHERE id = ?`,
-      ).run(
-        input.trafficUpload,
-        input.trafficDownload,
-        input.trafficTotal,
-        input.trafficExpire,
-        existingId,
-      );
+    if (existingPair?.relay_pair_id !== input.relayPairId) {
+      return;
     }
+    db.query(
+      `UPDATE relay_subscribers SET traffic_upload = ?, traffic_download = ?, traffic_total = ?, traffic_expire = ?, updated_at = datetime('now') WHERE id = ?`,
+    ).run(
+      input.trafficUpload,
+      input.trafficDownload,
+      input.trafficTotal,
+      input.trafficExpire,
+      existingId,
+    );
     return;
   }
   const subId = insertRelaySubscriber(db, {

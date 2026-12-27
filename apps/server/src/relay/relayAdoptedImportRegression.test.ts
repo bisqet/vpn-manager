@@ -1,6 +1,7 @@
 import { describe, expect, test, beforeAll } from "bun:test";
 import { Database } from "bun:sqlite";
-import { migrate } from "../db/migrate";
+import { migrateTestDatabase } from "../db/testDatabase";
+import { upsertRelaySubscriberImportRow } from "../db/relaySubscriberSecrets";
 import { encryptVpnPassword } from "../crypto/vpnSecret";
 import { buildAdoptExistingPairFixture } from "./adoptExistingPairFixture";
 import { mockRemoteFetchStdout } from "./relayRemoteMock";
@@ -55,7 +56,8 @@ ExecStart=/usr/local/bin/hysteria server -c /root/test-hy2/config.yaml
 `;
 
     db = new Database(":memory:");
-    migrate(db);
+    db.exec("PRAGMA foreign_keys = ON;");
+    migrateTestDatabase(db, masterKey);
     const sshEnc = await encryptVpnPassword(masterKey, "pw");
     for (const label of ["entry", "exit"]) {
       db.query(
@@ -100,24 +102,19 @@ ExecStart=/usr/local/bin/hysteria server -c /root/test-hy2/config.yaml
 
     const subs = enrichSubsUserTrafficFromPanel(parseSubsUsersJson(liveExit["/root/vpn-subs/subs-users.json"]), probe);
     for (const s of subs) {
-      db.query(
-        `INSERT INTO relay_subscribers (
-           relay_pair_id, display_name, token, links_b64_lines, xray_json, singbox_json, clash_json,
-           traffic_upload, traffic_download, traffic_total, traffic_expire
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        pairId,
-        s.displayName,
-        s.token,
-        s.linksB64Lines,
-        s.xrayJson,
-        s.singboxJson,
-        s.clashJson,
-        s.trafficUpload,
-        s.trafficDownload,
-        s.trafficTotal,
-        s.trafficExpire,
-      );
+      upsertRelaySubscriberImportRow(db, {
+        relayPairId: pairId,
+        displayName: s.displayName,
+        token: s.token,
+        linksB64Lines: s.linksB64Lines,
+        xrayJson: s.xrayJson,
+        singboxJson: s.singboxJson,
+        clashJson: s.clashJson,
+        trafficUpload: s.trafficUpload,
+        trafficDownload: s.trafficDownload,
+        trafficTotal: s.trafficTotal,
+        trafficExpire: s.trafficExpire,
+      });
     }
 
     const renderedExit = renderExitRelayFiles(importedConfig, importedSecrets).files;
