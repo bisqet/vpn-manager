@@ -50,11 +50,16 @@ export function buildTunnelLocalSshStdinPayload(
 export function renderExecTunnelLocalSshOnPrimaryHostScript(
   payloadJson: string,
   scriptPath = TUNNEL_LOCAL_SSH_SCRIPT_PATH,
+  opts?: { prependBunPath?: boolean },
 ): string {
   const b64 = Buffer.from(payloadJson, "utf8").toString("base64");
   const safePath = scriptPath.replace(/'/g, `'\\''`);
+  const pathLine =
+    opts?.prependBunPath === false
+      ? ""
+      : `export PATH="/root/.bun/bin:/usr/local/bin:$PATH"`;
   return `set -euo pipefail
-export PATH="/root/.bun/bin:/usr/local/bin:$PATH"
+${pathLine}
 BUN="$(command -v bun)"
 printf '%s' '${b64}' | base64 -d | "$BUN" '${safePath}'`;
 }

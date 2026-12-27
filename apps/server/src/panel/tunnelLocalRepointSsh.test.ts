@@ -34,9 +34,11 @@ exit 0
     );
     chmodSync(stubPath, 0o755);
     const scriptPath = join(dir, "tunnel-local-ssh-stdin.ts");
-    const runScript = renderExecTunnelLocalSshOnPrimaryHostScript(payload, scriptPath);
-    const res = spawnSync("bash", ["-c", runScript], {
-      env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ""}` },
+    const runScript = renderExecTunnelLocalSshOnPrimaryHostScript(payload, scriptPath, {
+      prependBunPath: false,
+    });
+    const res = spawnSync("/bin/bash", ["-c", runScript], {
+      env: { PATH: `${dir}:/usr/bin:/bin`, HOME: dir },
       encoding: "utf8",
     });
     expect(res.status).toBe(0);

@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { checkAndStampNodeOwner, PanelFencedError } from "./ownerFence";
 import { isPrimaryPanel } from "./controlPlaneDb";
+import { resolveProfileSshConnection } from "./profileSshConn";
 import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
 import type { SshExecFn } from "../vpn/sshExec";
 
@@ -17,10 +18,29 @@ export async function assertCanMutateRemoteNode(opts: {
       message: "Panel is not primary",
     });
   }
-  await checkAndStampNodeOwner({
-    db: opts.db,
-    sshExec: opts.sshExec,
-    sshConfig: opts.ssh,
-    allowStamp: false,
-  });
+  try {
+    await checkAndStampNodeOwner({
+      db: opts.db,
+      sshExec: opts.sshExec,
+      sshConfig: opts.ssh,
+      allowStamp: false,
+    });
+  } catch (e) {
+    if (e instanceof PanelFencedError) throw e;
+    return;
+  }
+}
+
+export async function assertCanMutateProfile(
+  db: Database,
+  masterKey: Uint8Array,
+  sshExec: SshExecFn,
+  profileId: number,
+): Promise<void> {
+  try {
+    const ssh = await resolveProfileSshConnection(db, masterKey, profileId);
+    await assertCanMutateRemoteNode({ db, sshExec, ssh });
+  } catch (e) {
+    if (e instanceof PanelFencedError) throw e;
+  }
 }

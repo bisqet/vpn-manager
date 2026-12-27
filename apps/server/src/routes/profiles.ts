@@ -23,7 +23,7 @@ import {
   type SshReachabilityCheckFn,
 } from "../vpn/serverReachabilityProbe";
 import { mapPanelFenceError } from "../panel/panelFenceHttp";
-import { assertCanMutateRemoteNode } from "../panel/panelRemoteFence";
+import { assertCanMutateProfile } from "../panel/panelRemoteFence";
 import { buildSshExecUsingSpawn, type SshExecFn } from "../vpn/sshExec";
 import {
   getProfileMgmtTunnel,
@@ -171,6 +171,15 @@ function listAllProfiles(db: Database): VpnProfileRow[] {
       ORDER BY id ASC`,
     )
     .all();
+}
+
+/** SSH exec for mgmt-tunnel fence checks when VPN SSH is enabled at request wiring time. */
+export function resolveMgmtTunnelSshExec(
+  db: Database,
+  options: ProfilesRoutesOptions,
+): SshExecFn | undefined {
+  if (!getAppSettings(db).vpnSshEnabled) return options.sshExec;
+  return options.sshExec ?? buildSshExecUsingSpawn();
 }
 
 export function profilesRoutes(db: Database, env: ProfilesEnv, options: ProfilesRoutesOptions = {}) {
@@ -374,14 +383,8 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
       host: existing.host,
       port: existing.ssh_port,
     });
-    const sshTarget = {
-      host: clearEndpoint.host,
-      port: clearEndpoint.port,
-      user: existing.ssh_user,
-      password,
-    };
     try {
-      await assertCanMutateRemoteNode({ db, sshExec, ssh: sshTarget });
+      await assertCanMutateProfile(db, env.masterKey, sshExec, existing.id);
       const result = await runHostTeardown({
         profile: {
           id: existing.id,
@@ -635,7 +638,7 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
     profileMgmtTunnelRoutes(db, {
       masterKey: env.masterKey,
       localExec: options.mgmtTunnelLocalExec,
-      sshExec: options.sshExec,
+      sshExec: resolveMgmtTunnelSshExec(db, options),
     }),
   );
 

@@ -27,9 +27,14 @@ function collectPromoteWarningLines(result: PromoteResult | undefined): string[]
   if (repoint?.ok === false && repoint.detail?.trim()) {
     lines.push(repoint.detail.trim());
   }
+  const warningText = (repoint?.warnings ?? []).join(" ");
   for (const t of (repoint?.perTunnel ?? []).filter((x) => !x.ok)) {
     const label = t.label?.trim() || "node";
-    lines.push(`${label}: ${t.detail}`);
+    const line = `${label}: ${t.detail}`;
+    if (warningText.includes(t.detail) || (repoint?.warnings ?? []).some((w) => w.includes(line))) {
+      continue;
+    }
+    lines.push(line);
   }
   for (const s of (result?.stampResults ?? []).filter((x) => !x.ok)) {
     const label = s.name?.trim() || "node";

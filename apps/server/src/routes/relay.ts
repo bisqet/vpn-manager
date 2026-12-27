@@ -45,7 +45,7 @@ import { loginCookie } from "../xui/panelLoginCookie";
 import { buildPanelHttpsUrl, resolvePanelHostname } from "../net/panelAddress";
 import { encryptXuiSecretsJson } from "../crypto/xuiSecrets";
 import type { SshExecFn } from "../vpn/sshExec";
-import { assertCanMutateRemoteNode } from "../panel/panelRemoteFence";
+import { assertCanMutateProfile } from "../panel/panelRemoteFence";
 import { mapPanelFenceError } from "../panel/panelFenceHttp";
 
 type RelayRoutesOptions = {
@@ -502,8 +502,9 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
           user: exitProfile.ssh_user,
           password: exitPass,
         };
-        await assertCanMutateRemoteNode({ db, sshExec: opts.sshExec, ssh: entrySsh });
-        await assertCanMutateRemoteNode({ db, sshExec: opts.sshExec, ssh: exitSsh });
+        for (const profileId of new Set([row.entry_profile_id, row.exit_profile_id])) {
+          await assertCanMutateProfile(db, opts.masterKey, opts.sshExec, profileId);
+        }
         await opts.sshExec({
           ...entrySsh,
           remoteScript: buildChainTeardownScript(config, "entry", entryProfile.ssh_port, scope),

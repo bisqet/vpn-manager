@@ -5,7 +5,7 @@ import { buildRelayRollbackScript } from "../relay/relayRollback";
 import { decryptRelaySecrets } from "../relay/relaySecretsCrypto";
 import type { RelayPairConfig } from "../relay/types";
 import { probeRelayPairHealth } from "../relay/relayHealth";
-import { assertCanMutateRemoteNode } from "../panel/panelRemoteFence";
+import { assertCanMutateProfile } from "../panel/panelRemoteFence";
 import type { SshExecFn } from "../vpn/sshExec";
 
 async function profileConn(db: Database, masterKey: Uint8Array, profileId: number) {
@@ -64,11 +64,7 @@ export async function rollbackRelayPair(opts: {
   for (const side of sides) {
     const profileId = side === "entry" ? row.entry_profile_id : row.exit_profile_id;
     const conn = await profileConn(opts.db, opts.masterKey, profileId);
-    await assertCanMutateRemoteNode({
-      db: opts.db,
-      sshExec: opts.sshExec,
-      ssh: conn,
-    });
+    await assertCanMutateProfile(opts.db, opts.masterKey, opts.sshExec, profileId);
     const r = await opts.sshExec({
       ...conn,
       remoteScript: buildRelayRollbackScript(opts.stamp, side, config, secrets),

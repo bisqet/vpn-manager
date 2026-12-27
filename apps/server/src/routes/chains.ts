@@ -26,7 +26,7 @@ import {
 import { getAppSettings } from "../db/appSettings";
 import { buildExportV2, ExportNotFoundError } from "../export/buildExport";
 import { buildPanelHttpsUrl } from "../net/panelAddress";
-import { assertCanMutateRemoteNode } from "../panel/panelRemoteFence";
+import { assertCanMutateProfile } from "../panel/panelRemoteFence";
 import { mapPanelFenceError } from "../panel/panelFenceHttp";
 import { buildSshExecUsingSpawn } from "../vpn/sshExec";
 import { compensateCreatedInbounds } from "../xui/compensateChainProvision";
@@ -902,25 +902,7 @@ export function chainsRoutes(
     const knownHostsFile = getAppSettings(db).sshKnownHostsFile ?? undefined;
 
     const fenceHop = async (hop: (typeof hopProfiles)[number]) => {
-      const password = await decryptVpnPassword(
-        env.masterKey,
-        hop.ssh_password_ciphertext,
-        hop.ssh_password_nonce,
-      );
-      const endpoint = await resolveProfileSshEndpoint(db, hop.id, {
-        host: hop.host,
-        port: hop.ssh_port,
-      });
-      await assertCanMutateRemoteNode({
-        db,
-        sshExec,
-        ssh: {
-          host: endpoint.host,
-          port: endpoint.port,
-          user: hop.ssh_user,
-          password,
-        },
-      });
+      await assertCanMutateProfile(db, env.masterKey, sshExec, hop.id);
     };
 
     try {

@@ -30,9 +30,8 @@ import {
   applyMgmtTunnelPortal,
   type LocalExecFn,
 } from "../vpn/mgmtTunnelPortalApply";
-import { assertCanMutateRemoteNode } from "../panel/panelRemoteFence";
+import { assertCanMutateProfile } from "../panel/panelRemoteFence";
 import { mapPanelFenceError } from "../panel/panelFenceHttp";
-import { resolveProfileSshConnection } from "../panel/profileSshConn";
 import type { SshExecFn } from "../vpn/sshExec";
 
 export type MgmtTunnelRoutesOptions = {
@@ -223,8 +222,7 @@ export function profileMgmtTunnelRoutes(db: Database, opts: MgmtTunnelRoutesOpti
 
     if (opts.sshExec) {
       try {
-        const ssh = await resolveProfileSshConnection(db, opts.masterKey, id);
-        await assertCanMutateRemoteNode({ db, sshExec: opts.sshExec, ssh });
+        await assertCanMutateProfile(db, opts.masterKey, opts.sshExec, id);
       } catch (e) {
         const fenced = mapPanelFenceError(c, e);
         if (fenced) return fenced;
@@ -369,8 +367,7 @@ export function profileMgmtTunnelRoutes(db: Database, opts: MgmtTunnelRoutesOpti
 
     if (opts.sshExec) {
       try {
-        const ssh = await resolveProfileSshConnection(db, opts.masterKey, id);
-        await assertCanMutateRemoteNode({ db, sshExec: opts.sshExec, ssh });
+        await assertCanMutateProfile(db, opts.masterKey, opts.sshExec, id);
       } catch (e) {
         const fenced = mapPanelFenceError(c, e);
         if (fenced) return fenced;
