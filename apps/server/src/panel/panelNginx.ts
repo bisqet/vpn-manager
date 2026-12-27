@@ -411,5 +411,6 @@ export function renderPanelNginxApplyScript(vhostPath: string, vhostContentB64: 
 }
 
 export function panelPublicHealthCheckPath(slug: string): string {
-  return `${webBasePathPrefix(slug)}api/auth/me`;
+  if (slug === "") return "/api/auth/me";
+  return `/${slug}/api/auth/me`;
 }

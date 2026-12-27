@@ -24,7 +24,7 @@ export function captureSourcePanelState(db: Database): CapturedSourceState {
   };
 }
 
-const NEUTRALIZE_TARGET_SCRIPT = (appPort: number, slugPrefix: string) => `set -e
+const NEUTRALIZE_TARGET_SCRIPT = (appPort: number, healthPath: string) => `set -e
 systemctl stop vpn-manager.service 2>/dev/null || true
 DB=/var/lib/vpn-manager/vpn-manager.sqlite
 if [ -f "$DB" ] && command -v sqlite3 >/dev/null 2>&1; then
@@ -36,17 +36,17 @@ role=$(sqlite3 "$DB" "SELECT role FROM panel_control_plane WHERE id=1" 2>/dev/nu
 svc=$(systemctl is-active vpn-manager.service 2>/dev/null || echo unknown)
 echo REMOTE_ROLE=$role
 echo REMOTE_SVC=$svc
-curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:${appPort}${slugPrefix}api/auth/me || echo 000
+curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:${appPort}${healthPath} || echo 000
 `;
 
 export async function neutralizeTargetAsStandby(
   deps: Pick<PanelTransferDeps, "sshExec">,
   ssh: ProfileSshTarget,
   appPort: number,
-  slugPrefix: string,
+  healthPath: string,
 ): Promise<{ ok: boolean; detail: string; remoteRole: string }> {
   const res = await execSshWithMgmtTunnelFallback(deps.sshExec, ssh, {
-    remoteScript: NEUTRALIZE_TARGET_SCRIPT(appPort, slugPrefix),
+    remoteScript: NEUTRALIZE_TARGET_SCRIPT(appPort, healthPath),
     timeoutMs: 120_000,
   });
   const lines = res.stdout.split("\n");
@@ -68,7 +68,7 @@ export async function rollbackCutoverPreferSinglePrimary(opts: {
   captured: CapturedSourceState;
   attemptedEpoch: number;
   appPort: number;
-  slugPrefix: string;
+  healthPath: string;
   stepName: "rollback_source" | "rollback_primary";
   neutralizeTarget: boolean;
   onStepRecorded?: (step: TransferStepLog) => void;
@@ -82,7 +82,7 @@ export async function rollbackCutoverPreferSinglePrimary(opts: {
         opts.deps,
         opts.ssh,
         opts.appPort,
-        opts.slugPrefix,
+        opts.healthPath,
       );
       neutralized = n.ok;
       neutralDetail = n.detail;

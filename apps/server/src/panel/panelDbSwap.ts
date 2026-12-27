@@ -1,12 +1,11 @@
-import { webBasePathPrefix } from "../security/webBasePath";
+import { panelPublicHealthCheckPath } from "./panelNginx";
 
 export function renderWalSafeDbSwapScript(opts: {
   appPort: number;
   webBasePathSlug: string;
   healthPollSeconds?: number;
 }): string {
-  const slug = opts.webBasePathSlug;
-  const prefix = webBasePathPrefix(slug);
+  const healthPath = panelPublicHealthCheckPath(opts.webBasePathSlug);
   const pollMax = opts.healthPollSeconds ?? 30;
   return `set -euo pipefail
 DB=/var/lib/vpn-manager/vpn-manager.sqlite
@@ -79,7 +78,7 @@ sleep 2
 ok=0
 i=0
 while [ "$i" -lt ${pollMax} ]; do
-  code=$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:${opts.appPort}${prefix}api/auth/me" 2>/dev/null || echo 000)
+  code=$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:${opts.appPort}${healthPath}" 2>/dev/null || echo 000)
   if [ "$code" = "200" ] || [ "$code" = "401" ]; then
     ok=1
     break

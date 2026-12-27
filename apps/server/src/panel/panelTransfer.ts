@@ -913,7 +913,7 @@ chmod 700 /var/lib/vpn-manager 2>/dev/null || true
 systemctl daemon-reload
 systemctl enable --now vpn-manager.service
 sleep 2
-curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:${appPort}${webBasePathPrefix(slug)}api/auth/me || echo 000`;
+curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:${appPort}${panelPublicHealthCheckPath(slug)} || echo 000`;
   const enableRes = await remoteExec(deps.sshExec, ssh, enableScript, 120_000);
   const code = enableRes.stdout.trim().slice(-3);
   return code === "200" || code === "401";
@@ -1241,7 +1241,7 @@ echo BACKUP_OK`;
       captured: capturedSource,
       attemptedEpoch: nextEpoch,
       appPort,
-      slugPrefix: webBasePathPrefix(slug),
+      healthPath: panelPublicHealthCheckPath(slug),
       stepName: "rollback_source",
       neutralizeTarget: true,
       onStepRecorded: deps.onStepRecorded,

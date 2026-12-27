@@ -17,6 +17,7 @@ import {
   rollbackCutoverPreferSinglePrimary,
 } from "./panelCutoverRollback";
 import { findLocalPanelProfileId } from "./panelLocalProfile";
+import { panelPublicHealthCheckPath } from "./panelNginx";
 import { requirePublicPrimaryPanelUrl } from "./panelPublicUrl";
 import { repointMgmtTunnels } from "./repointMgmtTunnels";
 import { stampOwnerOnReachableProfiles } from "./ownerFence";
@@ -499,7 +500,7 @@ export async function switchPrimaryToStandby(
         captured: capturedSource,
         attemptedEpoch: nextEpoch,
         appPort,
-        slugPrefix: webBasePathPrefix(slug),
+        healthPath: panelPublicHealthCheckPath(slug),
         stepName: "rollback_primary",
         neutralizeTarget: true,
         onStepRecorded: deps.onStepRecorded,
