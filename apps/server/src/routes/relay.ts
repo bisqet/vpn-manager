@@ -29,6 +29,7 @@ import { buildEntryRelayApplyPhases, buildExitRelayApplyPhases } from "../relay/
 import { releasePortsForPair } from "../relay/portAllocator";
 import { buildChainTeardownScript, pairTeardownScope } from "../relay/relayTeardown";
 import { activeCdnFallback } from "../relay/cdnFallback/schema";
+import { isIsolatedRelayPair } from "../relay/isolatedRelay";
 import { usesXrayTieredBackbone } from "../relay/xrayTieredBackbone/transport";
 import { renderedRelayRemotePaths } from "../relay/relayApplyPaths";
 import { applyRelayPair } from "../relay/relayApply";
@@ -1001,6 +1002,15 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       .get(subId, id);
     if (!sub) return c.json({ error: "not found" }, 404);
     const config = parseConfig(pair.config_json);
+    if (isIsolatedRelayPair(config)) {
+      return c.json(
+        {
+          error:
+            "This relay pair uses unified panel subscriptions; use the user's global /sub/ subscription URL instead of a per-pair relay URL.",
+        },
+        409,
+      );
+    }
     const host = config.entryAddresses.ipv4;
     const port = config.reserved?.subscriptionHttpsPort ?? 8443;
     return c.json({

@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { buildExitDeploySftpFiles } from "./relayExitSubsDeploy";
+import type { RelayRenderContext } from "./relayRenderContext";
 import { buildRelaySubscriberArtifacts } from "./relayExitSubscriptionBuild";
 import { enrichRelaySubscriberArtifacts } from "./relaySubscriberRealityEnrich";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
@@ -98,6 +99,9 @@ export async function buildProvisionSubscriberExitFiles(input: {
   secrets: RelayPairSecrets;
   onHostFiles: Record<string, string>;
   skipVisionSidecar?: boolean;
+  renderCtx?: RelayRenderContext;
+  entryProfileId?: number;
+  exitProfileId?: number;
 }): Promise<{ files: Record<string, string>; secrets: RelayPairSecrets }> {
   const config = withEffectiveCdnConfig(input.db, input.config);
   const secrets = effectiveCdnSecrets(input.db, config, input.secrets);

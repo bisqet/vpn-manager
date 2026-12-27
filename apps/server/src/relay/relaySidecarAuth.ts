@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { normalizeVlessUuid } from "./relayPanelClientMerge";
 import { requireHy2ObfsSecrets, requireTuicTlsPaths } from "./relayRenderGuards";
-import { portOnSide, statsPort, type RelayRenderContext } from "./relayRenderContext";
+import { portOnSide, portOnSideOptional, statsPort, type RelayRenderContext } from "./relayRenderContext";
 import { deriveRelayStatsSecret, RELAY_STATS_PORTS } from "./relayStatsConfig";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { RU_HUB_SOCKS_PORT } from "./xrayTieredBackbone/constants";
@@ -389,6 +389,7 @@ export function renderExitXraySidecarConfig(input: {
   const xrayStatsPort = statsListen(ctx, "xrayExit", RELAY_STATS_PORTS.xrayExit);
   const h3Port = exitClientPort(ctx, "h3", 17443);
   const selfstealPort = exitClientPort(ctx, "selfsteal", 8443);
+  const selfstealCaddyPort = ctx ? portOnSideOptional(ctx, "exit", "selfsteal_caddy") ?? 8444 : 8444;
   const xrealityPort = exitClientPort(ctx, "xreality", 2053);
 
   return (
@@ -448,7 +449,7 @@ export function renderExitXraySidecarConfig(input: {
               xhttpSettings: { path: "/api/v2/sync", mode: "stream-one" },
               security: "reality",
               realitySettings: {
-                dest: "127.0.0.1:8444",
+                dest: `127.0.0.1:${selfstealCaddyPort}`,
                 serverNames: [input.tlsName],
                 privateKey: selfsteal.privateKeyB64,
                 shortIds: selfsteal.shortIds,
@@ -589,7 +590,8 @@ export function renderExitSidecarAuthFiles(input: {
           }
         : {}),
     }),
-    "/usr/local/sbin/vpn-relay-reload-sidecars.sh": renderSidecarReloadScript({ includeVision, includeExitXray, ctx }),
+    [ctx ? `/usr/local/sbin/vpn-relay-reload-sidecars-${ctx.pairNs}.sh` : "/usr/local/sbin/vpn-relay-reload-sidecars.sh"]:
+      renderSidecarReloadScript({ includeVision, includeExitXray, ctx }),
   };
   if (includeVision) {
     const vision = input.secrets.panelRealityByTag!["relay-vision"]!;

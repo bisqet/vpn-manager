@@ -15,6 +15,7 @@ import {
   type RelayRenderPairIds,
 } from "./relayRenderContext";
 import type { EffectiveBackboneNetworkMode } from "../vpn/networkEnvironment";
+import { isolatedSkipsPerPairSubsPipeline } from "./isolatedRelay";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import { renderXrayTieredEntryFiles, renderXrayTieredExitFiles } from "./xrayTieredBackbone/renderBundle";
 
@@ -59,7 +60,24 @@ function renderEntryFirewallFiles(
               }
             : {}),
         });
-  return { [fwScriptPath]: fwScript };
+  const out: Record<string, string> = { [fwScriptPath]: fwScript };
+  if (pathCtx) {
+    const fwUnit = renderCtx.entry.systemd.entryRelayFw;
+    out[`/etc/systemd/system/${fwUnit}`] = `[Unit]
+Description=vpn-manager entry relay firewall (${renderCtx.pairNs})
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=${fwScriptPath}
+
+[Install]
+WantedBy=multi-user.target
+`;
+  }
+  return out;
 }
 
 export function renderEntryRelayFiles(
@@ -78,7 +96,8 @@ export function renderEntryRelayFiles(
 
   const renderCtx = resolveRelayRenderContext(config, ctx, pairIds);
   const pathCtx = resolvePathCtx(config, renderCtx, ctx);
-  const entrySyncKey = pathCtx ? subsSyncKeyPath(renderCtx) : "/etc/vpn-subs/synckey";
+  const skipPerPairSubs = isolatedSkipsPerPairSubsPipeline(config);
+  const entrySyncKey = pathCtx && !skipPerPairSubs ? subsSyncKeyPath(renderCtx) : "/etc/vpn-subs/synckey";
 
   const files: Record<string, string> = {};
   if (usesXrayTieredBackbone(config)) {
@@ -89,12 +108,16 @@ export function renderEntryRelayFiles(
         renderXrayTieredEntryFiles(config, secrets, renderCtx, { effectiveBackboneMode }),
       ),
     );
-    files[entrySyncKey] = `${secrets.subscriptionSyncKey}\n`;
+    if (!skipPerPairSubs) {
+      files[entrySyncKey] = `${secrets.subscriptionSyncKey}\n`;
+    }
     Object.assign(files, renderEntryFirewallFiles(config, backbone, pathCtx, renderCtx));
-    Object.assign(
-      files,
-      filterSkippedPaths(config, renderEntryProvisionExtras(config, secrets, pathCtx)),
-    );
+    if (!skipPerPairSubs) {
+      Object.assign(
+        files,
+        filterSkippedPaths(config, renderEntryProvisionExtras(config, secrets, pathCtx)),
+      );
+    }
     return { files };
   }
   const serverSnap = config.adoption?.entryRatholeServerTomlSnapshot;
@@ -122,7 +145,8 @@ export function renderExitRelayFiles(
 
   const renderCtx = resolveRelayRenderContext(config, ctx, pairIds);
   const pathCtx = resolvePathCtx(config, renderCtx, ctx);
-  const exitSyncKey = pathCtx ? exitSubsSyncKeyPath(renderCtx) : "/root/vpn-subs/synckey";
+  const skipPerPairSubs = isolatedSkipsPerPairSubsPipeline(config);
+  const exitSyncKey = pathCtx && !skipPerPairSubs ? exitSubsSyncKeyPath(renderCtx) : "/root/vpn-subs/synckey";
 
   if (usesXrayTieredBackbone(config)) {
     Object.assign(
@@ -132,10 +156,15 @@ export function renderExitRelayFiles(
         renderXrayTieredExitFiles(config, secrets, renderCtx, { effectiveBackboneMode }),
       ),
     );
-    files[exitSyncKey] = `${secrets.subscriptionSyncKey}\n`;
+    if (!skipPerPairSubs) {
+      files[exitSyncKey] = `${secrets.subscriptionSyncKey}\n`;
+    }
     Object.assign(
       files,
-      filterSkippedPaths(config, renderExitProvisionExtras(config, secrets, [], opts, pathCtx)),
+      filterSkippedPaths(
+        config,
+        renderExitProvisionExtras(config, secrets, [], opts, pathCtx, skipPerPairSubs),
+      ),
     );
     return { files };
   }

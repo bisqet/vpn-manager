@@ -2,7 +2,11 @@ import { renderGeoRefreshScript, renderGeoRefreshServiceUnit, renderGeoRefreshTi
 import { isSidecarPathSkipped, nginxSubsPathsForConfig } from "./liveImportMerge";
 import { renderTransactionalNginxSnippetApplyScript } from "./relayNginxTransactional";
 import {
+  exitRuexitFwScriptPath,
+  exitRuexitNftPath,
   portOnSide,
+  portOnSideOptional,
+  sidecarInstallScriptPath,
   statsPort,
   subsBundleTunnelPort,
   subsPromoteScriptPath,
@@ -111,7 +115,7 @@ function statsPortForRender(
   return ctx ? statsPort(ctx, key) : legacy;
 }
 
-function renderRuexitAwgNft(config: RelayPairConfig): string {
+function renderRuexitAwgNft(config: RelayPairConfig, ctx?: RelayRenderContext): string {
   const snap = config.adoption?.ruexitAwgNftSnapshot?.trim();
   if (snap) return snap.endsWith("\n") ? snap : `${snap}\n`;
   if (config.adoption && !config.relayE2eDockerMode) {
@@ -120,7 +124,8 @@ function renderRuexitAwgNft(config: RelayPairConfig): string {
   const iface = config.adoption?.awgIfaceName ?? "awg0";
   const prefixes = config.adoption?.ruNftIpv4Prefixes ?? ["198.51.100.0/24"];
   const elements = prefixes.join(", ");
-  return `table ip ruexit_awg {
+  const table = ctx ? `ruexit_awg_${ctx.pairNs}` : "ruexit_awg";
+  return `table ip ${table} {
   set ru4 { type ipv4_addr; flags interval; elements { ${elements} } }
   chain prerouting {
     type nat hook prerouting priority -110; policy accept;
@@ -130,17 +135,18 @@ function renderRuexitAwgNft(config: RelayPairConfig): string {
 `;
 }
 
-function renderRuexitFwScript(config: RelayPairConfig): string {
+function renderRuexitFwScript(config: RelayPairConfig, ctx?: RelayRenderContext): string {
   const snap = config.adoption?.exitVpnRuexitFwScriptSnapshot?.trim();
   if (snap) return snap.endsWith("\n") ? snap : `${snap}\n`;
   const iface = config.adoption?.awgIfaceName ?? "awg0";
+  const nftPath = ctx ? exitRuexitNftPath(ctx) : "/etc/vpn-relay/ruexit-awg.nft";
   return `#!/bin/bash
 set -euo pipefail
 iptables -C INPUT -p tcp --dport 10882 ! -i ${iface} -j DROP 2>/dev/null || \\
   iptables -I INPUT 1 -p tcp --dport 10882 ! -i ${iface} -j DROP
 ip6tables -C INPUT -p tcp --dport 10882 -j DROP 2>/dev/null || \\
   ip6tables -I INPUT 1 -p tcp --dport 10882 -j DROP
-nft -f /etc/vpn-relay/ruexit-awg.nft
+nft -f ${nftPath}
 `;
 }
 
@@ -258,6 +264,7 @@ export function renderExitProvisionExtras(
   subscribers: { token: string; disabled: boolean }[] = [],
   opts?: { skipVisionSidecar?: boolean },
   ctx?: RelayRenderContext,
+  skipPerPairSubs?: boolean,
 ): Record<string, string> {
   const tls = config.exitAddresses.tlsName ?? "example.com";
   const obfs = requireHy2ObfsSecrets(secrets, config, "hy2");
@@ -336,15 +343,15 @@ export function renderExitProvisionExtras(
     }),
     [`${selfstealDir}/Caddyfile`]: `{
   auto_https disable_redirects
-  https_port 8444
+  https_port ${ctx ? (portOnSideOptional(ctx, "exit", "selfsteal_caddy") ?? 8444) : 8444}
 }
 ${tls} {
   tls ${config.sidecarTls?.verified && config.sidecarTls?.domain?.trim() ? `${certPath} ${keyPath}` : "internal"}
   respond "ok" 200
 }
 `,
-    "/etc/vpn-relay/ruexit-awg.nft": renderRuexitAwgNft(config),
-    "/usr/local/sbin/vpn-ruexit-fw.sh": renderRuexitFwScript(config),
+    [ctx ? exitRuexitNftPath(ctx) : "/etc/vpn-relay/ruexit-awg.nft"]: renderRuexitAwgNft(config, ctx),
+    [ctx ? exitRuexitFwScriptPath(ctx) : "/usr/local/sbin/vpn-ruexit-fw.sh"]: renderRuexitFwScript(config, ctx),
     [`${SYSTEMD}/${hy2Unit}`]: systemdUnitAfterNetwork(
       "vpn-manager Hysteria2 exit sidecar",
       `[Service]
@@ -392,17 +399,20 @@ WantedBy=multi-user.target
         `[Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/local/sbin/vpn-ruexit-fw.sh
+        ExecStart=${ctx ? exitRuexitFwScriptPath(ctx) : "/usr/local/sbin/vpn-ruexit-fw.sh"}
 [Install]
 WantedBy=multi-user.target
 `,
       ),
-    [exitSubsUsersJsonPath(ctx)]: renderExitSubsUsersJson(config, []),
   };
-  if (!config.adoption?.skipSidecarInstallScript) {
-    files["/usr/local/sbin/vpn-relay-install-sidecars.sh"] = renderExitSidecarInstallScript(config);
+  if (!skipPerPairSubs) {
+    files[exitSubsUsersJsonPath(ctx)] = renderExitSubsUsersJson(config, []);
   }
-  if (!config.adoption?.skipExitSubsPipeline) {
+  const installScriptPath = ctx ? sidecarInstallScriptPath(ctx) : "/usr/local/sbin/vpn-relay-install-sidecars.sh";
+  if (!config.adoption?.skipSidecarInstallScript) {
+    files[installScriptPath] = renderExitSidecarInstallScript(config);
+  }
+  if (!config.adoption?.skipExitSubsPipeline && !skipPerPairSubs) {
     files["/usr/local/bin/vpn-subs-build-exit"] = renderExitSubsBuildScript();
     files["/usr/local/lib/vpn-subs/exit-bundle-http.py"] = renderExitSubsHttpServerPy(
       secrets.subscriptionSyncKey,

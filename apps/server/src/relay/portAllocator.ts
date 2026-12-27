@@ -53,6 +53,14 @@ export const CLIENT_PORT_SPECS: PortPurposeSpec[] = [
   { purpose: "vision", protocol: "tcp", bindScope: "public", basePort: 36_000, side: "exit", category: "client" },
   { purpose: "selfsteal", protocol: "tcp", bindScope: "public", basePort: 37_000, side: "entry", category: "client" },
   { purpose: "selfsteal", protocol: "tcp", bindScope: "public", basePort: 37_000, side: "exit", category: "client" },
+  {
+    purpose: "selfsteal_caddy",
+    protocol: "tcp",
+    bindScope: "loopback",
+    basePort: 39_000,
+    side: "exit",
+    category: "client",
+  },
   { purpose: "yahoo", protocol: "tcp", bindScope: "public", basePort: 38_000, side: "entry", category: "client", optional: true },
   { purpose: "yahoo", protocol: "tcp", bindScope: "public", basePort: 38_000, side: "exit", category: "client", optional: true },
   {

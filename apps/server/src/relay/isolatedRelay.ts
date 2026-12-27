@@ -1,0 +1,17 @@
+import type { RelayPairConfig } from "./types";
+import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
+
+/** Pair uses per-pair ports, paths, and systemd names (`config.allocatedPorts`). */
+export function isIsolatedRelayPair(config: RelayPairConfig): boolean {
+  return Boolean(config.allocatedPorts) && usesXrayTieredBackbone(config);
+}
+
+/** Already-applied legacy pairs must not be migrated to isolated allocation on later applies. */
+export function pairStaysLegacyOnApply(config: RelayPairConfig, lastApplyAt: string | null): boolean {
+  return lastApplyAt != null && !config.allocatedPorts;
+}
+
+/** Isolated pairs use the panel unified subscription URL; skip per-pair subs HTTP/sync on hosts. */
+export function isolatedSkipsPerPairSubsPipeline(config: RelayPairConfig): boolean {
+  return isIsolatedRelayPair(config);
+}

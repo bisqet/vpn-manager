@@ -12,6 +12,7 @@ import {
   mergeHealthSnapshot,
   parseExitHealthProbeOutput,
 } from "./healthProbe";
+import { buildRelayRenderContext } from "./relayRenderContext";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import type { RelayHealthSnapshot } from "./types";
 
@@ -51,11 +52,20 @@ export async function probeRelayPairHealth(opts: {
     .get(opts.relayPairId);
   if (!row) throw new Error("not found");
   const config = JSON.parse(row.config_json) as import("./types").RelayPairConfig;
+  const renderCtx = config.allocatedPorts
+    ? buildRelayRenderContext({
+        pairId: opts.relayPairId,
+        entryProfileId: row.entry_profile_id,
+        exitProfileId: row.exit_profile_id,
+        config,
+      })
+    : undefined;
   const checkedAt = new Date().toISOString();
   const entryTarget = await profileConn(opts.db, opts.masterKey, row.entry_profile_id);
   const exitTarget = await profileConn(opts.db, opts.masterKey, row.exit_profile_id);
+  const tiered = usesXrayTieredBackbone(config);
   const entryRes = await execSshWithMgmtTunnelFallback(opts.sshExec, entryTarget, {
-    remoteScript: buildEntryHealthProbeScript(),
+    remoteScript: buildEntryHealthProbeScript(renderCtx),
     timeoutMs: 60_000,
   });
   const exitRes = await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
@@ -63,7 +73,8 @@ export async function probeRelayPairHealth(opts: {
       entryIpv4: config.entryAddresses.ipv4,
       entryIpv6: config.entryAddresses.ipv6,
       controlPort: config.backbone?.ratholeControlPort ?? 24680,
-      xrayTieredBackbone: usesXrayTieredBackbone(config),
+      xrayTieredBackbone: tiered,
+      renderCtx,
     }),
     timeoutMs: 60_000,
   });

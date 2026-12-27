@@ -1,6 +1,9 @@
 import type { Database } from "bun:sqlite";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
+import { buildExitSubsSftpFiles } from "./relayExitSubsDeploy";
+import { isIsolatedRelayPair } from "./isolatedRelay";
 import { buildRelayRenderContext } from "./relayRenderContext";
+import { renderExitSidecarAuthFiles } from "./relaySidecarAuth";
 import { fetchRemoteFiles } from "./relayRemote";
 import type { SshExecFn } from "../vpn/sshExec";
 import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
@@ -66,7 +69,8 @@ export async function buildRelayDesiredState(opts: {
   subscriberApply?: { mutation?: RelaySubscriberMutation };
 }): Promise<RelayDesiredState> {
   const dockerE2e = process.env.RELAY_E2E_LOCAL_XRAY === "1";
-  const skipExitSubsPipeline = opts.config.adoption?.skipExitSubsPipeline === true;
+  const isolatedPair = isIsolatedRelayPair(opts.config);
+  const skipExitSubsPipeline = opts.config.adoption?.skipExitSubsPipeline === true || isolatedPair;
   let secrets = await ensureRelaySecretsForRender(opts.config, opts.secrets);
   let exitHasWorkingPanel = false;
   try {
@@ -200,7 +204,24 @@ export async function buildRelayDesiredState(opts: {
     }
   }
 
-  if (!skipExitSubsPipeline) {
+  if (isolatedPair && subsRows.length > 0) {
+    const refreshed = await buildExitSubsSftpFiles({
+      db: opts.db,
+      relayPairId: opts.relayPairId,
+      config: opts.config,
+      secrets,
+      renderCtx,
+    });
+    void refreshed;
+    const sidecarFiles = renderExitSidecarAuthFiles({
+      config: opts.config,
+      secrets,
+      subscribers: sidecarSubs,
+      skipVisionSidecar: exitHasWorkingPanel,
+      ctx: renderCtx,
+    });
+    exitDesired = { ...exitDesired, ...sidecarFiles };
+  } else if (!skipExitSubsPipeline) {
     const exitDeploy = await buildProvisionSubscriberExitFiles({
       db: opts.db,
       relayPairId: opts.relayPairId,
@@ -208,6 +229,9 @@ export async function buildRelayDesiredState(opts: {
       secrets,
       onHostFiles: exitActual,
       skipVisionSidecar: exitHasWorkingPanel,
+      entryProfileId: pairIds.entryProfileId,
+      exitProfileId: pairIds.exitProfileId,
+      renderCtx,
     });
     secrets = exitDeploy.secrets;
     exitDesired = { ...exitDesired, ...exitDeploy.files };

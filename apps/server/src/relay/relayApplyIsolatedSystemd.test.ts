@@ -116,7 +116,7 @@ describe("isolated relay apply systemd + rollback", () => {
     expect(cleanup).toContain("vpn-geo-refresh-entry.timer");
   });
 
-  test("entry subs sync script uses allocated tunnel port and pair promote path", async () => {
+  test("isolated pair does not render per-pair entry subs sync pipeline", async () => {
     const { config, ctx } = isolatedFixture();
     const secrets = await generateRelayPairSecrets();
     const entryFiles = renderEntryRelayFiles(config, secrets, undefined, undefined, ctx, {
@@ -124,10 +124,9 @@ describe("isolated relay apply systemd + rollback", () => {
       entryProfileId: ctx.entryProfileId,
       exitProfileId: ctx.exitProfileId,
     }).files;
-    const syncKey = Object.keys(entryFiles).find((p) => p.includes("vpn-subs-sync-p3"))!;
-    const syncScript = entryFiles[syncKey]!;
-    expect(syncScript).not.toContain(":8445/");
-    expect(syncScript).toContain(config.allocatedPorts!.entry.subs!.port.toString());
-    expect(syncScript).toContain("/usr/local/bin/vpn-subs-promote-p3");
+  const paths = Object.keys(entryFiles);
+  expect(paths.some((p) => p.includes("vpn-subs-sync"))).toBe(false);
+  expect(paths.some((p) => p.includes("vpn-subs-http"))).toBe(false);
+  expect(paths.some((p) => p.includes("vpn-subs-promote"))).toBe(false);
   });
 });

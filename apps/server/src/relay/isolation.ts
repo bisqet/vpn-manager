@@ -64,6 +64,7 @@ export type IsolatedPaths = {
     sidecarVision: string;
     sidecarSelfsteal: string;
     sidecarXrayExit: string;
+    backboneXrayExit: string;
   };
 };
 
@@ -115,6 +116,7 @@ export function resolveIsolatedPaths(
       sidecarVision: `test-vless-vision-${pairNs}.service`,
       sidecarSelfsteal: `test-selfsteal-caddy-${pairNs}.service`,
       sidecarXrayExit: `test-xray-exit-${pairNs}.service`,
+      backboneXrayExit: `vpn-backbone-xray-exit-${bbNs}.service`,
     },
   };
 }

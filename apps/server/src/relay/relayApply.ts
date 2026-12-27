@@ -48,6 +48,8 @@ import { assertRelayApplyHealthOrThrow } from "./healthProbe";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import type { RelayPairConfig } from "./types";
 import { compensatePanelMutations, type PanelMutationLedgerEntry } from "../xui/panelClientCompensate";
+import { isolatedSkipsPerPairSubsPipeline, pairStaysLegacyOnApply } from "./isolatedRelay";
+import { sidecarReloadScriptPath } from "./relayRenderContext";
 import { ensureRelayPairPortsOnApply } from "./relayPairPortsPreApply";
 
 const e2eXrayConfigPath = "/usr/local/etc/xray/e2e-config.json";
@@ -105,9 +107,12 @@ export async function applyRelayPair(opts: {
         secrets_nonce: Uint8Array;
         entry_profile_id: number;
         exit_profile_id: number;
+        last_apply_at: string | null;
       },
       [number]
-    >("SELECT * FROM relay_pairs WHERE id = ?")
+    >(
+      "SELECT config_json, secrets_ciphertext, secrets_nonce, entry_profile_id, exit_profile_id, last_apply_at FROM relay_pairs WHERE id = ?",
+    )
     .get(opts.relayPairId);
   if (!row) throw new Error("relay pair not found");
 
@@ -131,7 +136,11 @@ export async function applyRelayPair(opts: {
   );
 
   let persistedConfig = storedConfig;
-  if (!storedConfig.adoption && usesXrayTieredBackbone(storedConfig)) {
+  if (
+    !storedConfig.adoption &&
+    usesXrayTieredBackbone(storedConfig) &&
+    !pairStaysLegacyOnApply(storedConfig, row.last_apply_at)
+  ) {
     const portsApply = await ensureRelayPairPortsOnApply({
       db: opts.db,
       masterKey: opts.masterKey,
@@ -236,7 +245,8 @@ export async function applyRelayPair(opts: {
 
   const dockerE2e = process.env.RELAY_E2E_LOCAL_XRAY === "1";
   const forceExitDeploy = process.env.RELAY_E2E_FORCE_EXIT_DEPLOY === "1";
-  const skipExitSubsPipeline = config.adoption?.skipExitSubsPipeline === true;
+  const skipExitSubsPipeline =
+    config.adoption?.skipExitSubsPipeline === true || isolatedSkipsPerPairSubsPipeline(config);
   const subscriberApply = opts.subscriberApply;
 
   const desiredState = await buildRelayDesiredState({
@@ -618,7 +628,13 @@ done
     );
   }
 
-  if (renderCtx && !dockerE2e && exitChangedSet.size > 0 && entryChangedSet.size > 0) {
+  if (
+    renderCtx &&
+    !isolatedSkipsPerPairSubsPipeline(config) &&
+    !dockerE2e &&
+    exitChangedSet.size > 0 &&
+    entryChangedSet.size > 0
+  ) {
     const subsSyncScript = subsSyncScriptPath(renderCtx);
     const subsTouched = [...entryChangedSet].some(
       (p) =>
@@ -646,24 +662,29 @@ ${buildEntrySubsSyncPostExitShell(renderCtx)}`,
   }
 
   const exitE2eXrayChanged = dockerE2e && exitChangedSet.has(e2eXrayConfigPath);
-  if (exitChangedSet.size > 0 && (!skipExitSubsPipeline || subscriberApply || exitE2eXrayChanged)) {
+  if (exitChangedSet.size > 0 && (!skipExitSubsPipeline || subscriberApply || exitE2eXrayChanged || renderCtx)) {
+    const reloadScript = renderCtx
+      ? sidecarReloadScriptPath(renderCtx)
+      : "/usr/local/sbin/vpn-relay-reload-sidecars.sh";
+    const buildExitSubs = isolatedSkipsPerPairSubsPipeline(config) ? "" : `
+  if [ -x /usr/local/bin/vpn-subs-build-exit ]; then
+    /usr/local/bin/vpn-subs-build-exit
+  fi`;
     const reload = await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
       remoteScript: `set -euo pipefail
 if [ -f /docker/e2e-mode ]; then
   /docker/e2e-relay-activate.sh exit
 else
-  if [ -x /usr/local/sbin/vpn-relay-reload-sidecars.sh ]; then
-    /usr/local/sbin/vpn-relay-reload-sidecars.sh
-  fi
-  if [ -x /usr/local/bin/vpn-subs-build-exit ]; then
-    /usr/local/bin/vpn-subs-build-exit
-  fi
+  if [ -x ${reloadScript} ]; then
+    ${reloadScript}
+  fi${buildExitSubs}
 fi
 `,
       timeoutMs: 120_000,
     });
     if (reload.code !== 0) {
-      throw new Error(`exit subs reload: ${reload.stderr || reload.stdout}`);
+      const detail = (reload.stderr || reload.stdout).trim() || `exit code ${reload.code}`;
+      throw new Error(`exit subs reload: ${detail}`);
     }
   }
 

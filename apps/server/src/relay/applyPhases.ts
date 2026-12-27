@@ -5,6 +5,7 @@ import { pairFwScriptPath } from "./relayRenderContext";
 import { backboneLayout } from "./relayBackboneLayout";
 import {
   buildBackupScript,
+  relayApplyPathContext,
   buildEntryBackboneWatchdogPreflightShell,
   buildOrphanUnitCleanupShell,
   buildRestartUnitsShell,
@@ -174,11 +175,16 @@ function requireFileExistsInDeploy(path: string): string {
 }
 
 export function buildEntryRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayApplyPhase[] {
+  const backupUnits = entryRelayUnitNamesForContext(opts.renderCtx);
+  const orphanAfterBackup =
+    opts.renderCtx && !opts.dockerE2e
+      ? buildOrphanUnitCleanupShell(backupUnits, { geoRefreshEntryTimer: true })
+      : "";
   const phases: RelayApplyPhase[] = [
     {
       id: "backup",
       title: "Backup existing relay configs",
-      script: buildBackupScript(opts.backupStamp, opts.backupPaths, entryRelayUnitNamesForContext(opts.renderCtx)),
+      script: `${buildBackupScript(opts.backupStamp, opts.backupPaths, backupUnits)}${orphanAfterBackup ? `\n${orphanAfterBackup}` : ""}`,
     },
     {
       id: "install_bins",
@@ -190,15 +196,6 @@ export function buildEntryRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayAppl
       }),
     },
   ];
-  if (opts.renderCtx && !opts.dockerE2e) {
-    phases.push({
-      id: "orphan_unit_cleanup",
-      title: "Stop orphaned units for this pair",
-      script: `set -euo pipefail
-${buildOrphanUnitCleanupShell(entryRelayUnitNamesForContext(opts.renderCtx), { geoRefreshEntryTimer: true })}
-`,
-    });
-  }
   const entryBackboneJson =
     opts.renderCtx && opts.xrayTieredBackbone
       ? backboneLayout(opts.renderCtx).xrayConfigPath
@@ -220,8 +217,7 @@ ${buildOrphanUnitCleanupShell(entryRelayUnitNamesForContext(opts.renderCtx), { g
 ${requireFileExistsInDeploy(entryBackboneJson)}
 ${requireFileExistsInDeploy(entryLadderPath)}
 ${requireFileExistsInDeploy(entryUdpBridgePath)}
-${buildStopAndDisableLegacyVpnFastShell()}
-${buildRemoveLegacyFastConfigShell()}
+${opts.renderCtx ? "" : `${buildStopAndDisableLegacyVpnFastShell()}\n${buildRemoveLegacyFastConfigShell()}`}
 `
         : `set -euo pipefail
 ${requireFileExistsInDeploy(`${RELAY_ETC_DIR}/rathole-server.toml`)}
@@ -279,8 +275,7 @@ if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh entry; fi
       title: "Reload systemd and restart affected entry units",
       script: `set -euo pipefail
 ${entryChmodLines}
-${buildStopAndDisableLegacyVpnFastShell()}
-${buildRemoveLegacyFastConfigShell()}
+${opts.renderCtx ? "" : `${buildStopAndDisableLegacyVpnFastShell()}\n${buildRemoveLegacyFastConfigShell()}\n`}
 systemctl daemon-reload
 ${entryEnable}
 ${buildRestartUnitsShell(entryRestartUnits, {
@@ -292,7 +287,7 @@ ${buildRestartUnitsShell(entryRestartUnits, {
       phases.push({
         id: "post_restart_health",
         title: "Verify entry health after restarts",
-        script: buildRelayApplyHealthGateScript("entry"),
+        script: buildRelayApplyHealthGateScript("entry", { renderCtx: opts.renderCtx }),
       });
     }
   }
@@ -314,11 +309,15 @@ systemctl reload nginx
 }
 
 export function buildExitRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayApplyPhase[] {
+  const pathCtx = relayApplyPathContext(opts.renderCtx);
+  const backupUnits = exitRelayUnitNamesForContext(opts.renderCtx);
+  const orphanAfterBackup =
+    opts.renderCtx && !opts.dockerE2e ? buildOrphanUnitCleanupShell(backupUnits) : "";
   const phases: RelayApplyPhase[] = [
     {
       id: "backup",
       title: "Backup exit relay configs",
-      script: buildBackupScript(opts.backupStamp, opts.backupPaths, exitRelayUnitNamesForContext(opts.renderCtx)),
+      script: `${buildBackupScript(opts.backupStamp, opts.backupPaths, backupUnits)}${orphanAfterBackup ? `\n${orphanAfterBackup}` : ""}`,
     },
     {
       id: "install_bins",
@@ -333,22 +332,13 @@ export function buildExitRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayApply
       }),
     },
   ];
-  if (opts.renderCtx && !opts.dockerE2e) {
-    phases.push({
-      id: "orphan_unit_cleanup",
-      title: "Stop orphaned units for this pair",
-      script: `set -euo pipefail
-${buildOrphanUnitCleanupShell(exitRelayUnitNamesForContext(opts.renderCtx))}
-`,
-    });
-  }
   if (opts.xrayTieredBackbone && hasChanged(opts, (p) => p.includes("tier2"))) {
     phases.push({
       id: "tier2_cert",
       title: "Provision tier2 TLS (sslip.io or custom domain)",
       script: `set -euo pipefail
-chmod +x /usr/local/sbin/vpn-backbone-tier2-cert.sh
-/usr/local/sbin/vpn-backbone-tier2-cert.sh
+chmod +x ${pathCtx.tier2CertScriptPath}
+${pathCtx.tier2CertScriptPath}
 `,
     });
   }
@@ -363,11 +353,11 @@ command -v xray >/dev/null || true
 mkdir -p /opt/vpn-manager/test-tuic /opt/vpn-manager/test-hy2
 `
         : `set -euo pipefail
-if [ ! -x /usr/local/sbin/vpn-relay-install-sidecars.sh ]; then
-  echo "missing vpn-relay-install-sidecars.sh on adopted host"; exit 1
+if [ ! -x ${pathCtx.sidecarInstallScriptPath} ]; then
+  echo "missing ${pathCtx.sidecarInstallScriptPath} on adopted host"; exit 1
 fi
-chmod +x /usr/local/sbin/vpn-relay-install-sidecars.sh
-/usr/local/sbin/vpn-relay-install-sidecars.sh
+chmod +x ${pathCtx.sidecarInstallScriptPath}
+${pathCtx.sidecarInstallScriptPath}
 chmod +x /usr/local/bin/vpn-subs-build-exit 2>/dev/null || true
 `,
     });
@@ -383,8 +373,7 @@ chmod +x /usr/local/bin/vpn-subs-build-exit 2>/dev/null || true
       script: opts.xrayTieredBackbone
         ? `set -euo pipefail
 ${requireFileExistsInDeploy(exitBackboneJson)}
-${buildStopAndDisableLegacyVpnFastShell()}
-${buildRemoveLegacyFastConfigShell()}
+${opts.renderCtx ? "" : `${buildStopAndDisableLegacyVpnFastShell()}\n${buildRemoveLegacyFastConfigShell()}`}
 `
         : `set -euo pipefail
 cur=${opts.backboneActive ?? "v6"}
@@ -416,7 +405,7 @@ fi
     xrayTieredBackbone: opts.xrayTieredBackbone,
     renderCtx: opts.renderCtx,
   });
-  const stopLegacyExitVpnFast = buildStopLegacyExitVpnFastBeforeXrayShell();
+  const stopLegacyExitVpnFast = opts.renderCtx ? "" : buildStopLegacyExitVpnFastBeforeXrayShell();
   const exitEnable = systemdEnableNowShell(exitChanged);
   const exitChmodLines = [
     exitChanged.has("/usr/local/sbin/vpn-backbone-watch.sh")
@@ -447,7 +436,7 @@ fi
       script: `set -euo pipefail
 ${exitChmodLines}
 ${stopLegacyExitVpnFast}
-${buildRemoveLegacyFastConfigShell()}
+${opts.renderCtx ? "" : `${buildRemoveLegacyFastConfigShell()}\n`}
 systemctl daemon-reload
 ${exitEnable}
 ${buildRestartUnitsShell(exitRestartUnits, { daemonReload: false })}`,
@@ -459,6 +448,7 @@ ${buildRestartUnitsShell(exitRestartUnits, { daemonReload: false })}`,
         script: buildRelayApplyHealthGateScript("exit", {
           ...opts.healthProbe,
           xrayTieredBackbone: opts.xrayTieredBackbone,
+          renderCtx: opts.renderCtx,
         }),
       });
     }
@@ -466,7 +456,7 @@ ${buildRestartUnitsShell(exitRestartUnits, { daemonReload: false })}`,
   const exitSubsUserTreeChanged = [...(opts.changedPaths ?? [])].some((p) =>
     p.startsWith("/root/vpn-subs/users/"),
   );
-  if (!opts.skipExitSubsPipeline && exitSubsUserTreeChanged) {
+  if (!opts.skipExitSubsPipeline && !opts.renderCtx && exitSubsUserTreeChanged) {
     phases.push({
       id: "publish_subs",
       title: "Build exit subscription bundle tarball",

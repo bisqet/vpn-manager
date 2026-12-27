@@ -7,6 +7,8 @@ import {
   XRAY_BACKBONE_EXIT_SYSTEMD_UNIT,
 } from "./xrayTieredBackbone/constants";
 import { RELAY_ETC_DIR } from "./defaults";
+import { backboneLayout } from "./relayBackboneLayout";
+import type { RelayRenderContext } from "./relayRenderContext";
 
 export type ParsedHealthProbe = {
   backboneActive: BackboneStack | null;
@@ -64,10 +66,20 @@ export type ExitHealthProbeOpts = {
   controlPort: number;
   /** When true, remote is known to use Xray tiered backbone (apply health gate). */
   xrayTieredBackbone?: boolean;
+  renderCtx?: RelayRenderContext;
 };
 
 /** Bash fragment: sets shell var `tiered_exit` to 0 or 1. */
-export function buildExitTieredDetectionShell(): string {
+export function buildExitTieredDetectionShell(renderCtx?: RelayRenderContext): string {
+  if (renderCtx) {
+    const layout = backboneLayout(renderCtx);
+    const unit = layout.xrayExitUnit;
+    const cfg = layout.xrayExitConfigPath;
+    return `tiered_exit=0
+if [ -f ${cfg} ] || systemctl list-unit-files ${unit} 2>/dev/null | grep -qE '^[^[:space:]]+'; then
+  tiered_exit=1
+fi`;
+  }
   return `tiered_exit=0
 if [ -f ${XRAY_BACKBONE_CONFIG_PATH} ] || [ -f ${XRAY_BACKBONE_EXIT_LEGACY_CONFIG_PATH} ]; then
   tiered_exit=1
@@ -81,10 +93,17 @@ export function buildExitHealthProbeScript(opts?: ExitHealthProbeOpts): string {
   const entryIpv6 = opts?.entryIpv6 ?? "";
   const port = opts?.controlPort ?? 24680;
   const forceTiered = opts?.xrayTieredBackbone === true;
+  const renderCtx = opts?.renderCtx;
   const { probeSuccessMin, probeTimeoutSec } = BACKBONE_WATCH_DEFAULTS;
   const tieredBlock = forceTiered
     ? "tiered_exit=1"
-    : buildExitTieredDetectionShell();
+    : buildExitTieredDetectionShell(renderCtx);
+  const exitBackboneUnit = renderCtx
+    ? backboneLayout(renderCtx).xrayExitUnit
+    : XRAY_BACKBONE_EXIT_SYSTEMD_UNIT;
+  const activeTierPath = renderCtx
+    ? `${backboneLayout(renderCtx).entryEtc}/backbone.active`
+    : BACKBONE_ACTIVE_TIER_PATH;
   return `set -euo pipefail
 RELAY=${RELAY_ETC_DIR}
 RU4='${entryIpv4}'
@@ -114,8 +133,8 @@ else
   v4_ok=
 fi
 if [ "$tiered_exit" = 1 ]; then
-  systemctl is-active --quiet ${XRAY_BACKBONE_EXIT_SYSTEMD_UNIT} && relay_ok=1 || true
-  [ -f ${BACKBONE_ACTIVE_TIER_PATH} ] && cur=$(cat ${BACKBONE_ACTIVE_TIER_PATH} | tr -d '[:space:]')
+  systemctl is-active --quiet ${exitBackboneUnit} && relay_ok=1 || true
+  [ -f ${activeTierPath} ] && cur=$(cat ${activeTierPath} | tr -d '[:space:]')
   fast_ok=1
 else
   systemctl is-active --quiet vpn-relay.service && relay_ok=1 || true
@@ -155,18 +174,6 @@ export function assertRelayApplyHealthOrThrow(
   }
 }
 
-export function buildEntryHealthProbeScript(): string {
-  return `set -euo pipefail
-relay_ok=0
-if [ -f ${XRAY_BACKBONE_CONFIG_PATH} ]; then
-  systemctl is-active --quiet vpn-backbone.service && relay_ok=1 || true
-else
-  systemctl is-active --quiet vpn-relay.service && relay_ok=1 || true
-fi
-echo DETAIL=entry_relay:$relay_ok
-`;
-}
-
 export type RelayApplyHealthGateOpts = ExitHealthProbeOpts;
 
 /** Fails the shell when backbone or core units are unhealthy after apply restarts. */
@@ -175,8 +182,9 @@ export function buildRelayApplyHealthGateScript(
   opts?: RelayApplyHealthGateOpts,
 ): string {
   if (side === "entry") {
+    const entryProbe = buildEntryHealthProbeScript(opts?.renderCtx);
     return `set -euo pipefail
-probe=$(${buildEntryHealthProbeScript()})
+probe=$(${entryProbe})
 echo "$probe"
 echo "$probe" | grep -q 'entry_relay:1' || { echo "entry relay unhealthy" >&2; exit 1; }
 `;
@@ -190,6 +198,7 @@ echo "$probe" | grep -q 'entry_relay:1' || { echo "entry relay unhealthy" >&2; e
     entryIpv6,
     controlPort,
     xrayTieredBackbone: xrayTiered,
+    renderCtx: opts?.renderCtx,
   });
   if (xrayTiered) {
     return `set -euo pipefail
@@ -210,5 +219,29 @@ if [ "$cur" = v6 ]; then
 else
   echo "$probe" | grep -q 'V4_OK=1' || { echo "v4 backbone probe failed" >&2; exit 1; }
 fi
+`;
+}
+
+export function buildEntryHealthProbeScript(renderCtx?: RelayRenderContext): string {
+  if (renderCtx) {
+    const layout = backboneLayout(renderCtx);
+    return `set -euo pipefail
+relay_ok=0
+if [ -f ${layout.xrayConfigPath} ]; then
+  systemctl is-active --quiet ${layout.backboneUnit} && relay_ok=1 || true
+else
+  systemctl is-active --quiet ${renderCtx.entry.systemd.entryRelay} && relay_ok=1 || true
+fi
+echo DETAIL=entry_relay:$relay_ok
+`;
+  }
+  return `set -euo pipefail
+relay_ok=0
+if [ -f ${XRAY_BACKBONE_CONFIG_PATH} ]; then
+  systemctl is-active --quiet vpn-backbone.service && relay_ok=1 || true
+else
+  systemctl is-active --quiet vpn-relay.service && relay_ok=1 || true
+fi
+echo DETAIL=entry_relay:$relay_ok
 `;
 }

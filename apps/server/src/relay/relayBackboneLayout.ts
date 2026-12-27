@@ -20,6 +20,7 @@ export type BackboneLayout = {
   udpBridgePath: string;
   udpExitPath: string;
   ladderPath: string;
+  exitLadderPath: string;
   activeTierPath: string;
   tier2StatePath: string;
   tier2NginxConfPath: string;
@@ -63,6 +64,7 @@ export function backboneLayout(ctx: RelayRenderContext): BackboneLayout {
     udpBridgePath: `${entryEtc}/backbone-udp-bridge.json`,
     udpExitPath: `${exitEtc}/backbone-udp-exit.json`,
     ladderPath: `${entryEtc}/backbone-ladder.json`,
+    exitLadderPath: `${exitEtc}/backbone-ladder.json`,
     activeTierPath: `${entryEtc}/backbone.active-tier`,
     tier2StatePath: `${entryEtc}/tier2-provisioned.json`,
     tier2NginxConfPath: ctx.exit.nginxBackboneTier2Conf,
@@ -92,6 +94,6 @@ export function backboneLayout(ctx: RelayRenderContext): BackboneLayout {
     backboneUdpBridgeUnit: ctx.entry.systemd.backboneUdpBridge,
     backboneUdpExitUnit: ctx.exit.systemd.backboneUdpExit,
     backboneWatchdogUnit: ctx.entry.systemd.backboneWatchdog,
-    xrayExitUnit: ctx.exit.systemd.sidecarXrayExit,
+    xrayExitUnit: ctx.exit.systemd.backboneXrayExit,
   };
 }
