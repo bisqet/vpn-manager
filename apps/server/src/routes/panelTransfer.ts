@@ -1,9 +1,12 @@
 import type { Database } from "bun:sqlite";
 import { Hono } from "hono";
 import {
+  dismissLastPromote,
   getPanelControlPlane,
   isPrimaryPanel,
   parseLastTransfer,
+  recordLastPromote,
+  resolveLastPromoteForStatus,
   standbyMirrorFromRow,
 } from "../panel/controlPlaneDb";
 import {
@@ -24,6 +27,7 @@ import {
   beginPanelTransferJob,
   failPanelTransferJob,
   finishPanelTransferJob,
+  getActivePanelTransferJob,
   getPanelTransferJob,
   panelTransferJobBusy,
   pushPanelTransferJobStep,
@@ -50,6 +54,8 @@ function statusDto(db: Database) {
     lastFencedAt: row.last_fenced_at,
     lastFencedReason: row.last_fenced_reason,
     lastTransfer: parseLastTransfer(row.last_transfer_json),
+    lastPromote: resolveLastPromoteForStatus(db),
+    activeJob: getActivePanelTransferJob(),
     standbyMirror: standbyMirrorFromRow(row),
   };
 }
@@ -377,27 +383,85 @@ export function panelTransferRoutes(db: Database, opts: PanelTransferRouteOption
       return c.json({ error: "Invalid JSON" }, 400);
     }
     const jobId = beginPanelTransferJob("promote");
+    const panelBeforePromote = getPanelControlPlane(db);
     const deps = defaultPanelTransferDeps({
       sshExec: opts.sshExec,
       databasePath: opts.databasePath,
       masterKey: opts.masterKey,
       copyFileToRemote: buildCopyFileToRemoteViaSsh(opts.sshExec),
+      onStepRecorded: (step) => pushPanelTransferJobStep(jobId, step),
     });
     void (async () => {
       try {
-        const promoted = await promoteStandbyPanel(db, deps, { instanceId: body.instanceId });
-        finishPanelTransferJob(jobId, {
-          ...statusDto(db),
-          stampResults: promoted.stampResults,
-          repoint: promoted.repoint,
-          previousEpoch: promoted.before.epoch,
-        }, true);
+        const promoted = await promoteStandbyPanel(db, deps, {
+          instanceId: body.instanceId,
+          jobId,
+        });
+        recordLastPromote(db, {
+          at: new Date().toISOString(),
+          jobId,
+          durationMs: promoted.durationMs,
+          steps: promoted.steps,
+          panelInstanceId: promoted.after.instance_id,
+          panelEpoch: promoted.after.epoch,
+          status: "ok",
+          result: {
+            stampResults: promoted.stampResults,
+            repoint: promoted.repoint,
+            warnings: promoted.warnings,
+            dnsReminders: promoted.dnsReminders,
+            previousEpoch: promoted.before.epoch,
+            epoch: promoted.after.epoch,
+          },
+        });
+        finishPanelTransferJob(
+          jobId,
+          {
+            ...statusDto(db),
+            stampResults: promoted.stampResults,
+            repoint: promoted.repoint,
+            warnings: promoted.warnings,
+            dnsReminders: promoted.dnsReminders,
+            previousEpoch: promoted.before.epoch,
+          },
+          true,
+        );
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         failPanelTransferJob(jobId, msg);
+        const failed = getPanelTransferJob(jobId);
+        const startedMs = failed?.startedAt ? Date.parse(failed.startedAt) : Date.now();
+        recordLastPromote(db, {
+          at: new Date().toISOString(),
+          jobId,
+          durationMs: Math.max(0, Date.now() - startedMs),
+          steps: failed?.steps ?? [],
+          panelInstanceId: panelBeforePromote.instance_id,
+          panelEpoch: panelBeforePromote.epoch,
+          status: "fail",
+          result: { error: msg, warnings: [] },
+        });
       }
     })();
     return c.json({ jobId, status: "running" }, 202);
+  });
+
+  app.post("/last-promote/dismiss", async (c) => {
+    let body: { jobId?: string } = {};
+    try {
+      const text = await c.req.text();
+      if (text.trim()) body = JSON.parse(text) as { jobId?: string };
+    } catch {
+      return c.json({ error: "Invalid JSON" }, 400);
+    }
+    if (!body.jobId?.trim()) {
+      return c.json({ error: "jobId is required" }, 400);
+    }
+    const dismissed = dismissLastPromote(db, body.jobId.trim());
+    if (!dismissed) {
+      return c.json({ error: "No matching last promote to dismiss" }, 404);
+    }
+    return c.json({ ok: true });
   });
 
   return app;

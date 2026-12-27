@@ -80,7 +80,6 @@ describe("repointMgmtTunnels tunnel local port", () => {
       newPanelHost: "panel.example",
       runPortalLocally: true,
       bannerProbe: async (port) => port === 22_100,
-      postScheduleDelayMs: 0,
     });
 
     const tunnelCalls = calls.filter((c) => c.host === "127.0.0.1" && c.port === 22_100);

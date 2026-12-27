@@ -15,4 +15,7 @@ export function migratePanelHardeningIfNeeded(db: Database): void {
       `ALTER TABLE panel_control_plane ADD COLUMN standby_source_profile_id INTEGER REFERENCES vpn_profiles(id) ON DELETE SET NULL`,
     );
   }
+  if (!cols.includes("last_promote_json")) {
+    db.exec(`ALTER TABLE panel_control_plane ADD COLUMN last_promote_json TEXT`);
+  }
 }

@@ -10,6 +10,7 @@ import { renderPanelNginxRollbackScript } from "./panelNginx";
 import { buildRecommendedPanelUrl } from "./panelPublicUrl";
 import {
   buildMgmtTunnelPanelHostPatchSql,
+  createStagedCommitArchive,
   defaultPanelTransferDeps,
   executePanelTransfer,
   runPanelTransferPreflight,
@@ -21,6 +22,9 @@ import { createApp } from "../index";
 import { SESSION_COOKIE } from "../auth/cookie";
 
 const masterKey = new Uint8Array(32).fill(9);
+
+/** Valid 40-hex commit id used across panel transfer / standby mocks. */
+const MOCK_PANEL_COMMIT_SHA = "deadbeef1234567890deadbeef1234567890abcd";
 
 async function seedProfile(db: Database) {
   const enc = await encryptVpnPassword(masterKey, "pw");
@@ -56,12 +60,19 @@ function defaultTestLocalExec() {
   return async ({ cmd }: { cmd: string[]; cwd?: string; timeoutMs?: number }) => {
     const joined = cmd.join(" ");
     if (joined.includes("git rev-parse")) {
-      return { exitCode: 0, stdout: "deadbeef1234567890\n", stderr: "" };
+      return { exitCode: 0, stdout: `${MOCK_PANEL_COMMIT_SHA}\n`, stderr: "" };
     }
     if (joined.includes("git archive")) {
       const oIdx = cmd.indexOf("-o");
       if (oIdx >= 0 && cmd[oIdx + 1]) {
         await writeFile(cmd[oIdx + 1], gzipSync(Buffer.from("x")));
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }
+    if (cmd[0] === "tar" && cmd.includes("-czf")) {
+      const oIdx = cmd.indexOf("-czf");
+      if (oIdx >= 0 && cmd[oIdx + 1]) {
+        await writeFile(cmd[oIdx + 1], gzipSync(Buffer.from("archive-tree")));
       }
       return { exitCode: 0, stdout: "", stderr: "" };
     }
@@ -130,6 +141,15 @@ function happySshExec(): SshExecFn {
     }
     if (remoteScript.includes("cat /etc/machine-id")) {
       return { code: 0, stdout: "remote-test-machine-id\n", stderr: "" };
+    }
+    if (
+      remoteScript.includes(".vpn-manager-staged-commit") &&
+      remoteScript.includes("tr -d")
+    ) {
+      return { code: 0, stdout: `${MOCK_PANEL_COMMIT_SHA}\n`, stderr: "" };
+    }
+    if (remoteScript.includes("tar -xzf") || remoteScript.includes("STAGE_CODE_OK")) {
+      return { code: 0, stdout: "STAGE_CODE_OK\n", stderr: "" };
     }
     if (remoteScript.includes("git clone")) {
       return { code: 0, stdout: "STAGE_CODE_OK\n", stderr: "" };
@@ -362,6 +382,63 @@ describe("panelTransfer", () => {
       expect(result.steps.some((s) => s.step === "rollback_source" && s.status === "ok")).toBe(true);
     }
   }, 120_000);
+
+  test("archive-installed repoRoot stages via tar and can execute transfer", async () => {
+    const archiveRoot = join("/tmp", `pt-archive-src-${Date.now()}`);
+    await mkdir(join(archiveRoot, "apps/server"), { recursive: true });
+    await writeFile(join(archiveRoot, "package.json"), '{"name":"vpn-manager"}\n', "utf8");
+    await writeFile(join(archiveRoot, ".vpn-manager-staged-commit"), `${MOCK_PANEL_COMMIT_SHA}\n`, "utf8");
+
+    let codeArchiveUploads = 0;
+    const baseCopy = deps.copyFileToRemote;
+    deps.sshExec = async (args) => {
+      if (args.remoteScript.includes("HAS_UNIT=")) {
+        return {
+          code: 0,
+          stdout:
+            "HAS_UNIT=1\nHAS_SQLITE=1\nHAS_OPT=0\nSVC=active\nREMOTE_INSTANCE=archive-cutover-instance\nREMOTE_ROLE=primary\nREMOTE_EPOCH=1\n",
+          stderr: "",
+        };
+      }
+      if (args.remoteScript.includes("SELECT role||")) {
+        return { code: 0, stdout: "primary|2|archive-cutover-instance\n", stderr: "" };
+      }
+      return happySshExec()(args);
+    };
+    deps = {
+      ...deps,
+      repoRoot: archiveRoot,
+      copyFileToRemote: async (args) => {
+        if (args.localPath.endsWith(".tar.gz")) codeArchiveUploads += 1;
+        await baseCopy(args);
+      },
+      localExec: defaultTestLocalExec(),
+    };
+
+    const result = await executePanelTransfer(db, deps, {
+      targetProfileId: 1,
+      conflictStrategy: "backup_and_replace",
+      retireSource: false,
+    });
+    expect(result.ok).toBe(true);
+    expect(codeArchiveUploads).toBeGreaterThan(0);
+    if (result.ok) {
+      expect(result.steps.some((s) => s.step === "stage_code" && s.status === "ok")).toBe(true);
+    }
+  }, 120_000);
+
+  test("createStagedCommitArchive without .git reads marker and runs tar", async () => {
+    const archiveRoot = join("/tmp", `pt-archive-tar-${Date.now()}`);
+    await mkdir(archiveRoot, { recursive: true });
+    await writeFile(join(archiveRoot, "README.md"), "staged panel\n", "utf8");
+    await writeFile(join(archiveRoot, ".vpn-manager-staged-commit"), MOCK_PANEL_COMMIT_SHA, "utf8");
+
+    const staged = await createStagedCommitArchive(deps, archiveRoot);
+    expect(staged.commitSha).toBe(MOCK_PANEL_COMMIT_SHA);
+    const bytes = await Bun.file(staged.localPath).arrayBuffer();
+    expect(bytes.byteLength).toBeGreaterThan(0);
+    await deps.localExec({ cmd: ["rm", "-f", staged.localPath] });
+  });
 
   test("configure_nginx provisions subscription vhost and rolls back both on nginx -t failure", async () => {
     patchAppSettings(db, { subscriptionBaseUrl: "https://sub.example.test" });

@@ -155,8 +155,9 @@ function ProtectedLayout() {
   const isMoreRouteActive = mobileMoreNav.some((item) => location.pathname.startsWith(item.path));
 
   return (
-    <div className="vm-shell">
+    <div className="vm-app-shell">
       <StandbyBanner />
+      <div className="vm-shell">
       <header className="vm-mobile-header">
         <div className="vm-mobile-header-brand">
           <span className="vm-mobile-header-title">VPN Manager</span>
@@ -264,6 +265,7 @@ function ProtectedLayout() {
           </div>
         </div>
       ) : null}
+      </div>
     </div>
   );
 }

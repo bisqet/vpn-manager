@@ -551,11 +551,29 @@ export function renderMgmtBridgeRepointScheduleScript(args: {
   const dialPort = Math.max(1, Math.min(65535, Math.floor(args.panelDialPort)));
   const backupFile = `/etc/vpn-manager-mgmt/bridge.json.repoint-bak-${safeId}`;
   const jobPath = `/etc/vpn-manager-mgmt/repoint-${safeId}.sh`;
+  const statusPath = `/etc/vpn-manager-mgmt/repoint-${safeId}.status`;
+  const lockPath = `/etc/vpn-manager-mgmt/repoint-${safeId}.lock`;
   const detachedBody = renderMgmtBridgeRepointDetachedJobScript(safeId);
   return `set -euo pipefail
 SERVICE=${MGMT_BRIDGE_SERVICE_NAME}
 if ! systemctl cat "$SERVICE" >/dev/null 2>&1; then
   echo BRIDGE_REPOINT_SKIP=not_installed
+  exit 0
+fi
+NEW_CFG=${shellSingleQuote(newCfg)}
+BACKUP=${shellSingleQuote(backupFile)}
+JOB_PATH=${shellSingleQuote(jobPath)}
+STATUS_PATH=${shellSingleQuote(statusPath)}
+LOCK_PATH=${shellSingleQuote(lockPath)}
+install -d -m 700 /etc/vpn-manager-mgmt
+exec 9>"$LOCK_PATH"
+FLOCK_WAIT_SEC=30
+if ! flock -w "$FLOCK_WAIT_SEC" 9; then
+  echo BRIDGE_REPOINT_LOCK_TIMEOUT repoint_id=${safeId} >&2
+  exit 2
+fi
+if [ -f "$STATUS_PATH" ] || [ -f "$JOB_PATH" ]; then
+  echo BRIDGE_REPOINT_SCHEDULED repoint_id=${safeId} idempotent=1
   exit 0
 fi
 OLD_PID=$(systemctl show -p MainPID --value "$SERVICE" 2>/dev/null || echo 0)
@@ -567,23 +585,30 @@ if [ -z "$XRAY_BIN" ]; then
   echo BRIDGE_REPOINT_SKIP=no_xray >&2
   exit 1
 fi
-install -d -m 700 /etc/vpn-manager-mgmt
-rm -f /etc/vpn-manager-mgmt/repoint-*.status 2>/dev/null || true
-rm -f /etc/vpn-manager-mgmt/repoint-*.ack 2>/dev/null || true
-rm -f /etc/vpn-manager-mgmt/repoint-*.sh 2>/dev/null || true
-rm -f /etc/vpn-manager-mgmt/bridge.json.repoint-bak-* 2>/dev/null || true
-NEW_CFG=${shellSingleQuote(newCfg)}
-BACKUP=${shellSingleQuote(backupFile)}
-JOB_PATH=${shellSingleQuote(jobPath)}
-cat > "$NEW_CFG" <<'VPN_MANAGER_BRIDGE_REPOINT_EOF'
+RESUME=0
+if [ -f "$BACKUP" ]; then
+  RESUME=1
+fi
+if [ "$RESUME" = 0 ]; then
+  cat > "$NEW_CFG" <<'VPN_MANAGER_BRIDGE_REPOINT_EOF'
 ${args.bridgeConfigJson}
 VPN_MANAGER_BRIDGE_REPOINT_EOF
-chmod 600 "$NEW_CFG"
-"$XRAY_BIN" run -test -c "$NEW_CFG"
-if [ -f ${MGMT_BRIDGE_CONFIG_PATH} ]; then
-  cp -a ${MGMT_BRIDGE_CONFIG_PATH} "$BACKUP"
+  chmod 600 "$NEW_CFG"
+  "$XRAY_BIN" run -test -c "$NEW_CFG"
+  if [ ! -f "$BACKUP" ]; then
+    if [ -f ${MGMT_BRIDGE_CONFIG_PATH} ]; then
+      cp -a ${MGMT_BRIDGE_CONFIG_PATH} "$BACKUP"
+    fi
+  fi
+  mv -f "$NEW_CFG" ${MGMT_BRIDGE_CONFIG_PATH}
+else
+  cat > "$NEW_CFG" <<'VPN_MANAGER_BRIDGE_REPOINT_EOF'
+${args.bridgeConfigJson}
+VPN_MANAGER_BRIDGE_REPOINT_EOF
+  chmod 600 "$NEW_CFG"
+  "$XRAY_BIN" run -test -c "$NEW_CFG"
+  mv -f "$NEW_CFG" ${MGMT_BRIDGE_CONFIG_PATH}
 fi
-mv -f "$NEW_CFG" ${MGMT_BRIDGE_CONFIG_PATH}
 cat > "$JOB_PATH" <<'VPN_MANAGER_BRIDGE_REPOINT_JOB_EOF'
 ${detachedBody}
 VPN_MANAGER_BRIDGE_REPOINT_JOB_EOF
@@ -595,11 +620,12 @@ if ! systemd-run --on-active=2s --collect --timer-property=AccuracySec=1s \\
   /bin/bash "$JOB_PATH" </dev/null >/dev/null 2>&1; then
   if [ -f "$BACKUP" ]; then
     cp -a "$BACKUP" ${MGMT_BRIDGE_CONFIG_PATH}
+    rm -f "$BACKUP"
   fi
   rm -f "$JOB_PATH"
   exit 1
 fi
-echo BRIDGE_REPOINT_SCHEDULED repoint_id=${safeId} old_pid=$OLD_PID
+echo BRIDGE_REPOINT_SCHEDULED repoint_id=${safeId} old_pid=$OLD_PID resume=$RESUME
 `;
 }
 

@@ -10,6 +10,8 @@ export type SshExecArgs = {
   password: string;
   remoteScript: string;
   timeoutMs: number;
+  /** SSH handshake ready timeout (defaults to min(60s, timeoutMs)). */
+  readyTimeoutMs?: number;
   knownHostsFile?: string;
   /** Max stdout/stderr bytes captured; 0 = unlimited (for large file fetches). */
   stdoutLimit?: number;
@@ -72,6 +74,7 @@ export function buildSshExecUsingSpawn(): SshExecFn {
         finish(e, null);
       });
 
+      const readyCap = args.readyTimeoutMs ?? Math.min(SSH_READY_TIMEOUT_MS, args.timeoutMs);
       conn.connect(
         buildSsh2ConnectOptions({
           host: args.host,
@@ -79,7 +82,7 @@ export function buildSshExecUsingSpawn(): SshExecFn {
           username: args.user,
           password: args.password,
           knownHostsFile: args.knownHostsFile,
-          readyTimeoutMs: Math.min(SSH_READY_TIMEOUT_MS, args.timeoutMs),
+          readyTimeoutMs: readyCap,
         }),
       );
     });

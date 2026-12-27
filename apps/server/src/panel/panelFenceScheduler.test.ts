@@ -36,13 +36,12 @@ describe("panelFenceScheduler", () => {
     stopPanelFenceScheduler();
   });
 
-  test("tick stops scheduler when panel is no longer primary", async () => {
+  test("tick is a no-op when panel is not primary (scheduler stays running)", async () => {
     startPanelFenceScheduler(db, sshExec, masterKey);
     setPanelRole(db, { role: "standby", lastFencedReason: "test" });
     await panelFenceSchedulerTick(db, sshExec, masterKey);
-    startPanelFenceScheduler(db, sshExec, masterKey);
-    stopPanelFenceScheduler();
     expect(panelFenceSchedulerTickInFlight()).toBe(false);
+    stopPanelFenceScheduler();
   });
 
   test("tryPanelFenceSchedulerRun skips while panel transfer job is busy", async () => {

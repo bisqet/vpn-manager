@@ -23,29 +23,20 @@ export type MgmtCdnWsPathErrorCode =
   | typeof MGMT_CDN_WS_PATH_INVALID_CODE
   | typeof MGMT_CDN_WS_PATH_CONFLICT_CODE;
 
-export class MgmtCdnWsSharedPathConflictError extends Error {
-  readonly code = MGMT_CDN_WS_PATH_CONFLICT_CODE;
-
-  constructor(
-    message: string,
-    readonly panelPath: string,
-  ) {
-    super(message);
-    this.name = "MgmtCdnWsSharedPathConflictError";
-  }
-}
-
 /** Returns an error message when the normalized path is not allowed for writes. */
 export function validateMgmtCdnPathStructure(normalizedPath: string): string | null {
   if (normalizedPath === "/" || /^\/+$/.test(normalizedPath)) {
     return CDN_PATH_ROOT_REJECTED;
   }
+  if (normalizedPath.length > 1 && normalizedPath.endsWith("/")) {
+    return "Path must not end with a trailing slash";
+  }
   if (normalizedPath.includes("//")) {
     return "Path must not contain empty segments (//)";
   }
   const segments = normalizedPath.split("/");
-  if (segments.some((seg) => seg === "..")) {
-    return "Path must not contain .. segments";
+  if (segments.some((seg) => seg === ".." || seg === ".")) {
+    return "Path must not contain . or .. segments";
   }
   if (!/^\/[a-zA-Z0-9._~/-]*$/.test(normalizedPath)) {
     return "Path may only contain URL-safe characters";

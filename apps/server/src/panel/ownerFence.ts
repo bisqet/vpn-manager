@@ -5,6 +5,8 @@ import { execSshWithMgmtTunnelFallback } from "../vpn/mgmtTunnelTransport";
 import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
 import type { SshExecFn } from "../vpn/sshExec";
 import { getAppSettings } from "../db/appSettings";
+import { formatSshErrorMessage, isSshTransportError } from "../vpn/sshTransportErrors";
+import type { TransferStepNodeRef } from "./panelTransfer";
 
 export const OWNER_JSON_PATH = "/etc/vpn-manager/owner.json";
 
@@ -150,12 +152,32 @@ export type StampProfileResult = {
   detail: string;
 };
 
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    for (;;) {
+      const i = next;
+      next += 1;
+      if (i >= items.length) return;
+      results[i] = await fn(items[i]!, i);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
 export async function stampOwnerOnReachableProfiles(opts: {
   db: Database;
   masterKey: Uint8Array;
   sshExec: SshExecFn;
   instanceId: string;
   epoch: number;
+  onNodeStamped?: (node: TransferStepNodeRef, result: StampProfileResult) => void;
 }): Promise<StampProfileResult[]> {
   const settings = getAppSettings(opts.db);
   if (!settings.vpnSshEnabled) {
@@ -168,26 +190,45 @@ export async function stampOwnerOnReachableProfiles(opts: {
     )
     .all();
 
-  const results: StampProfileResult[] = [];
-  for (const row of rows) {
+  return mapWithConcurrency(rows, 4, async (row) => {
     const name = row.label;
+    const node: TransferStepNodeRef = { profileId: row.id, label: name };
     try {
       const conn = await resolveProfileSshConnection(opts.db, opts.masterKey, row.id);
-      const readRes = await execSshWithMgmtTunnelFallback(opts.sshExec, conn, {
-        remoteScript: READ_OWNER_SCRIPT,
-        timeoutMs: 30_000,
-      });
+      let readRes: { code: number; stdout: string; stderr: string };
+      try {
+        readRes = await execSshWithMgmtTunnelFallback(opts.sshExec, conn, {
+          remoteScript: READ_OWNER_SCRIPT,
+          timeoutMs: 15_000,
+          readyTimeoutMs: 8_000,
+          maxAttempts: 2,
+        });
+      } catch (readErr) {
+        const msg = formatSshErrorMessage(readErr);
+        if (isSshTransportError(msg)) {
+          const result: StampProfileResult = {
+            profileId: row.id,
+            name,
+            ok: false,
+            detail: `read transport error: ${msg}`,
+          };
+          opts.onNodeStamped?.(node, result);
+          return result;
+        }
+        throw readErr;
+      }
       const readCode = readRes.code;
       if (readCode === 0) {
         const remote = parseOwnerJson(readRes.stdout);
         if (remote && remote.epoch > opts.epoch) {
-          results.push({
+          const result: StampProfileResult = {
             profileId: row.id,
             name,
             ok: false,
             detail: `skip: remote epoch ${remote.epoch} > ${opts.epoch}`,
-          });
-          continue;
+          };
+          opts.onNodeStamped?.(node, result);
+          return result;
         }
       }
       const stamp: OwnerStamp = {
@@ -198,22 +239,28 @@ export async function stampOwnerOnReachableProfiles(opts: {
       const payloadB64 = Buffer.from(JSON.stringify(stamp), "utf8").toString("base64");
       const writeRes = await execSshWithMgmtTunnelFallback(opts.sshExec, conn, {
         remoteScript: WRITE_OWNER_SCRIPT(payloadB64),
-        timeoutMs: 30_000,
+        timeoutMs: 15_000,
+        readyTimeoutMs: 8_000,
+        maxAttempts: 2,
       });
       if (writeRes.code !== 0) {
-        results.push({
+        const result: StampProfileResult = {
           profileId: row.id,
           name,
           ok: false,
           detail: writeRes.stderr?.slice(0, 200) || "ssh write failed",
-        });
-      } else {
-        results.push({ profileId: row.id, name, ok: true, detail: "stamped" });
+        };
+        opts.onNodeStamped?.(node, result);
+        return result;
       }
+      const result = { profileId: row.id, name, ok: true, detail: "stamped" };
+      opts.onNodeStamped?.(node, result);
+      return result;
     } catch (e) {
       const detail = e instanceof Error ? e.message : String(e);
-      results.push({ profileId: row.id, name, ok: false, detail });
+      const result = { profileId: row.id, name, ok: false, detail };
+      opts.onNodeStamped?.(node, result);
+      return result;
     }
-  }
-  return results;
+  });
 }

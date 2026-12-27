@@ -5,7 +5,10 @@ import {
   bumpPanelEpoch,
   getPanelControlPlane,
   isPrimaryPanel,
+  dismissLastPromote,
+  recordLastPromote,
   recordLastTransfer,
+  resolveLastPromoteForStatus,
   setPanelRole,
   setStandbyTargetProfile,
 } from "./controlPlaneDb";
@@ -53,6 +56,75 @@ describe("controlPlaneDb", () => {
     expect(bumped.instance_id).toBe("new-instance-id");
     expect(bumped.standby_source_url).toBeNull();
     expect(bumped.last_fenced_reason).toBeNull();
+  });
+
+  test("resolveLastPromoteForStatus hides stale success on standby", () => {
+    const row = getPanelControlPlane(db);
+    recordLastPromote(db, {
+      at: new Date().toISOString(),
+      jobId: "job-ok",
+      durationMs: 1,
+      steps: [],
+      panelInstanceId: row.instance_id,
+      panelEpoch: row.epoch,
+      status: "ok",
+      result: {},
+    });
+    setPanelRole(db, { role: "standby", standbySourceUrl: "https://p.example/" });
+    expect(resolveLastPromoteForStatus(db)).toBeNull();
+  });
+
+  test("resolveLastPromoteForStatus shows failed promote on standby", () => {
+    const row = getPanelControlPlane(db);
+    setPanelRole(db, { role: "standby", standbySourceUrl: "https://p.example/" });
+    recordLastPromote(db, {
+      at: new Date().toISOString(),
+      jobId: "job-fail",
+      durationMs: 1,
+      steps: [],
+      panelInstanceId: row.instance_id,
+      panelEpoch: getPanelControlPlane(db).epoch,
+      status: "fail",
+      result: { error: "boom" },
+    });
+    const visible = resolveLastPromoteForStatus(db);
+    expect(visible?.jobId).toBe("job-fail");
+    expect(visible?.status).toBe("fail");
+  });
+
+  test("resolveLastPromoteForStatus shows success only for matching primary epoch", () => {
+    const before = getPanelControlPlane(db);
+    const bumped = bumpPanelEpoch(db, { instanceId: "new-inst" });
+    recordLastPromote(db, {
+      at: new Date().toISOString(),
+      jobId: "job-primary",
+      durationMs: 1,
+      steps: [],
+      panelInstanceId: bumped.instance_id,
+      panelEpoch: bumped.epoch,
+      status: "ok",
+      result: { warnings: [] },
+    });
+    expect(resolveLastPromoteForStatus(db)?.jobId).toBe("job-primary");
+    bumpPanelEpoch(db, { instanceId: "new-inst" });
+    expect(resolveLastPromoteForStatus(db)).toBeNull();
+    void before;
+  });
+
+  test("dismissLastPromote clears only matching job id", () => {
+    recordLastPromote(db, {
+      at: new Date().toISOString(),
+      jobId: "job-x",
+      durationMs: 1,
+      steps: [],
+      panelInstanceId: getPanelControlPlane(db).instance_id,
+      panelEpoch: 1,
+      status: "fail",
+      result: { error: "x" },
+    });
+    expect(dismissLastPromote(db, "job-y")).toBe(false);
+    expect(dismissLastPromote(db, "job-x")).toBe(true);
+    expect(getPanelControlPlane(db).last_promote_json).toBeNull();
   });
 
   test("recordLastTransfer and standby target profile", () => {
