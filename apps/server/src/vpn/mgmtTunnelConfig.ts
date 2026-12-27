@@ -489,6 +489,9 @@ export function renderPanelConnectionEstablishedBashFunction(
         return 0
       fi
     done
+    if ss -H -tn state established 2>/dev/null | grep -qE ":\${port}([[:space:]]|\$)"; then
+      return 0
+    fi
     sleep 1
   done
   return 1
@@ -511,7 +514,7 @@ OLD_PID="\${OLD_PID:-0}"
 PANEL_DIAL_HOST="\${PANEL_DIAL_HOST:-}"
 PANEL_DIAL_PORT="\${PANEL_DIAL_PORT:-0}"
 
-${renderPanelConnectionEstablishedBashFunction(30)}
+${renderPanelConnectionEstablishedBashFunction(45)}
 
 restore_and_fail() {
   local reason="$1"
@@ -525,7 +528,7 @@ restore_and_fail() {
 }
 
 systemctl restart "$SERVICE" || restore_and_fail restart_failed
-sleep 5
+sleep 10
 if ! systemctl is-active --quiet "$SERVICE" 2>/dev/null; then
   systemctl status "$SERVICE" --no-pager -n 8 >&2 || true
   restore_and_fail service_inactive

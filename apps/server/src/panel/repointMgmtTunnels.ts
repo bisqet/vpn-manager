@@ -391,11 +391,11 @@ export async function repointMgmtTunnels(opts: {
   }
 
   return {
-    ok: true,
+    ok: failed.length === 0,
     detail:
       failed.length === 0
         ? `Repointed ${perTunnel.length} tunnel(s)`
-        : `Partial: ${failed.map((f) => f.label).join(", ")}`,
+        : `Partial: ${failed.map((f) => `${f.label}: ${f.detail}`).join("; ")}`,
     perTunnel,
     warnings,
   };

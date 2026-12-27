@@ -717,9 +717,23 @@ async function runSuite(docker: string, runIndex: number) {
     if (epochAfterPromote <= epochAfterXfer) {
       fail(`promote should bump epoch (${epochAfterXfer} -> ${epochAfterPromote})`);
     }
+    const promoteRepoint = (
+      promote.json as {
+        repoint?: { ok?: boolean; perTunnel?: Array<{ ok: boolean; detail: string; label?: string }> };
+      }
+    )?.repoint;
+    const promoteRepointFailed = (promoteRepoint?.perTunnel ?? []).filter((t) => !t.ok);
+    if (promoteRepointFailed.length > 0) {
+      fail(`promote mgmt repoint failed: ${JSON.stringify(promoteRepointFailed)}`);
+    }
+    if (promoteRepoint?.ok === false) {
+      fail(`promote repoint.ok=false: ${JSON.stringify(promoteRepoint)}`);
+    }
     await assertRole(source, "primary", "after promote");
+    await assertMgmtBridgeReadyForTunnel(docker, SOURCE.panelHost);
+    await waitForBridgeRealityEstablished(docker, 90_000);
     // Reverse-SSH banner on the panel requires the bridge to finish repoint back to source.
-    await waitForBridgeRepointOkOnNode(STANDBY_TARGET.sshPort, "after promote (node bridge)");
+    await waitForBridgeRepointOkOnNode(STANDBY_TARGET.sshPort, "after promote (node bridge)", 120_000);
     await waitForMgmtTunnelBanner(
       docker,
       "source-panel",
