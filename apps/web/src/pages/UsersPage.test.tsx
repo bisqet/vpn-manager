@@ -3,7 +3,9 @@ import { act } from "react";
 import ReactDOM from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
-import UsersPage, { chainRouteLabel } from "./UsersPage";
+import { chainRouteLabel } from "../api/chains";
+import { mockChainListItem, mockChainRelaySummary } from "../api/chains.fixtures";
+import UsersPage from "./UsersPage";
 
 function renderUsersPage(queryClient: QueryClient) {
   const router = createMemoryRouter([{ path: "/", element: <UsersPage /> }], {
@@ -49,34 +51,26 @@ describe("UsersPage", () => {
       if (url.endsWith("/api/chains")) {
         return new Response(
           JSON.stringify([
-            {
+            mockChainListItem({
               id: 1,
               name: "DE Frankfurt",
+              vpnProfileIds: [1, 2],
               hops: [
-                { position: 0, vpnProfileId: 1, vpnProfileLabel: "entry-ru" },
-                { position: 1, vpnProfileId: 2, vpnProfileLabel: "exit-de" },
+                { id: 1, position: 0, vpnProfileId: 1, label: "entry-ru" },
+                { id: 2, position: 1, vpnProfileId: 2, label: "exit-de" },
               ],
-              relay: {
-                relayPairId: 10,
-                applyStatus: "applied",
-                protocols: ["Hysteria2", "TUIC", "VLESS Vision"],
-                cdnFallbackEnabled: false,
-              },
-            },
-            {
+              relay: mockChainRelaySummary({ relayPairId: 10, applyStatus: "applied" }),
+            }),
+            mockChainListItem({
               id: 2,
               name: "NL Amsterdam",
+              vpnProfileIds: [1, 3],
               hops: [
-                { position: 0, vpnProfileId: 1, vpnProfileLabel: "entry-ru" },
-                { position: 1, vpnProfileId: 3, vpnProfileLabel: "exit-nl" },
+                { id: 3, position: 0, vpnProfileId: 1, label: "entry-ru" },
+                { id: 4, position: 1, vpnProfileId: 3, label: "exit-nl" },
               ],
-              relay: {
-                relayPairId: 11,
-                applyStatus: "draft",
-                protocols: ["Hysteria2", "TUIC", "VLESS Vision"],
-                cdnFallbackEnabled: false,
-              },
-            },
+              relay: mockChainRelaySummary({ relayPairId: 11, applyStatus: "draft" }),
+            }),
           ]),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
@@ -147,34 +141,34 @@ describe("UsersPage", () => {
     if (url.endsWith("/api/chains")) {
       return new Response(
         JSON.stringify([
-          {
+          mockChainListItem({
             id: 1,
             name: "DE Frankfurt",
+            vpnProfileIds: [1, 2],
             hops: [
-              { position: 0, vpnProfileId: 1, vpnProfileLabel: "entry-ru" },
-              { position: 1, vpnProfileId: 2, vpnProfileLabel: "exit-de" },
+              { id: 1, position: 0, vpnProfileId: 1, label: "entry-ru" },
+              { id: 2, position: 1, vpnProfileId: 2, label: "exit-de" },
             ],
-            relay: {
+            relay: mockChainRelaySummary({
               relayPairId: 10,
               applyStatus: "applied",
               protocols: ["Hysteria2"],
-              cdnFallbackEnabled: false,
-            },
-          },
-          {
+            }),
+          }),
+          mockChainListItem({
             id: 2,
             name: "NL Amsterdam",
+            vpnProfileIds: [1, 3],
             hops: [
-              { position: 0, vpnProfileId: 1, vpnProfileLabel: "entry-ru" },
-              { position: 1, vpnProfileId: 3, vpnProfileLabel: "exit-nl" },
+              { id: 3, position: 0, vpnProfileId: 1, label: "entry-ru" },
+              { id: 4, position: 1, vpnProfileId: 3, label: "exit-nl" },
             ],
-            relay: {
+            relay: mockChainRelaySummary({
               relayPairId: 11,
               applyStatus: "draft",
               protocols: ["Hysteria2"],
-              cdnFallbackEnabled: false,
-            },
-          },
+            }),
+          }),
         ]),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
@@ -351,11 +345,9 @@ describe("chainRouteLabel", () => {
   test("formats a normal two-hop route", () => {
     expect(
       chainRouteLabel({
-        id: 1,
-        name: "DE",
         hops: [
-          { position: 0, vpnProfileId: 1, vpnProfileLabel: "entry-ru" },
-          { position: 1, vpnProfileId: 2, vpnProfileLabel: "exit-de" },
+          { id: 1, position: 0, vpnProfileId: 1, label: "entry-ru" },
+          { id: 2, position: 1, vpnProfileId: 2, label: "exit-de" },
         ],
       }),
     ).toBe("entry-ru → exit-de");
@@ -364,36 +356,24 @@ describe("chainRouteLabel", () => {
   test("omits arrow when a hop label is missing", () => {
     expect(
       chainRouteLabel({
-        id: 2,
-        name: "Single",
-        hops: [{ position: 0, vpnProfileId: 1, vpnProfileLabel: "only-hop" }],
+        hops: [{ id: 1, position: 0, vpnProfileId: 1, label: "only-hop" }],
       }),
     ).toBe("only-hop");
     expect(
       chainRouteLabel({
-        id: 3,
-        name: "Broken",
         hops: [
-          { position: 0, vpnProfileId: 1, vpnProfileLabel: "entry" },
-          { position: 1, vpnProfileId: 2, vpnProfileLabel: "   " },
+          { id: 1, position: 0, vpnProfileId: 1, label: "entry" },
+          { id: 2, position: 1, vpnProfileId: 2, label: "   " },
         ],
       }),
     ).toBe("entry");
   });
 
   test("falls back when no usable hop labels", () => {
+    expect(chainRouteLabel({ hops: [] })).toBe("No servers");
     expect(
       chainRouteLabel({
-        id: 4,
-        name: "Empty",
-        hops: [],
-      }),
-    ).toBe("No servers");
-    expect(
-      chainRouteLabel({
-        id: 5,
-        name: "Blank labels",
-        hops: [{ position: 0, vpnProfileId: 1, vpnProfileLabel: "" }],
+        hops: [{ id: 1, position: 0, vpnProfileId: 1, label: "" }],
       }),
     ).toBe("No servers");
   });

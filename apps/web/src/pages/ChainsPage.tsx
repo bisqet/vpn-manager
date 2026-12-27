@@ -3,8 +3,13 @@ import type { CSSProperties, FormEvent } from "react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ApiError, apiFetch } from "../api/client";
 import {
+  chainsQueryKey,
+  fetchChains,
+  type Chain,
+  type ChainWritePayload,
+} from "../api/chains";
+import {
   ChainRelayPanel,
-  type ChainRelaySummary,
   statusBadgeInfo,
 } from "../components/ChainRelayPanel";
 import { ChainSegmentTunnelPanel } from "../components/ChainObservabilityPanels";
@@ -21,24 +26,7 @@ import {
 } from "../api/protocolProfiles";
 import { ChainRelayProfileChecklist } from "../components/ChainRelayProfileChecklist";
 
-const chainsQueryKey = ["chains"] as const;
 const profilesQueryKey = ["profiles"] as const;
-
-type ChainHop = {
-  id: number;
-  position: number;
-  vpnProfileId: number;
-  label: string;
-};
-
-type Chain = {
-  id: number;
-  name: string;
-  vpnProfileIds: number[];
-  hops: ChainHop[];
-  enabledRelayProfileKinds: string[] | null;
-  relay?: ChainRelaySummary;
-};
 
 type DefaultAction = "use_chain" | "direct" | "block";
 type MatchKind = "domain" | "cidr";
@@ -71,12 +59,6 @@ type VpnProfile = {
   updatedAt: string;
 };
 
-type ChainPayload = {
-  name: string;
-  vpnProfileIds: number[];
-  enabledRelayProfileKinds?: string[] | null;
-};
-
 function allCatalogKindsSelected(catalogKinds: string[], selected: Set<string>): boolean {
   return catalogKinds.length > 0 && catalogKinds.every((kind) => selected.has(kind));
 }
@@ -105,10 +87,6 @@ type EditorState =
   | { mode: "create" }
   | { mode: "edit"; chainId: number };
 
-function fetchChains() {
-  return apiFetch<Chain[]>("/api/chains");
-}
-
 function fetchProfiles() {
   return apiFetch<VpnProfile[]>("/api/profiles");
 }
@@ -117,14 +95,14 @@ function fetchRoutingByHop(chainHopId: number) {
   return apiFetch<RoutingProfile>(`/api/routing/by-hop/${chainHopId}`);
 }
 
-function createChain(payload: ChainPayload) {
+function createChain(payload: ChainWritePayload) {
   return apiFetch<Chain>("/api/chains", {
     method: "POST",
     body: payload,
   });
 }
 
-function updateChain(id: number, payload: ChainPayload) {
+function updateChain(id: number, payload: ChainWritePayload) {
   return apiFetch<Chain>(`/api/chains/${id}`, {
     method: "PATCH",
     body: payload,
@@ -361,7 +339,7 @@ export default function ChainsPage() {
   });
 
   const updateMutation = useMutation({
-    mutationFn: ({ id, payload }: { id: number; payload: ChainPayload }) =>
+    mutationFn: ({ id, payload }: { id: number; payload: ChainWritePayload }) =>
       updateChain(id, payload),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: chainsQueryKey });
@@ -679,7 +657,7 @@ export default function ChainsPage() {
       return;
     }
 
-    const savePayload: ChainPayload = {
+    const savePayload: ChainWritePayload = {
       ...result.payload,
       ...(relayKindPayload !== undefined ? { enabledRelayProfileKinds: relayKindPayload } : {}),
     };
