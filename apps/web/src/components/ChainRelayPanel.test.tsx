@@ -237,7 +237,7 @@ describe("ChainRelayPanel", () => {
       expect(cdnText).toContain("Yandex Cloud CDN, VK Cloud CDN");
       expect(cdnText).toContain("Secret path on the exit nginx");
       expect(container.querySelector('[data-testid="cdn-setup-guide"]')).toBeTruthy();
-      expect(cdnText).toContain("CDN provider setup guide");
+      expect(cdnText).toContain("How to set up");
     } finally {
       globalThis.fetch = origFetch;
       root.unmount();
