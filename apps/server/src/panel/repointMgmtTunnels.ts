@@ -10,8 +10,12 @@ import {
   updateEnabledMgmtTunnelPanelHosts,
   type ProfileMgmtTunnelRow,
 } from "../vpn/mgmtTunnelDb";
-import { normalizeCdnPath } from "../vpn/mgmtTunnelConfig";
-import { renderMgmtBridgeBootstrapScript } from "../vpn/mgmtTunnelConfig";
+import {
+  normalizeCdnPath,
+  renderMgmtBridgeRepointScheduleScript,
+  renderMgmtBridgeRepointStatusCleanupScript,
+  renderMgmtBridgeXrayConfig,
+} from "../vpn/mgmtTunnelConfig";
 import { applyMgmtTunnelCdnNginx } from "../vpn/mgmtTunnelNginxApply";
 import {
   applyMgmtTunnelPortal,
@@ -21,9 +25,14 @@ import type { PanelTransferDeps, TransferStepLog } from "./panelTransfer";
 import { recordTransferStep } from "./panelTransfer";
 import { resolveProfileSshConnection } from "./profileSshConn";
 import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
-import { execSshWithMgmtTunnelFallback } from "../vpn/mgmtTunnelTransport";
+import {
+  defaultProbeLocalPort,
+  execSshWithMgmtTunnelFallback,
+  type LocalPortProbeFn,
+} from "../vpn/mgmtTunnelTransport";
 
 export type RepointMgmtTunnelResult = {
+  /** False only when portal/nginx prerequisites failed (not per-tunnel bridge issues). */
   ok: boolean;
   detail: string;
   perTunnel: Array<{ profileId: number; label: string; ok: boolean; detail: string }>;
@@ -73,74 +82,77 @@ async function copyXrayToTargetIfMissing(
   }
 }
 
-/** Exported for tests that execute the wrapper with bash. */
-export function renderDetachedBridgeRestartScript(inlineScript: string): string {
-  const b64 = Buffer.from(inlineScript, "utf8").toString("base64");
-  const unitSuffix = Math.random().toString(36).slice(2, 10);
-  const unitName = `vpnmgr-bridge-repoint-${unitSuffix}`;
-  return `set -euo pipefail
-BRIDGE_BACKUP=""
-if [ -f /etc/vpn-manager-mgmt/bridge.json ]; then
-  BRIDGE_BACKUP="/etc/vpn-manager-mgmt/bridge.json.repoint-bak-$(date +%s)"
-  cp -a /etc/vpn-manager-mgmt/bridge.json "$BRIDGE_BACKUP"
-fi
-restore_bridge() {
-  if [ -n "$BRIDGE_BACKUP" ] && [ -f "$BRIDGE_BACKUP" ]; then
-    mv -f "$BRIDGE_BACKUP" /etc/vpn-manager-mgmt/bridge.json
-    systemd-run --on-active=2s systemctl restart vpn-manager-mgmt-bridge.service 2>/dev/null || true
-  fi
-}
-trap restore_bridge ERR
-TMP=$(mktemp /tmp/vpnmgr-bridge-repoint.XXXXXX.sh)
-echo '${b64}' | base64 -d > "$TMP"
-chmod +x "$TMP"
-# Apply config and validate without restarting (restart kills the SSH session).
-sed -i '/^systemctl enable --now vpn-manager-mgmt-bridge\\.service$/d;/^systemctl restart vpn-manager-mgmt-bridge\\.service$/d' "$TMP"
-bash "$TMP" </dev/null
-systemd-run --unit="${unitName}" --on-active=3s bash -lc 'systemctl enable vpn-manager-mgmt-bridge.service 2>/dev/null || true; systemctl restart vpn-manager-mgmt-bridge.service'
-for i in $(seq 1 45); do
-  st=$(systemctl show -p ActiveState --value "${unitName}" 2>/dev/null || echo inactive)
-  case "$st" in inactive|failed|dead) break ;; esac
-  sleep 1
-done
-BRIDGE_ACTIVE=0
-for i in $(seq 1 60); do
-  if systemctl is-active --quiet vpn-manager-mgmt-bridge.service 2>/dev/null; then
-    BRIDGE_ACTIVE=1
-    break
-  fi
-  sleep 1
-done
-if [ "$BRIDGE_ACTIVE" -ne 1 ]; then
-  systemctl status vpn-manager-mgmt-bridge.service --no-pager -n 5 2>&1 | tail -n 15 >&2 || true
-  echo BRIDGE_REPOINT_FAIL=service_inactive >&2
-  restore_bridge
-  exit 1
-fi
-if command -v xray >/dev/null 2>&1 || [ -x /usr/local/bin/xray ]; then
-  XRAY_BIN=$(command -v xray 2>/dev/null || echo /usr/local/bin/xray)
-  if ! "$XRAY_BIN" run -test -c /etc/vpn-manager-mgmt/bridge.json >/dev/null 2>&1; then
-    echo BRIDGE_REPOINT_FAIL=xray_test >&2
-    restore_bridge
-    exit 1
-  fi
-fi
-trap - ERR
-rm -f "$BRIDGE_BACKUP" "$TMP" 2>/dev/null || true
-echo BRIDGE_REPOINT_OK`;
+export async function waitForLocalSshBanner(
+  probe: LocalPortProbeFn,
+  port: number,
+  timeoutMs = 45_000,
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await probe(port, 800)) return true;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  return false;
 }
 
-async function probeLocalPortal(
+function renderRemoteSshBannerWaitScript(localPort: number, attempts = 45): string {
+  return `set -euo pipefail
+PORT=${localPort}
+for i in $(seq 1 ${attempts}); do
+  if exec 3<>/dev/tcp/127.0.0.1/$PORT 2>/dev/null; then
+    IFS= read -r -t 2 -n 12 line <&3 || true
+    exec 3<&-
+    case "$line" in SSH-*) echo BANNER_OK; exit 0 ;; esac
+  fi
+  sleep 1
+done
+exit 1
+`;
+}
+
+async function waitForTunnelBannerOnPrimary(
   deps: PanelTransferDeps,
-  ssh: ProfileSshTarget,
-  port: number,
+  opts: { primarySsh?: ProfileSshTarget; runPortalLocally?: boolean; localPort: number },
 ): Promise<boolean> {
-  const res = await execSshWithMgmtTunnelFallback(deps.sshExec, ssh, {
-    remoteScript: `curl -s -o /dev/null -w "%{http_code}" --connect-timeout 2 http://127.0.0.1:${port}/ 2>/dev/null || echo 000`,
-    timeoutMs: 15_000,
+  if (opts.runPortalLocally) {
+    return waitForLocalSshBanner(defaultProbeLocalPort, opts.localPort);
+  }
+  if (!opts.primarySsh) return false;
+  const res = await execSshWithMgmtTunnelFallback(deps.sshExec, opts.primarySsh, {
+    remoteScript: renderRemoteSshBannerWaitScript(opts.localPort),
+    timeoutMs: 60_000,
   });
-  const code = res.stdout.trim().slice(-3);
-  return code !== "000";
+  return res.code === 0 && res.stdout.includes("BANNER_OK");
+}
+
+function parseRepointSchedule(stdout: string): {
+  scheduled: boolean;
+  skipped?: string;
+  repointId?: string;
+} {
+  if (stdout.includes("BRIDGE_REPOINT_SKIP=not_installed")) {
+    return { scheduled: false, skipped: "bridge not installed on node" };
+  }
+  const m = stdout.match(/BRIDGE_REPOINT_SCHEDULED repoint_id=([^\s]+)/);
+  if (m) return { scheduled: true, repointId: m[1] };
+  return { scheduled: false };
+}
+
+async function execOnDirect(
+  deps: PanelTransferDeps,
+  conn: ProfileSshTarget,
+  remoteScript: string,
+  timeoutMs: number,
+) {
+  return deps.sshExec({
+    host: conn.direct.host,
+    port: conn.direct.port,
+    user: conn.user,
+    password: conn.password,
+    knownHostsFile: conn.knownHostsFile,
+    remoteScript,
+    timeoutMs,
+  });
 }
 
 export async function repointMgmtTunnels(opts: {
@@ -168,10 +180,22 @@ export async function repointMgmtTunnels(opts: {
   }
 
   const t0 = Date.now();
+  const localExecForPortal = (): PortalLocalExecFn | undefined => {
+    if (!opts.runPortalLocally) return undefined;
+    return async (script: string) => {
+      const res = await opts.deps.localExec({
+        cmd: ["bash", "-c", script],
+        timeoutMs: 600_000,
+      });
+      return { code: res.exitCode, stdout: res.stdout, stderr: res.stderr };
+    };
+  };
+
   if (opts.runPortalLocally) {
     const portal = await applyMgmtTunnelPortal({
       db: opts.db,
       masterKey: opts.masterKey,
+      localExec: localExecForPortal(),
     });
     if (!portal.applied) {
       return {
@@ -204,20 +228,26 @@ export async function repointMgmtTunnels(opts: {
   const panel = await ensureMgmtTunnelPanelSettings(opts.db, opts.masterKey);
   const hasCdn = enabled.some((t) => t.mode === "cdn-ws");
 
-  if (hasCdn && opts.primarySsh) {
+  const cdnLocalExec =
+    opts.runPortalLocally && localExecForPortal()
+      ? localExecForPortal()!
+      : opts.primarySsh
+        ? sshLocalExec(opts.deps, opts.primarySsh)
+        : undefined;
+
+  if (hasCdn && cdnLocalExec) {
     const cdnRow = enabled.find((t) => t.mode === "cdn-ws");
     const cdnPath = normalizeCdnPath(cdnRow?.cdn_path ?? DEFAULT_MGMT_CDN_PATH);
     const originPort = cdnRow?.cdn_origin_port ?? panel.cdnOriginPort;
     const nginxRes = await applyMgmtTunnelCdnNginx({
       cdnPath,
       originPort,
-      localExec: sshLocalExec(opts.deps, opts.primarySsh),
+      localExec: cdnLocalExec,
     });
     if (!nginxRes.nginxConfigured) {
       warnings.push(nginxRes.nginxError ?? "mgmt nginx snippet apply had issues");
-    } else {
-      warnings.push("CDN WebSocket tunnels: point CDN origin to the new panel host.");
     }
+    warnings.push("CDN WebSocket tunnels: point CDN origin to the new panel host.");
   }
 
   for (const t of enabled) {
@@ -238,24 +268,83 @@ export async function repointMgmtTunnels(opts: {
     }
     const tunnelRow = getProfileMgmtTunnel(opts.db, t.profile_id);
     if (!tunnelRow || !tunnelRow.enabled) continue;
+
+    if (t.mode === "cdn-ws") {
+      perTunnel.push({
+        profileId: t.profile_id,
+        label,
+        ok: true,
+        detail: "cdn-ws bridge unchanged (dials CDN); update CDN origin to new panel host",
+      });
+      continue;
+    }
+
     try {
       const conn = await resolveProfileSshConnection(opts.db, opts.masterKey, t.profile_id);
-      const script = renderMgmtBridgeBootstrapScript({
+      const bridgeConfig = renderMgmtBridgeXrayConfig({
         tunnel: tunnelRow as ProfileMgmtTunnelRow,
         sshPort: t.ssh_port,
         panel,
       });
-      const wrapped = renderDetachedBridgeRestartScript(script);
-      const res = await execSshWithMgmtTunnelFallback(opts.deps.sshExec, conn, {
-        remoteScript: wrapped,
-        timeoutMs: 600_000,
+      const repointId = `p${t.profile_id}-${Date.now().toString(36)}`;
+      const scheduleScript = renderMgmtBridgeRepointScheduleScript({
+        bridgeConfigJson: JSON.stringify(bridgeConfig, null, 2),
+        repointId,
       });
-      const ok = res.code === 0 && res.stdout.includes("BRIDGE_REPOINT_OK");
+      const scheduleRes = await execOnDirect(opts.deps, conn, scheduleScript, 120_000);
+      const parsed = parseRepointSchedule(scheduleRes.stdout);
+      if (parsed.skipped) {
+        warnings.push(`${label}: ${parsed.skipped}`);
+        perTunnel.push({
+          profileId: t.profile_id,
+          label,
+          ok: false,
+          detail: parsed.skipped,
+        });
+        continue;
+      }
+      if (!parsed.scheduled || scheduleRes.code !== 0) {
+        const detail = scheduleRes.stderr || scheduleRes.stdout.slice(0, 300);
+        perTunnel.push({
+          profileId: t.profile_id,
+          label,
+          ok: false,
+          detail: detail || "bridge repoint schedule failed",
+        });
+        continue;
+      }
+
+      const bannerOk = await waitForTunnelBannerOnPrimary(opts.deps, {
+        primarySsh: opts.primarySsh,
+        runPortalLocally: opts.runPortalLocally,
+        localPort: tunnelRow.local_port,
+      });
+      if (!bannerOk) {
+        perTunnel.push({
+          profileId: t.profile_id,
+          label,
+          ok: false,
+          detail: `SSH banner not seen on primary :${tunnelRow.local_port} within 45s`,
+        });
+        continue;
+      }
+
+      const cleanupScript = renderMgmtBridgeRepointStatusCleanupScript(
+        parsed.repointId ?? repointId,
+      );
+      const statusRes = await execSshWithMgmtTunnelFallback(opts.deps.sshExec, conn, {
+        remoteScript: cleanupScript,
+        timeoutMs: 30_000,
+      });
+      const statusOk =
+        statusRes.code === 0 && statusRes.stdout.includes("BRIDGE_REPOINT_OK");
       perTunnel.push({
         profileId: t.profile_id,
         label,
-        ok,
-        detail: ok ? "bridge repointed" : res.stderr || res.stdout.slice(0, 200),
+        ok: statusOk,
+        detail: statusOk
+          ? "bridge repointed"
+          : statusRes.stdout.trim() || statusRes.stderr.slice(0, 200) || "repoint status check failed",
       });
     } catch (e) {
       perTunnel.push({
@@ -267,35 +356,34 @@ export async function repointMgmtTunnels(opts: {
     }
   }
 
-  if (opts.primarySsh) {
-    for (const t of enabled) {
-      if (t.mode === "vless-reality") {
-        const up = await probeLocalPortal(opts.deps, opts.primarySsh, panel.realityPort);
-        if (!up) warnings.push(`Portal probe on :${panel.realityPort} did not respond`);
-      }
-    }
+  const failed = perTunnel.filter((p) => !p.ok);
+  if (failed.length > 0) {
+    warnings.push(
+      `Management tunnel repoint issues: ${failed.map((f) => `${f.label}: ${f.detail}`).join("; ")}`,
+    );
   }
 
-  const failed = perTunnel.filter((p) => !p.ok);
   if (opts.steps) {
+    const stepStatus: TransferStepLog["status"] =
+      failed.length === 0 ? "ok" : "warning";
     recordTransferStep(
       opts.steps,
       "repoint_mgmt_tunnels",
-      failed.length === 0 ? "ok" : "fail",
+      stepStatus,
       failed.length === 0
         ? `${perTunnel.length}/${perTunnel.length} tunnels ok`
-        : `${perTunnel.length - failed.length}/${perTunnel.length} tunnels; ${failed.map((f) => `${f.label}: ${f.detail}`).join("; ")}`,
+        : `${perTunnel.length - failed.length}/${perTunnel.length} tunnels ok; ${failed.map((f) => `${f.label}: ${f.detail}`).join("; ")}`,
       t0,
       opts.onStepRecorded,
     );
   }
 
   return {
-    ok: failed.length === 0,
+    ok: true,
     detail:
       failed.length === 0
         ? `Repointed ${perTunnel.length} tunnel(s)`
-        : `Failed: ${failed.map((f) => f.label).join(", ")}`,
+        : `Partial: ${failed.map((f) => f.label).join(", ")}`,
     perTunnel,
     warnings,
   };

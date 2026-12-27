@@ -96,6 +96,116 @@ async function compose(docker: string, args: string[]) {
   return res;
 }
 
+const CONTAINER_SERVICES = ["source-panel", "standby-target", "transfer-target"] as const;
+
+async function composeExec(
+  docker: string,
+  service: string,
+  shellCommand: string,
+  timeoutMs = 120_000,
+): Promise<CmdResult> {
+  return runCmd(
+    [...dockerCmd(docker), "compose", "-f", COMPOSE_FILE, "exec", "-T", service, "bash", "-lc", shellCommand],
+    { cwd: REPO_ROOT, timeoutMs },
+  );
+}
+
+async function dumpFailureDiagnostics(docker: string) {
+  for (const service of CONTAINER_SERVICES) {
+    for (const unit of [
+      "vpn-manager.service",
+      "vpn-manager-mgmt-portal.service",
+      "vpn-manager-mgmt-bridge.service",
+    ]) {
+      const journal = await composeExec(
+        docker,
+        service,
+        `journalctl -u ${unit} -n 80 --no-pager 2>&1 || true`,
+        60_000,
+      );
+      log(`--- ${service} ${unit} ---\n${(journal.stdout || journal.stderr).slice(-4000)}`);
+    }
+    const nginx = await composeExec(docker, service, "nginx -t 2>&1 || true", 30_000);
+    log(`--- ${service} nginx -t ---\n${(nginx.stdout || nginx.stderr).trim()}`);
+  }
+  await dumpComposeLogs(docker).catch(() => undefined);
+}
+
+function renderSshBannerProbeScript(localPort: number, attempts = 20): string {
+  return `set -euo pipefail
+PORT=${localPort}
+for i in $(seq 1 ${attempts}); do
+  if exec 3<>/dev/tcp/127.0.0.1/$PORT 2>/dev/null; then
+    IFS= read -r -t 2 -n 12 line <&3 || true
+    exec 3<&-
+    case "$line" in SSH-*) echo BANNER_OK; exit 0 ;; esac
+  fi
+  sleep 1
+done
+exit 1
+`;
+}
+
+async function assertSshBannerOnPanelHost(
+  panelSshPort: number,
+  localPort: number,
+  label: string,
+): Promise<void> {
+  const ssh = buildSshExecUsingSshpass();
+  const res = await ssh({
+    host: "127.0.0.1",
+    port: panelSshPort,
+    user: "root",
+    password: E2E_SSH_PASSWORD,
+    remoteScript: renderSshBannerProbeScript(localPort, 30),
+    timeoutMs: 90_000,
+  });
+  if (res.code !== 0 || !res.stdout.includes("BANNER_OK")) {
+    fail(
+      `${label}: SSH banner not seen on panel 127.0.0.1:${localPort} (exit ${res.code}) ${(res.stderr || res.stdout).slice(0, 300)}`,
+    );
+  }
+  log(`${label}: mgmt tunnel SSH banner OK on :${localPort}`);
+}
+
+async function assertBridgePanelHostOnNode(
+  nodeSshPort: number,
+  expectedPanelHost: string,
+  label: string,
+): Promise<void> {
+  const ssh = buildSshExecUsingSshpass();
+  const res = await ssh({
+    host: "127.0.0.1",
+    port: nodeSshPort,
+    user: "root",
+    password: E2E_SSH_PASSWORD,
+    remoteScript: `set -euo pipefail
+grep -F '"${expectedPanelHost.replace(/"/g, '\\"')}"' /etc/vpn-manager-mgmt/bridge.json
+echo BRIDGE_HOST_OK`,
+    timeoutMs: 60_000,
+  });
+  if (res.code !== 0 || !res.stdout.includes("BRIDGE_HOST_OK")) {
+    fail(
+      `${label}: bridge.json should dial ${expectedPanelHost}: ${(res.stderr || res.stdout).slice(0, 400)}`,
+    );
+  }
+  log(`${label}: bridge.json panel host OK (${expectedPanelHost})`);
+}
+
+function requireTransferSteps(
+  steps: { step: string; status: string }[],
+  label: string,
+): void {
+  const repoint = steps.find((s) => s.step === "repoint_mgmt_tunnels");
+  if (!repoint || repoint.status !== "ok") {
+    fail(`${label}: repoint_mgmt_tunnels must be ok, got ${JSON.stringify(repoint)}`);
+  }
+  const stage = steps.find((s) => s.step === "stage_code");
+  if (!stage || stage.status !== "ok") {
+    fail(`${label}: stage_code must be ok, got ${JSON.stringify(stage)}`);
+  }
+}
+
 async function dumpComposeLogs(docker: string) {
   const res = await runCmd(
     [...dockerCmd(docker), "compose", "-f", COMPOSE_FILE, "logs", "--no-color", "--timestamps"],
@@ -209,7 +319,7 @@ async function bootstrapMgmtBridgeOnTarget(
 async function requireMgmtTunnelForRepoint(
   client: PanelApiClient,
   profileId: number,
-): Promise<void> {
+): Promise<{ localPort: number }> {
   const mgmt = await client.postMgmtTunnel(profileId, {
     mode: "vless-reality",
     panelHost: SOURCE.panelHost,
@@ -236,7 +346,14 @@ async function requireMgmtTunnelForRepoint(
     fail("mgmt tunnel POST missing inline bridge bootstrap script");
   }
   await bootstrapMgmtBridgeOnTarget(inlineScript, STANDBY_TARGET);
+  const localPort = Number(
+    (mgmt.json as { tunnel?: { localPort?: number } } | null)?.tunnel?.localPort,
+  );
+  if (!Number.isFinite(localPort) || localPort < 1) {
+    fail(`mgmt tunnel missing localPort: ${mgmt.text.slice(0, 400)}`);
+  }
   log("mgmt tunnel POST OK (vless-reality + bridge on standby target)");
+  return { localPort };
 }
 
 async function runSuite(docker: string, runIndex: number) {
@@ -294,7 +411,12 @@ async function runSuite(docker: string, runIndex: number) {
     }
     const transferProfileId = Number((transferProfile.json as { id?: number })?.id);
 
-    await requireMgmtTunnelForRepoint(source, standbyProfileId);
+    const mgmtTunnel = await requireMgmtTunnelForRepoint(source, standbyProfileId);
+    await assertSshBannerOnPanelHost(
+      SOURCE.sshPort,
+      mgmtTunnel.localPort,
+      "before transfer (source portal)",
+    );
 
     const pfStandby = await source.postPreflight({
       targetProfileId: standbyProfileId,
@@ -370,10 +492,19 @@ async function runSuite(docker: string, runIndex: number) {
       fail(`transfer job failed: ${JSON.stringify(xferJob)}`);
     }
     const steps = (xferJob.steps as { step: string; status: string }[] | undefined) ?? [];
-    if (!steps.some((s) => s.step === "repoint_mgmt_tunnels" && (s.status === "ok" || s.status === "skipped"))) {
-      fail(`expected repoint_mgmt_tunnels step in job, got ${JSON.stringify(steps.map((s) => s.step))}`);
-    }
+    requireTransferSteps(steps, "transfer execute");
     log("panel transfer execute OK");
+
+    await assertSshBannerOnPanelHost(
+      TRANSFER_TARGET.sshPort,
+      mgmtTunnel.localPort,
+      "after transfer (target portal)",
+    );
+    await assertBridgePanelHostOnNode(
+      STANDBY_TARGET.sshPort,
+      TRANSFER_TARGET.panelHost,
+      "after transfer (node bridge)",
+    );
 
     const statusAfterXfer = await source.getStatus();
     if (statusAfterXfer.json?.role !== "standby") {
@@ -428,6 +559,16 @@ async function runSuite(docker: string, runIndex: number) {
       fail(`promote should bump epoch (${epochAfterXfer} -> ${epochAfterPromote})`);
     }
     await assertRole(source, "primary", "after promote");
+    await assertSshBannerOnPanelHost(
+      SOURCE.sshPort,
+      mgmtTunnel.localPort,
+      "after promote (source portal)",
+    );
+    await assertBridgePanelHostOnNode(
+      STANDBY_TARGET.sshPort,
+      SOURCE.panelHost,
+      "after promote (node bridge)",
+    );
     log("promote OK (epoch bumped)");
 
     const xfer2 = await source.postExecute({
@@ -492,7 +633,7 @@ async function runSuite(docker: string, runIndex: number) {
     }
     await assertStandbyFence(source, "source after switch-primary");
   } catch (e) {
-    await dumpComposeLogs(docker).catch(() => undefined);
+    await dumpFailureDiagnostics(docker).catch(() => undefined);
     throw e;
   } finally {
     await compose(docker, ["down", "-v"]).catch(() => undefined);
@@ -500,10 +641,87 @@ async function runSuite(docker: string, runIndex: number) {
   log(`run ${runIndex} passed`);
 }
 
+async function runCutoverFailureSuite(docker: string) {
+  log("===== cutover failure (rollback) run =====");
+  process.env.VPN_MANAGER_PANEL_TRANSFER_DISABLE_ACME = "1";
+  process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+
+  await compose(docker, ["down", "--remove-orphans", "-v"]).catch(() => undefined);
+  await compose(docker, ["build"]);
+  await compose(docker, ["up", "-d", "--force-recreate", "--remove-orphans"]);
+
+  try {
+    const force = await composeExec(
+      docker,
+      "source-panel",
+      `echo VPN_MANAGER_PANEL_TRANSFER_FORCE_CUTOVER_FAIL=1 >> /etc/vpn-manager/env && systemctl restart vpn-manager.service`,
+      120_000,
+    );
+    if (force.exitCode !== 0) {
+      fail(`force cutover fail env: ${force.stderr || force.stdout}`);
+    }
+    await Bun.sleep(5_000);
+
+    const source = createPanelApiClient({
+      localHttpsPort: SOURCE.localHttpsPort,
+      panelHost: SOURCE.panelHost,
+      panelPort: SOURCE.panelPort,
+    });
+    await waitForPanelLogin(source, "source-cutover-fail");
+
+    const transferProfile = await source.postProfile({
+      label: "e2e-cutover-fail-target",
+      host: TRANSFER_TARGET.dockerIp,
+      sshPort: 22,
+      sshUser: "root",
+      sshPassword: E2E_SSH_PASSWORD,
+    });
+    if (transferProfile.status !== 201) {
+      fail(`cutover-fail profile: ${transferProfile.text}`);
+    }
+    const transferProfileId = Number((transferProfile.json as { id?: number })?.id);
+
+    const xfer = await source.postExecute({
+      targetProfileId: transferProfileId,
+      targetPanelHost: TRANSFER_TARGET.panelHost,
+      targetPanelPort: TRANSFER_TARGET.panelPort,
+      conflictStrategy: "backup_and_replace",
+      retireSource: false,
+      bootstrapMissingDeps: true,
+      updateMgmtTunnels: false,
+    });
+    if (xfer.status !== 202 || !xfer.json?.jobId) {
+      fail(`cutover-fail execute: ${xfer.status} ${xfer.text}`);
+    }
+    const job = await pollPanelJob(source, String(xfer.json.jobId));
+    if (job.status === "ok") {
+      fail("cutover-fail execute expected job failure");
+    }
+    const steps = (job.steps as { step: string; status: string }[] | undefined) ?? [];
+    if (!steps.some((s) => s.step === "atomic_cutover" && s.status === "fail")) {
+      fail(`expected atomic_cutover fail, steps=${JSON.stringify(steps)}`);
+    }
+    if (!steps.some((s) => s.step === "rollback_source" && s.status === "ok")) {
+      fail(`expected rollback_source ok, steps=${JSON.stringify(steps)}`);
+    }
+    await assertRole(source, "primary", "after cutover failure");
+    log("cutover failure rollback OK");
+  } catch (e) {
+    await dumpFailureDiagnostics(docker).catch(() => undefined);
+    throw e;
+  } finally {
+    await compose(docker, ["down", "-v"]).catch(() => undefined);
+  }
+}
+
 async function main() {
   const docker = requireDocker();
   const runs = Math.max(1, Number(process.env.PANEL_E2E_RUNS ?? "3"));
   await mkdir("/tmp", { recursive: true }).catch(() => undefined);
+
+  if (process.env.PANEL_E2E_SKIP_CUTOVER_FAIL !== "1") {
+    await runCutoverFailureSuite(docker);
+  }
 
   const results: { run: number; ok: boolean; error?: string }[] = [];
   for (let run = 1; run <= runs; run++) {

@@ -56,6 +56,21 @@ export async function readLocalLetsEncryptPems(
     if (existsSync(renewalConf) && existsSync(archiveDir)) {
       const paths = [`renewal/${hostname}.conf`, `archive/${hostname}`];
       if (existsSync(liveDir)) paths.push(`live/${hostname}`);
+      try {
+        const confText = await readFile(renewalConf, "utf8");
+        const accountMatch = confText.match(/^account\s*=\s*(\S+)/m);
+        const accountRef = accountMatch?.[1]?.trim();
+        if (accountRef) {
+          const accountAbs = accountRef.startsWith("/")
+            ? accountRef
+            : join("/etc/letsencrypt", accountRef);
+          if (accountAbs.startsWith("/etc/letsencrypt/") && existsSync(accountAbs)) {
+            paths.push(accountAbs.slice("/etc/letsencrypt/".length));
+          }
+        }
+      } catch {
+        /* best-effort account include */
+      }
       const tar = spawnSync(
         "tar",
         ["-czf", "-", "-C", "/etc/letsencrypt", ...paths],
@@ -106,7 +121,7 @@ export async function installCopiedSubscriptionTlsOnTarget(
   );
   const hookScript = `set -e
 if command -v certbot >/dev/null 2>&1; then
-  systemctl enable certbot.timer 2>/dev/null || true
+  systemctl enable --now certbot.timer 2>/dev/null || true
   HOOK=/etc/letsencrypt/renewal-hooks/deploy/vpn-manager-nginx.sh
   mkdir -p "$(dirname "$HOOK")"
   cat > "$HOOK" <<'EOF'

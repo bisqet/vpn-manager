@@ -174,11 +174,13 @@ export function renderInstallCopiedTlsScript(opts: {
   const safe = safeTlsFileHost(opts.hostname);
   const dir = `/etc/vpn-manager/tls/imported-${safe}`;
   const dirEsc = dir.replace(/'/g, "'\\''");
+  const safeHost = opts.hostname.replace(/'/g, "'\\''");
   const renewalBlock = opts.renewalTreeTarB64
     ? `
 if command -v tar >/dev/null 2>&1; then
   mkdir -p /etc/letsencrypt
   echo '${opts.renewalTreeTarB64}' | base64 -d | tar -xzf - -C /etc/letsencrypt
+  find /etc/letsencrypt -type f \\( -name 'privkey*.pem' -o -path '*/accounts/*/*' \\) -exec chmod 600 {} + 2>/dev/null || true
   echo RENEWAL_TREE=restored
 else
   echo RENEWAL_TREE=skipped_no_tar
@@ -191,8 +193,18 @@ echo '${opts.keyBodyB64}' | base64 -d > '${dirEsc}/privkey.pem'
 chmod 644 '${dirEsc}/fullchain.pem'
 chmod 600 '${dirEsc}/privkey.pem'
 ${renewalBlock}
-echo SSL_CERT=${dir}/fullchain.pem
-echo SSL_KEY=${dir}/privkey.pem
+LE_LIVE=/etc/letsencrypt/live/'${safeHost}'
+if [ -f "$LE_LIVE/fullchain.pem" ] && [ -f "$LE_LIVE/privkey.pem" ]; then
+  chmod 600 "$LE_LIVE/privkey.pem" 2>/dev/null || true
+  echo SSL_CERT=$LE_LIVE/fullchain.pem
+  echo SSL_KEY=$LE_LIVE/privkey.pem
+else
+  echo SSL_CERT=${dir}/fullchain.pem
+  echo SSL_KEY=${dir}/privkey.pem
+fi
+if command -v certbot >/dev/null 2>&1; then
+  systemctl enable --now certbot.timer 2>/dev/null || echo CERTBOT_TIMER_WARN=1
+fi
 echo SSL_SELF_SIGNED=0
 `;
 }

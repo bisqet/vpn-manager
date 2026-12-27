@@ -190,13 +190,13 @@ trap rollback ERR
 
 ${patchWrites || "# no vhost patches required"}
 
-if ! nginx -t >/dev/null 2>&1; then
+NGINX_TEST_OUTPUT="$(nginx -t 2>&1)" || {
+  echo "$NGINX_TEST_OUTPUT" >&2
   rollback
   trap - ERR
-  nginx -t 2>&1 || true
   echo "nginx -t failed after vpn-manager mgmt tunnel update" >&2
   exit 1
-fi
+}
 
 trap - ERR
 rm -f "$SNIPPET_BACKUP" ${args.patches.map((p) => `${shellQuote(p.path)}.${backupStamp}.bak`).join(" ") || '""'}

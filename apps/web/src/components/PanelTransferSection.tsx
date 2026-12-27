@@ -58,6 +58,7 @@ export default function PanelTransferSection() {
   const [preflight, setPreflight] = useState<PanelTransferPreflight | null>(null);
   const [conflictAck, setConflictAck] = useState(false);
   const [transferSteps, setTransferSteps] = useState<TransferStep[] | null>(null);
+  const [transferWarnings, setTransferWarnings] = useState<string[] | null>(null);
   const [newPanelUrl, setNewPanelUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [standbyProfileId, setStandbyProfileId] = useState<number | "">("");
@@ -80,6 +81,7 @@ export default function PanelTransferSection() {
       setConflictAck(false);
       setError(null);
       setTransferSteps(null);
+      setTransferWarnings(null);
       setNewPanelUrl(null);
     },
     onError: (e) => {
@@ -101,7 +103,14 @@ export default function PanelTransferSection() {
     },
     onSuccess: (job: PanelTransferJob) => {
       setTransferSteps(job.steps);
-      const result = job.result as { ok?: boolean; newPanelUrl?: string; detail?: string } | undefined;
+      const result = job.result as {
+        ok?: boolean;
+        newPanelUrl?: string;
+        detail?: string;
+        preflight?: { warnings?: string[] };
+      } | undefined;
+      const warnList = result?.preflight?.warnings?.filter(Boolean) ?? [];
+      setTransferWarnings(warnList.length > 0 ? warnList : null);
       if (job.status === "ok" && result?.newPanelUrl) {
         setNewPanelUrl(result.newPanelUrl);
         setError(null);
@@ -437,6 +446,16 @@ export default function PanelTransferSection() {
               </li>
             ))}
           </ul>
+          {transferWarnings ? (
+            <div style={warnBoxStyle}>
+              <strong>Warnings</strong>
+              <ul style={listStyle}>
+                {transferWarnings.map((w) => (
+                  <li key={w}>{w}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
           {newPanelUrl ? (
             <p>
               <a href={newPanelUrl} target="_blank" rel="noreferrer">

@@ -1,7 +1,9 @@
 import { readFile, stat } from "node:fs/promises";
 import { execSshWithMgmtTunnelFallback } from "../vpn/mgmtTunnelTransport";
+import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
 import type { SshExecFn } from "../vpn/sshExec";
-import { buildSftpUploadFn } from "../vpn/sshSftp";
+import { buildSftpUploadFn, type SshConnArgs } from "../vpn/sshSftp";
+import { isTransientSshTransportError } from "../vpn/sshTransportErrors";
 import type { CopyFileToRemoteFn } from "./panelTransfer";
 
 /** Above this size, use SFTP. Multi‑MB base64-in-bash uploads are flaky over ssh exec. */
@@ -13,21 +15,45 @@ export function buildCopyFileToRemoteViaSsh(sshExec: SshExecFn): CopyFileToRemot
     const st = await stat(localPath);
     if (st.size >= SFTP_THRESHOLD_BYTES) {
       const body = await readFile(localPath);
-      await sftpUpload(
-        {
-          host: ssh.host,
-          port: ssh.port,
-          user: ssh.user,
-          password: ssh.password,
-          timeoutMs: 600_000,
-        },
-        [{ remotePath, content: body, mode }],
-        (args) =>
-          execSshWithMgmtTunnelFallback(sshExec, ssh, {
-            remoteScript: args.remoteScript,
-            timeoutMs: args.timeoutMs,
-          }).then((r) => ({ code: r.code, stdout: r.stdout, stderr: r.stderr })),
-      );
+      const files = [{ remotePath, content: body, mode }];
+      const sshExecAdapter = (args: { remoteScript: string; timeoutMs: number }) =>
+        execSshWithMgmtTunnelFallback(sshExec, ssh, {
+          remoteScript: args.remoteScript,
+          timeoutMs: args.timeoutMs,
+        }).then((r) => ({ code: r.code, stdout: r.stdout, stderr: r.stderr }));
+
+      const sftpConn = (target: ProfileSshTarget, host: string, port: number): SshConnArgs => ({
+        host,
+        port,
+        user: target.user,
+        password: target.password,
+        timeoutMs: 600_000,
+        knownHostsFile: target.knownHostsFile,
+      });
+
+      try {
+        await sftpUpload(sftpConn(ssh, ssh.host, ssh.port), files, sshExecAdapter);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (ssh.viaTunnel && isTransientSshTransportError(msg)) {
+          await sftpUpload(
+            sftpConn(ssh, ssh.direct.host, ssh.direct.port),
+            files,
+            (args) =>
+              sshExec({
+                host: ssh.direct.host,
+                port: ssh.direct.port,
+                user: ssh.user,
+                password: ssh.password,
+                knownHostsFile: ssh.knownHostsFile,
+                remoteScript: args.remoteScript,
+                timeoutMs: args.timeoutMs,
+              }).then((r) => ({ code: r.code, stdout: r.stdout, stderr: r.stderr })),
+          );
+        } else {
+          throw err;
+        }
+      }
       return;
     }
     const body = await readFile(localPath);

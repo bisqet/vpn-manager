@@ -618,7 +618,8 @@ export { buildLocalPrimaryPanelUrl } from "./panelPublicUrl";
 
 export function buildMgmtTunnelPanelHostPatchSql(panelHost: string): string {
   const esc = panelHost.replace(/'/g, "''");
-  return `UPDATE vpn_profile_mgmt_tunnels SET panel_host = '${esc}' WHERE enabled = 1 AND mode != 'none';`;
+  return `UPDATE vpn_profile_mgmt_tunnels SET panel_host = '${esc}' WHERE enabled = 1 AND mode != 'none';
+UPDATE mgmt_tunnel_panel_settings SET panel_host = '${esc}' WHERE id = 1;`;
 }
 
 export async function vacuumIntoSnapshot(
@@ -1223,7 +1224,9 @@ echo BACKUP_OK`;
       row?.role === "primary" &&
       row.epoch === nextEpoch &&
       row.instanceId === targetInstanceId;
-    const httpOk = publicCode === "200" || publicCode === "401";
+    const forceCutoverFail = process.env.VPN_MANAGER_PANEL_TRANSFER_FORCE_CUTOVER_FAIL === "1";
+    const httpOk =
+      !forceCutoverFail && (publicCode === "200" || publicCode === "401");
     cutoverOk = dbOk && httpOk;
     cutoverDetail = `epoch ${nextEpoch}, db=${dbOk}, public_https=${publicCode}`;
   } catch (e) {
@@ -1426,7 +1429,7 @@ export async function promoteStandbyPanel(
     masterKey: deps.masterKey,
     newPanelHost: panelHost,
     runPortalLocally: true,
-    primaryProfileId: undefined,
+    primaryProfileId: localProfileId ?? undefined,
   });
   const stampResults = await stampOwnerOnReachableProfiles({
     db,

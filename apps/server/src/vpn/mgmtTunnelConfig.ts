@@ -468,6 +468,121 @@ echo "[vpn-manager] Return to vpn-manager and click 'Test connection'."
 `;
 }
 
+function shellSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/** Detached job: restart bridge, verify MainPID changed, restore backup on failure. Reads OLD_PID from env. */
+export function renderMgmtBridgeRepointDetachedJobScript(repointId: string): string {
+  const safeId = repointId.replace(/[^a-zA-Z0-9_-]/g, "") || "repoint";
+  const statusFile = `/etc/vpn-manager-mgmt/repoint-${safeId}.status`;
+  const backupFile = `/etc/vpn-manager-mgmt/bridge.json.repoint-bak-${safeId}`;
+  const jobPath = `/etc/vpn-manager-mgmt/repoint-${safeId}.sh`;
+  return `#!/usr/bin/env bash
+set -euo pipefail
+SERVICE=${MGMT_BRIDGE_SERVICE_NAME}
+STATUS_FILE=${shellSingleQuote(statusFile)}
+BACKUP=${shellSingleQuote(backupFile)}
+JOB_PATH=${shellSingleQuote(jobPath)}
+OLD_PID="\${OLD_PID:-0}"
+
+restore_and_fail() {
+  local reason="$1"
+  if [ -f "$BACKUP" ]; then
+    cp -a "$BACKUP" ${MGMT_BRIDGE_CONFIG_PATH}
+    systemctl restart "$SERVICE" 2>/dev/null || true
+  fi
+  printf 'BRIDGE_REPOINT_FAIL=%s\\n' "$reason" > "$STATUS_FILE"
+  chmod 600 "$STATUS_FILE"
+  exit 1
+}
+
+systemctl restart "$SERVICE" || restore_and_fail restart_failed
+sleep 5
+if ! systemctl is-active --quiet "$SERVICE" 2>/dev/null; then
+  systemctl status "$SERVICE" --no-pager -n 8 >&2 || true
+  restore_and_fail service_inactive
+fi
+NEW_PID=$(systemctl show -p MainPID --value "$SERVICE" 2>/dev/null || echo 0)
+if [ "$OLD_PID" != "0" ] && [ "$NEW_PID" = "$OLD_PID" ]; then
+  restore_and_fail pid_unchanged
+fi
+XRAY_BIN=""
+for candidate in /usr/local/bin/xray /usr/bin/xray; do
+  if [ -x "$candidate" ]; then XRAY_BIN="$candidate"; break; fi
+done
+if [ -n "$XRAY_BIN" ] && ! "$XRAY_BIN" run -test -c ${MGMT_BRIDGE_CONFIG_PATH} >/dev/null 2>&1; then
+  restore_and_fail xray_test
+fi
+printf 'BRIDGE_REPOINT_OK\\n' > "$STATUS_FILE"
+chmod 600 "$STATUS_FILE"
+rm -f "$BACKUP" "$JOB_PATH"
+`;
+}
+
+/**
+ * Phase 1: validate new config, swap live bridge.json, schedule detached restart (returns immediately).
+ */
+export function renderMgmtBridgeRepointScheduleScript(args: {
+  bridgeConfigJson: string;
+  repointId: string;
+}): string {
+  const safeId = args.repointId.replace(/[^a-zA-Z0-9_-]/g, "") || "repoint";
+  const newCfg = `/etc/vpn-manager-mgmt/bridge.json.repoint-new-${safeId}`;
+  const backupFile = `/etc/vpn-manager-mgmt/bridge.json.repoint-bak-${safeId}`;
+  const jobPath = `/etc/vpn-manager-mgmt/repoint-${safeId}.sh`;
+  const detachedBody = renderMgmtBridgeRepointDetachedJobScript(safeId);
+  return `set -euo pipefail
+SERVICE=${MGMT_BRIDGE_SERVICE_NAME}
+if ! systemctl cat "$SERVICE" >/dev/null 2>&1; then
+  echo BRIDGE_REPOINT_SKIP=not_installed
+  exit 0
+fi
+OLD_PID=$(systemctl show -p MainPID --value "$SERVICE" 2>/dev/null || echo 0)
+XRAY_BIN=""
+for candidate in /usr/local/bin/xray /usr/bin/xray; do
+  if [ -x "$candidate" ]; then XRAY_BIN="$candidate"; break; fi
+done
+if [ -z "$XRAY_BIN" ]; then
+  echo BRIDGE_REPOINT_SKIP=no_xray >&2
+  exit 1
+fi
+install -d -m 700 /etc/vpn-manager-mgmt
+NEW_CFG=${shellSingleQuote(newCfg)}
+BACKUP=${shellSingleQuote(backupFile)}
+JOB_PATH=${shellSingleQuote(jobPath)}
+cat > "$NEW_CFG" <<'VPN_MANAGER_BRIDGE_REPOINT_EOF'
+${args.bridgeConfigJson}
+VPN_MANAGER_BRIDGE_REPOINT_EOF
+chmod 600 "$NEW_CFG"
+"$XRAY_BIN" run -test -c "$NEW_CFG"
+if [ -f ${MGMT_BRIDGE_CONFIG_PATH} ]; then
+  cp -a ${MGMT_BRIDGE_CONFIG_PATH} "$BACKUP"
+fi
+mv -f "$NEW_CFG" ${MGMT_BRIDGE_CONFIG_PATH}
+cat > "$JOB_PATH" <<'VPN_MANAGER_BRIDGE_REPOINT_JOB_EOF'
+${detachedBody}
+VPN_MANAGER_BRIDGE_REPOINT_JOB_EOF
+chmod 700 "$JOB_PATH"
+systemd-run --on-active=2s --collect --timer-property=AccuracySec=1s \\
+  --setenv=OLD_PID="$OLD_PID" \\
+  /bin/bash "$JOB_PATH" </dev/null >/dev/null 2>&1 &
+echo BRIDGE_REPOINT_SCHEDULED repoint_id=${safeId} old_pid=$OLD_PID
+`;
+}
+
+export function renderMgmtBridgeRepointStatusCleanupScript(repointId: string): string {
+  const safeId = repointId.replace(/[^a-zA-Z0-9_-]/g, "") || "repoint";
+  const statusFile = `/etc/vpn-manager-mgmt/repoint-${safeId}.status`;
+  const backupFile = `/etc/vpn-manager-mgmt/bridge.json.repoint-bak-${safeId}`;
+  const jobPath = `/etc/vpn-manager-mgmt/repoint-${safeId}.sh`;
+  return `set -euo pipefail
+STATUS=${shellSingleQuote(statusFile)}
+if [ -f "$STATUS" ]; then cat "$STATUS"; fi
+rm -f "$STATUS" ${shellSingleQuote(backupFile)} ${shellSingleQuote(jobPath)}
+`;
+}
+
 /** Heredoc delimiter for pasteable web-console bootstrap (must not appear inside the script body). */
 export const MGMT_BOOTSTRAP_INLINE_HEREDOC_DELIMITER = "VPN_MANAGER_MGMT_INLINE_SCRIPT_EOF";
 

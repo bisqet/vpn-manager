@@ -8,6 +8,7 @@ import { patchAppSettings } from "../db/appSettings";
 import { encryptVpnPassword } from "../crypto/vpnSecret";
 import { renderPanelNginxRollbackScript } from "./panelNginx";
 import {
+  buildMgmtTunnelPanelHostPatchSql,
   buildRecommendedPanelUrl,
   defaultPanelTransferDeps,
   executePanelTransfer,

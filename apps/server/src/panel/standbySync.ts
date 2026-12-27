@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { getAppSettings, resolveEffectiveSubscriptionBaseUrl } from "../db/appSettings";
-import { normalizeWebBasePathSlug, webBasePathPrefix } from "../security/webBasePath";
+import { normalizeWebBasePathSlug } from "../security/webBasePath";
 import {
   clearStandbyMirrorConfig,
   getPanelControlPlane,
@@ -573,10 +573,9 @@ echo RELINK_OK`;
     onStepRecorded: deps.onStepRecorded,
   });
   if (!repoint.ok) {
-    recordStep(deps, steps, "repoint_mgmt_tunnels", "fail", repoint.detail, t);
-    postCutoverWarnings.push(`Management tunnel repoint: ${repoint.detail}`);
+    postCutoverWarnings.push(`Management tunnel portal apply failed: ${repoint.detail}`);
   } else {
-    recordStep(deps, steps, "repoint_mgmt_tunnels", "ok", repoint.detail, t);
+    postCutoverWarnings.push(...repoint.warnings);
   }
 
   t = Date.now();
