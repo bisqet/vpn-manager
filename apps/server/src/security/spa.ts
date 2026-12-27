@@ -37,13 +37,10 @@ export function isPublicSpaPath(requestPath: string): boolean {
 
 export function injectSpaBasePath(html: string, webBasePathSlug: string): string {
   const baseHref = webBasePathSlug === "" ? "/" : `/${webBasePathSlug}/`;
-  const windowBase = webBasePathSlug === "" ? "/" : `/${webBasePathSlug}`;
   const baseTag = `<base href="${baseHref}">`;
-  const script = `<script>window.__VPN_MANAGER_BASE_PATH__=${JSON.stringify(windowBase)};</script>`;
-  const injection = `${baseTag}\n    ${script}`;
   const headOpen = /<head(\s[^>]*)?>/i;
   if (headOpen.test(html)) {
-    return html.replace(headOpen, (match) => `${match}\n    ${injection}`);
+    return html.replace(headOpen, (match) => `${match}\n    ${baseTag}`);
   }
-  return `${injection}\n${html}`;
+  return `${baseTag}\n${html}`;
 }

@@ -15,6 +15,233 @@ function renderUsersPage(queryClient: QueryClient) {
 }
 
 describe("UsersPage", () => {
+  test("shows unprovisioned note when chain has relay but user has no subscriber", async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/users")) {
+        return new Response(
+          JSON.stringify({
+            users: [
+              {
+                id: "u-3",
+                name: "Carol",
+                enabled: true,
+                subscriptionPath: "/sub/33333333-4444-4333-8444-555555555555",
+                subscriptionUrl: "https://example.com/sub/33333333-4444-4333-8444-555555555555",
+                chainIds: [1],
+                chains: [
+                  {
+                    id: 1,
+                    name: "DE Frankfurt",
+                    relayPairId: 10,
+                    relaySubscriberId: null,
+                    applyStatus: "applied",
+                    protocols: [],
+                  },
+                ],
+                createdAt: "2026-12-20 00:00:00",
+                updatedAt: "2026-12-20 00:00:00",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/chains")) {
+        return new Response(
+          JSON.stringify([
+            mockChainListItem({
+              id: 1,
+              name: "DE Frankfurt",
+              vpnProfileIds: [1, 2],
+              hops: [
+                { id: 1, position: 0, vpnProfileId: 1, label: "entry-ru" },
+                { id: 2, position: 1, vpnProfileId: 2, label: "exit-de" },
+              ],
+              relay: mockChainRelaySummary({ relayPairId: 10, applyStatus: "applied" }),
+            }),
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    }) as typeof fetch;
+
+    const users = [
+      {
+        id: "u-3",
+        name: "Carol",
+        enabled: true,
+        subscriptionPath: "/sub/33333333-4444-4333-8444-555555555555",
+        subscriptionUrl: "https://example.com/sub/33333333-4444-4333-8444-555555555555",
+        chainIds: [1],
+        chains: [
+          {
+            id: 1,
+            name: "DE Frankfurt",
+            relayPairId: 10,
+            relaySubscriberId: null,
+            applyStatus: "applied",
+            protocols: [],
+          },
+        ],
+        createdAt: "2026-12-20 00:00:00",
+        updatedAt: "2026-12-20 00:00:00",
+      },
+    ];
+    const chains = [
+      mockChainListItem({
+        id: 1,
+        name: "DE Frankfurt",
+        vpnProfileIds: [1, 2],
+        hops: [
+          { id: 1, position: 0, vpnProfileId: 1, label: "entry-ru" },
+          { id: 2, position: 1, vpnProfileId: 2, label: "exit-de" },
+        ],
+        relay: mockChainRelaySummary({ relayPairId: 10, applyStatus: "applied" }),
+      }),
+    ];
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    queryClient.setQueryData(["vpn-users"], { users });
+    queryClient.setQueryData(["chains"], chains);
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = ReactDOM.createRoot(container);
+    const { tree } = renderUsersPage(queryClient);
+    await act(async () => {
+      root.render(<QueryClientProvider client={queryClient}>{tree}</QueryClientProvider>);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    const editBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.trim().toLowerCase().includes("edit"),
+    );
+    await act(async () => {
+      editBtn?.click();
+    });
+    expect(container.textContent).toContain("isn't provisioned yet");
+    expect(container.textContent).toContain("Re-sync the user");
+    root.unmount();
+    document.body.removeChild(container);
+    globalThis.fetch = origFetch;
+  });
+
+  test("shows subscription note when assigned chain has no relay subscriber", async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/users")) {
+        return new Response(
+          JSON.stringify({
+            users: [
+              {
+                id: "u-2",
+                name: "Bob",
+                enabled: true,
+                subscriptionPath: "/sub/22222222-3333-4333-8444-555555555555",
+                subscriptionUrl: "https://example.com/sub/22222222-3333-4333-8444-555555555555",
+                chainIds: [1],
+                chains: [
+                  {
+                    id: 1,
+                    name: "DE Frankfurt",
+                    relayPairId: null,
+                    relaySubscriberId: null,
+                    applyStatus: null,
+                    protocols: [],
+                  },
+                ],
+                createdAt: "2026-12-20 00:00:00",
+                updatedAt: "2026-12-20 00:00:00",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/chains")) {
+        return new Response(
+          JSON.stringify([
+            mockChainListItem({
+              id: 1,
+              name: "DE Frankfurt",
+              vpnProfileIds: [1, 2],
+              hops: [
+                { id: 1, position: 0, vpnProfileId: 1, label: "entry-ru" },
+                { id: 2, position: 1, vpnProfileId: 2, label: "exit-de" },
+              ],
+            }),
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    }) as typeof fetch;
+
+    const chains = [
+      mockChainListItem({
+        id: 1,
+        name: "DE Frankfurt",
+        vpnProfileIds: [1, 2],
+        hops: [
+          { id: 1, position: 0, vpnProfileId: 1, label: "entry-ru" },
+          { id: 2, position: 1, vpnProfileId: 2, label: "exit-de" },
+        ],
+      }),
+    ];
+    const users = [
+      {
+        id: "u-2",
+        name: "Bob",
+        enabled: true,
+        subscriptionPath: "/sub/22222222-3333-4333-8444-555555555555",
+        subscriptionUrl: "https://example.com/sub/22222222-3333-4333-8444-555555555555",
+        chainIds: [1],
+        chains: [
+          {
+            id: 1,
+            name: "DE Frankfurt",
+            relayPairId: null,
+            relaySubscriberId: null,
+            applyStatus: null,
+            protocols: [],
+          },
+        ],
+        createdAt: "2026-12-20 00:00:00",
+        updatedAt: "2026-12-20 00:00:00",
+      },
+    ];
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    queryClient.setQueryData(["vpn-users"], { users });
+    queryClient.setQueryData(["chains"], chains);
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = ReactDOM.createRoot(container);
+    const { tree } = renderUsersPage(queryClient);
+    await act(async () => {
+      root.render(<QueryClientProvider client={queryClient}>{tree}</QueryClientProvider>);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+
+    const editBtn = Array.from(container.querySelectorAll("button")).find((b) =>
+      b.textContent?.trim().toLowerCase().includes("edit"),
+    );
+    await act(async () => {
+      editBtn?.click();
+    });
+
+    expect(container.textContent).toContain("adds no profiles to the subscription because it has no relay");
+
+    root.unmount();
+    document.body.removeChild(container);
+    globalThis.fetch = origFetch;
+  });
+
   test("renders create user form, user list, chain access checkboxes, and copy URL button", async () => {
     const origFetch = globalThis.fetch;
     globalThis.fetch = (async (input: RequestInfo | URL) => {

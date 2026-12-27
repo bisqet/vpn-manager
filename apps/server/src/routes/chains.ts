@@ -43,6 +43,7 @@ import {
   validateStoredRelayProfileKindsInput,
 } from "../relay/chainEnabledRelayProfiles";
 import type { RelayProfileKind } from "../relay/relayProfileNames";
+import { provisionPendingRelaySubscribersForChain } from "../users/userProvisioning";
 
 type ChainListRow = {
   chain_id: number;
@@ -677,6 +678,13 @@ export function chainsRoutes(
           "UPDATE relay_pairs SET config_json = ?, updated_at = datetime('now') WHERE id = ?",
         ).run(JSON.stringify(nextConfig), existingPair.id);
       }
+      await provisionPendingRelaySubscribersForChain({
+        db,
+        masterKey: env.masterKey,
+        sshExec,
+        chainId: id,
+        deferRelayApply: true,
+      });
       return c.json({
         chain: getChainById(db, id)!,
         relayPairId: existingPair.id,
@@ -721,6 +729,14 @@ export function chainsRoutes(
         enc.ciphertext,
         enc.nonce,
       ) as { id: number };
+
+    await provisionPendingRelaySubscribersForChain({
+      db,
+      masterKey: env.masterKey,
+      sshExec,
+      chainId: id,
+      deferRelayApply: true,
+    });
 
     return c.json(
       {

@@ -176,7 +176,7 @@ describe("security hardening", () => {
       expect(loginPage.status).toBe(200);
       const loginHtml = await loginPage.text();
       expect(loginHtml).toContain(`<base href="/${slug}/">`);
-      expect(loginHtml).toContain(`window.__VPN_MANAGER_BASE_PATH__="/${slug}"`);
+      expect(loginHtml).not.toContain("window.__VPN_MANAGER_BASE_PATH__");
       const basePos = loginHtml.indexOf(`<base href="/${slug}/">`);
       const scriptPos = loginHtml.indexOf("./assets/app.js");
       expect(basePos).toBeLessThan(scriptPos);
@@ -195,11 +195,11 @@ describe("security hardening", () => {
       expect(home.status).toBe(200);
       const homeHtml = await home.text();
       expect(homeHtml).toContain(`<base href="/${slug}/">`);
-      expect(homeHtml).toContain(`window.__VPN_MANAGER_BASE_PATH__="/${slug}"`);
+      expect(homeHtml).not.toContain("window.__VPN_MANAGER_BASE_PATH__");
 
       const deep = await app.request(`http://127.0.0.1/${slug}/vpns`, { headers: authHeaders });
       expect(deep.status).toBe(200);
-      expect(await deep.text()).toContain(`window.__VPN_MANAGER_BASE_PATH__="/${slug}"`);
+      expect(await deep.text()).toContain(`<base href="/${slug}/">`);
 
       const js = await app.request(`http://127.0.0.1/${slug}/assets/app.js`);
       expect(js.status).toBe(200);

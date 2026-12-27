@@ -23,23 +23,22 @@ describe("isPublicSpaPath", () => {
 });
 
 describe("injectSpaBasePath", () => {
-  test("injects base href and window global immediately after head", () => {
+  test("injects base href immediately after head without inline script", () => {
     const html = `<!doctype html><html><head><meta charset="utf-8" /><script src="./assets/index.js"></script></head><body></body></html>`;
     const out = injectSpaBasePath(html, "secret1234567890");
     const headStart = out.indexOf("<head>");
     const basePos = out.indexOf('<base href="/secret1234567890/">');
-    const scriptPos = out.indexOf("window.__VPN_MANAGER_BASE_PATH__");
     const assetPos = out.indexOf("./assets/index.js");
     expect(basePos).toBeGreaterThan(headStart);
-    expect(scriptPos).toBeGreaterThan(basePos);
-    expect(assetPos).toBeGreaterThan(scriptPos);
-    expect(out).toContain('window.__VPN_MANAGER_BASE_PATH__="/secret1234567890"');
+    expect(assetPos).toBeGreaterThan(basePos);
+    expect(out).not.toContain("window.__VPN_MANAGER_BASE_PATH__");
+    expect(out).not.toMatch(/<script>window\.__VPN_MANAGER_BASE_PATH__/);
   });
 
   test("root deploy uses slash-only base", () => {
     const html = "<html><head></head></html>";
     const out = injectSpaBasePath(html, "");
     expect(out).toContain('<base href="/">');
-    expect(out).toContain('window.__VPN_MANAGER_BASE_PATH__="/"');
+    expect(out).not.toContain("window.__VPN_MANAGER_BASE_PATH__");
   });
 });

@@ -321,18 +321,23 @@ export async function renderUnifiedUserSubscription(input: {
     };
   }
 
+  const b64LinkListResult = (): RenderedUnifiedSubscription => ({
+    format: "b64",
+    contentType: SUBSCRIPTION_FORMAT_FILES.b64.contentType,
+    body: encodeSubTxtBody(allShareLines.join("\n")),
+    headers,
+    profileCount: allShareLines.length,
+    chainCount: includedChains,
+  });
+
   if (format === "b64") {
-    return {
-      format,
-      contentType: SUBSCRIPTION_FORMAT_FILES.b64.contentType,
-      body: encodeSubTxtBody(allShareLines.join("\n")),
-      headers,
-      profileCount: allShareLines.length,
-      chainCount: includedChains,
-    };
+    return b64LinkListResult();
   }
 
   if (format === "clash") {
+    if (allClashProxies.length === 0) {
+      return b64LinkListResult();
+    }
     const proxyNames = allClashProxies.map((p) => String(p.name));
     const clashDoc = patchClashRuDirect({
       dns: { enable: true, nameserver: ["1.1.1.1"] },
@@ -371,6 +376,9 @@ export async function renderUnifiedUserSubscription(input: {
     const useHiddify = format === "hiddify";
     const srcOutbounds = useHiddify ? allHiddifyOutbounds : allSingboxOutbounds;
     const srcProxyTags = useHiddify ? allHiddifyProxyTags : allSingboxProxyTags;
+    if (srcProxyTags.length === 0) {
+      return b64LinkListResult();
+    }
     const outbounds: Record<string, unknown>[] = [];
     if (srcProxyTags.length > 0) {
       outbounds.push(
@@ -409,6 +417,10 @@ export async function renderUnifiedUserSubscription(input: {
 
 
   // format === "json" (Xray)
+  if (allXrayProxyTags.length === 0) {
+    return b64LinkListResult();
+  }
+
   const xrayOutbounds: Record<string, unknown>[] = [
     ...allXrayOutbounds,
     { tag: "direct", protocol: "freedom" },
