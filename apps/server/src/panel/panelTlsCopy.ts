@@ -53,7 +53,6 @@ export async function readLocalLetsEncryptPems(
     let renewalTreeTarB64: string | undefined;
     const renewalConf = join("/etc/letsencrypt/renewal", `${hostname}.conf`);
     const archiveDir = join("/etc/letsencrypt/archive", hostname);
-    const liveDir = join("/etc/letsencrypt/live", hostname);
     if (existsSync(renewalConf) && existsSync(archiveDir)) {
       const paths = [`renewal/${hostname}.conf`, `archive/${hostname}`];
       if (existsSync(liveDir)) paths.push(`live/${hostname}`);

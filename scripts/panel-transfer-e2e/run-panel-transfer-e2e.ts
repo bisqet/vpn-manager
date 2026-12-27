@@ -11,6 +11,7 @@ import {
   E2E_SSH_PASSWORD,
   E2E_SUBSCRIPTION_TOKEN,
   E2E_SUB_HOST,
+  E2E_WEB_BASE_SLUG,
   NGINX_TLS_PORT,
   SOURCE,
   STANDBY_TARGET,
@@ -290,12 +291,14 @@ async function runSuite(docker: string, runIndex: number) {
       fail(`standby preflight failed: ${JSON.stringify(failedPf.length ? failedPf : pfStandby.json)}`);
     }
 
+    const primaryPanelUrl = `https://${SOURCE.panelHost}/${E2E_WEB_BASE_SLUG}/`;
     const cfg = await source.postStandbyConfigure({
       targetProfileId: standbyProfileId,
       targetPanelHost: STANDBY_TARGET.panelHost,
       targetPanelPort: STANDBY_TARGET.panelPort,
       conflictStrategy: "backup_and_replace",
       bootstrapMissingDeps: true,
+      primaryPanelUrl,
     });
     if (cfg.status !== 202 || !cfg.json?.jobId) {
       fail(`standby configure: ${cfg.status} ${cfg.text}`);
@@ -362,13 +365,28 @@ async function runSuite(docker: string, runIndex: number) {
     if (transferEpoch !== epochAfterXfer) {
       fail(`transfer target epoch ${transferEpoch} should match source standby epoch ${epochAfterXfer}`);
     }
-    const transferMut = await transferClient.patchSettings({
-      acmeEmail: "transfer-primary@example.test",
-    });
-    if (transferMut.status !== 200) {
-      fail(`transfer target mutating PATCH expected 200, got ${transferMut.status}`);
+    for (let fenceCheck = 1; fenceCheck <= 2; fenceCheck++) {
+      const transferMut = await transferClient.patchSettings({
+        acmeEmail: `transfer-primary-fence-${fenceCheck}@example.test`,
+      });
+      if (transferMut.status !== 200) {
+        fail(
+          `transfer target mutating PATCH (fence check ${fenceCheck}) expected 200, got ${transferMut.status}`,
+        );
+      }
+      await assertRole(transferClient, "primary", `transfer target after fence check ${fenceCheck}`);
     }
-    log("transfer target primary login + mutating PATCH OK");
+    const copyStepsOk = steps.some(
+      (s) =>
+        (s.step === "stage_code" || s.step === "copy_tls" || s.step === "provision_tls") &&
+        (s.status === "ok" || s.status === "skipped"),
+    );
+    if (!copyStepsOk) {
+      fail(
+        `expected ssh copy transfer steps ok (production buildCopyFileToRemoteViaSsh), steps=${JSON.stringify(steps)}`,
+      );
+    }
+    log("transfer target primary login + two fence checks + ssh copy steps OK");
 
     await assertRole(source, "standby", "source after transfer");
     await assertStandbyFence(source, "source after transfer");
@@ -417,6 +435,7 @@ async function runSuite(docker: string, runIndex: number) {
       targetPanelPort: TRANSFER_TARGET.panelPort,
       conflictStrategy: "backup_and_replace",
       bootstrapMissingDeps: true,
+      primaryPanelUrl: `https://${SOURCE.panelHost}/${E2E_WEB_BASE_SLUG}/`,
     });
     if (cfg2.status !== 202 || !cfg2.json?.jobId) {
       fail(`standby re-configure before switch: ${cfg2.status} ${cfg2.text}`);

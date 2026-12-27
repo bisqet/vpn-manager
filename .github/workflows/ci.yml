@@ -20,6 +20,15 @@ jobs:
         run: bun test apps/server
       - name: Web typecheck
         run: cd apps/web && bunx tsc -b
+      - name: Server panel transfer typecheck
+        run: |
+          set -o pipefail
+          cd apps/server
+          bunx tsc --noEmit -p tsconfig.json 2>&1 | tee /tmp/server-tsc.log || true
+          if rg 'src/(panel/|routes/panelTransfer)' /tmp/server-tsc.log; then
+            echo "Typecheck errors in panel transfer paths"
+            exit 1
+          fi
 
   relay-docker-e2e:
     runs-on: ubuntu-latest

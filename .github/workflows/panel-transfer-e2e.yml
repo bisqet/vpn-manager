@@ -28,6 +28,10 @@ jobs:
         if: failure()
         run: |
           set +e
+          if [ -f scripts/panel-transfer-e2e/panel-transfer-e2e-compose.log ]; then
+            echo "======== panel-transfer-e2e-compose.log ========"
+            tail -500 scripts/panel-transfer-e2e/panel-transfer-e2e-compose.log || true
+          fi
           for c in $(docker ps -aq --filter "label=com.docker.compose.project=panel-transfer-e2e" 2>/dev/null); do
             echo "======== docker logs: $c ========"
             docker logs --tail 500 "$c" 2>&1 || true

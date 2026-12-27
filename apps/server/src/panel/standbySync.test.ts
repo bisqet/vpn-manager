@@ -15,86 +15,86 @@ const masterKey = new Uint8Array(32).fill(4);
 function happySshExec(): SshExecFn {
   return async ({ remoteScript }) => {
     if (remoteScript.includes("uname -sr")) {
-      return { exitCode: 0, stdout: "Linux test\nroot\n", stderr: "" };
+      return { code: 0, stdout: "Linux test\nroot\n", stderr: "" };
     }
     if (remoteScript.includes("df -Pm")) {
       return {
-        exitCode: 0,
+        code: 0,
         stdout: "fs 10000 1000 8000 12 /\n/dev/sda1 10000 1000 8000 12% /\n",
         stderr: "",
       };
     }
     if (remoteScript.includes("command -v bun")) {
       return {
-        exitCode: 0,
+        code: 0,
         stdout: "BUN=0\nBUN_LOCAL=0\nBUN_ROOT=0\nNGINX=0\nSQLITE3=0\nGIT=0\nSYSTEMD=1\n",
         stderr: "",
       };
     }
     if (remoteScript.includes("ss -H")) {
-      return { exitCode: 0, stdout: "", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
     }
     if (remoteScript.includes("HAS_UNIT=")) {
       return {
-        exitCode: 0,
+        code: 0,
         stdout: "HAS_UNIT=0\nHAS_SQLITE=0\nHAS_OPT=0\nSVC=\nREMOTE_INSTANCE=\nREMOTE_ROLE=\nREMOTE_EPOCH=\n",
         stderr: "",
       };
     }
     if (remoteScript.includes("BOOTSTRAP_DEPS_OK") || remoteScript.includes("apt-get")) {
-      return { exitCode: 0, stdout: "BOOTSTRAP_DEPS_OK\n", stderr: "" };
+      return { code: 0, stdout: "BOOTSTRAP_DEPS_OK\n", stderr: "" };
     }
     if (remoteScript.includes("openssl req")) {
       return {
-        exitCode: 0,
+        code: 0,
         stdout: "SSL_CERT=/etc/vpn-manager/tls/panel.example.test.crt\nSSL_KEY=/etc/vpn-manager/tls/panel.example.test.key\nSSL_SELF_SIGNED=1\n",
         stderr: "",
       };
     }
     if (remoteScript.includes("nginx -t")) {
-      return { exitCode: 0, stdout: "NGINX_OK\n", stderr: "" };
+      return { code: 0, stdout: "NGINX_OK\n", stderr: "" };
     }
     if (
       remoteScript.includes("PRAGMA integrity_check") ||
       remoteScript.includes("vpn-manager.sqlite.incoming")
     ) {
-      return { exitCode: 0, stdout: "SWAP_OK\n", stderr: "" };
+      return { code: 0, stdout: "SWAP_OK\n", stderr: "" };
     }
     if (remoteScript.includes(".vpn-manager-staged-commit")) {
-      return { exitCode: 0, stdout: "deadbeef\n", stderr: "" };
+      return { code: 0, stdout: "deadbeef\n", stderr: "" };
     }
     if (remoteScript.includes("tar -xzf") || remoteScript.includes("STAGE_CODE_OK")) {
-      return { exitCode: 0, stdout: "STAGE_CODE_OK\n", stderr: "" };
+      return { code: 0, stdout: "STAGE_CODE_OK\n", stderr: "" };
     }
     if (remoteScript.includes("SELECT role||")) {
-      return { exitCode: 0, stdout: "standby|1|remote\n", stderr: "" };
+      return { code: 0, stdout: "standby|1|remote\n", stderr: "" };
     }
     if (
       remoteScript.includes("echo REMOTE_SVC=") ||
       (remoteScript.includes("systemctl stop vpn-manager.service") &&
         remoteScript.includes("role='standby'"))
     ) {
-      return { exitCode: 0, stdout: "REMOTE_ROLE=standby\nREMOTE_SVC=active\n401", stderr: "" };
+      return { code: 0, stdout: "REMOTE_ROLE=standby\nREMOTE_SVC=active\n401", stderr: "" };
     }
     if (remoteScript.includes("curl")) {
-      return { exitCode: 0, stdout: "200", stderr: "" };
+      return { code: 0, stdout: "200", stderr: "" };
     }
     if (remoteScript.includes("cat /etc/machine-id")) {
-      return { exitCode: 0, stdout: "remote-test-machine-id\n", stderr: "" };
+      return { code: 0, stdout: "remote-test-machine-id\n", stderr: "" };
     }
     if (remoteScript.includes("git clone") || remoteScript.includes("bun install")) {
-      return { exitCode: 0, stdout: "STAGE_CODE_OK\n", stderr: "" };
+      return { code: 0, stdout: "STAGE_CODE_OK\n", stderr: "" };
     }
     if (remoteScript.includes("systemctl")) {
-      return { exitCode: 0, stdout: "ok", stderr: "" };
+      return { code: 0, stdout: "ok", stderr: "" };
     }
     if (remoteScript.includes("hostname -I")) {
-      return { exitCode: 0, stdout: "203.0.113.10", stderr: "" };
+      return { code: 0, stdout: "203.0.113.10", stderr: "" };
     }
     if (remoteScript.includes("mgmt") || remoteScript.includes("BRIDGE_REPOINT_OK")) {
-      return { exitCode: 0, stdout: "BRIDGE_REPOINT_OK\n", stderr: "" };
+      return { code: 0, stdout: "BRIDGE_REPOINT_OK\n", stderr: "" };
     }
-    return { exitCode: 0, stdout: "ok", stderr: "" };
+    return { code: 0, stdout: "ok", stderr: "" };
   };
 }
 

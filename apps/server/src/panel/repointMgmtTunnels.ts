@@ -60,7 +60,7 @@ async function copyXrayToTargetIfMissing(
     return { ok: true, detail: "xray not on source; target bootstrap may download" };
   }
   try {
-    const buf = await readFile(sourcePath);
+    await readFile(sourcePath);
     await deps.copyFileToRemote({
       ssh,
       localPath: sourcePath,

@@ -56,11 +56,19 @@ if (!vpnUser) {
   ).run("e2e-vpn-user-1", "e2e-subscriber", E2E_SUB_TOKEN);
 }
 
+const webSlug = (process.env.WEB_BASE_PATH ?? process.env.PANEL_E2E_WEB_SLUG ?? "e2epanel").replace(/^\/+|\/+$/g, "");
+const panelHost = process.env.PANEL_E2E_PANEL_HOST ?? "panel-source.example.test";
+const primaryPublicUrl = `https://${panelHost}/${webSlug}/`;
+
 const plane = db.query<{ role: string }, []>(`SELECT role FROM panel_control_plane WHERE id = 1`).get();
 if (plane && plane.role !== "primary") {
   db.query(
-    `UPDATE panel_control_plane SET role = 'primary', standby_source_url = NULL, last_fenced_reason = NULL, updated_at = datetime('now') WHERE id = 1`,
-  ).run();
+    `UPDATE panel_control_plane SET role = 'primary', standby_source_url = NULL, last_fenced_reason = NULL, primary_public_panel_url = ?, updated_at = datetime('now') WHERE id = 1`,
+  ).run(primaryPublicUrl);
+} else {
+  db.query(
+    `UPDATE panel_control_plane SET primary_public_panel_url = ?, updated_at = datetime('now') WHERE id = 1`,
+  ).run(primaryPublicUrl);
 }
 
 db.close();

@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import type { Database as DatabaseType } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAppSettings, resolveEffectiveSubscriptionBaseUrl } from "../db/appSettings";
@@ -29,7 +29,7 @@ import {
   listEnabledMgmtTunnelsWithSshPort,
   updateEnabledMgmtTunnelPanelHosts,
 } from "../vpn/mgmtTunnelDb";
-import { normalizeCdnPath, renderCdnNginxLocationSnippet } from "../vpn/mgmtTunnelConfig";
+import { renderCdnNginxLocationSnippet } from "../vpn/mgmtTunnelConfig";
 import { buildMgmtTunnelNginxSnippetFile } from "../vpn/mgmtTunnelNginxApply";
 import {
   captureSourcePanelState,
@@ -44,8 +44,6 @@ import { buildLocalPrimaryPanelUrl, setPrimaryPublicPanelUrl } from "./panelPubl
 import {
   MGMT_CDN_DEDICATED_VHOST_PATH,
   MGMT_TUNNEL_NGINX_SNIPPET_PATH,
-  PANEL_NGINX_ENABLED_LINK,
-  PANEL_NGINX_VHOST_PATH,
   SUBSCRIPTION_NGINX_VHOST_PATH,
   panelPublicHealthCheckPath,
   parseSubscriptionNginxHostname,
@@ -58,7 +56,6 @@ import {
 import {
   missingToolIdsFromChecks,
   renderBootstrapDepsScript,
-  renderInstallCopiedTlsScript,
   renderOpenFirewallPortsScript,
   renderPanelNginxWithTls,
   renderResolvePanelTlsScript,
@@ -201,8 +198,7 @@ async function remoteExec(
   timeoutMs = 120_000,
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const res = await execSshWithMgmtTunnelFallback(sshExec, ssh, { remoteScript, timeoutMs });
-  const exitCode = res.code ?? (res as { exitCode?: number }).exitCode ?? 0;
-  return { exitCode, stdout: res.stdout, stderr: res.stderr };
+  return { exitCode: res.code, stdout: res.stdout, stderr: res.stderr };
 }
 
 function parseExistingPanelScript(panelPort: number, appPort: number): string {
@@ -326,12 +322,33 @@ export async function runPanelTransferPreflight(
       30_000,
     );
     if (ping.exitCode !== 0) {
+      const sshDetail =
+        ping.stderr.trim() || `SSH command exited with code ${ping.exitCode}`;
       checks.push({
         id: "ssh",
         label: "SSH reachability",
         status: "fail",
-        detail: ping.stderr || "SSH failed",
+        detail: sshDetail,
       });
+      return {
+        ok: false,
+        checks,
+        missingTools: [],
+        existingPanel: {
+          detected: false,
+          serviceActive: null,
+          sqlitePresent: false,
+          optDirPresent: false,
+          remoteInstanceId: null,
+          remoteRole: null,
+          remoteEpoch: null,
+        },
+        recommendedPanelUrl,
+        targetHost,
+        targetPanelPort,
+        warnings,
+        dnsReminders,
+      };
     } else {
       const lines = ping.stdout.trim().split("\n");
       const who = lines[lines.length - 1]?.trim() ?? "";
@@ -605,7 +622,7 @@ export function buildMgmtTunnelPanelHostPatchSql(panelHost: string): string {
 
 export async function vacuumIntoSnapshot(
   db: DatabaseType,
-  sourcePath: string,
+  _sourcePath: string,
   destPath: string,
   patchSql?: string,
 ): Promise<void> {

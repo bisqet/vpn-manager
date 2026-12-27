@@ -10,8 +10,6 @@ import {
 import type { SshExecFn } from "../vpn/sshExec";
 import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
 
-const masterKey = new Uint8Array(32).fill(3);
-
 describe("ownerFence", () => {
   let db: Database;
   const sshTarget: ProfileSshTarget = {
@@ -32,17 +30,17 @@ describe("ownerFence", () => {
   function sshWithOwner(owner: { instanceId: string; epoch: number } | null): SshExecFn {
     return async ({ remoteScript }) => {
       if (remoteScript.includes("cat " + OWNER_JSON_PATH) || remoteScript.includes("cat /etc/vpn-manager/owner.json")) {
-        if (!owner) return { exitCode: 0, stdout: "{}", stderr: "" };
+        if (!owner) return { code: 0, stdout: "{}", stderr: "" };
         return {
-          exitCode: 0,
+          code: 0,
           stdout: JSON.stringify({ ...owner, updatedAt: new Date(0).toISOString() }),
           stderr: "",
         };
       }
       if (remoteScript.includes("mv -f")) {
-        return { exitCode: 0, stdout: remoteScript, stderr: "" };
+        return { code: 0, stdout: remoteScript, stderr: "" };
       }
-      return { exitCode: 0, stdout: "ok", stderr: "" };
+      return { code: 0, stdout: "ok", stderr: "" };
     };
   }
 
@@ -73,5 +71,25 @@ describe("ownerFence", () => {
     });
     expect(stamped?.instanceId).toBe(getPanelControlPlane(db).instance_id);
     setPanelRole(db, { role: "primary" });
+  });
+
+  test("remote stamp with same instance_id and epoch does not fence", async () => {
+    const local = getPanelControlPlane(db);
+    setPanelRole(db, { role: "primary" });
+    const sshExec = sshWithOwner({ instanceId: local.instance_id, epoch: local.epoch });
+    await expect(
+      checkAndStampNodeOwner({ db, sshExec, sshConfig: sshTarget, allowStamp: false }),
+    ).resolves.toBeDefined();
+    expect(getPanelControlPlane(db).role).toBe("primary");
+  });
+
+  test("checkAndStampNodeOwner twice with allowStamp true keeps panel primary", async () => {
+    const local = getPanelControlPlane(db);
+    setPanelRole(db, { role: "primary" });
+    const sshExec = sshWithOwner({ instanceId: local.instance_id, epoch: local.epoch });
+    await checkAndStampNodeOwner({ db, sshExec, sshConfig: sshTarget, allowStamp: true });
+    expect(getPanelControlPlane(db).role).toBe("primary");
+    await checkAndStampNodeOwner({ db, sshExec, sshConfig: sshTarget, allowStamp: true });
+    expect(getPanelControlPlane(db).role).toBe("primary");
   });
 });

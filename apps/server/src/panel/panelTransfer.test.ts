@@ -67,66 +67,66 @@ function defaultTestLocalExec() {
 function happySshExec(): SshExecFn {
   return async ({ remoteScript }) => {
     if (remoteScript.includes("tar -xzf") || remoteScript.includes("bun --cwd apps/web build")) {
-      return { exitCode: 0, stdout: "STAGE_CODE_OK\n", stderr: "" };
+      return { code: 0, stdout: "STAGE_CODE_OK\n", stderr: "" };
     }
     if (remoteScript.includes("uname -sr")) {
-      return { exitCode: 0, stdout: "Linux test\nroot\n", stderr: "" };
+      return { code: 0, stdout: "Linux test\nroot\n", stderr: "" };
     }
     if (remoteScript.includes("df -Pm")) {
-      return { exitCode: 0, stdout: "Filesystem 1M-blocks Used Available Use% Mounted on\n/dev/sda1 10000 1000 8000 12% /\n", stderr: "" };
+      return { code: 0, stdout: "Filesystem 1M-blocks Used Available Use% Mounted on\n/dev/sda1 10000 1000 8000 12% /\n", stderr: "" };
     }
     if (remoteScript.includes("command -v bun")) {
       return {
-        exitCode: 0,
+        code: 0,
         stdout: "BUN=1\nBUN_LOCAL=0\nBUN_ROOT=0\nNGINX=1\nSQLITE3=1\nGIT=1\nSYSTEMD=1\n",
         stderr: "",
       };
     }
     if (remoteScript.includes("ss -H")) {
-      return { exitCode: 0, stdout: "", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
     }
     if (remoteScript.includes("HAS_UNIT=")) {
       return {
-        exitCode: 0,
+        code: 0,
         stdout: "HAS_UNIT=0\nHAS_SQLITE=0\nHAS_OPT=0\nSVC=\nREMOTE_INSTANCE=\nREMOTE_ROLE=\nREMOTE_EPOCH=\n",
         stderr: "",
       };
     }
     if (remoteScript.includes("nginx -t") && remoteScript.includes("NGINX_FAIL")) {
-      return { exitCode: 1, stdout: "", stderr: "nginx config test failed" };
+      return { code: 1, stdout: "", stderr: "nginx config test failed" };
     }
     if (remoteScript.includes("nginx -t")) {
-      return { exitCode: 0, stdout: "NGINX_OK\n", stderr: "" };
+      return { code: 0, stdout: "NGINX_OK\n", stderr: "" };
     }
     if (
       remoteScript.includes("PRAGMA integrity_check") ||
       remoteScript.includes("vpn-manager.sqlite.incoming")
     ) {
-      return { exitCode: 0, stdout: "SWAP_OK\n", stderr: "" };
+      return { code: 0, stdout: "SWAP_OK\n", stderr: "" };
     }
     if (remoteScript.includes("SELECT role||")) {
-      return { exitCode: 0, stdout: "primary|2|cutover-test-instance\n", stderr: "" };
+      return { code: 0, stdout: "primary|2|cutover-test-instance\n", stderr: "" };
     }
     if (
       remoteScript.includes("echo REMOTE_SVC=") ||
       (remoteScript.includes("systemctl stop vpn-manager.service") &&
         remoteScript.includes("role='standby'"))
     ) {
-      return { exitCode: 0, stdout: "REMOTE_ROLE=standby\nREMOTE_SVC=active\n401", stderr: "" };
+      return { code: 0, stdout: "REMOTE_ROLE=standby\nREMOTE_SVC=active\n401", stderr: "" };
     }
     if (remoteScript.includes("curl")) {
-      return { exitCode: 0, stdout: "200", stderr: "" };
+      return { code: 0, stdout: "200", stderr: "" };
     }
     if (remoteScript.includes("cat /etc/machine-id")) {
-      return { exitCode: 0, stdout: "remote-test-machine-id\n", stderr: "" };
+      return { code: 0, stdout: "remote-test-machine-id\n", stderr: "" };
     }
     if (remoteScript.includes("git clone")) {
-      return { exitCode: 0, stdout: "STAGE_CODE_OK\n", stderr: "" };
+      return { code: 0, stdout: "STAGE_CODE_OK\n", stderr: "" };
     }
     if (remoteScript.includes("systemctl")) {
-      return { exitCode: 0, stdout: "ok", stderr: "" };
+      return { code: 0, stdout: "ok", stderr: "" };
     }
-    return { exitCode: 0, stdout: "ok", stderr: "" };
+    return { code: 0, stdout: "ok", stderr: "" };
   };
 }
 
@@ -157,12 +157,19 @@ describe("panelTransfer", () => {
     deps.sshExec = async ({ remoteScript }) => {
       if (remoteScript.includes("command -v bun")) {
         return {
-          exitCode: 0,
+          code: 0,
           stdout: "BUN=0\nBUN_LOCAL=0\nBUN_ROOT=0\nNGINX=0\nSQLITE3=0\nGIT=0\nSYSTEMD=1\n",
           stderr: "",
         };
       }
-      return happySshExec()({ remoteScript, host: "", port: 0, user: "", password: "" });
+      return happySshExec()({
+        remoteScript,
+        host: "",
+        port: 0,
+        user: "",
+        password: "",
+        timeoutMs: 30_000,
+      });
     };
     const result = await runPanelTransferPreflight(db, deps, { targetProfileId: 1 });
     expect(result.ok).toBe(true);
@@ -174,12 +181,19 @@ describe("panelTransfer", () => {
     deps.sshExec = async ({ remoteScript }) => {
       if (remoteScript.includes("command -v bun")) {
         return {
-          exitCode: 0,
+          code: 0,
           stdout: "BUN=0\nBUN_LOCAL=0\nBUN_ROOT=0\nNGINX=0\nSQLITE3=0\nGIT=0\nSYSTEMD=1\n",
           stderr: "",
         };
       }
-      return happySshExec()({ remoteScript, host: "", port: 0, user: "", password: "" });
+      return happySshExec()({
+        remoteScript,
+        host: "",
+        port: 0,
+        user: "",
+        password: "",
+        timeoutMs: 30_000,
+      });
     };
     const result = await executePanelTransfer(db, deps, {
       targetProfileId: 1,
@@ -189,6 +203,29 @@ describe("panelTransfer", () => {
     if (!result.ok) {
       expect(result.code).toBe("PREFLIGHT_FAILED");
     }
+  });
+
+  test("preflight stops after SSH reachability failure", async () => {
+    deps.sshExec = async ({ remoteScript }) => {
+      if (remoteScript.includes("uname -sr")) {
+        return { code: 7, stdout: "", stderr: "" };
+      }
+      return happySshExec()({
+        remoteScript,
+        host: "",
+        port: 0,
+        user: "",
+        password: "",
+        timeoutMs: 30_000,
+      });
+    };
+    const result = await runPanelTransferPreflight(db, deps, { targetProfileId: 1 });
+    expect(result.ok).toBe(false);
+    const ssh = result.checks.find((c) => c.id === "ssh");
+    expect(ssh?.status).toBe("fail");
+    expect(ssh?.detail).toBe("SSH command exited with code 7");
+    expect(result.checks.some((c) => c.id === "disk")).toBe(false);
+    expect(result.checks.some((c) => c.id === "bun")).toBe(false);
   });
 
   test("preflight returns checks and recommended panel URL", async () => {
@@ -209,13 +246,20 @@ describe("panelTransfer", () => {
     deps.sshExec = async ({ remoteScript }) => {
       if (remoteScript.includes("HAS_UNIT=")) {
         return {
-          exitCode: 0,
+          code: 0,
           stdout:
             "HAS_UNIT=1\nHAS_SQLITE=1\nHAS_OPT=1\nSVC=active\nREMOTE_INSTANCE=old\nREMOTE_ROLE=primary\nREMOTE_EPOCH=3\n",
           stderr: "",
         };
       }
-      return happySshExec()({ remoteScript, host: "", port: 0, user: "", password: "" });
+      return happySshExec()({
+        remoteScript,
+        host: "",
+        port: 0,
+        user: "",
+        password: "",
+        timeoutMs: 30_000,
+      });
     };
     const result = await executePanelTransfer(db, deps, { targetProfileId: 1 });
     expect(result.ok).toBe(false);
@@ -238,7 +282,7 @@ describe("panelTransfer", () => {
     deps.sshExec = async (args) => {
       if (args.remoteScript.includes("HAS_UNIT=")) {
         return {
-          exitCode: 0,
+          code: 0,
           stdout:
             "HAS_UNIT=1\nHAS_SQLITE=1\nHAS_OPT=0\nSVC=active\nREMOTE_INSTANCE=cutover-test-instance\nREMOTE_ROLE=primary\nREMOTE_EPOCH=1\n",
           stderr: "",
@@ -304,11 +348,11 @@ describe("panelTransfer", () => {
     deps.sshExec = async (args) => {
       if (args.remoteScript.includes("restore_nginx_state") && args.remoteScript.includes("base64 -d")) {
         nginxApplyScript = args.remoteScript;
-        return { exitCode: 1, stdout: "", stderr: "nginx config test failed" };
+        return { code: 1, stdout: "", stderr: "nginx config test failed" };
       }
       if (args.remoteScript.includes("openssl req")) {
         return {
-          exitCode: 0,
+          code: 0,
           stdout: "SSL_CERT=/etc/vpn-manager/tls/host.crt\nSSL_KEY=/etc/vpn-manager/tls/host.key\nSSL_SELF_SIGNED=1\n",
           stderr: "",
         };
@@ -338,7 +382,7 @@ describe("standby middleware", () => {
       Date.now() + 60_000,
     );
     setPanelRole(db, { role: "standby", standbySourceUrl: "https://active.example.test/" });
-    const fakeSsh: SshExecFn = async () => ({ exitCode: 0, stdout: "{}", stderr: "" });
+    const fakeSsh: SshExecFn = async () => ({ code: 0, stdout: "{}", stderr: "" });
     const app = createApp(
       db,
       { masterKey, databasePath: ":memory:" },

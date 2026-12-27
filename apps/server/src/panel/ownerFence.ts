@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { getPanelControlPlane, setPanelRole } from "./controlPlaneDb";
-import { getVpnProfileRow, resolveProfileSshConnection } from "./profileSshConn";
+import { resolveProfileSshConnection } from "./profileSshConn";
 import { execSshWithMgmtTunnelFallback } from "../vpn/mgmtTunnelTransport";
 import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
 import type { SshExecFn } from "../vpn/sshExec";
@@ -91,7 +91,7 @@ export async function checkAndStampNodeOwner(opts: {
     remoteScript: READ_OWNER_SCRIPT,
     timeoutMs: 30_000,
   });
-  const readCode = readRes.code ?? (readRes as { exitCode?: number }).exitCode ?? 0;
+  const readCode = readRes.code;
   if (readCode !== 0) {
     throw new Error(readRes.stderr || "Failed to read owner stamp on remote node");
   }
@@ -110,7 +110,7 @@ export async function checkAndStampNodeOwner(opts: {
     });
   }
 
-  if (shouldFenceLocal(local, remote)) {
+  if (shouldFenceLocal({ instanceId: local.instance_id, epoch: local.epoch }, remote)) {
     setPanelRole(opts.db, {
       role: "standby",
       lastFencedReason: `Remote owner epoch ${remoteEpoch(remote)} (${remote?.instanceId ?? "unknown"}) exceeds local epoch ${local.epoch}`,
@@ -137,8 +137,7 @@ export async function checkAndStampNodeOwner(opts: {
     remoteScript: WRITE_OWNER_SCRIPT(payloadB64),
     timeoutMs: 30_000,
   });
-  const writeCode = writeRes.code ?? (writeRes as { exitCode?: number }).exitCode ?? 0;
-  if (writeCode !== 0) {
+  if (writeRes.code !== 0) {
     throw new Error(writeRes.stderr || "Failed to write owner stamp");
   }
   return parseOwnerJson(writeRes.stdout) ?? stamp;
@@ -178,7 +177,7 @@ export async function stampOwnerOnReachableProfiles(opts: {
         remoteScript: READ_OWNER_SCRIPT,
         timeoutMs: 30_000,
       });
-      const readCode = readRes.code ?? (readRes as { exitCode?: number }).exitCode ?? 0;
+      const readCode = readRes.code;
       if (readCode === 0) {
         const remote = parseOwnerJson(readRes.stdout);
         if (remote && remote.epoch > opts.epoch) {
@@ -201,8 +200,7 @@ export async function stampOwnerOnReachableProfiles(opts: {
         remoteScript: WRITE_OWNER_SCRIPT(payloadB64),
         timeoutMs: 30_000,
       });
-      const writeCode = writeRes.code ?? (writeRes as { exitCode?: number }).exitCode ?? 0;
-      if (writeCode !== 0) {
+      if (writeRes.code !== 0) {
         results.push({
           profileId: row.id,
           name,

@@ -1,23 +1,11 @@
 import { readFile, stat } from "node:fs/promises";
 import { execSshWithMgmtTunnelFallback } from "../vpn/mgmtTunnelTransport";
-import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
 import type { SshExecFn } from "../vpn/sshExec";
 import { buildSftpUploadFn } from "../vpn/sshSftp";
 import type { CopyFileToRemoteFn } from "./panelTransfer";
 
 /** Above this size, use SFTP. Multi‑MB base64-in-bash uploads are flaky over ssh exec. */
 const SFTP_THRESHOLD_BYTES = 512 * 1024;
-
-function remoteDirMode(remotePath: string): string {
-  if (
-    remotePath.startsWith("/tmp/") ||
-    remotePath.startsWith("/var/lib/") ||
-    remotePath.startsWith("/opt/")
-  ) {
-    return "755";
-  }
-  return "755";
-}
 
 export function buildCopyFileToRemoteViaSsh(sshExec: SshExecFn): CopyFileToRemoteFn {
   const sftpUpload = buildSftpUploadFn();
@@ -38,7 +26,7 @@ export function buildCopyFileToRemoteViaSsh(sshExec: SshExecFn): CopyFileToRemot
           execSshWithMgmtTunnelFallback(sshExec, ssh, {
             remoteScript: args.remoteScript,
             timeoutMs: args.timeoutMs,
-          }).then((r) => ({ code: r.exitCode, stdout: r.stdout, stderr: r.stderr })),
+          }).then((r) => ({ code: r.code, stdout: r.stdout, stderr: r.stderr })),
       );
       return;
     }
@@ -47,7 +35,6 @@ export function buildCopyFileToRemoteViaSsh(sshExec: SshExecFn): CopyFileToRemot
     const b64 = Buffer.from(body).toString("base64");
     const remoteQ = remotePath.replace(/'/g, "'\\''");
     const dir = remotePath.replace(/\/[^/]+$/, "") || "/";
-    const dirMode = remoteDirMode(remotePath);
     const script = `set -euo pipefail
 mkdir -p '${dir.replace(/'/g, "'\\''")}'
 tmp=$(mktemp '${dir.replace(/'/g, "'\\''")}/.vpnmgr-upload.XXXXXX')
@@ -60,7 +47,7 @@ wc -c < '${remoteQ}'
       remoteScript: script,
       timeoutMs: 300_000,
     });
-    if (res.exitCode !== 0) {
+    if (res.code !== 0) {
       const hint = (res.stderr || res.stdout).trim().slice(0, 500);
       throw new Error(hint || "remote upload failed");
     }

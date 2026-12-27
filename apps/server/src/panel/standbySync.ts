@@ -16,8 +16,8 @@ import {
   renderReadTargetControlPlaneScript,
   rollbackCutoverPreferSinglePrimary,
 } from "./panelCutoverRollback";
-import { findLocalPanelProfileId, panelHostPortFromUrl } from "./panelLocalProfile";
-import { buildLocalPrimaryPanelUrl, requirePublicPrimaryPanelUrl } from "./panelPublicUrl";
+import { findLocalPanelProfileId } from "./panelLocalProfile";
+import { requirePublicPrimaryPanelUrl } from "./panelPublicUrl";
 import { repointMgmtTunnels } from "./repointMgmtTunnels";
 import { stampOwnerOnReachableProfiles } from "./ownerFence";
 import {
@@ -48,8 +48,7 @@ async function remoteExec(
   timeoutMs = 120_000,
 ) {
   const res = await execSshWithMgmtTunnelFallback(deps.sshExec, ssh, { remoteScript, timeoutMs });
-  const exitCode = res.code ?? (res as { exitCode?: number }).exitCode ?? 0;
-  return { exitCode, stdout: res.stdout, stderr: res.stderr };
+  return { exitCode: res.code, stdout: res.stdout, stderr: res.stderr };
 }
 
 export type StandbySyncDeps = PanelTransferDeps;

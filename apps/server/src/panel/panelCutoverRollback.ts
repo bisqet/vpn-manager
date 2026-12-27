@@ -55,9 +55,8 @@ export async function neutralizeTargetAsStandby(
   const remoteRole = roleLine?.split("=")[1]?.trim() ?? "unknown";
   const remoteSvc = svcLine?.split("=")[1]?.trim() ?? "unknown";
   const http = res.stdout.trim().slice(-3);
-  const exitCode = res.code ?? (res as { exitCode?: number }).exitCode ?? 0;
   const httpOk = http === "200" || http === "401";
-  const ok = exitCode === 0 && remoteRole === "standby" && remoteSvc === "active" && httpOk;
+  const ok = res.code === 0 && remoteRole === "standby" && remoteSvc === "active" && httpOk;
   return { ok, detail: `remote_role=${remoteRole} http=${http}`, remoteRole };
 }
 

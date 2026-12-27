@@ -650,7 +650,7 @@ fi`);
     ? `grep -i '${opts.ufwCommentFilter.replace(/'/g, `'\\''`)}'`
     : "grep -i 'vpn-manager'";
   lines.push(`if command -v ufw >/dev/null 2>&1; then
-  ufw_nums="$(ufw status numbered 2>/dev/null | ${ufwGrep} | grep -viE '(^|[[:space:]])(22|${opts.sshPort})/tcp|OpenSSH' | sed -n 's/^\[ *\([0-9][0-9]*\)\].*/\1/p' | sort -rn)"
+  ufw_nums="$(ufw status numbered 2>/dev/null | ${ufwGrep} | grep -viE '(^|[[:space:]])(22|${opts.sshPort})/tcp|OpenSSH' | sed -n 's/^\[ *\([0-9][0-9]*\)\].*/\\1/p' | sort -rn)"
   for num in $ufw_nums; do
     yes | ufw delete "$num" >/dev/null 2>&1 && echo "CLOSED_FW:ufw rule #$num" || true
   done
