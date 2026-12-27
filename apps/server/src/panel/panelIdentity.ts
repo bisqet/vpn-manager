@@ -1,9 +1,15 @@
 import type { Database } from "bun:sqlite";
+import { join } from "node:path";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { buildRecommendedPanelUrl } from "./panelPublicUrl";
 import { getAppSettings } from "../db/appSettings";
 import { normalizeWebBasePathSlug } from "../security/webBasePath";
 import type { LocalProfileLookupDeps } from "./panelLocalProfile";
+import {
+  findLocalProfileIdByMachineOrIp,
+  findLocalPanelProfileId,
+  profileIdForPanelHost,
+} from "./panelLocalProfile";
 import { resolveProfileSshConnection } from "./profileSshConn";
 import { execSshWithMgmtTunnelFallback } from "../vpn/mgmtTunnelTransport";
 import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
@@ -25,6 +31,15 @@ export type ResolvedPanelIdentity = {
   profileId: number | null;
 };
 
+export function panelIdentityPathFromDeps(deps: {
+  sourceConfigDir?: string;
+  panelIdentityPath?: string;
+}): string {
+  if (deps.panelIdentityPath) return deps.panelIdentityPath;
+  if (deps.sourceConfigDir) return join(deps.sourceConfigDir, "panel-identity.json");
+  return PANEL_IDENTITY_PATH;
+}
+
 export async function readPanelIdentityFile(path = PANEL_IDENTITY_PATH): Promise<PanelIdentityFile | null> {
   try {
     const raw = await readFile(path, "utf8");
@@ -44,7 +59,7 @@ export async function writePanelIdentityFile(
 ): Promise<void> {
   const dir = path.slice(0, path.lastIndexOf("/"));
   const { mkdir } = await import("node:fs/promises");
-  if (dir) await mkdir(dir, { recursive: true, mode: 0o755 });
+  if (dir) await mkdir(dir, { recursive: true, mode: 0o700 });
   const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
   const body = `${JSON.stringify(identity, null, 2)}\n`;
   await writeFile(tmp, body, { mode: 0o600 });
@@ -55,7 +70,7 @@ export function renderWritePanelIdentityRemoteScript(identity: PanelIdentityFile
   const payload = JSON.stringify(identity);
   const escaped = payload.replace(/'/g, `'\\''`);
   return `set -euo pipefail
-install -d -m 755 /etc/vpn-manager
+install -d -m 700 /etc/vpn-manager
 tmp=$(mktemp /etc/vpn-manager/panel-identity.json.XXXXXX)
 printf '%s\\n' '${escaped}' > "$tmp"
 chmod 600 "$tmp"
@@ -104,52 +119,35 @@ export async function readNginxPanelHostPort(
   }
 }
 
-async function localProfileIdByMachineOrIp(
-  db: Database,
-  deps: LocalProfileLookupDeps,
-): Promise<number | null> {
-  const localIdRes = await deps.localExec({ cmd: ["cat", "/etc/machine-id"], timeoutMs: 5_000 });
-  const localMachine = localIdRes.stdout.trim();
-  const localIps = new Set<string>(["127.0.0.1"]);
-  try {
-    const ipRes = await deps.localExec({ cmd: ["bash", "-c", "hostname -I"], timeoutMs: 5_000 });
-    for (const ip of ipRes.stdout.trim().split(/\s+/)) {
-      if (ip) localIps.add(ip);
-    }
-  } catch {
-    /* ignore */
-  }
-  const profiles = db
-    .query<{ id: number; host: string }, []>(`SELECT id, host FROM vpn_profiles`)
-    .all();
-  for (const p of profiles) {
-    if (p.host && localIps.has(p.host)) return p.id;
-  }
-  if (!localMachine) return null;
-  const probeMs = deps.machineIdProbeTimeoutMs ?? 8_000;
-  for (const p of profiles) {
-    try {
-      const ssh = await resolveProfileSshConnection(db, deps.masterKey, p.id);
-      const res = await execSshWithMgmtTunnelFallback(deps.sshExec, ssh, {
-        remoteScript: "cat /etc/machine-id 2>/dev/null || true",
-        timeoutMs: probeMs,
-      });
-      if (res.stdout.trim() === localMachine) return p.id;
-    } catch {
-      continue;
-    }
-  }
-  return null;
+function identityDeps(deps: LocalProfileLookupDeps): LocalProfileLookupDeps {
+  return {
+    ...deps,
+    panelIdentityPath: deps.panelIdentityPath ?? panelIdentityPathFromDeps(deps),
+  };
 }
 
 export async function resolveLocalPanelIdentity(
   db: Database,
   deps: LocalProfileLookupDeps,
 ): Promise<ResolvedPanelIdentity> {
+  const resolved = await tryResolveLocalPanelIdentity(db, deps);
+  if (!resolved) {
+    throw new Error(
+      "Cannot resolve local panel identity: missing panel-identity.json, nginx vhost, and no local vpn_profiles row",
+    );
+  }
+  return resolved;
+}
+
+export async function tryResolveLocalPanelIdentity(
+  db: Database,
+  deps: LocalProfileLookupDeps,
+): Promise<ResolvedPanelIdentity | null> {
+  const d = identityDeps(deps);
   const settings = getAppSettings(db);
   const slug = normalizeWebBasePathSlug(settings.webBasePath);
 
-  const fromFile = await readPanelIdentityFile(deps.panelIdentityPath ?? PANEL_IDENTITY_PATH);
+  const fromFile = await readPanelIdentityFile(d.panelIdentityPath ?? PANEL_IDENTITY_PATH);
   if (fromFile) {
     try {
       const u = new URL(fromFile.panelUrl);
@@ -164,18 +162,18 @@ export async function resolveLocalPanelIdentity(
     }
   }
 
-  const nginx = await readNginxPanelHostPort(deps.localExec);
+  const nginx = await readNginxPanelHostPort(d.localExec);
   if (nginx) {
     const panelUrl = buildRecommendedPanelUrl({
       panelHost: nginx.host,
       panelPort: nginx.port,
       webBasePathSlug: slug,
     });
-    const profileId = await localProfileIdByMachineOrIp(db, deps);
+    const profileId = await findLocalProfileIdByMachineOrIp(db, d);
     return { panelUrl, panelHost: nginx.host, panelPort: nginx.port, profileId };
   }
 
-  const profileId = await localProfileIdByMachineOrIp(db, deps);
+  const profileId = await findLocalProfileIdByMachineOrIp(db, d);
   if (profileId != null) {
     const row = db
       .query<{ host: string }, [number]>(`SELECT host FROM vpn_profiles WHERE id = ?`)
@@ -191,9 +189,23 @@ export async function resolveLocalPanelIdentity(
     }
   }
 
-  throw new Error(
-    "Cannot resolve local panel identity: missing panel-identity.json, nginx vhost, and no local vpn_profiles row",
-  );
+  return null;
+}
+
+export function resolveFormerPrimaryProfileId(
+  db: Database,
+  before: { standby_source_profile_id: number | null; standby_source_url: string | null },
+): number | null {
+  if (before.standby_source_profile_id != null) return before.standby_source_profile_id;
+  if (before.standby_source_url) {
+    try {
+      const host = new URL(before.standby_source_url).hostname;
+      return profileIdForPanelHost(db, host);
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 const READ_OWNER_SCRIPT = `set -euo pipefail
@@ -209,21 +221,29 @@ export async function highestOwnerEpochOnReachableProfiles(opts: {
   masterKey: Uint8Array;
   sshExec: import("../vpn/sshExec").SshExecFn;
 }): Promise<number> {
+  const settings = getAppSettings(opts.db);
+  if (!settings.vpnSshEnabled) {
+    return getPanelControlPlane(opts.db).epoch;
+  }
   let maxEpoch = getPanelControlPlane(opts.db).epoch;
   const rows = opts.db.query<{ id: number }, []>(`SELECT id FROM vpn_profiles ORDER BY id`).all();
-  for (const row of rows) {
+  const probes = rows.map(async (row) => {
     try {
       const conn = await resolveProfileSshConnection(opts.db, opts.masterKey, row.id);
       const res = await execSshWithMgmtTunnelFallback(opts.sshExec, conn, {
         remoteScript: READ_OWNER_SCRIPT,
-        timeoutMs: 30_000,
+        timeoutMs: 8_000,
       });
-      if (res.code !== 0) continue;
+      if (res.code !== 0) return maxEpoch;
       const owner = parseOwnerJson(res.stdout);
-      if (owner && owner.epoch > maxEpoch) maxEpoch = owner.epoch;
+      return owner?.epoch ?? maxEpoch;
     } catch {
-      continue;
+      return maxEpoch;
     }
+  });
+  const epochs = await Promise.all(probes);
+  for (const e of epochs) {
+    if (e > maxEpoch) maxEpoch = e;
   }
   return maxEpoch;
 }

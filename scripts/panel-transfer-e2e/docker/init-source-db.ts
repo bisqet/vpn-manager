@@ -73,17 +73,6 @@ if (plane && plane.role !== "primary") {
   ).run(primaryPublicUrl);
 }
 
-const { writePanelIdentityFile } = await import(
-  "../../../apps/server/src/panel/panelIdentity.ts"
-);
-const sourceProfile = db
-  .query<{ id: number }, []>(`SELECT id FROM vpn_profiles ORDER BY id LIMIT 1`)
-  .get();
-await writePanelIdentityFile({
-  panelUrl: primaryPublicUrl,
-  profileId: sourceProfile?.id ?? null,
-});
-
 db.close();
 
 export const E2E_SUBSCRIPTION_TOKEN = E2E_SUB_TOKEN;

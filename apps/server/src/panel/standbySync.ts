@@ -9,6 +9,7 @@ import {
   recordStandbySyncResult,
   setPanelRole,
   setStandbyMirrorConfig,
+  setStandbySourceProfileId,
 } from "./controlPlaneDb";
 import {
   captureSourcePanelState,
@@ -19,11 +20,13 @@ import {
 import { findLocalPanelProfileId, panelHostPortFromUrl } from "./panelLocalProfile";
 import { panelPublicHealthCheckPath } from "./panelNginx";
 import {
+  panelIdentityPathFromDeps,
   PANEL_IDENTITY_PATH,
-  resolveLocalPanelIdentity,
+  tryResolveLocalPanelIdentity,
   writePanelIdentityFile,
   writePanelIdentityOnRemote,
 } from "./panelIdentity";
+import { getPersistedPrimaryPublicPanelUrl } from "./panelPublicUrl";
 import { requirePublicPrimaryPanelUrl } from "./panelPublicUrl";
 import { repointFullySucceeded, repointMgmtTunnels } from "./repointMgmtTunnels";
 import { MGMT_PORTAL_SERVICE_NAME } from "../vpn/mgmtTunnelConfig";
@@ -48,6 +51,15 @@ import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
 import { panelTransferJobBusy } from "./panelTransferJobs";
 
 const DEFAULT_APP_PORT = 3000;
+
+export function buildStandbyTargetSnapshotSql(
+  primaryUrl: string,
+  sourceProfileId: number | null,
+): string {
+  const escapedUrl = primaryUrl.replace(/'/g, "''");
+  const sourceProfSql = sourceProfileId != null ? String(sourceProfileId) : "NULL";
+  return `UPDATE panel_control_plane SET role = 'standby', standby_source_url = '${escapedUrl}', standby_source_profile_id = ${sourceProfSql}, standby_target_profile_id = NULL, standby_panel_url = NULL, standby_panel_host = NULL, standby_panel_port = NULL, updated_at = datetime('now') WHERE id = 1;`;
+}
 
 async function remoteExec(
   deps: PanelTransferDeps,
@@ -162,26 +174,26 @@ export async function configureStandbyMirror(
   const warnings = [...preflight.warnings];
   const dnsReminders = [...preflight.dnsReminders];
 
-  const localIdentity = await resolveLocalPanelIdentity(db, {
+  const identityPath = panelIdentityPathFromDeps(deps);
+  const lookupDeps = {
     masterKey: deps.masterKey,
     sshExec: deps.sshExec,
-    localExec: (args) => deps.localExec({ ...args, cmd: args.cmd }),
-    panelIdentityPath: deps.panelIdentityPath,
-  });
+    localExec: (args: { cmd: string[]; timeoutMs?: number }) =>
+      deps.localExec({ ...args, cmd: args.cmd }),
+    panelIdentityPath: identityPath,
+  };
+  const localIdentity = await tryResolveLocalPanelIdentity(db, lookupDeps);
+  const persistedUrl = getPersistedPrimaryPublicPanelUrl(db);
   const sourceProfileId =
-    localIdentity.profileId ??
-    (await findLocalPanelProfileId(db, {
-      masterKey: deps.masterKey,
-      sshExec: deps.sshExec,
-      localExec: (args) => deps.localExec({ ...args, cmd: args.cmd }),
-    }));
-  await writePanelIdentityFile(
-    {
-      panelUrl: localIdentity.panelUrl,
-      profileId: sourceProfileId,
-    },
-    deps.panelIdentityPath ?? PANEL_IDENTITY_PATH,
-  );
+    localIdentity?.profileId ?? (await findLocalPanelProfileId(db, lookupDeps));
+  if (localIdentity) {
+    await writePanelIdentityFile(
+      { panelUrl: localIdentity.panelUrl, profileId: sourceProfileId },
+      identityPath,
+    );
+  } else if (persistedUrl) {
+    await writePanelIdentityFile({ panelUrl: persistedUrl, profileId: sourceProfileId }, identityPath);
+  }
 
   let t = Date.now();
   if (preflight.existingPanel.detected && opts.conflictStrategy === "backup_and_replace") {
@@ -307,15 +319,12 @@ echo BACKUP_OK`;
   }
 
   t = Date.now();
-  const escapedUrl = primaryUrl.replace(/'/g, "''");
-  const sourceProfSql =
-    sourceProfileId != null ? String(sourceProfileId) : "NULL";
   const standbySnap = `/tmp/vpn-manager-standby-init-${Date.now()}.sqlite`;
   await vacuumIntoSnapshot(
     db,
     deps.databasePath,
     standbySnap,
-    `UPDATE panel_control_plane SET role = 'standby', standby_source_url = '${escapedUrl}', standby_source_profile_id = ${sourceProfSql}, standby_target_profile_id = NULL, standby_panel_url = NULL, standby_panel_host = NULL, standby_panel_port = NULL, updated_at = datetime('now') WHERE id = 1;`,
+    buildStandbyTargetSnapshotSql(primaryUrl, sourceProfileId),
   );
   try {
     await pushDbSnapshotToTarget(deps, ssh, standbySnap, { appPort, webBasePathSlug: slug });
@@ -357,8 +366,20 @@ export async function syncStandbySnapshotOnce(
     return { ok: false, error: "standby mirror not configured" };
   }
 
-  const primaryUrl = await requirePublicPrimaryPanelUrl(db, { localAppPort: deps.localAppPort });
-  const escapedUrl = primaryUrl.replace(/'/g, "''");
+  const primaryUrl = await requirePublicPrimaryPanelUrl(db, {
+    localAppPort: deps.localAppPort,
+    panelIdentityPath: deps.panelIdentityPath,
+    sourceConfigDir: deps.sourceConfigDir,
+  });
+  const identityPath = panelIdentityPathFromDeps(deps);
+  const sourceProfileId =
+    (await findLocalPanelProfileId(db, {
+      masterKey: deps.masterKey,
+      sshExec: deps.sshExec,
+      localExec: (args: { cmd: string[]; timeoutMs?: number }) =>
+        deps.localExec({ ...args, cmd: args.cmd }),
+      panelIdentityPath: identityPath,
+    })) ?? null;
   const standbySnap = `/tmp/vpn-manager-standby-sync-${Date.now()}.sqlite`;
   const settings = getAppSettings(db);
   const slug = normalizeWebBasePathSlug(settings.webBasePath);
@@ -432,7 +453,7 @@ export async function syncStandbySnapshotOnce(
       db,
       deps.databasePath,
       standbySnap,
-      `UPDATE panel_control_plane SET role = 'standby', standby_source_url = '${escapedUrl}', standby_target_profile_id = NULL, updated_at = datetime('now') WHERE id = 1;`,
+      buildStandbyTargetSnapshotSql(primaryUrl, sourceProfileId),
     );
     await pushDbSnapshotToTarget(deps, ssh, standbySnap, { appPort, webBasePathSlug: slug });
     const healthOk = await verifyPanelHealthOnTarget(deps, ssh, appPort, settings.webBasePath);
@@ -578,6 +599,9 @@ export async function switchPrimaryToStandby(
     standbySourceUrl: standbyUrl,
     lastFencedReason: "switched primary to hot-standby",
   });
+  if (row.standby_target_profile_id != null) {
+    setStandbySourceProfileId(db, row.standby_target_profile_id);
+  }
 
   const postCutoverWarnings: string[] = [];
   const oldPrimaryProfileId = await findLocalPanelProfileId(db, {
@@ -648,6 +672,7 @@ echo RELINK_OK`;
     primaryProfileId: row.standby_target_profile_id ?? undefined,
     steps,
     onStepRecorded: deps.onStepRecorded,
+    cutoverAlreadySucceeded: true,
   });
   if (!repoint.ok) {
     postCutoverWarnings.push(`Management tunnel portal apply failed: ${repoint.detail}`);

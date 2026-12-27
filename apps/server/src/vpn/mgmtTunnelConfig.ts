@@ -507,7 +507,7 @@ restore_and_fail() {
   fi
   printf 'BRIDGE_REPOINT_FAIL=%s host=%s port=%s\\n' "$reason" "$PANEL_DIAL_HOST" "$PANEL_DIAL_PORT" > "$STATUS_FILE"
   chmod 600 "$STATUS_FILE"
-  rm -f "$ACK_FILE"
+  rm -f "$ACK_FILE" "$BACKUP" "$JOB_PATH"
   exit 1
 }
 
@@ -527,7 +527,7 @@ done
 if [ -n "$XRAY_BIN" ] && ! "$XRAY_BIN" run -test -c ${MGMT_BRIDGE_CONFIG_PATH} >/dev/null 2>&1; then
   restore_and_fail xray_test
 fi
-for _ in $(seq 1 90); do
+for _ in $(seq 1 120); do
   if [ -f "$ACK_FILE" ]; then
     printf 'BRIDGE_REPOINT_OK\\n' > "$STATUS_FILE"
     chmod 600 "$STATUS_FILE"

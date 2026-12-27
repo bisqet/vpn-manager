@@ -41,14 +41,11 @@ export function profileIdForPanelHost(
   return match?.id ?? null;
 }
 
-/** Find which vpn_profiles row represents this panel machine. */
-export async function findLocalPanelProfileId(
+/** Match local machine to a vpn_profiles row (IP / machine-id only; not identity file or URL). */
+export async function findLocalProfileIdByMachineOrIp(
   db: Database,
   deps: LocalProfileLookupDeps,
 ): Promise<number | null> {
-  const identity = await readPanelIdentityFile(deps.panelIdentityPath ?? PANEL_IDENTITY_PATH);
-  if (identity?.profileId != null) return identity.profileId;
-
   const localIdRes = await deps.localExec({ cmd: ["cat", "/etc/machine-id"], timeoutMs: 5_000 });
   const localMachine = localIdRes.stdout.trim();
   const localIps = new Set<string>(["127.0.0.1"]);
@@ -83,6 +80,16 @@ export async function findLocalPanelProfileId(
   }
 
   return null;
+}
+
+/** Find which vpn_profiles row represents this panel machine. */
+export async function findLocalPanelProfileId(
+  db: Database,
+  deps: LocalProfileLookupDeps,
+): Promise<number | null> {
+  const identity = await readPanelIdentityFile(deps.panelIdentityPath ?? PANEL_IDENTITY_PATH);
+  if (identity?.profileId != null) return identity.profileId;
+  return findLocalProfileIdByMachineOrIp(db, deps);
 }
 
 export function panelHostPortFromUrl(url: string): { host: string; port: number } {

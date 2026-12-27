@@ -27,11 +27,12 @@ import { readLocalLetsEncryptPems, installCopiedSubscriptionTlsOnTarget } from "
 import { repointFullySucceeded, repointMgmtTunnels } from "./repointMgmtTunnels";
 import {
   highestOwnerEpochOnReachableProfiles,
+  panelIdentityPathFromDeps,
+  resolveFormerPrimaryProfileId,
   resolveLocalPanelIdentity,
+  tryResolveLocalPanelIdentity,
   writePanelIdentityFile,
-  PANEL_IDENTITY_PATH,
   writePanelIdentityOnRemote,
-  type PanelIdentityFile,
 } from "./panelIdentity";
 import {
   DEFAULT_MGMT_CDN_PATH,
@@ -55,7 +56,11 @@ import {
   findLocalPanelProfileId,
   panelHostPortFromUrl,
 } from "./panelLocalProfile";
-import { buildRecommendedPanelUrl, setPrimaryPublicPanelUrl } from "./panelPublicUrl";
+import {
+  buildRecommendedPanelUrl,
+  getPersistedPrimaryPublicPanelUrl,
+  setPrimaryPublicPanelUrl,
+} from "./panelPublicUrl";
 import {
   MGMT_CDN_DEDICATED_VHOST_PATH,
   MGMT_TUNNEL_NGINX_SNIPPET_PATH,
@@ -172,7 +177,7 @@ export function defaultPanelTransferDeps(
   partial: Pick<PanelTransferDeps, "sshExec" | "databasePath" | "masterKey"> &
     Partial<PanelTransferDeps>,
 ): PanelTransferDeps {
-  return {
+  const merged = {
     localExec: defaultLocalExec,
     copyFileToRemote: async () => {
       throw new Error("copyFileToRemote not configured");
@@ -183,6 +188,10 @@ export function defaultPanelTransferDeps(
       : resolve(dirname(fileURLToPath(import.meta.url)), "../../../.."),
     ...partial,
   };
+  if (!merged.panelIdentityPath && merged.sourceConfigDir) {
+    merged.panelIdentityPath = panelIdentityPathFromDeps(merged);
+  }
+  return merged;
 }
 
 function resolveTargetPanelHost(
@@ -1036,26 +1045,26 @@ export async function executePanelTransfer(
   const newPanelUrl = preflight.recommendedPanelUrl;
   const localPlane = getPanelControlPlane(db);
   const targetInstanceId = preflight.existingPanel.remoteInstanceId ?? randomUUID();
-  const localIdentity = await resolveLocalPanelIdentity(db, {
+  const identityPath = panelIdentityPathFromDeps(deps);
+  const lookupDeps = {
     masterKey: deps.masterKey,
     sshExec: deps.sshExec,
-    localExec: (args) => deps.localExec({ ...args, cmd: args.cmd }),
-    panelIdentityPath: deps.panelIdentityPath,
-  });
-  const sourceProfileId =
-    localIdentity.profileId ??
-    (await findLocalPanelProfileId(db, {
-      masterKey: deps.masterKey,
-      sshExec: deps.sshExec,
-      localExec: (args) => deps.localExec({ ...args, cmd: args.cmd }),
-    }));
-  await writePanelIdentityFile(
-    {
-      panelUrl: localIdentity.panelUrl,
-      profileId: sourceProfileId,
-    },
-    deps.panelIdentityPath ?? PANEL_IDENTITY_PATH,
-  );
+    localExec: (args: { cmd: string[]; timeoutMs?: number }) =>
+      deps.localExec({ ...args, cmd: args.cmd }),
+    panelIdentityPath: identityPath,
+  };
+  const localIdentity = await tryResolveLocalPanelIdentity(db, lookupDeps);
+  const persistedUrl = getPersistedPrimaryPublicPanelUrl(db);
+  const sourceProfileId = localIdentity?.profileId
+    ?? (await findLocalPanelProfileId(db, lookupDeps));
+  if (localIdentity) {
+    await writePanelIdentityFile(
+      { panelUrl: localIdentity.panelUrl, profileId: sourceProfileId },
+      identityPath,
+    );
+  } else if (persistedUrl) {
+    await writePanelIdentityFile({ panelUrl: persistedUrl, profileId: sourceProfileId }, identityPath);
+  }
 
   let t = Date.now();
   if (preflight.existingPanel.detected && opts.conflictStrategy === "backup_and_replace") {
@@ -1302,14 +1311,15 @@ echo BACKUP_OK`;
     lastFencedReason: null,
   });
 
-  try {
-    setPrimaryPublicPanelUrl(db, localIdentity.panelUrl);
-  } catch {
-    /* ignore when URL not persistable */
+  const sourcePanelUrl = localIdentity?.panelUrl ?? persistedUrl;
+  if (sourcePanelUrl) {
+    try {
+      setPrimaryPublicPanelUrl(db, sourcePanelUrl);
+    } catch {
+      /* ignore when URL not persistable */
+    }
   }
-  if (sourceProfileId != null) {
-    setStandbySourceProfileId(db, opts.targetProfileId);
-  }
+  setStandbySourceProfileId(db, opts.targetProfileId);
 
   recordLastTransfer(db, {
     at: new Date().toISOString(),
@@ -1357,20 +1367,15 @@ echo BACKUP_OK`;
       primaryProfileId: opts.targetProfileId,
       steps,
       onStepRecorded: deps.onStepRecorded,
+      cutoverAlreadySucceeded: true,
     });
     nginxWarnings.push(...repoint.warnings);
     if (!repoint.ok) {
-      return {
-        ok: false,
-        code: "STEP_FAILED",
-        steps,
-        preflight,
-        detail: repoint.detail,
-      };
-    }
-    if (!repointFullySucceeded(repoint)) {
+      nginxWarnings.push(`Management tunnel portal/repoint: ${repoint.detail}`);
+    } else if (!repointFullySucceeded(repoint)) {
       nginxWarnings.push(`Management tunnel repoint incomplete: ${repoint.detail}`);
-    } else {
+    }
+    if (repointFullySucceeded(repoint)) {
       await deps
         .localExec({
           cmd: [
@@ -1439,53 +1444,24 @@ export async function promoteStandbyPanel(
     throw new PanelPromoteConflictError("ALREADY_PRIMARY", "Panel is already primary");
   }
   const before = getPanelControlPlane(db);
+  const identityPath = panelIdentityPathFromDeps(deps);
   const identity = await resolveLocalPanelIdentity(db, {
     masterKey: deps.masterKey,
     sshExec: deps.sshExec,
     localExec: (args) => deps.localExec({ ...args, cmd: args.cmd }),
-    panelIdentityPath: deps.panelIdentityPath,
+    panelIdentityPath: identityPath,
   });
+  const lookupDeps = {
+    masterKey: deps.masterKey,
+    sshExec: deps.sshExec,
+    localExec: (args: { cmd: string[]; timeoutMs?: number }) =>
+      deps.localExec({ ...args, cmd: args.cmd }),
+    panelIdentityPath: identityPath,
+  };
   const localProfileId =
-    identity.profileId ??
-    (await findLocalPanelProfileId(db, {
-      masterKey: deps.masterKey,
-      sshExec: deps.sshExec,
-      localExec: (args) => deps.localExec({ ...args, cmd: args.cmd }),
-    }));
-  if (localProfileId == null) {
-    throw new Error("Cannot promote: local vpn_profiles row is unknown");
-  }
+    identity.profileId ?? (await findLocalPanelProfileId(db, lookupDeps));
   const panelHost = identity.panelHost;
-  const formerPrimaryProfileId = before.standby_source_profile_id;
-
-  const mirror = getPanelControlPlane(db);
-  if (
-    mirror.standby_target_profile_id != null &&
-    (mirror.standby_target_profile_id === localProfileId ||
-      mirror.standby_panel_host === panelHost)
-  ) {
-    clearStandbyMirrorConfig(db);
-  } else if (formerPrimaryProfileId != null && formerPrimaryProfileId !== localProfileId) {
-    const former = db
-      .query<{ host: string }, [number]>(`SELECT host FROM vpn_profiles WHERE id = ?`)
-      .get(formerPrimaryProfileId);
-    if (former?.host) {
-      const formerUrl = buildRecommendedPanelUrl({
-        panelHost: former.host,
-        panelPort: DEFAULT_PANEL_PORT,
-        webBasePathSlug: normalizeWebBasePathSlug(getAppSettings(db).webBasePath),
-      });
-      const { host, port } = panelHostPortFromUrl(formerUrl);
-      setStandbyMirrorConfig(db, {
-        targetProfileId: formerPrimaryProfileId,
-        panelUrl: formerUrl,
-        panelHost: host,
-        panelPort: port,
-      });
-    }
-  } else {
-    clearStandbyMirrorConfig(db);
-  }
+  const formerPrimaryProfileId = resolveFormerPrimaryProfileId(db, before);
 
   const highestEpoch = await highestOwnerEpochOnReachableProfiles({
     db,
@@ -1499,8 +1475,27 @@ export async function promoteStandbyPanel(
   setPrimaryPublicPanelUrl(db, identity.panelUrl);
   await writePanelIdentityFile(
     { panelUrl: identity.panelUrl, profileId: localProfileId },
-    deps.panelIdentityPath ?? PANEL_IDENTITY_PATH,
+    identityPath,
   );
+
+  const mirror = getPanelControlPlane(db);
+  if (
+    mirror.standby_target_profile_id != null &&
+    ((localProfileId != null && mirror.standby_target_profile_id === localProfileId) ||
+      mirror.standby_panel_host === panelHost)
+  ) {
+    clearStandbyMirrorConfig(db);
+  } else if (before.standby_source_url && formerPrimaryProfileId != null && formerPrimaryProfileId !== localProfileId) {
+    const { host, port } = panelHostPortFromUrl(before.standby_source_url);
+    setStandbyMirrorConfig(db, {
+      targetProfileId: formerPrimaryProfileId,
+      panelUrl: before.standby_source_url,
+      panelHost: host,
+      panelPort: port,
+    });
+  } else if (!before.standby_source_url) {
+    clearStandbyMirrorConfig(db);
+  }
 
   const repoint = await repointMgmtTunnels({
     db,
@@ -1508,8 +1503,7 @@ export async function promoteStandbyPanel(
     masterKey: deps.masterKey,
     newPanelHost: panelHost,
     runPortalLocally: true,
-    primaryProfileId: localProfileId,
-    localProfileId,
+    primaryProfileId: localProfileId ?? undefined,
   });
 
   const stampResults = await stampOwnerOnReachableProfiles({
@@ -1523,7 +1517,7 @@ export async function promoteStandbyPanel(
   if (
     repointFullySucceeded(repoint) &&
     formerPrimaryProfileId != null &&
-    formerPrimaryProfileId !== localProfileId
+    (localProfileId == null || formerPrimaryProfileId !== localProfileId)
   ) {
     try {
       const formerSsh = await resolveProfileSshConnection(db, deps.masterKey, formerPrimaryProfileId);

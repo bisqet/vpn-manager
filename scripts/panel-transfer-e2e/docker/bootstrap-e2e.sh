@@ -37,7 +37,8 @@ fi
 
 log "role=source — production layout + systemd vpn-manager"
 
-install -d -m 755 /etc/vpn-manager /var/lib/vpn-manager /etc/vpn-manager/tls
+install -d -m 700 /etc/vpn-manager /var/lib/vpn-manager
+install -d -m 700 /etc/vpn-manager/tls
 cp /etc/vpn-manager/env.template /etc/vpn-manager/env
 chmod 600 /etc/vpn-manager/env
 chmod 644 /etc/vpn-manager/start.ts

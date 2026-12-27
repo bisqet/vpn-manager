@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { getPanelControlPlane, type PanelControlPlaneRow } from "./controlPlaneDb";
 import { normalizeWebBasePathSlug, webBasePathPrefix } from "../security/webBasePath";
-import { readPanelIdentityFile, PANEL_IDENTITY_PATH } from "./panelIdentity";
+import { panelIdentityPathFromDeps, readPanelIdentityFile, PANEL_IDENTITY_PATH } from "./panelIdentity";
 import { getAppSettings } from "../db/appSettings";
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
@@ -68,11 +68,12 @@ export function setPrimaryPublicPanelUrl(db: Database, url: string): PanelContro
 /** Public URL for standby source / sync — persisted origin, env panel host, never subscription domain. */
 export async function buildLocalPrimaryPanelUrl(
   db: Database,
-  opts?: { localAppPort?: number; requestHeaders?: Headers },
+  opts?: { localAppPort?: number; requestHeaders?: Headers; panelIdentityPath?: string; sourceConfigDir?: string },
 ): Promise<string> {
   const settings = getAppSettings(db);
   const slug = normalizeWebBasePathSlug(settings.webBasePath);
-  const identity = await readPanelIdentityFile(PANEL_IDENTITY_PATH).catch(() => null);
+  const identityPath = opts?.panelIdentityPath ?? panelIdentityPathFromDeps(opts ?? {});
+  const identity = await readPanelIdentityFile(identityPath).catch(() => null);
   if (identity?.panelUrl && !isLoopbackPanelUrl(identity.panelUrl)) {
     return identity.panelUrl;
   }
@@ -90,7 +91,7 @@ export async function buildLocalPrimaryPanelUrl(
 /** Standby sync / mirror must not use loopback as standby source URL. */
 export async function requirePublicPrimaryPanelUrl(
   db: Database,
-  opts?: { localAppPort?: number; requestHeaders?: Headers },
+  opts?: { localAppPort?: number; requestHeaders?: Headers; panelIdentityPath?: string; sourceConfigDir?: string },
 ): Promise<string> {
   const url = await buildLocalPrimaryPanelUrl(db, opts);
   if (isLoopbackPanelUrl(url)) {
