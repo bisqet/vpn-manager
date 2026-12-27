@@ -378,21 +378,41 @@ export async function provisionPendingRelaySubscribersForChain(input: {
     )
     .all(input.chainId);
 
+  const chainRow = input.db
+    .query<{ name: string }, [number]>("SELECT name FROM chains WHERE id = ?")
+    .get(input.chainId);
+  const chainName = chainRow?.name ?? `Chain #${input.chainId}`;
+
   const results: ChainSyncResult[] = [];
   for (const row of pending) {
-    results.push(
-      await grantUserChainAccess({
-        db: input.db,
-        masterKey: input.masterKey,
-        sshExec: input.sshExec,
-        userId: row.user_id,
-        userName: row.name,
-        userSubscriptionToken: row.subscription_token,
-        userEnabled: row.enabled === 1,
+    try {
+      results.push(
+        await grantUserChainAccess({
+          db: input.db,
+          masterKey: input.masterKey,
+          sshExec: input.sshExec,
+          userId: row.user_id,
+          userName: row.name,
+          userSubscriptionToken: row.subscription_token,
+          userEnabled: row.enabled === 1,
+          chainId: input.chainId,
+          deferRelayApply: input.deferRelayApply,
+        }),
+      );
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      console.error(
+        `[vpn-users] pending relay subscriber provision failed (chain=${input.chainId} user=${row.user_id}):`,
+        detail,
+      );
+      results.push({
         chainId: input.chainId,
-        deferRelayApply: input.deferRelayApply,
-      }),
-    );
+        chainName,
+        relayPairId: null,
+        status: "error",
+        detail,
+      });
+    }
   }
   return results;
 }

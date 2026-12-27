@@ -266,10 +266,13 @@ describe("ChainsPage editor draft stability", () => {
     collectedAt: "2026-12-27T00:00:00.000Z",
   };
 
-  function makeTwoHopChain(overrides: Partial<{ id: number; name: string }> = {}) {
+  function makeTwoHopChain(
+    overrides: Partial<{ id: number; name: string; enabledRelayProfileKinds: string[] | null }> = {},
+  ) {
     return mockChainListItem({
       id: overrides.id ?? 7,
       name: overrides.name ?? "RU -> DE",
+      enabledRelayProfileKinds: overrides.enabledRelayProfileKinds ?? null,
       hops: [
         { id: 10, position: 0, vpnProfileId: 1, label: "RU Entry" },
         { id: 11, position: 1, vpnProfileId: 2, label: "DE Exit" },
@@ -422,6 +425,46 @@ describe("ChainsPage editor draft stability", () => {
     ) as HTMLInputElement[];
     expect(checkboxes.length).toBeGreaterThanOrEqual(2);
     expect(checkboxes.every((box) => box.checked)).toBe(true);
+  });
+
+  it("resets protocol kinds to full catalog when starting a new chain after a subset edit", async () => {
+    const chains = [makeTwoHopChain({ enabledRelayProfileKinds: ["hy2"] })];
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    mountWithChains(chains, queryClient);
+
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter><ChainsPage /></MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const protocolCheckboxes = () =>
+      Array.from(container!.querySelectorAll('input[type="checkbox"]')).filter(
+        (el) =>
+          el.closest("label")?.textContent?.includes("Hysteria2") ||
+          el.closest("label")?.textContent?.includes("TUIC"),
+      ) as HTMLInputElement[];
+
+    expect(protocolCheckboxes().length).toBeGreaterThanOrEqual(2);
+    expect(protocolCheckboxes().filter((box) => box.checked).length).toBe(1);
+
+    const newChainBtn = Array.from(container!.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "New chain",
+    );
+    expect(newChainBtn).toBeDefined();
+    await act(async () => {
+      newChainBtn!.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+    });
+
+    expect(protocolCheckboxes().every((box) => box.checked)).toBe(true);
   });
 
   it("reset editor in edit mode restores saved values without leaving the chain", async () => {

@@ -319,7 +319,12 @@ export default function ChainsPage() {
     setChainName("");
     setFormError(null);
     setHopRows([]);
-  }, [chains, editorState]);
+    if (catalogKindIds.length > 0) {
+      setDraftEnabledKinds(new Set(catalogKindIds));
+    } else {
+      setDraftEnabledKinds(new Set());
+    }
+  }, [catalogKindIds, chains, editorState]);
 
   useEffect(() => {
     if (editorState.mode !== "create") {
@@ -334,14 +339,10 @@ export default function ChainsPage() {
     if (hopRows.length > 0) {
       return;
     }
-    if (profiles.length >= 2) {
-      setHopRows([
-        { key: nextHopKeyRef.current++, vpnProfileId: String(profiles[0].id) },
-        { key: nextHopKeyRef.current++, vpnProfileId: String(profiles[1].id) },
-      ]);
-    } else if (profiles.length === 1) {
-      setHopRows([{ key: nextHopKeyRef.current++, vpnProfileId: String(profiles[0].id) }]);
+    if (profiles.length === 0) {
+      return;
     }
+    fillDefaultCreateHopRows();
   }, [editorState.mode, hopRows.length, profiles]);
 
   useEffect(() => {
@@ -643,18 +644,22 @@ export default function ChainsPage() {
     }
   }
 
+  function resetCreateDraftKinds() {
+    kindsUserTouchedRef.current = false;
+    if (catalogKindIds.length > 0) {
+      setDraftEnabledKinds(new Set(catalogKindIds));
+    } else {
+      setDraftEnabledKinds(new Set());
+    }
+  }
+
   function handleResetEditor() {
     setFormError(null);
     if (editorState.mode === "edit") {
-      const chain = selectedChain;
-      if (!chain) {
+      if (!selectedChain) {
         return;
       }
-      editorLoadedTargetRef.current = editorTargetKey(editorState);
-      kindsUserTouchedRef.current = false;
-      setChainName(chain.name);
-      setHopRows(chainHopRowsFromChain(chain));
-      applyDraftEnabledKindsForChain(chain);
+      loadChainIntoEditor(selectedChain);
       return;
     }
 
@@ -693,6 +698,7 @@ export default function ChainsPage() {
   function handleNewChain() {
     userRequestedCreateRef.current = true;
     editorLoadedTargetRef.current = null;
+    resetCreateDraftKinds();
     setEditorState({ mode: "create" });
     setCreateCdnEnabled(false);
     setCreateCdnDomain("");
