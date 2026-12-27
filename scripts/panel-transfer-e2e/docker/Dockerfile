@@ -67,6 +67,6 @@ RUN chmod +x /entrypoint.sh /usr/local/sbin/panel-e2e-bootstrap.sh \
 
 STOPSIGNAL SIGRTMIN+3
 
-EXPOSE 22 2053
+EXPOSE 22 443
 
 ENTRYPOINT ["/entrypoint.sh"]
