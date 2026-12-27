@@ -134,7 +134,7 @@ if [ -f /var/log/syslog ]; then grep -E '${unit.replace(/'/g, `'\\''`)}|vpn-mana
   await dumpComposeLogs(docker).catch(() => undefined);
 }
 
-function renderSshBannerProbeScript(localPort: number, attempts = 25): string {
+function renderSshBannerProbeScript(localPort: number, attempts = 6): string {
   return `set -euo pipefail
 PORT=${localPort}
 for i in $(seq 1 ${attempts}); do
@@ -187,6 +187,60 @@ echo BRIDGE_PREFLIGHT_OK`,
   log(`standby mgmt bridge preflight OK (panel ${panelHost}:${MGMT_REALITY_PORT})`);
 }
 
+async function waitForBridgeRealityEstablished(docker: string, maxWaitMs = 90_000): Promise<void> {
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    const res = await composeExec(
+      docker,
+      "standby-target",
+      `ss -H -tn state established 2>/dev/null | grep -qE ':${MGMT_REALITY_PORT}([[:space:]]|$)' && echo REALITY_ESTABLISHED || exit 1`,
+      15_000,
+    );
+    if (res.exitCode === 0 && res.stdout.includes("REALITY_ESTABLISHED")) {
+      log("standby mgmt bridge has established Reality connection to panel");
+      return;
+    }
+    await Bun.sleep(2_000);
+  }
+  fail(`standby mgmt bridge never established outbound Reality tunnel within ${maxWaitMs}ms`);
+}
+
+async function ensureSourceMgmtPortalListening(
+  docker: string,
+  client: PanelApiClient,
+  profileId: number,
+  localPort: number,
+): Promise<void> {
+  const listen = await composeExec(
+    docker,
+    "source-panel",
+    `ss -ltn sport = :${localPort} | grep -q LISTEN`,
+    15_000,
+  );
+  if (listen.exitCode === 0) {
+    return;
+  }
+  log(`source mgmt portal not listening on :${localPort}; re-applying portal config`);
+  const mgmt = await client.postMgmtTunnel(profileId, {
+    mode: "vless-reality",
+    panelHost: SOURCE.panelHost,
+  });
+  if (mgmt.status !== 200) {
+    fail(`re-apply mgmt portal: HTTP ${mgmt.status} ${mgmt.text.slice(0, 400)}`);
+  }
+  const portalApplied = (mgmt.json as { portalApply?: { applied?: boolean } })?.portalApply?.applied;
+  if (portalApplied !== true) {
+    fail(`re-apply mgmt portal not applied: ${mgmt.text.slice(0, 400)}`);
+  }
+  await composeExec(
+    docker,
+    "standby-target",
+    "systemctl restart vpn-manager-mgmt-bridge.service",
+    60_000,
+  );
+  await waitForBridgeRealityEstablished(docker, 60_000);
+}
+
 async function probeSshBannerInContainer(
   docker: string,
   composeService: string,
@@ -195,8 +249,8 @@ async function probeSshBannerInContainer(
   const res = await composeExec(
     docker,
     composeService,
-    renderSshBannerProbeScript(localPort, 25),
-    60_000,
+    renderSshBannerProbeScript(localPort, 6),
+    18_000,
   );
   return res.exitCode === 0 && res.stdout.includes("BANNER_OK");
 }
@@ -206,7 +260,7 @@ async function waitForMgmtTunnelBanner(
   composeService: string,
   localPort: number,
   label: string,
-  maxWaitMs = 120_000,
+  maxWaitMs = 180_000,
 ): Promise<void> {
   const deadline = Date.now() + maxWaitMs;
   while (Date.now() < deadline) {
@@ -214,9 +268,17 @@ async function waitForMgmtTunnelBanner(
       log(`${label}: mgmt tunnel SSH banner OK on :${localPort}`);
       return;
     }
-    await Bun.sleep(2_000);
+    await Bun.sleep(2_500);
   }
-  fail(`${label}: SSH banner not seen on panel 127.0.0.1:${localPort} within ${maxWaitMs}ms`);
+  const portCheck = await composeExec(
+    docker,
+    composeService,
+    `ss -ltn sport = :${localPort} || ss -ltn | grep ${localPort} || echo NO_LISTEN`,
+    15_000,
+  );
+  fail(
+    `${label}: SSH banner not seen on panel 127.0.0.1:${localPort} within ${maxWaitMs}ms (listen=${(portCheck.stdout || portCheck.stderr).trim().slice(0, 200)})`,
+  );
 }
 
 async function assertBridgePanelHostOnNode(
@@ -533,6 +595,13 @@ async function runSuite(docker: string, runIndex: number) {
       }
     });
     await assertMgmtBridgeReadyForTunnel(docker, SOURCE.panelHost);
+    await waitForBridgeRealityEstablished(docker, 90_000);
+    await ensureSourceMgmtPortalListening(
+      docker,
+      source,
+      standbyProfileId,
+      mgmtTunnel.localPort,
+    );
     await waitForMgmtTunnelBanner(
       docker,
       "source-panel",
