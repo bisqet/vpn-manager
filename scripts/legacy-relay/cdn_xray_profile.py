@@ -90,10 +90,9 @@ def _build_cdn_outbound(parsed: dict[str, Any], remarks: str) -> dict[str, Any]:
         "xhttpSettings": xhttp,
     }
     if parsed["security"] == "tls":
-        tls: dict[str, Any] = {
-            "serverName": parsed["sni"],
-            "allowInsecure": parsed["allow_insecure"],
-        }
+        tls: dict[str, Any] = {"serverName": parsed["sni"]}
+        if parsed["allow_insecure"]:
+            tls["allowInsecure"] = True
         if parsed["fp"]:
             tls["fingerprint"] = parsed["fp"]
         if alpn_list:
@@ -104,10 +103,13 @@ def _build_cdn_outbound(parsed: dict[str, Any], remarks: str) -> dict[str, Any]:
         "tag": "proxy",
         "protocol": "vless",
         "settings": {
-            "address": parsed["host"],
-            "port": parsed["port"],
-            "id": parsed["uuid"],
-            "encryption": parsed["encryption"],
+            "vnext": [
+                {
+                    "address": parsed["host"],
+                    "port": parsed["port"],
+                    "users": [{"id": parsed["uuid"], "encryption": parsed["encryption"]}],
+                }
+            ]
         },
         "streamSettings": stream,
     }

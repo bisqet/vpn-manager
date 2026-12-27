@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -38,6 +38,7 @@ describe("nginx subs-alt ensure", () => {
     expect(r.stdout).toContain("access_log off");
     expect(r.stdout).toContain("gzip off");
     expect(r.stdout).toContain("proxy_set_header Host $host");
+    expect(r.stdout).toContain("proxy_hide_header Cache-Control");
   });
 
   test("ensure prepends include, survives nginx -t failure rollback", () => {
@@ -57,10 +58,12 @@ describe("nginx subs-alt ensure", () => {
         INCLUDE_LINE: `include ${env.alt};`,
         NGINX_TEST_CMD: join(env.bin, "nginx-test-fail"),
         NGINX_RELOAD_CMD: "",
+        VPN_SUBS_ALT_BACKUP_DIR: join(env.dir, "backups"),
       },
     });
     expect(r.status).not.toBe(0);
     expect(readFileSync(env.shared, "utf8")).toBe(before);
+    expect(existsSync(join(env.dir, "backups"))).toBe(false);
   });
 
   test("ensure is no-op when include present; re-applies after snippet regeneration", () => {
@@ -95,6 +98,7 @@ describe("nginx subs-alt ensure", () => {
         INCLUDE_LINE: includeLine,
         NGINX_TEST_CMD: join(env.bin, "nginx-test-ok"),
         NGINX_RELOAD_CMD: "",
+        VPN_SUBS_ALT_BACKUP_DIR: join(env.dir, "backups"),
       },
     });
     expect(fix.status).toBe(0);

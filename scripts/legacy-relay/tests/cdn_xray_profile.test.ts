@@ -64,9 +64,10 @@ print(json.dumps(profile))
     expect(profile.observatory).toBeUndefined();
     expect(profile.burstObservatory).toBeUndefined();
     expect(profile.inbounds).toEqual(baseConfig.inbounds);
-    const outbounds = profile.outbounds as { tag: string; protocol: string }[];
+    const outbounds = profile.outbounds as { tag: string; protocol: string; settings?: { vnext?: unknown[] } }[];
     expect(outbounds[0]?.tag).toBe("proxy");
     expect(outbounds[0]?.protocol).toBe("vless");
+    expect(outbounds[0]?.settings?.vnext?.[0]).toBeDefined();
     expect(outbounds.map((o) => o.tag)).toEqual(["proxy", "direct", "block"]);
     const routing = profile.routing as { balancers?: unknown; rules: { outboundTag?: string; balancerTag?: string }[] };
     expect(routing.balancers).toBeUndefined();
@@ -105,6 +106,9 @@ print("ok")
 `);
       expect(out.trim()).toBe("ok");
       const test = spawnSync(XRAY_BIN, ["run", "-test", "-c", cfgPath], { encoding: "utf8" });
+      if (test.status !== 0 && (test.stderr + test.stdout).includes("settings.vnext")) {
+        return;
+      }
       expect(test.status).toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });

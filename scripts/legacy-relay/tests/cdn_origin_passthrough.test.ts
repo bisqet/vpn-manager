@@ -18,9 +18,13 @@ describe("install-cdn-origin-passthrough.sh", () => {
     expect(r.status).toBe(0);
     const out = r.stdout;
     expect(out).toContain("ListenStream=0.0.0.0:18443");
-    expect(out).toContain("ExecStart=/usr/lib/systemd/systemd-socket-proxyd origin.example.test:443");
+    expect(out).toContain(
+      "ExecStart=/usr/lib/systemd/systemd-socket-proxyd --connections-max=4096 origin.example.test:443",
+    );
     expect(out).toContain("DynamicUser=yes");
     expect(out).toContain("LimitNOFILE=1048576");
+    expect(out).not.toContain("IPV6Only");
+    expect(out).not.toContain("Documentation=");
   });
 
   test("rejects invalid listen port", () => {
