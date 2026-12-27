@@ -140,6 +140,8 @@ for logf in /var/log/vpn-manager-mgmt-portal.log /var/log/vpn-manager-mgmt-bridg
 done`;
   for (const service of CONTAINER_SERVICES) {
     for (const unit of [
+      "panel-e2e-bootstrap.service",
+      "nginx.service",
       "vpn-manager.service",
       "vpn-manager-mgmt-portal.service",
       "vpn-manager-mgmt-bridge.service",
@@ -360,6 +362,57 @@ async function dumpComposeLogs(docker: string) {
   }
 }
 
+async function waitForSourcePanelBootstrap(docker: string, timeoutMs = 600_000) {
+  const start = Date.now();
+  let lastDetail = "";
+  while (Date.now() - start < timeoutMs) {
+    const boot = await composeExec(
+      docker,
+      "source-panel",
+      `set -euo pipefail
+systemctl is-active panel-e2e-bootstrap.service
+systemctl is-active nginx.service
+systemctl is-active vpn-manager.service
+test -f /var/lib/vpn-manager/vpn-manager.sqlite`,
+      60_000,
+    );
+    if (boot.exitCode === 0) {
+      try {
+        const probe = await curlHttps({
+          localPort: SOURCE.localHttpsPort,
+          host: SOURCE.panelHost,
+          tlsPort: SOURCE.panelPort,
+          path: `/${E2E_WEB_BASE_SLUG}/`,
+        });
+        if (probe.status >= 200 && probe.status < 500) {
+          log(`source-panel bootstrap + HTTPS probe OK (HTTP ${probe.status})`);
+          return;
+        }
+        lastDetail = `HTTPS probe HTTP ${probe.status}`;
+      } catch (e) {
+        lastDetail = e instanceof Error ? e.message : String(e);
+      }
+    } else {
+      lastDetail = (boot.stderr || boot.stdout).trim().slice(0, 400);
+    }
+    const elapsed = Math.round((Date.now() - start) / 1000);
+    if (elapsed > 0 && elapsed % 30 === 0) {
+      log(`source-panel not ready yet (${elapsed}s): ${lastDetail}`);
+    }
+    await Bun.sleep(3_000);
+  }
+  const status = await composeExec(
+    docker,
+    "source-panel",
+    `systemctl status panel-e2e-bootstrap.service nginx.service vpn-manager.service --no-pager -l -n 30
+journalctl -u panel-e2e-bootstrap.service -n 40 --no-pager 2>&1 || true`,
+    120_000,
+  );
+  fail(
+    `source-panel bootstrap did not finish: ${lastDetail}\n${(status.stdout || status.stderr).slice(0, 2500)}`,
+  );
+}
+
 async function waitForPanelLogin(client: PanelApiClient, label: string, attempts = 60) {
   let lastErr = "unknown";
   for (let i = 1; i <= attempts; i++) {
@@ -540,6 +593,7 @@ async function runSuite(docker: string, runIndex: number) {
   await compose(docker, ["down", "--remove-orphans", "-v"]).catch(() => undefined);
   await compose(docker, ["build"]);
   await compose(docker, ["up", "-d", "--force-recreate", "--remove-orphans"]);
+  await waitForSourcePanelBootstrap(docker);
 
   const source = createPanelApiClient({
     localHttpsPort: SOURCE.localHttpsPort,
@@ -992,6 +1046,7 @@ async function runCutoverFailureSuite(docker: string) {
   await compose(docker, ["down", "--remove-orphans", "-v"]).catch(() => undefined);
   await compose(docker, ["build"]);
   await compose(docker, ["up", "-d", "--force-recreate", "--remove-orphans"]);
+  await waitForSourcePanelBootstrap(docker);
 
   try {
     const force = await composeExec(
@@ -1013,6 +1068,7 @@ systemctl is-active vpn-manager.service
     if (force.exitCode !== 0) {
       fail(`force cutover fail env: ${force.stderr || force.stdout}`);
     }
+    await waitForSourcePanelBootstrap(docker, 300_000);
 
     const source = createPanelApiClient({
       localHttpsPort: SOURCE.localHttpsPort,

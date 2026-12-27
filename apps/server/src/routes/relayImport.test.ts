@@ -9,6 +9,7 @@ import { encryptRelaySecrets } from "../relay/relaySecretsCrypto";
 import { withDefaultRelayConfig } from "../relay/defaults";
 import type { SshExecFn } from "../vpn/sshExec";
 import { mockRemoteFetchStdout } from "../relay/relayRemoteMock";
+import { seedTestSession } from "../testHelpers/session";
 
 const masterKey = crypto.getRandomValues(new Uint8Array(32));
 
@@ -20,10 +21,7 @@ describe("relay import live", () => {
     db = new Database(":memory:");
     migrate(db);
     db.query(`INSERT INTO users (username, password_hash) VALUES ('admin', 'hash')`).run();
-    db.query("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, 1, ?)").run(
-      "session-token",
-      Date.now() + 3_600_000,
-    );
+    seedTestSession(db, { token: "session-token", userId: 1, expiresAt: Date.now() + 3_600_000 });
     const sshEnc = await encryptVpnPassword(masterKey, "test-ssh-password");
     for (const label of ["entry", "exit"]) {
       db.query(

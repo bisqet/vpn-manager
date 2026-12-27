@@ -1,4 +1,13 @@
 import type { Database } from "bun:sqlite";
+import {
+  getRelaySubscriberRowById,
+  RELAY_SUBSCRIBER_AMNEZIA_FIELD,
+  RELAY_SUBSCRIBER_CLASH_FIELD,
+  RELAY_SUBSCRIBER_LINKS_FIELD,
+  RELAY_SUBSCRIBER_SINGBOX_FIELD,
+  RELAY_SUBSCRIBER_XRAY_FIELD,
+  updateRelaySubscriberArtifacts,
+} from "../db/relaySubscriberSecrets";
 import { buildRelaySubscriberArtifacts } from "./relayExitSubscriptionBuild";
 import { enrichRelaySubscriberArtifacts } from "./relaySubscriberRealityEnrich";
 import { decryptRelaySecrets } from "./relaySecretsCrypto";
@@ -21,24 +30,8 @@ export function refreshRelaySubscriberArtifactsInDb(opts: {
   preRotatePanelClientIds?: string[];
   onHostFiles?: Record<string, string>;
 }): void {
-  const sub = opts.db
-    .query<
-      {
-        display_name: string;
-        token: string;
-        amneziawg_config: string | null;
-        links_b64_lines: string;
-        xray_json: string;
-        singbox_json: string;
-        clash_json: string | null;
-      },
-      [number, number]
-    >(
-      `SELECT display_name, token, amneziawg_config, links_b64_lines, xray_json, singbox_json, clash_json
-       FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`,
-    )
-    .get(opts.subId, opts.relayPairId);
-  if (!sub) return;
+  const sub = getRelaySubscriberRowById(opts.db, opts.subId);
+  if (!sub || sub.relay_pair_id !== opts.relayPairId) return;
 
   const prev = opts.previousToken;
   if (prev && prev !== sub.token) {
@@ -58,35 +51,30 @@ export function refreshRelaySubscriberArtifactsInDb(opts: {
     let singbox: unknown = {};
     let clash: unknown = null;
     try {
-      xray = JSON.parse(sub.xray_json || "{}");
+      xray = JSON.parse(sub[RELAY_SUBSCRIBER_XRAY_FIELD] || "{}");
     } catch {
       xray = {};
     }
     try {
-      singbox = JSON.parse(sub.singbox_json || "{}");
+      singbox = JSON.parse(sub[RELAY_SUBSCRIBER_SINGBOX_FIELD] || "{}");
     } catch {
       singbox = {};
     }
-    if (sub.clash_json) {
+    if (sub[RELAY_SUBSCRIBER_CLASH_FIELD]) {
       try {
-        clash = JSON.parse(sub.clash_json);
+        clash = JSON.parse(sub[RELAY_SUBSCRIBER_CLASH_FIELD]!);
       } catch {
         clash = null;
       }
     }
-    const linksB64Lines = substituteLinksB64Field(sub.links_b64_lines, pairs);
-    opts.db
-      .query(
-        `UPDATE relay_subscribers SET links_b64_lines = ?, xray_json = ?, singbox_json = ?, clash_json = ?, amneziawg_config = COALESCE(amneziawg_config, ?), updated_at = datetime('now') WHERE id = ?`,
-      )
-      .run(
-        linksB64Lines,
-        JSON.stringify(substituteCredentialsInJsonValue(xray, pairs)),
-        JSON.stringify(substituteCredentialsInJsonValue(singbox, pairs)),
-        clash ? JSON.stringify(substituteCredentialsInJsonValue(clash, pairs)) : null,
-        sub.amneziawg_config ?? null,
-        opts.subId,
-      );
+    const linksB64Lines = substituteLinksB64Field(sub[RELAY_SUBSCRIBER_LINKS_FIELD], pairs);
+    updateRelaySubscriberArtifacts(opts.db, opts.subId, {
+      linksB64Lines,
+      xrayJson: JSON.stringify(substituteCredentialsInJsonValue(xray, pairs)),
+      singboxJson: JSON.stringify(substituteCredentialsInJsonValue(singbox, pairs)),
+      clashJson: clash ? JSON.stringify(substituteCredentialsInJsonValue(clash, pairs)) : null,
+      amneziawgConfig: sub[RELAY_SUBSCRIBER_AMNEZIA_FIELD] ?? undefined,
+    });
     return;
   }
 
@@ -97,19 +85,14 @@ export function refreshRelaySubscriberArtifactsInDb(opts: {
     buildRelaySubscriberArtifacts(opts.config, opts.secrets, {
       displayName: sub.display_name,
       token: sub.token,
-      amneziawgConfig: sub.amneziawg_config ?? undefined,
+      amneziawgConfig: sub[RELAY_SUBSCRIBER_AMNEZIA_FIELD] ?? undefined,
     }),
   );
-  opts.db
-    .query(
-      `UPDATE relay_subscribers SET links_b64_lines = ?, xray_json = ?, singbox_json = ?, clash_json = ?, amneziawg_config = COALESCE(amneziawg_config, ?), updated_at = datetime('now') WHERE id = ?`,
-    )
-    .run(
-      built.linksB64Lines,
-      JSON.stringify(built.xray),
-      JSON.stringify(built.singbox),
-      built.clash ? JSON.stringify(built.clash) : null,
-      built.amneziawgConfig ?? null,
-      opts.subId,
-    );
+  updateRelaySubscriberArtifacts(opts.db, opts.subId, {
+    linksB64Lines: built.linksB64Lines,
+    xrayJson: JSON.stringify(built.xray),
+    singboxJson: JSON.stringify(built.singbox),
+    clashJson: built.clash ? JSON.stringify(built.clash) : null,
+    amneziawgConfig: built.amneziawgConfig ?? undefined,
+  });
 }

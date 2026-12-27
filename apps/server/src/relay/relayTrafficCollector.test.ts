@@ -1,6 +1,8 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { migrate } from "../db/migrate";
+import { migrateTestDatabase } from "../db/testDatabase";
+import { insertVpnUserWithToken } from "../db/vpnUserTokens";
+import { insertRelaySubscriber } from "../db/relaySubscriberSecrets";
 import { encryptVpnPassword } from "../crypto/vpnSecret";
 import { encryptRelaySecrets } from "./relaySecretsCrypto";
 import {
@@ -257,8 +259,9 @@ function encodeV2rayQueryStatsGrpcBase64(stats: Array<{ name: string; value: num
 describe("SQLite accumulation, live sync, and users traffic API", () => {
   async function seedDbWithPair() {
     const db = new Database(":memory:");
-    migrate(db);
+    db.exec("PRAGMA foreign_keys = ON;");
     const masterKey = new Uint8Array(32).fill(7);
+    migrateTestDatabase(db, masterKey);
     const encPw = await encryptVpnPassword(masterKey, "test-pass");
     db.query(
       `INSERT INTO vpn_profiles (id, label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
@@ -277,18 +280,26 @@ describe("SQLite accumulation, live sync, and users traffic API", () => {
     ).run(JSON.stringify(TEST_RELAY_PAIR_CONFIG_MINIMAL), encSec.ciphertext, encSec.nonce);
 
     const token = "11111111-2222-4333-8444-555555555555";
-    db.query(
-      `INSERT INTO relay_subscribers (id, relay_pair_id, display_name, token, disabled)
-       VALUES (1, 1, 'Alice', ?, 0)`,
-    ).run(token);
-    db.query(
-      `INSERT INTO vpn_users (id, name, subscription_token, enabled)
-       VALUES ('u-alice', 'Alice', ?, 1)`,
-    ).run(token);
+    const subId = insertRelaySubscriber(db, {
+      relayPairId: 1,
+      displayName: "Alice",
+      token,
+      linksB64Lines: "",
+      xrayJson: "{}",
+      singboxJson: "{}",
+      clashJson: null,
+      disabled: 0,
+    });
+    insertVpnUserWithToken(db, {
+      id: "u-alice",
+      name: "Alice",
+      subscriptionToken: token,
+      enabled: true,
+    });
     db.query(
       `INSERT INTO vpn_user_chains (user_id, chain_id, relay_subscriber_id)
-       VALUES ('u-alice', 1, 1)`,
-    ).run( );
+       VALUES ('u-alice', 1, ?)`,
+    ).run(subId);
 
     return { db, masterKey, token };
   }

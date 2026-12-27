@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { hashPassword } from "../../apps/server/src/auth/password";
-import { migrate } from "../../apps/server/src/db/migrate";
+import { openE2eDatabase } from "./e2eDb";
 import { encryptVpnPassword } from "../../apps/server/src/crypto/vpnSecret";
 import { buildAdoptExistingPairFixture } from "../../apps/server/src/relay/adoptExistingPairFixture";
 import { buildRelayDesiredState } from "../../apps/server/src/relay/relayDesiredState";
@@ -838,8 +838,7 @@ async function main() {
 
   const env = loadEnv();
   const dbPath = join(ROOT, "scripts/relay-e2e/.tmp/adopted-lifecycle.db");
-  const db = new Database(dbPath);
-  migrate(db);
+  const db = openE2eDatabase(dbPath, env.masterKey);
   db.query("DELETE FROM users").run();
   db.query("INSERT INTO users (username, password_hash) VALUES (?, ?)").run(
     "admin",

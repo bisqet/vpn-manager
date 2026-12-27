@@ -38,6 +38,19 @@ import {
 } from "../relay/relaySubscriberApply";
 import { relayDryRunDiff, relayImportLive } from "./relayImport";
 import { rollbackRelayPair } from "./relayOps";
+import {
+  getRelaySubscriberDetailRowById,
+  getRelaySubscriberRowById,
+  insertRelaySubscriber,
+  listRelaySubscriberAdminRows,
+  RELAY_SUBSCRIBER_AMNEZIA_FIELD,
+  RELAY_SUBSCRIBER_CLASH_FIELD,
+  RELAY_SUBSCRIBER_LINKS_FIELD,
+  RELAY_SUBSCRIBER_SINGBOX_FIELD,
+  RELAY_SUBSCRIBER_XRAY_FIELD,
+  updateRelaySubscriberAmneziawgConfig,
+  updateRelaySubscriberToken,
+} from "../db/relaySubscriberSecrets";
 import { probeRelayPairHealth } from "../relay/relayHealth";
 import { fetchRelayBackboneChainStatus } from "../relay/relayBackboneStatus";
 import type { RelaySubscriberMutation } from "../relay/relaySubscriberDesired";
@@ -614,32 +627,14 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
   app.get("/:id/subscribers", (c) => {
     const id = parseId(c.req.param("id"));
     if (id === null) return c.json({ error: "invalid id" }, 400);
-    const rows = db
-      .query<
-        {
-          id: number;
-          display_name: string;
-          token: string;
-          disabled: number;
-          amneziawg_config: string | null;
-          traffic_upload: number;
-          traffic_download: number;
-          traffic_total: number;
-          traffic_expire: number;
-        },
-        [number]
-      >(
-        `SELECT id, display_name, token, disabled, amneziawg_config, traffic_upload, traffic_download, traffic_total, traffic_expire
-         FROM relay_subscribers WHERE relay_pair_id = ? ORDER BY id`,
-      )
-      .all(id);
+    const rows = listRelaySubscriberAdminRows(db, id);
     return c.json({
       subscribers: rows.map((r) => ({
         id: r.id,
         displayName: r.display_name,
         token: r.token,
         disabled: r.disabled === 1,
-        hasAmneziawg: Boolean(r.amneziawg_config),
+        hasAmneziawg: r.has_amneziawg,
         trafficUpload: r.traffic_upload,
         trafficDownload: r.traffic_download,
         trafficTotal: r.traffic_total,
@@ -772,10 +767,18 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     const awg = built?.amneziawgConfig ?? (body as { amneziawgConfig?: string }).amneziawgConfig ?? null;
     db.exec("BEGIN IMMEDIATE");
     try {
-      const r = db
-        .query(`INSERT INTO relay_subscribers (relay_pair_id, display_name, token, links_b64_lines, xray_json, singbox_json, clash_json, amneziawg_config)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`)
-        .get(id, displayName, token, links, xrayJson, singboxJson, clashJson, awg) as { id: number };
+      const subRowId = insertRelaySubscriber(db, {
+        relayPairId: id,
+        displayName,
+        token,
+        linksB64Lines: links,
+        xrayJson,
+        singboxJson,
+        clashJson,
+        amneziawgConfig: awg,
+        disabled: 0,
+      });
+      const r = { id: subRowId };
       const deploy = await deploySubscriberChange(opts, db, id, { kind: "add", subId: r.id });
       if (deploy.blocked) {
         db.exec("ROLLBACK");
@@ -895,12 +898,8 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     }
     db.exec("BEGIN IMMEDIATE");
     try {
-      const existing = db
-        .query<{ display_name: string; token: string }, [number, number]>(
-          `SELECT display_name, token FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`,
-        )
-        .get(subId, id);
-      if (!existing) {
+      const existing = getRelaySubscriberRowById(db, subId);
+      if (!existing || existing.relay_pair_id !== id) {
         db.exec("ROLLBACK");
         return c.json({ error: "not found" }, 404);
       }
@@ -954,17 +953,13 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       });
       if (blocked) return c.json({ error: blocked }, 409);
     }
-    const existing = db
-      .query<{ id: number; token: string }, [number, number]>(
-        `SELECT id, token FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`,
-      )
-      .get(subId, id);
-    if (!existing) return c.json({ error: "not found" }, 404);
+    const existing = getRelaySubscriberRowById(db, subId);
+    if (!existing || existing.relay_pair_id !== id) return c.json({ error: "not found" }, 404);
     const previousToken = existing.token;
     const token = crypto.randomUUID();
     db.exec("BEGIN IMMEDIATE");
     try {
-      db.query(`UPDATE relay_subscribers SET token = ?, updated_at = datetime('now') WHERE id = ?`).run(token, subId);
+      updateRelaySubscriberToken(db, subId, token);
       const config = parseConfig(pairRow.config_json);
       const pairSecrets = await decryptRelaySecrets(opts.masterKey, pairRow.secrets_ciphertext, pairRow.secrets_nonce);
       const deploy = await deploySubscriberChange(opts, db, id, {
@@ -994,12 +989,8 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     if (id === null || subId === null) return c.json({ error: "invalid id" }, 400);
     const pair = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id);
     if (!pair) return c.json({ error: "not found" }, 404);
-    const sub = db
-      .query<{ token: string }, [number, number]>(
-        `SELECT token FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`,
-      )
-      .get(subId, id);
-    if (!sub) return c.json({ error: "not found" }, 404);
+    const sub = getRelaySubscriberRowById(db, subId);
+    if (!sub || sub.relay_pair_id !== id) return c.json({ error: "not found" }, 404);
     const config = parseConfig(pair.config_json);
     const host = config.entryAddresses.ipv4;
     const port = config.reserved?.subscriptionHttpsPort ?? 8443;
@@ -1012,13 +1003,9 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     const id = parseId(c.req.param("id"));
     const subId = parseId(c.req.param("subId"));
     if (id === null || subId === null) return c.json({ error: "invalid id" }, 400);
-    const row = db
-      .query<{ amneziawg_config: string | null }, [number, number]>(
-        `SELECT amneziawg_config FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`,
-      )
-      .get(subId, id);
-    if (!row) return c.json({ error: "not found" }, 404);
-    return c.json({ config: row.amneziawg_config });
+    const row = getRelaySubscriberRowById(db, subId);
+    if (!row || row.relay_pair_id !== id) return c.json({ error: "not found" }, 404);
+    return c.json({ config: row[RELAY_SUBSCRIBER_AMNEZIA_FIELD] });
   });
 
   app.put("/:id/subscribers/:subId/amneziawg", async (c) => {
@@ -1027,10 +1014,9 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     if (id === null || subId === null) return c.json({ error: "invalid id" }, 400);
     const body = await readJson(c);
     const config = (body as { config?: string | null })?.config ?? null;
-    const r = db
-      .query(`UPDATE relay_subscribers SET amneziawg_config = ?, updated_at = datetime('now') WHERE id = ? AND relay_pair_id = ?`)
-      .run(config, subId, id);
-    if (r.changes === 0) return c.json({ error: "not found" }, 404);
+    const existingSub = getRelaySubscriberRowById(db, subId);
+    if (!existingSub || existingSub.relay_pair_id !== id) return c.json({ error: "not found" }, 404);
+    updateRelaySubscriberAmneziawgConfig(db, id, subId, config);
     return c.json({ ok: true });
   });
 
@@ -1038,40 +1024,24 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     const id = parseId(c.req.param("id"));
     const subId = parseId(c.req.param("subId"));
     if (id === null || subId === null) return c.json({ error: "invalid id" }, 400);
-    const row = db
-      .query<
-        {
-          display_name: string;
-          token: string;
-          links_b64_lines: string;
-          xray_json: string;
-          singbox_json: string;
-          clash_json: string | null;
-          traffic_upload: number;
-          traffic_download: number;
-          traffic_total: number;
-          traffic_expire: number;
-        },
-        [number, number]
-      >(
-        `SELECT * FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`,
-      )
-      .get(subId, id);
-    if (!row) return c.json({ error: "not found" }, 404);
+    const row = getRelaySubscriberDetailRowById(db, subId);
+    if (!row || row.relay_pair_id !== id) return c.json({ error: "not found" }, 404);
     const ua = c.req.header("User-Agent") ?? "";
     const suffix = c.req.query("format");
     const format = pickSubscriptionFormat(ua, suffix);
     const bundle = buildUserSubscriptionBundle({
       name: row.display_name,
       token: row.token,
-      upload: row.traffic_upload,
-      download: row.traffic_download,
-      total: row.traffic_total,
-      expire: row.traffic_expire,
-      subTxtBody: row.links_b64_lines,
-      xray: JSON.parse(row.xray_json),
-      singbox: JSON.parse(row.singbox_json),
-      clash: row.clash_json ? JSON.parse(row.clash_json) : undefined,
+      upload: row.traffic_upload ?? 0,
+      download: row.traffic_download ?? 0,
+      total: row.traffic_total ?? 0,
+      expire: row.traffic_expire ?? 0,
+      subTxtBody: row[RELAY_SUBSCRIBER_LINKS_FIELD],
+      xray: JSON.parse(row[RELAY_SUBSCRIBER_XRAY_FIELD]),
+      singbox: JSON.parse(row[RELAY_SUBSCRIBER_SINGBOX_FIELD]),
+      clash: row[RELAY_SUBSCRIBER_CLASH_FIELD]
+        ? JSON.parse(row[RELAY_SUBSCRIBER_CLASH_FIELD]!)
+        : undefined,
     });
     const file = SUBSCRIPTION_FORMAT_FILES[format];
     const body = bundle[file.filename as keyof typeof bundle] ?? bundle["sub.txt"];

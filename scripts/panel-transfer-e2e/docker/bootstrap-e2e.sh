@@ -65,6 +65,7 @@ fi
 cd /opt/vpn-manager
 export PANEL_E2E_PANEL_HOST="$PANEL_HOST"
 export WEB_BASE_PATH="$WEB_SLUG"
+export PANEL_E2E_PANEL_PORT="$PANEL_PORT"
 bun scripts/panel-transfer-e2e/docker/init-source-db.ts
 bun scripts/panel-transfer-e2e/docker/render-source-nginx.ts \
   --panel-host "$PANEL_HOST" \

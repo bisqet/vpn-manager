@@ -20,6 +20,7 @@ import {
 import { decryptRelaySecrets, encryptRelaySecrets } from "./relaySecretsCrypto";
 import { probeRelayPairHealth, recordRelayBackupRows } from "./relayHealth";
 import { buildRelayDesiredState } from "./relayDesiredState";
+import { getRelaySubscriberRowById } from "../db/relaySubscriberSecrets";
 import { listRelaySubscribers } from "./relaySubscriberDb";
 import { provisionRelayExitPanel, syncRelayExitPanelSubscribers } from "./relayPanelProvision";
 import type { RelaySubscriberMutation } from "./relaySubscriberDesired";
@@ -472,12 +473,8 @@ done
         if (m.kind === "remove") {
           return { token: m.token, displayName: m.displayName, disabled: false };
         }
-        const subRow = opts.db
-          .query<{ display_name: string; token: string; disabled: number }, [number, number]>(
-            `SELECT display_name, token, disabled FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`,
-          )
-          .get(m.subId, opts.relayPairId);
-        if (!subRow) return null;
+        const subRow = getRelaySubscriberRowById(opts.db, m.subId);
+        if (!subRow || subRow.relay_pair_id !== opts.relayPairId) return null;
         return { token: subRow.token, displayName: subRow.display_name, disabled: subRow.disabled === 1 };
       })();
       if (!targetRow) {

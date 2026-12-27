@@ -1,4 +1,9 @@
 import type { Database } from "bun:sqlite";
+import {
+  listRelaySubscriberIdsAndTokens,
+  listRelaySubscriberTokensForPair,
+  listRelaySubscriberTrafficMeta,
+} from "../db/relaySubscriberSecrets";
 import { decryptVpnPassword } from "../crypto/vpnSecret";
 import {
   buildProfileSshTarget,
@@ -28,6 +33,7 @@ import {
   ingestRelayOnChainFromProbeStdout,
 } from "../observability/onChainRelayIngest";
 import { isPrimaryPanel } from "../panel/controlPlaneDb";
+import { findVpnUserIdBySubscriptionToken } from "../db/vpnUserTokens";
 
 export type TrafficDelta = {
   upload: number;
@@ -544,17 +550,7 @@ export function applyRelayPairTrafficDeltas(opts: {
 }): { updatedSubscribers: number; updatedUsers: number } {
   const { db, relayPairId, deltasByToken, onlineByToken } = opts;
 
-  const subs = db
-    .query<
-      { id: number; token: string; user_id: string | null },
-      [number]
-    >(
-      `SELECT rs.id, rs.token, vuc.user_id
-       FROM relay_subscribers rs
-       LEFT JOIN vpn_user_chains vuc ON vuc.relay_subscriber_id = rs.id
-       WHERE rs.relay_pair_id = ?`,
-    )
-    .all(relayPairId);
+  const subs = listRelaySubscriberIdsAndTokens(db, relayPairId);
 
   let updatedSubscribers = 0;
   const userDeltas = new Map<string, { upload: number; download: number; online: number }>();
@@ -575,14 +571,7 @@ export function applyRelayPairTrafficDeltas(opts: {
         updatedSubscribers += 1;
       }
 
-      const resolvedUserId =
-        sub.user_id ??
-        db
-          .query<{ id: string }, [string]>(
-            "SELECT id FROM vpn_users WHERE subscription_token = ?",
-          )
-          .get(sub.token)?.id ??
-        null;
+      const resolvedUserId = sub.user_id ?? findVpnUserIdBySubscriptionToken(db, sub.token);
 
       if (resolvedUserId) {
         const cur = userDeltas.get(resolvedUserId) ?? { upload: 0, download: 0, online: 0 };
@@ -682,12 +671,7 @@ export async function syncRelayPairTrafficStats(opts: {
     };
   }
 
-  const subRows = db
-    .query<{ token: string }, [number]>(
-      "SELECT token FROM relay_subscribers WHERE relay_pair_id = ?",
-    )
-    .all(relayPairId);
-  const knownTokens = subRows.map((r) => r.token);
+  const knownTokens = listRelaySubscriberTokensForPair(db, relayPairId);
 
   const deltasByToken = new Map<string, TrafficDelta>();
   const onlineByToken = new Map<string, number>();
@@ -853,22 +837,7 @@ export async function syncRelayPairTrafficStats(opts: {
   // Best-effort refresh of entry /var/lib/vpn-subs/users/<token>/meta.json when counters changed
   if (entryConn && applied.updatedSubscribers > 0) {
     try {
-      const metaRows = db
-        .query<
-          {
-            token: string;
-            display_name: string;
-            traffic_upload: number;
-            traffic_download: number;
-            traffic_total: number;
-            traffic_expire: number;
-          },
-          [number]
-        >(
-          `SELECT token, display_name, traffic_upload, traffic_download, traffic_total, traffic_expire
-           FROM relay_subscribers WHERE relay_pair_id = ?`,
-        )
-        .all(relayPairId);
+      const metaRows = listRelaySubscriberTrafficMeta(db, relayPairId);
       const script = buildEntryMetaJsonUpdateScript(
         metaRows.map((r) => ({
           token: r.token,

@@ -4,11 +4,13 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SESSION_COOKIE } from "../auth/cookie";
-import { migrate } from "../db/migrate";
-import { migrateVpnUsersIfNeeded } from "../db/migrateVpnUsers";
+import { backfillVpnUsersFromRelaySubscribers } from "../db/migrateVpnUsers";
+import { migrateTestDatabase } from "../db/testDatabase";
 import type { Env } from "../env";
 import { createApp } from "../index";
 import { DEFAULT_TEST_SECURITY } from "../security/config";
+import { seedRelaySubscriber } from "../testHelpers/protectedSeed";
+import { seedTestSession } from "../testHelpers/session";
 
 const env: Env = {
   port: 3000,
@@ -27,13 +29,9 @@ describe("global vpn users and unified multi-chain subscriptions", () => {
   beforeEach(() => {
     db = new Database(":memory:");
     db.exec("PRAGMA foreign_keys = ON;");
-    migrate(db);
+    migrateTestDatabase(db, env.masterKey);
     db.query("INSERT INTO users (username, password_hash) VALUES (?, ?)").run("admin", "hash");
-    db.query("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)").run(
-      "session-token",
-      1,
-      Date.now() + 60_000,
-    );
+    seedTestSession(db, { token: "session-token", userId: 1, expiresAt: Date.now() + 60_000 });
   });
 
   function seedProfile(label: string, host: string) {
@@ -109,13 +107,15 @@ describe("global vpn users and unified multi-chain subscriptions", () => {
     );
 
     const legacyToken = "11111111-2222-4333-8444-555555555555";
-    db.query(
-      `INSERT INTO relay_subscribers (relay_pair_id, display_name, token, links_b64_lines)
-       VALUES (?, ?, ?, ?)`,
-    ).run(relayPairId, "legacy-user", legacyToken, "");
+    seedRelaySubscriber(db, {
+      relayPairId,
+      displayName: "legacy-user",
+      token: legacyToken,
+      linksB64Lines: "",
+    });
 
-    migrateVpnUsersIfNeeded(db);
-    migrateVpnUsersIfNeeded(db);
+    backfillVpnUsersFromRelaySubscribers(db);
+    backfillVpnUsersFromRelaySubscribers(db);
 
     const usersRes = await app.request("/api/users", { headers: authHeaders });
     expect(usersRes.status).toBe(200);
@@ -321,17 +321,13 @@ describe("custom subscriptionBaseUrl", () => {
   test("uses configured subscriptionBaseUrl and serves root /sub/<token> even when webBasePathSlug is set", async () => {
     const db = new Database(":memory:");
     db.exec("PRAGMA foreign_keys = ON;");
-    migrate(db);
+    migrateTestDatabase(db, env.masterKey);
     const { patchAppSettings } = await import("../db/appSettings");
     const { DEFAULT_TEST_SECURITY } = await import("../security/config");
     const { SESSION_COOKIE } = await import("../auth/cookie");
 
     db.query("INSERT INTO users (username, password_hash) VALUES (?, ?)").run("admin", "hash");
-    db.query("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)").run(
-      "sess-sub-base",
-      1,
-      Date.now() + 60_000,
-    );
+    seedTestSession(db, { token: "sess-sub-base", userId: 1, expiresAt: Date.now() + 60_000 });
     patchAppSettings(db, { subscriptionBaseUrl: "https://sub.example.test" });
 
     const app = createApp(

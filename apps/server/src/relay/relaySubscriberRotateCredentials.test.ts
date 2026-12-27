@@ -11,7 +11,8 @@ import {
 import { rotateSubsUsersEntryCredentials } from "./relaySubsUsersLivePatch";
 import { refreshRelaySubscriberArtifactsInDb } from "./relaySubscriberSync";
 import { Database } from "bun:sqlite";
-import { migrate } from "../db/migrate";
+import { migrateTestDatabase } from "../db/testDatabase";
+import { getRelaySubscriberRowById, insertRelaySubscriber } from "../db/relaySubscriberSecrets";
 import { encryptVpnPassword } from "../crypto/vpnSecret";
 import { withDefaultRelayConfig } from "./defaults";
 
@@ -161,7 +162,8 @@ describe("collectRotateCredentialPairs", () => {
     expect(decodedLinks.trim()).toBe(`${expectedHy2Link}`);
 
     const db = new Database(":memory:");
-    migrate(db);
+    db.exec("PRAGMA foreign_keys = ON;");
+    migrateTestDatabase(db, masterKey);
     const sshEnc = await encryptVpnPassword(masterKey, "pw");
     for (const label of ["entry", "exit"]) {
       db.query(
@@ -177,37 +179,31 @@ describe("collectRotateCredentialPairs", () => {
     });
     db.query(`INSERT INTO relay_pairs (name, entry_profile_id, exit_profile_id, config_json, apply_status)
               VALUES ('p', 1, 2, ?, 'draft')`).run(JSON.stringify(relayConfig));
-    db.query(
-      `INSERT INTO relay_subscribers (relay_pair_id, display_name, token, links_b64_lines, xray_json, singbox_json, clash_json)
-       VALUES (1, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      hy2User,
-      next,
-      linksB64Before,
-      JSON.stringify({ hy2: `${hy2User}:${hy2Pass}` }),
-      JSON.stringify({ credentials: `${hy2User}:${hy2Pass}` }),
-      JSON.stringify({ proxies: [{ password: `${hy2User}:${hy2Pass}` }] }),
-    );
+    const subId = insertRelaySubscriber(db, {
+      relayPairId: 1,
+      displayName: hy2User,
+      token: next,
+      linksB64Lines: linksB64Before,
+      xrayJson: JSON.stringify({ hy2: `${hy2User}:${hy2Pass}` }),
+      singboxJson: JSON.stringify({ credentials: `${hy2User}:${hy2Pass}` }),
+      clashJson: JSON.stringify({ proxies: [{ password: `${hy2User}:${hy2Pass}` }] }),
+      disabled: 0,
+    });
     refreshRelaySubscriberArtifactsInDb({
       db,
       relayPairId: 1,
-      subId: 1,
+      subId,
       config: relayConfig,
       secrets: { hy2EntryUserPasswords: { [hy2User]: hy2Pass } },
       previousToken: prev,
       rotateCredentialPairs: pairs,
     });
-    const dbRow = db
-      .query<
-        { links_b64_lines: string; xray_json: string; singbox_json: string; clash_json: string },
-        [number]
-      >(`SELECT links_b64_lines, xray_json, singbox_json, clash_json FROM relay_subscribers WHERE id = ?`)
-      .get(1)!;
+    const dbRow = getRelaySubscriberRowById(db, subId)!;
     const dbDecoded = Buffer.from(dbRow.links_b64_lines, "base64").toString("utf8").trim();
     expect(dbDecoded).toBe(expectedHy2Link);
     expect(JSON.parse(dbRow.xray_json).hy2).toBe(`${hy2User}:${next}`);
     expect(JSON.parse(dbRow.singbox_json).credentials).toBe(`${hy2User}:${next}`);
-    expect(JSON.parse(dbRow.clash_json).proxies[0].password).toBe(`${hy2User}:${next}`);
+    expect(JSON.parse(dbRow.clash_json!).proxies[0].password).toBe(`${hy2User}:${next}`);
 
     const subsLinkSet = new Set(subsDoc[0]!.links);
     const dbLinkSet = new Set(dbDecoded.split("\n").filter(Boolean));
@@ -267,7 +263,8 @@ describe("collectRotateCredentialPairs", () => {
     expect(decodedLinks).toBe(expectedHy2Link);
 
     const db = new Database(":memory:");
-    migrate(db);
+    db.exec("PRAGMA foreign_keys = ON;");
+    migrateTestDatabase(db, masterKey);
     const sshEnc = await encryptVpnPassword(masterKey, "pw");
     for (const label of ["entry", "exit"]) {
       db.query(
@@ -283,21 +280,20 @@ describe("collectRotateCredentialPairs", () => {
     });
     db.query(`INSERT INTO relay_pairs (name, entry_profile_id, exit_profile_id, config_json, apply_status)
               VALUES ('p', 1, 2, ?, 'draft')`).run(JSON.stringify(relayConfig));
-    db.query(
-      `INSERT INTO relay_subscribers (relay_pair_id, display_name, token, links_b64_lines, xray_json, singbox_json, clash_json)
-       VALUES (1, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      hy2User,
-      next,
-      linksB64Before,
-      JSON.stringify({ hy2: compound }),
-      JSON.stringify({ credentials: compound }),
-      JSON.stringify({ proxies: [{ password: compound }] }),
-    );
+    const subId2 = insertRelaySubscriber(db, {
+      relayPairId: 1,
+      displayName: hy2User,
+      token: next,
+      linksB64Lines: linksB64Before,
+      xrayJson: JSON.stringify({ hy2: compound }),
+      singboxJson: JSON.stringify({ credentials: compound }),
+      clashJson: JSON.stringify({ proxies: [{ password: compound }] }),
+      disabled: 0,
+    });
     refreshRelaySubscriberArtifactsInDb({
       db,
       relayPairId: 1,
-      subId: 1,
+      subId: subId2,
       config: relayConfig,
       secrets: {
         hy2EntryUserPasswords: { [hy2User]: compound },
@@ -306,17 +302,12 @@ describe("collectRotateCredentialPairs", () => {
       previousToken: prev,
       rotateCredentialPairs: pairs,
     });
-    const dbRow = db
-      .query<
-        { links_b64_lines: string; xray_json: string; singbox_json: string; clash_json: string },
-        [number]
-      >(`SELECT links_b64_lines, xray_json, singbox_json, clash_json FROM relay_subscribers WHERE id = ?`)
-      .get(1)!;
+    const dbRow = getRelaySubscriberRowById(db, subId2)!;
     const dbDecoded = Buffer.from(dbRow.links_b64_lines, "base64").toString("utf8").trim();
     expect(dbDecoded).toBe(expectedHy2Link);
     expect(JSON.parse(dbRow.xray_json).hy2).toBe(`${hy2User}:${next}`);
     expect(JSON.parse(dbRow.singbox_json).credentials).toBe(`${hy2User}:${next}`);
-    expect(JSON.parse(dbRow.clash_json).proxies[0].password).toBe(`${hy2User}:${next}`);
+    expect(JSON.parse(dbRow.clash_json!).proxies[0].password).toBe(`${hy2User}:${next}`);
     expect(new Set(dbDecoded.split("\n").filter(Boolean))).toEqual(new Set(subsDoc[0]!.links));
   });
 });
