@@ -20,12 +20,14 @@ import {
 } from "../panel/panelTransfer";
 import { buildCopyFileToRemoteViaSsh } from "../panel/panelTransferCopy";
 import {
-  appendPanelTransferJobSteps,
+  acknowledgePanelTransferJobPoll,
   beginPanelTransferJob,
   failPanelTransferJob,
   finishPanelTransferJob,
   getPanelTransferJob,
   panelTransferJobBusy,
+  pushPanelTransferJobStep,
+  setPanelTransferRetireSourceHandler,
 } from "../panel/panelTransferJobs";
 import { publicPanelUrlFromRequest, setPrimaryPublicPanelUrl } from "../panel/panelPublicUrl";
 import { normalizeWebBasePathSlug } from "../security/webBasePath";
@@ -55,6 +57,21 @@ function statusDto(db: Database) {
 export function panelTransferRoutes(db: Database, opts: PanelTransferRouteOptions): Hono {
   const app = new Hono();
 
+  setPanelTransferRetireSourceHandler(async () => {
+    await defaultPanelTransferDeps({
+      sshExec: opts.sshExec ?? (async () => ({ code: 1, stdout: "", stderr: "no ssh" })),
+      databasePath: opts.databasePath,
+      masterKey: opts.masterKey,
+    }).localExec({
+      cmd: [
+        "bash",
+        "-c",
+        "systemd-run --on-active=5s systemctl disable --now vpn-manager.service 2>/dev/null || true",
+      ],
+      timeoutMs: 30_000,
+    });
+  });
+
   app.get("/status", (c) => c.json(statusDto(db)));
 
   app.get("/role", (c) => {
@@ -62,8 +79,10 @@ export function panelTransferRoutes(db: Database, opts: PanelTransferRouteOption
     return c.json({ role: row.role, epoch: row.epoch, isPrimary: isPrimaryPanel(db) });
   });
 
-  app.get("/jobs/:jobId", (c) => {
-    const job = getPanelTransferJob(c.req.param("jobId"));
+  app.get("/jobs/:jobId", async (c) => {
+    const jobId = c.req.param("jobId");
+    await acknowledgePanelTransferJobPoll(jobId);
+    const job = getPanelTransferJob(jobId);
     if (!job) return c.json({ error: "Job not found" }, 404);
     return c.json(job);
   });
@@ -135,13 +154,13 @@ export function panelTransferRoutes(db: Database, opts: PanelTransferRouteOption
         /* ignore */
       }
     }
-    const deps = defaultPanelTransferDeps({
+    const preflightDeps = defaultPanelTransferDeps({
       sshExec: opts.sshExec,
       databasePath: opts.databasePath,
       masterKey: opts.masterKey,
       copyFileToRemote: buildCopyFileToRemoteViaSsh(opts.sshExec),
     });
-    const preflight = await runPanelTransferPreflight(db, deps, {
+    const preflight = await runPanelTransferPreflight(db, preflightDeps, {
       targetProfileId,
       targetPanelHost: body.targetPanelHost,
       targetPanelPort: body.targetPanelPort,
@@ -163,6 +182,13 @@ export function panelTransferRoutes(db: Database, opts: PanelTransferRouteOption
       return c.json({ code: "PREFLIGHT_FAILED", preflight }, 409);
     }
     const jobId = beginPanelTransferJob("transfer");
+    const deps = defaultPanelTransferDeps({
+      sshExec: opts.sshExec,
+      databasePath: opts.databasePath,
+      masterKey: opts.masterKey,
+      copyFileToRemote: buildCopyFileToRemoteViaSsh(opts.sshExec),
+      onStepRecorded: (step) => pushPanelTransferJobStep(jobId, step),
+    });
     void (async () => {
       try {
         const result = await executePanelTransfer(db, deps, {
@@ -170,12 +196,15 @@ export function panelTransferRoutes(db: Database, opts: PanelTransferRouteOption
           conflictStrategy: body.conflictStrategy,
           targetPanelHost: body.targetPanelHost,
           targetPanelPort: body.targetPanelPort,
-          retireSource: body.retireSource,
+          retireSource: body.retireSource !== false,
+          deferRetireSource: body.retireSource !== false,
           updateMgmtTunnels: body.updateMgmtTunnels,
           bootstrapMissingDeps: body.bootstrapMissingDeps,
         });
-        appendPanelTransferJobSteps(jobId, result.steps);
-        finishPanelTransferJob(jobId, result, result.ok, result.ok ? undefined : result.detail);
+        const deferRetire = result.ok && body.retireSource !== false;
+        finishPanelTransferJob(jobId, result, result.ok, result.ok ? undefined : result.detail, {
+          pendingRetireSource: deferRetire,
+        });
       } catch (e) {
         failPanelTransferJob(jobId, e instanceof Error ? e.message : String(e));
       }
@@ -208,12 +237,24 @@ export function panelTransferRoutes(db: Database, opts: PanelTransferRouteOption
     if (panelTransferJobBusy()) {
       return c.json({ code: "PANEL_TRANSFER_BUSY", error: "Another panel transfer job is running" }, 409);
     }
+    const fromReq = publicPanelUrlFromRequest(
+      c.req.raw.headers,
+      normalizeWebBasePathSlug(getAppSettings(db).webBasePath),
+    );
+    if (fromReq) {
+      try {
+        setPrimaryPublicPanelUrl(db, fromReq);
+      } catch {
+        /* ignore */
+      }
+    }
     const jobId = beginPanelTransferJob("standby_configure");
     const deps = defaultPanelTransferDeps({
       sshExec: opts.sshExec,
       databasePath: opts.databasePath,
       masterKey: opts.masterKey,
       copyFileToRemote: buildCopyFileToRemoteViaSsh(opts.sshExec),
+      onStepRecorded: (step) => pushPanelTransferJobStep(jobId, step),
     });
     void (async () => {
       try {
@@ -223,10 +264,9 @@ export function panelTransferRoutes(db: Database, opts: PanelTransferRouteOption
           targetPanelPort: body.targetPanelPort,
           conflictStrategy: body.conflictStrategy,
           bootstrapMissingDeps: body.bootstrapMissingDeps,
-          primaryPanelUrl: body.primaryPanelUrl,
+          primaryPanelUrl: body.primaryPanelUrl ?? fromReq ?? undefined,
           syncIntervalMin: body.syncIntervalMin,
         });
-        appendPanelTransferJobSteps(jobId, result.steps);
         finishPanelTransferJob(jobId, result, result.ok, result.ok ? undefined : result.detail);
       } catch (e) {
         failPanelTransferJob(jobId, e instanceof Error ? e.message : String(e));
@@ -246,6 +286,20 @@ export function panelTransferRoutes(db: Database, opts: PanelTransferRouteOption
   app.post("/standby/sync-now", async (c) => {
     if (!opts.sshExec) {
       return c.json({ error: "SSH is not enabled for this panel" }, 400);
+    }
+    if (panelTransferJobBusy()) {
+      return c.json({ code: "PANEL_TRANSFER_BUSY", error: "Another panel transfer job is running" }, 409);
+    }
+    const fromReq = publicPanelUrlFromRequest(
+      c.req.raw.headers,
+      normalizeWebBasePathSlug(getAppSettings(db).webBasePath),
+    );
+    if (fromReq) {
+      try {
+        setPrimaryPublicPanelUrl(db, fromReq);
+      } catch {
+        /* ignore */
+      }
     }
     if (!isPrimaryPanel(db)) {
       return c.json({ error: "Standby sync requires primary role" }, 400);
@@ -276,8 +330,10 @@ export function panelTransferRoutes(db: Database, opts: PanelTransferRouteOption
     });
     void (async () => {
       try {
-        const result = await switchPrimaryToStandby(db, deps);
-        appendPanelTransferJobSteps(jobId, result.steps);
+        const result = await switchPrimaryToStandby(db, {
+          ...deps,
+          onStepRecorded: (step) => pushPanelTransferJobStep(jobId, step),
+        });
         finishPanelTransferJob(jobId, result, result.ok, result.ok ? undefined : result.detail);
       } catch (e) {
         failPanelTransferJob(jobId, e instanceof Error ? e.message : String(e));
@@ -297,11 +353,13 @@ export function panelTransferRoutes(db: Database, opts: PanelTransferRouteOption
     } catch {
       return c.json({ error: "Invalid JSON" }, 400);
     }
-    const promoted = await promoteStandbyPanel(db, {
-      masterKey: opts.masterKey,
+    const deps = defaultPanelTransferDeps({
       sshExec: opts.sshExec,
-      instanceId: body.instanceId,
+      databasePath: opts.databasePath,
+      masterKey: opts.masterKey,
+      copyFileToRemote: buildCopyFileToRemoteViaSsh(opts.sshExec),
     });
+    const promoted = await promoteStandbyPanel(db, deps, { instanceId: body.instanceId });
     return c.json({
       ...statusDto(db),
       stampResults: promoted.stampResults,

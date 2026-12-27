@@ -252,15 +252,10 @@ describe("panelTransfer", () => {
   test("configure_nginx provisions subscription vhost and rolls back both on nginx -t failure", async () => {
     patchAppSettings(db, { subscriptionBaseUrl: "https://sub.example.test" });
     let nginxApplyScript = "";
-    let rollbackScript = "";
     deps.sshExec = async (args) => {
-      if (args.remoteScript.includes("nginx -t") && args.remoteScript.includes("base64 -d")) {
+      if (args.remoteScript.includes("restore_nginx_state") && args.remoteScript.includes("base64 -d")) {
         nginxApplyScript = args.remoteScript;
         return { exitCode: 1, stdout: "", stderr: "nginx config test failed" };
-      }
-      if (args.remoteScript.includes("nginx -t") && args.remoteScript.includes("rm -f")) {
-        rollbackScript = args.remoteScript;
-        return { exitCode: 0, stdout: "", stderr: "" };
       }
       if (args.remoteScript.includes("openssl req")) {
         return {
@@ -278,8 +273,8 @@ describe("panelTransfer", () => {
       expect(result.steps.some((s) => s.step === "configure_nginx" && s.status === "fail")).toBe(true);
     }
     expect(nginxApplyScript).toContain("conf.d/vpn-manager-sub-domain.conf");
-    expect(rollbackScript).toContain("vpn-manager-sub-domain.conf");
-    expect(rollbackScript).toContain("sites-available");
+    expect(nginxApplyScript).toContain("restore_nginx_state");
+    expect(nginxApplyScript).toContain("sites-available");
   });
 });
 

@@ -20,6 +20,8 @@ import {
   configureStandbyMirror,
   syncStandbySnapshotOnce,
 } from "../../apps/server/src/panel/standbySync";
+import { setPrimaryPublicPanelUrl } from "../../apps/server/src/panel/panelPublicUrl";
+import { getPanelControlPlane } from "../../apps/server/src/panel/controlPlaneDb";
 import type { SshExecFn } from "../../apps/server/src/vpn/sshExec";
 import {
   buildSshExecUsingSshpass,
@@ -35,8 +37,8 @@ const FIXTURES_HOST_ETC = join(import.meta.dir, "fixtures/host-etc");
 const E2E_SSH_PASSWORD = "panel-e2e-test";
 const E2E_ADMIN_USER = "panel-e2e-admin";
 const E2E_ADMIN_PASS = "panel-e2e-admin-pass";
-const MASTER_KEY_HEX = "0".repeat(64);
-const masterKey = Uint8Array.from(Buffer.from(MASTER_KEY_HEX, "hex"));
+const MASTER_KEY_B64 = Buffer.alloc(32).toString("base64");
+const masterKey = Uint8Array.from(Buffer.from(MASTER_KEY_B64, "base64"));
 
 const TARGETS = {
   standby: {
@@ -202,7 +204,7 @@ async function renderHostEtcDir(destDir: string): Promise<string> {
   const envTemplate = await readFile(join(FIXTURES_HOST_ETC, "vpn-manager/env"), "utf8");
   await writeFile(
     join(destDir, "env"),
-    envTemplate.replaceAll("__E2E_MASTER_KEY_HEX__", MASTER_KEY_HEX),
+    envTemplate.replaceAll("__E2E_MASTER_KEY_B64__", MASTER_KEY_B64),
   );
   await cp(join(FIXTURES_HOST_ETC, "vpn-manager/start.ts"), join(destDir, "start.ts"));
   await cp(
@@ -230,7 +232,7 @@ async function stageHostPanelFiles(renderedDir: string) {
   await runCmd([
     "sudo",
     "chmod",
-    "600",
+    "644",
     "/etc/vpn-manager/env",
   ]);
   await runCmd([
@@ -280,11 +282,7 @@ async function upsertTargetProfile(
   return row.id;
 }
 
-function buildDeps(
-  dbPath: string,
-  sshExec: SshExecFn,
-  sourceConfigDir: string,
-): PanelTransferDeps {
+function buildDeps(dbPath: string, sshExec: SshExecFn): PanelTransferDeps {
   const patched = withExitCodeAlias(sshExec);
   const baseCopy = buildCopyFileToRemoteViaSsh(patched);
   const copyFileToRemote: PanelTransferDeps["copyFileToRemote"] = async (args) => {
@@ -323,7 +321,6 @@ function buildDeps(
     copyFileToRemote,
     repoRoot: REPO_ROOT,
     localAppPort: 3000,
-    sourceConfigDir,
   });
 }
 
@@ -414,7 +411,12 @@ async function main() {
     );
 
     const standbyDbHandle = new Database(standbyDb);
-    const standbyDeps = buildDeps(standbyDb, sshExec, hostEtcDir);
+    getPanelControlPlane(standbyDbHandle);
+    setPrimaryPublicPanelUrl(
+      standbyDbHandle,
+      `https://${TARGETS.standby.panelHost}:${TARGETS.standby.panelPort}/`,
+    );
+    const standbyDeps = buildDeps(standbyDb, sshExec);
 
     log("Running configureStandbyMirror (real SSH)…");
     const mirror = await configureStandbyMirror(standbyDbHandle, standbyDeps, {
@@ -434,7 +436,7 @@ async function main() {
     log(`configureStandbyMirror OK → ${mirror.standbyPanelUrl}`);
 
     const syncDb = new Database(standbyDb);
-    const syncDeps = buildDeps(standbyDb, sshExec, hostEtcDir);
+    const syncDeps = buildDeps(standbyDb, sshExec);
     log("Running syncStandbySnapshotOnce (pushDbSnapshot + WAL-safe swap)…");
     const sync = await syncStandbySnapshotOnce(syncDb, syncDeps);
     syncDb.close();
@@ -457,7 +459,12 @@ async function main() {
     );
 
     const transferDbHandle = new Database(transferDb);
-    const transferDeps = buildDeps(transferDb, sshExec, hostEtcDir);
+    getPanelControlPlane(transferDbHandle);
+    setPrimaryPublicPanelUrl(
+      transferDbHandle,
+      `https://${TARGETS.transfer.panelHost}:${TARGETS.transfer.panelPort}/`,
+    );
+    const transferDeps = buildDeps(transferDb, sshExec);
 
     log("Running executePanelTransfer (real SSH, retireSource=false)…");
     const xfer = await executePanelTransfer(transferDbHandle, transferDeps, {

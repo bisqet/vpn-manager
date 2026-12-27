@@ -51,7 +51,7 @@ describe("panelNginx", () => {
     expect(vhost).toContain("server_name sub.example.test");
     expect(vhost).toContain("listen 443 ssl http2");
     expect(vhost).toContain("location ^~ /sub/");
-    expect(vhost).toContain("location = /");
+    expect(vhost).toContain("location / {");
     expect(vhost).toContain("proxy_pass http://127.0.0.1:3000/sub/");
     expect(vhost).toContain('proxy_set_header X-Forwarded-Proto https');
     expect(subscriptionNginxVhostPath("sub.example.test")).toBe(

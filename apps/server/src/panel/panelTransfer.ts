@@ -20,6 +20,9 @@ import {
   setStandbyTargetProfile,
 } from "./controlPlaneDb";
 import { stampOwnerOnReachableProfiles } from "./ownerFence";
+import { readLocalLetsEncryptPems, installCopiedSubscriptionTlsOnTarget } from "./panelTlsCopy";
+import { repointMgmtTunnels } from "./repointMgmtTunnels";
+import { listEnabledMgmtTunnelsWithSshPort } from "../vpn/mgmtTunnelDb";
 import {
   captureSourcePanelState,
   parseTargetControlPlaneRow,
@@ -35,8 +38,6 @@ import {
   panelPublicHealthCheckPath,
   parseSubscriptionNginxHostname,
   renderNginxVhostsApplyScript,
-  renderNginxVhostsRollbackScript,
-  renderRemoveLegacyNginxGlobsScript,
   renderSubscriptionNginxVhost,
   shouldProvisionSubscriptionNginxVhost,
 } from "./panelNginx";
@@ -112,6 +113,7 @@ export type PanelTransferDeps = {
   repoRoot?: string;
   /** Override for tests/dev when /etc/vpn-manager is not populated. */
   sourceConfigDir?: string;
+  onStepRecorded?: (step: TransferStepLog) => void;
 };
 
 const DEFAULT_PANEL_PORT = 2053;
@@ -518,12 +520,12 @@ export function recordTransferStep(
   status: TransferStepLog["status"],
   detail: string,
   started: number,
+  onRecorded?: (step: TransferStepLog) => void,
 ) {
-  steps.push({ step, status, detail, durationMs: Date.now() - started });
+  const entry: TransferStepLog = { step, status, detail, durationMs: Date.now() - started };
+  steps.push(entry);
+  onRecorded?.(entry);
 }
-
-/** @deprecated internal alias */
-const recordStep = recordTransferStep;
 
 export async function syncEnvAndServiceToTarget(
   deps: PanelTransferDeps,
@@ -538,7 +540,7 @@ export async function syncEnvAndServiceToTarget(
     { local: startLocal, remote: "/etc/vpn-manager/start.ts", mode: 0o644 },
     { local: unitLocal, remote: "/etc/systemd/system/vpn-manager.service", mode: 0o644 },
   ];
-  for (const req of [syncPairs[0], syncPairs[2]]) {
+  for (const req of syncPairs) {
     if (!existsSync(req.local)) {
       return { ok: false, detail: `Missing required source file ${req.local}` };
     }
@@ -569,6 +571,7 @@ export async function configurePanelNginxOnTarget(
   deps: PanelTransferDeps,
   ssh: ProfileSshTarget,
   input: {
+    db: DatabaseType;
     panelHost: string;
     panelPort: number;
     appPort: number;
@@ -586,6 +589,9 @@ export async function configurePanelNginxOnTarget(
 > {
   const warnings: string[] = [];
   const dnsReminders: string[] = [];
+  const includeMgmtTunnelSnippet = listEnabledMgmtTunnelsWithSshPort(input.db).some(
+    (t) => t.mode === "cdn-ws",
+  );
   const tlsRes = await remoteExec(
     deps.sshExec,
     ssh,
@@ -621,7 +627,6 @@ export async function configurePanelNginxOnTarget(
       linkInSitesEnabled: true,
     },
   ];
-  const rollbackPaths = [vhostPath];
 
   const subHost = parseSubscriptionNginxHostname(input.subscriptionBaseUrl ?? "");
   const subUrl = input.subscriptionBaseUrl?.trim() ?? "";
@@ -633,20 +638,37 @@ export async function configurePanelNginxOnTarget(
       panelPort: input.panelPort,
     })
   ) {
-    const subTlsRes = await remoteExec(
-      deps.sshExec,
-      ssh,
-      renderResolvePanelTlsScript(subHost),
-      120_000,
-    );
-    if (subTlsRes.exitCode !== 0) {
-      return {
-        ok: false,
-        detail: subTlsRes.stderr || subTlsRes.stdout || "Subscription TLS resolution failed",
-      };
+    let subTlsKv: Record<string, string> | null = null;
+    let subSelfSigned = true;
+    const localLe = await readLocalLetsEncryptPems(subHost);
+    if (localLe) {
+      const copied = await installCopiedSubscriptionTlsOnTarget(deps, ssh, subHost, localLe);
+      if (copied.ok && copied.certPath && copied.keyPath) {
+        subTlsKv = {
+          SSL_CERT: copied.certPath,
+          SSL_KEY: copied.keyPath,
+          SSL_SELF_SIGNED: copied.trusted ? "0" : "1",
+        };
+        subSelfSigned = !copied.trusted;
+        if (localLe.renewalWarning) warnings.push(localLe.renewalWarning);
+      }
     }
-    const subTlsKv = parseKv(subTlsRes.stdout);
-    const subSelfSigned = subTlsKv.SSL_SELF_SIGNED === "1";
+    if (!subTlsKv) {
+      const subTlsRes = await remoteExec(
+        deps.sshExec,
+        ssh,
+        renderResolvePanelTlsScript(subHost),
+        120_000,
+      );
+      if (subTlsRes.exitCode !== 0) {
+        return {
+          ok: false,
+          detail: subTlsRes.stderr || subTlsRes.stdout || "Subscription TLS resolution failed",
+        };
+      }
+      subTlsKv = parseKv(subTlsRes.stdout);
+      subSelfSigned = subTlsKv.SSL_SELF_SIGNED === "1";
+    }
     const subVhostPath = SUBSCRIPTION_NGINX_VHOST_PATH;
     const subVhost = renderSubscriptionNginxVhost({
       subHost,
@@ -654,14 +676,13 @@ export async function configurePanelNginxOnTarget(
       sslCertPath: subTlsKv.SSL_CERT ?? "",
       sslKeyPath: subTlsKv.SSL_KEY ?? "",
       subscriptionBaseUrl: subUrl,
-      includeMgmtTunnelSnippet: false,
+      includeMgmtTunnelSnippet,
     });
     applyEntries.push({
       vhostPath: subVhostPath,
       vhostContentB64: Buffer.from(subVhost, "utf8").toString("base64"),
       linkInSitesEnabled: false,
     });
-    rollbackPaths.push(subVhostPath);
     const subNote = subSelfSigned
       ? `Provisioned nginx vhost for subscription host ${subHost} on 443 (temporary self-signed TLS until DNS points here and certbot runs).`
       : `Provisioned nginx vhost for subscription host ${subHost} on 443 (existing Let's Encrypt cert).`;
@@ -678,7 +699,7 @@ export async function configurePanelNginxOnTarget(
     80,
     ...parseSubscriptionNginxHostname(subUrl) ? [443, 8443] : [],
   ];
-  const nginxApply = `${renderRemoveLegacyNginxGlobsScript()}\n${renderNginxVhostsApplyScript(
+  const nginxApply = `${renderNginxVhostsApplyScript(
     applyEntries.map((e) =>
       e.vhostPath === PANEL_NGINX_VHOST_PATH
         ? { ...e, vhostPath: PANEL_NGINX_VHOST_PATH }
@@ -687,15 +708,10 @@ export async function configurePanelNginxOnTarget(
   )}\n${renderOpenFirewallPortsScript(fwPorts)}`;
   const nginxRes = await remoteExec(deps.sshExec, ssh, nginxApply, 120_000);
   if (nginxRes.exitCode !== 0) {
-    await remoteExec(
-      deps.sshExec,
-      ssh,
-      renderNginxVhostsRollbackScript(rollbackPaths),
-      60_000,
-    );
     return {
       ok: false,
-      detail: nginxRes.stderr || nginxRes.stdout || "nginx -t failed; rolled back panel and subscription vhosts",
+      detail:
+        nginxRes.stderr || nginxRes.stdout || "nginx -t failed; transactional rollback attempted on target",
     };
   }
   return { ok: true, selfSignedTls, warnings, dnsReminders };
@@ -709,7 +725,8 @@ export async function verifyPanelHealthOnTarget(
 ): Promise<boolean> {
   const slug = normalizeWebBasePathSlug(webBasePathSlug);
   const enableScript = `set -e
-install -d -m 700 /var/lib/vpn-manager
+mkdir -p /var/lib/vpn-manager
+chmod 700 /var/lib/vpn-manager 2>/dev/null || true
 systemctl daemon-reload
 systemctl enable --now vpn-manager.service
 sleep 2
@@ -732,7 +749,8 @@ export async function pushDbSnapshotToTarget(
     mode: 0o600,
   });
   const swapScript = `set -e
-install -d -m 700 /var/lib/vpn-manager
+mkdir -p /var/lib/vpn-manager
+chmod 700 /var/lib/vpn-manager 2>/dev/null || true
 ${renderWalSafeDbSwapScript({ appPort: opts.appPort, webBasePathSlug: opts.webBasePathSlug })}`;
   const swapRes = await remoteExec(deps.sshExec, ssh, swapScript, 180_000);
   if (swapRes.exitCode !== 0 || !swapRes.stdout.includes("SWAP_OK")) {
@@ -765,11 +783,19 @@ export async function executePanelTransfer(
     targetPanelHost?: string;
     targetPanelPort?: number;
     retireSource?: boolean;
+    deferRetireSource?: boolean;
     updateMgmtTunnels?: boolean;
     bootstrapMissingDeps?: boolean;
   },
 ): Promise<ExecutePanelTransferResult> {
   const steps: TransferStepLog[] = [];
+  const recordStep = (
+    s: TransferStepLog[],
+    step: string,
+    status: TransferStepLog["status"],
+    detail: string,
+    started: number,
+  ) => recordTransferStep(s, step, status, detail, started, deps.onStepRecorded);
   if (!isPrimaryPanel(db)) {
     return {
       ok: false,
@@ -897,41 +923,15 @@ echo BACKUP_OK`;
   }
 
   t = Date.now();
-  const configDir = deps.sourceConfigDir ?? "/etc/vpn-manager";
-  const envLocal = `${configDir}/env`;
-  const startLocal = `${configDir}/start.ts`;
-  const unitLocal = `${deps.sourceConfigDir ? `${configDir}/vpn-manager.service` : "/etc/systemd/system/vpn-manager.service"}`;
-  const syncPairs: { local: string; remote: string; mode: number }[] = [
-    { local: envLocal, remote: "/etc/vpn-manager/env", mode: 0o600 },
-    { local: startLocal, remote: "/etc/vpn-manager/start.ts", mode: 0o644 },
-    { local: unitLocal, remote: "/etc/systemd/system/vpn-manager.service", mode: 0o644 },
-  ];
-  let syncOk = true;
-  let syncDetail = "";
-  for (const pair of syncPairs) {
-    if (!existsSync(pair.local)) {
-      syncDetail += `skip missing ${pair.local}; `;
-      continue;
-    }
-    try {
-      await deps.copyFileToRemote({
-        ssh,
-        localPath: pair.local,
-        remotePath: pair.remote,
-        mode: pair.mode,
-      });
-    } catch (e) {
-      syncOk = false;
-      syncDetail += `${pair.local}: ${e instanceof Error ? e.message : String(e)}; `;
-    }
-  }
-  recordStep(steps, "sync_env_and_service", syncOk ? "ok" : "fail", syncDetail || "synced", t);
-  if (!syncOk) {
+  const sync = await syncEnvAndServiceToTarget(deps, ssh);
+  recordStep(steps, "sync_env_and_service", sync.ok ? "ok" : "fail", sync.detail, t);
+  if (!sync.ok) {
     return { ok: false, code: "STEP_FAILED", steps, preflight, detail: "sync_env_and_service failed" };
   }
 
   t = Date.now();
   const nginx = await configurePanelNginxOnTarget(deps, ssh, {
+    db,
     panelHost: preflight.targetHost,
     panelPort: preflight.targetPanelPort,
     appPort,
@@ -1063,32 +1063,43 @@ echo BACKUP_OK`;
     epoch: nextEpoch,
   });
   const stamped = stampResults.filter((r) => r.ok).length;
+  const stampPartial = stamped < stampResults.length;
   const stampStatus =
     stamped === stampResults.length ? "ok" : stamped > 0 ? "ok" : "fail";
+  if (stampPartial) {
+    nginxWarnings.push(
+      `Owner stamp partial: ${stamped}/${stampResults.length} nodes updated; review unreachable hosts.`,
+    );
+  }
   recordStep(
     steps,
     "stamp_managed_nodes",
     stampStatus,
-    `${stamped}/${stampResults.length} stamped${stamped < stampResults.length ? " (partial)" : ""}`,
+    `${stamped}/${stampResults.length} stamped${stampPartial ? " (partial)" : ""}`,
     t,
   );
 
   t = Date.now();
   if (opts.updateMgmtTunnels !== false) {
-    const tunnels = db
-      .query<{ profile_id: number; reverse_domain: string }, []>(
-        `SELECT profile_id, reverse_domain FROM vpn_profile_mgmt_tunnels WHERE enabled = 1 AND mode != 'none'`,
-      )
-      .all();
-    recordStep(
+    const repoint = await repointMgmtTunnels({
+      db,
+      deps,
+      masterKey: deps.masterKey,
+      newPanelHost: preflight.targetHost,
+      primarySsh: ssh,
+      primaryProfileId: opts.targetProfileId,
       steps,
-      "repoint_mgmt_tunnels",
-      "ok",
-      tunnels.length
-        ? `Review ${tunnels.length} tunnel(s): ${tunnels.map((x) => x.reverse_domain).join(", ")}`
-        : "No active tunnels",
-      t,
-    );
+    });
+    nginxWarnings.push(...repoint.warnings);
+    if (!repoint.ok) {
+      return {
+        ok: false,
+        code: "STEP_FAILED",
+        steps,
+        preflight,
+        detail: repoint.detail,
+      };
+    }
   } else {
     recordStep(steps, "repoint_mgmt_tunnels", "skipped", "disabled by request", t);
   }
@@ -1101,7 +1112,11 @@ echo BACKUP_OK`;
   } catch {
     /* best-effort */
   }
-  if (opts.retireSource !== false) {
+  if (opts.retireSource === false) {
+    recordStep(steps, "retire_source", "skipped", "retireSource=false", t);
+  } else if (opts.deferRetireSource) {
+    recordStep(steps, "retire_source", "ok", "deferred until transfer job is polled", t);
+  } else {
     const retireScript = `systemd-run --on-active=15s systemctl disable --now vpn-manager.service 2>/dev/null || echo SYSTEMD_RUN_UNAVAILABLE`;
     const retireRes = await deps.localExec({ cmd: ["bash", "-c", retireScript], timeoutMs: 30_000 });
     recordStep(
@@ -1113,8 +1128,6 @@ echo BACKUP_OK`;
         : "Source standby; service stop scheduled",
       t,
     );
-  } else {
-    recordStep(steps, "retire_source", "skipped", "retireSource=false", t);
   }
 
   return {
@@ -1128,10 +1141,30 @@ echo BACKUP_OK`;
 
 export async function promoteStandbyPanel(
   db: DatabaseType,
-  deps: Pick<PanelTransferDeps, "masterKey" | "sshExec"> & { instanceId?: string },
+  deps: PanelTransferDeps,
+  opts?: { instanceId?: string },
 ) {
   const before = getPanelControlPlane(db);
-  const row = bumpPanelEpoch(db, { instanceId: deps.instanceId });
+  const row = bumpPanelEpoch(db, { instanceId: opts?.instanceId });
+  const settings = getAppSettings(db);
+  const panelHost =
+    before.standby_panel_host?.trim() ||
+    (() => {
+      try {
+        const u = new URL(buildLocalPrimaryPanelUrl(db));
+        return u.hostname;
+      } catch {
+        return "127.0.0.1";
+      }
+    })();
+  const repoint = await repointMgmtTunnels({
+    db,
+    deps,
+    masterKey: deps.masterKey,
+    newPanelHost: panelHost,
+    runPortalLocally: true,
+    primaryProfileId: before.standby_target_profile_id ?? undefined,
+  });
   const stampResults = await stampOwnerOnReachableProfiles({
     db,
     masterKey: deps.masterKey,
@@ -1139,5 +1172,5 @@ export async function promoteStandbyPanel(
     instanceId: row.instance_id,
     epoch: row.epoch,
   });
-  return { before, after: row, stampResults };
+  return { before, after: row, stampResults, repoint };
 }

@@ -44,6 +44,8 @@ import { loginCookie } from "../xui/panelLoginCookie";
 import { buildPanelHttpsUrl, resolvePanelHostname } from "../net/panelAddress";
 import { encryptXuiSecretsJson } from "../crypto/xuiSecrets";
 import type { SshExecFn } from "../vpn/sshExec";
+import { assertCanMutateRemoteNode } from "../panel/panelRemoteFence";
+import { mapPanelFenceError } from "../panel/panelFenceHttp";
 
 type RelayRoutesOptions = {
   masterKey: Uint8Array;
@@ -377,6 +379,8 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       const updated = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id)!;
       return c.json({ relayPair: toDto(updated), backupStamp, noop: noop === true });
     } catch (e) {
+      const fenced = mapPanelFenceError(c, e);
+      if (fenced) return fenced;
       const msg = e instanceof Error ? e.message : String(e);
       const fetchPhaseFailed = /remote file fetch|missing on host|fetch incomplete/i.test(msg);
       const statusOnFail = fetchPhaseFailed ? (prevStatus ?? "applied") : "error";
@@ -444,6 +448,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     const row = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id);
     if (!row) return c.json({ error: "not found" }, 404);
     if (opts.sshExec) {
+      try {
       const entryProfile = db
         .query<{ host: string; ssh_port: number; ssh_user: string; ssh_password_ciphertext: Uint8Array; ssh_password_nonce: Uint8Array }, [number]>(
           "SELECT host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce FROM vpn_profiles WHERE id = ?",
@@ -477,19 +482,27 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
             port: exitProfile.ssh_port,
           }),
         ]);
-        await opts.sshExec({
+        const entrySsh = {
           host: entryEp.host,
           port: entryEp.port,
           user: entryProfile.ssh_user,
           password: entryPass,
-          remoteScript: buildChainTeardownScript(config, "entry", entryProfile.ssh_port, scope),
-          timeoutMs: 120_000,
-        });
-        await opts.sshExec({
+        };
+        const exitSsh = {
           host: exitEp.host,
           port: exitEp.port,
           user: exitProfile.ssh_user,
           password: exitPass,
+        };
+        await assertCanMutateRemoteNode({ db, sshExec: opts.sshExec, ssh: entrySsh });
+        await assertCanMutateRemoteNode({ db, sshExec: opts.sshExec, ssh: exitSsh });
+        await opts.sshExec({
+          ...entrySsh,
+          remoteScript: buildChainTeardownScript(config, "entry", entryProfile.ssh_port, scope),
+          timeoutMs: 120_000,
+        });
+        await opts.sshExec({
+          ...exitSsh,
           remoteScript: buildChainTeardownScript(config, "exit", exitProfile.ssh_port, scope),
           timeoutMs: 120_000,
         });
@@ -498,6 +511,11 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
           entryProfileId: row.entry_profile_id,
           exitProfileId: row.exit_profile_id,
         });
+      }
+      } catch (e) {
+        const fenced = mapPanelFenceError(c, e);
+        if (fenced) return fenced;
+        throw e;
       }
     }
     db.query("UPDATE relay_pairs SET apply_status = ?, updated_at = datetime('now') WHERE id = ?").run("removed", id);

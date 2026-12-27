@@ -16,7 +16,8 @@ import {
   renderReadTargetControlPlaneScript,
   rollbackCutoverPreferSinglePrimary,
 } from "./panelCutoverRollback";
-import { buildLocalPrimaryPanelUrl } from "./panelPublicUrl";
+import { buildLocalPrimaryPanelUrl, requirePublicPrimaryPanelUrl } from "./panelPublicUrl";
+import { repointMgmtTunnels } from "./repointMgmtTunnels";
 import { stampOwnerOnReachableProfiles } from "./ownerFence";
 import {
   pushDbSnapshotToTarget,
@@ -33,6 +34,7 @@ import { renderBootstrapDepsScript, renderStageCodeScript } from "./panelTransfe
 import { resolveProfileSshConnection } from "./profileSshConn";
 import { execSshWithMgmtTunnelFallback } from "../vpn/mgmtTunnelTransport";
 import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
+import { panelTransferJobBusy } from "./panelTransferJobs";
 
 const DEFAULT_APP_PORT = 3000;
 
@@ -109,7 +111,26 @@ export async function configureStandbyMirror(
   const settings = getAppSettings(db);
   const slug = normalizeWebBasePathSlug(settings.webBasePath);
   const appPort = deps.localAppPort ?? DEFAULT_APP_PORT;
-  const primaryUrl = opts.primaryPanelUrl?.trim() || buildLocalPrimaryPanelUrl(db, { localAppPort: appPort });
+  let primaryUrl = opts.primaryPanelUrl?.trim() ?? "";
+  if (!primaryUrl) {
+    try {
+      primaryUrl = requirePublicPrimaryPanelUrl(db, { localAppPort: appPort });
+    } catch (e) {
+      return {
+        ok: false,
+        code: "PREFLIGHT_FAILED",
+        steps,
+        detail: e instanceof Error ? e.message : String(e),
+      };
+    }
+  } else if (primaryUrl.includes("127.0.0.1") || primaryUrl.includes("localhost")) {
+    return {
+      ok: false,
+      code: "PREFLIGHT_FAILED",
+      steps,
+      detail: "primaryPanelUrl must be a public HTTPS URL, not loopback",
+    };
+  }
   const warnings = [...preflight.warnings];
   const dnsReminders = [...preflight.dnsReminders];
 
@@ -182,6 +203,7 @@ echo BACKUP_OK`;
 
   t = Date.now();
   const nginx = await configurePanelNginxOnTarget(deps, ssh, {
+    db,
     panelHost: preflight.targetHost,
     panelPort: preflight.targetPanelPort,
     appPort,
@@ -245,7 +267,7 @@ export async function syncStandbySnapshotOnce(
     return { ok: false, error: "standby mirror not configured" };
   }
 
-  const primaryUrl = buildLocalPrimaryPanelUrl(db, { localAppPort: deps.localAppPort });
+  const primaryUrl = requirePublicPrimaryPanelUrl(db, { localAppPort: deps.localAppPort });
   const escapedUrl = primaryUrl.replace(/'/g, "''");
   const standbySnap = `/tmp/vpn-manager-standby-sync-${Date.now()}.sqlite`;
   const settings = getAppSettings(db);
@@ -293,6 +315,44 @@ export async function syncStandbySnapshotOnce(
   } finally {
     await deps.localExec({ cmd: ["rm", "-f", standbySnap], timeoutMs: 10_000 }).catch(() => {});
   }
+}
+
+async function findLocalPanelProfileId(
+  db: Database,
+  deps: StandbySyncDeps,
+): Promise<number | null> {
+  const localIdRes = await deps.localExec({ cmd: ["cat", "/etc/machine-id"], timeoutMs: 5_000 });
+  const localMachine = localIdRes.stdout.trim();
+  const localIps = new Set<string>(["127.0.0.1"]);
+  try {
+    const ipRes = await deps.localExec({ cmd: ["bash", "-c", "hostname -I"], timeoutMs: 5_000 });
+    for (const ip of ipRes.stdout.trim().split(/\s+/)) {
+      if (ip) localIps.add(ip);
+    }
+  } catch {
+    /* ignore */
+  }
+  const profiles = db
+    .query<{ id: number; host: string; ip: string | null }, []>(
+      `SELECT id, host, ip FROM vpn_profiles`,
+    )
+    .all();
+  for (const p of profiles) {
+    if (p.ip && localIps.has(p.ip)) return p.id;
+    if (p.host && localIps.has(p.host)) return p.id;
+  }
+  if (localMachine) {
+    for (const p of profiles) {
+      try {
+        const ssh = await resolveProfileSshConnection(db, deps.masterKey, p.id);
+        const res = await remoteExec(deps, ssh, "cat /etc/machine-id 2>/dev/null || true", 15_000);
+        if (res.stdout.trim() === localMachine) return p.id;
+      } catch {
+        continue;
+      }
+    }
+  }
+  return null;
 }
 
 export type SwitchPrimaryResult =
@@ -387,7 +447,38 @@ export async function switchPrimaryToStandby(
     await deps.localExec({ cmd: ["rm", "-f", cutoverSnap], timeoutMs: 10_000 }).catch(() => {});
   }
 
+  const oldPrimaryProfileId = await findLocalPanelProfileId(db, deps);
   clearStandbyMirrorConfig(db);
+  if (oldPrimaryProfileId != null) {
+    setStandbyMirrorConfig(db, {
+      targetProfileId: oldPrimaryProfileId,
+      panelUrl: standbyUrl,
+      panelHost: row.standby_panel_host ?? new URL(standbyUrl).hostname,
+      panelPort: row.standby_panel_port ?? 2053,
+      syncIntervalMin: row.standby_sync_interval_min ?? 60,
+    });
+    dnsReminders.push(`Relinked standby mirror to former primary profile #${oldPrimaryProfileId}.`);
+  } else {
+    dnsReminders.push(
+      "Could not find former primary VPN profile for standby relink; configure standby manually.",
+    );
+  }
+
+  t = Date.now();
+  const repoint = await repointMgmtTunnels({
+    db,
+    deps,
+    masterKey: deps.masterKey,
+    newPanelHost: row.standby_panel_host ?? new URL(standbyUrl).hostname,
+    primarySsh: sshTarget!,
+    primaryProfileId: row.standby_target_profile_id ?? undefined,
+    steps,
+  });
+  if (!repoint.ok) {
+    recordTransferStep(steps, "repoint_mgmt_tunnels", "fail", repoint.detail, t);
+    return { ok: false, code: "STEP_FAILED", steps, detail: repoint.detail };
+  }
+  recordTransferStep(steps, "repoint_mgmt_tunnels", "ok", repoint.detail, t);
 
   t = Date.now();
   const stampResults = await stampOwnerOnReachableProfiles({
@@ -435,6 +526,7 @@ export function startStandbySyncScheduler(db: Database, deps: StandbySyncDeps): 
   stopStandbySyncScheduler();
   const tick = async () => {
     if (schedulerRunning) return;
+    if (panelTransferJobBusy()) return;
     if (!isPrimaryPanel(db)) return;
     const row = getPanelControlPlane(db);
     if (row.standby_target_profile_id == null) return;

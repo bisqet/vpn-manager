@@ -59,13 +59,18 @@ systemctl daemon-reload 2>/dev/null || true
 systemctl enable vpn-manager.service 2>/dev/null || true
 if ! systemctl start vpn-manager.service; then
   echo SWAP_FAIL=service_start
+  journalctl -u vpn-manager.service -n 40 --no-pager 2>/dev/null || true
   if [ -f "$BACKUP" ]; then
+    systemctl stop vpn-manager.service 2>/dev/null || true
     rm -f "$DB" || true
-    move_sidecars "$DB" "$BACKUP"
+    for ext in -wal -shm -journal; do rm -f "$DB$ext" || true; done
     mv -f "$BACKUP" "$DB"
     move_sidecars "$BACKUP" "$DB"
     chmod 600 "$DB" || true
     systemctl start vpn-manager.service || true
+  elif [ -f "$DB" ]; then
+    rm -f "$DB" || true
+    for ext in -wal -shm -journal; do rm -f "$DB$ext" || true; done
   fi
   exit 1
 fi
@@ -84,14 +89,19 @@ while [ "$i" -lt ${pollMax} ]; do
 done
 if [ "$ok" != "1" ]; then
   echo SWAP_FAIL=health
+  echo HTTP_CODE=$code
+  journalctl -u vpn-manager.service -n 40 --no-pager 2>/dev/null || true
   if [ -f "$BACKUP" ]; then
     systemctl stop vpn-manager.service 2>/dev/null || true
     rm -f "$DB" || true
-    move_sidecars "$DB" "$BACKUP"
+    for ext in -wal -shm -journal; do rm -f "$DB$ext" || true; done
     mv -f "$BACKUP" "$DB"
     move_sidecars "$BACKUP" "$DB"
     chmod 600 "$DB" || true
     systemctl start vpn-manager.service || true
+  elif [ -f "$DB" ]; then
+    rm -f "$DB" || true
+    for ext in -wal -shm -journal; do rm -f "$DB$ext" || true; done
   fi
   exit 1
 fi

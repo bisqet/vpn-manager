@@ -165,7 +165,7 @@ ${listenLines}
   ssl_certificate_key ${input.sslKeyPath};
   ssl_protocols TLSv1.2 TLSv1.3;
 
-  location = / {
+  location / {
     return 404;
   }
 
@@ -191,38 +191,75 @@ export function renderTransactionalNginxApplyScript(patches: NginxFilePatch[]): 
     const parent = p.path.replace(/\/[^/]+$/, "") || "/";
     const parentEsc = parent.replace(/'/g, "'\\''");
     const mode = p.mode ?? "644";
-    let block = `install -d -m 755 '${parentEsc}'
+    let block = `mkdir -p '${parentEsc}'
+_meta_${i}=$(mktemp /tmp/vpnmgr-ngx-meta.XXXXXX)
 _bak_${i}=$(mktemp /tmp/vpnmgr-ngx-bak.XXXXXX)
-if [ -e '${pathEsc}' ] || [ -L '${pathEsc}' ]; then
-  if [ -L '${pathEsc}' ]; then readlink '${pathEsc}' > "$_bak_${i}"; else cp -a '${pathEsc}' "$_bak_${i}"; fi
+if [ -L '${pathEsc}' ]; then
+  echo symlink > "$_meta_${i}"
+  readlink '${pathEsc}' > "$_bak_${i}"
+elif [ -f '${pathEsc}' ]; then
+  echo file > "$_meta_${i}"
+  cp -a '${pathEsc}' "$_bak_${i}"
+else
+  echo missing > "$_meta_${i}"
+  : > "$_bak_${i}"
 fi
 _tmp_${i}=$(mktemp '${parentEsc}/.vpnmgr-ngx.XXXXXX')
 echo '${p.contentB64}' | base64 -d > "$_tmp_${i}"
 chmod ${mode} "$_tmp_${i}"
+rm -f '${pathEsc}'
 mv -f "$_tmp_${i}" '${pathEsc}'`;
     if (p.symlinkTarget) {
       const linkEsc = p.symlinkTarget.replace(/'/g, "'\\''");
-      block += `\nrm -f '${linkEsc}'\nln -sf '${pathEsc}' '${linkEsc}'`;
+      const linkParent = p.symlinkTarget.replace(/\/[^/]+$/, "") || "/";
+      const linkParentEsc = linkParent.replace(/'/g, "'\\''");
+      block += `
+mkdir -p '${linkParentEsc}'
+_link_meta_${i}=$(mktemp /tmp/vpnmgr-ngx-meta.XXXXXX)
+_link_bak_${i}=$(mktemp /tmp/vpnmgr-ngx-bak.XXXXXX)
+if [ -L '${linkEsc}' ]; then
+  echo symlink > "$_link_meta_${i}"
+  readlink '${linkEsc}' > "$_link_bak_${i}"
+elif [ -f '${linkEsc}' ]; then
+  echo file > "$_link_meta_${i}"
+  cp -a '${linkEsc}' "$_link_bak_${i}"
+else
+  echo missing > "$_link_meta_${i}"
+  : > "$_link_bak_${i}"
+fi
+rm -f '${linkEsc}'
+ln -sf '${pathEsc}' '${linkEsc}'`;
     }
     return block;
   });
   const restoreBlocks = patches
     .map((p, i) => {
       const pathEsc = p.path.replace(/'/g, "'\\''");
-      return `if [ -f "$_bak_${i}" ]; then
-  if [ -L '${pathEsc}' ] || head -c1 "$_bak_${i}" 2>/dev/null | grep -q .; then
-    rm -f '${pathEsc}'
-    if [ -L '${pathEsc}' ] 2>/dev/null; then :; fi
+      let block = `if [ -f "$_meta_${i}" ]; then
+  kind=$(cat "$_meta_${i}")
+  rm -f '${pathEsc}'
+  if [ "$kind" = symlink ]; then
+    ln -sf "$(cat "$_bak_${i}")" '${pathEsc}'
+  elif [ "$kind" = file ]; then
+    cp -a "$_bak_${i}" '${pathEsc}'
   fi
-  if [ -s "$_bak_${i}" ] && ! grep -q '/' "$_bak_${i}" 2>/dev/null; then
-    rm -f '${pathEsc}'; ln -sf "$(cat "$_bak_${i}")" '${pathEsc}'
-  elif [ -s "$_bak_${i}" ]; then
-    cp -a "$_bak_${i}" '${pathEsc}' || rm -f '${pathEsc}'
-  else
-    rm -f '${pathEsc}'
-  fi
-  rm -f "$_bak_${i}"
+  rm -f "$_meta_${i}" "$_bak_${i}"
 fi`;
+      if (p.symlinkTarget) {
+        const linkEsc = p.symlinkTarget.replace(/'/g, "'\\''");
+        block += `
+if [ -f "$_link_meta_${i}" ]; then
+  kind=$(cat "$_link_meta_${i}")
+  rm -f '${linkEsc}'
+  if [ "$kind" = symlink ]; then
+    ln -sf "$(cat "$_link_bak_${i}")" '${linkEsc}'
+  elif [ "$kind" = file ]; then
+    cp -a "$_link_bak_${i}" '${linkEsc}'
+  fi
+  rm -f "$_link_meta_${i}" "$_link_bak_${i}"
+fi`;
+      }
+      return block;
     })
     .join("\n");
   return `set -euo pipefail
@@ -231,7 +268,8 @@ ${restoreBlocks}
 nginx -t && systemctl reload nginx 2>/dev/null || systemctl start nginx 2>/dev/null || true
 }
 trap 'restore_nginx_state' ERR
-install -d -m 755 /etc/nginx/sites-available /etc/nginx/sites-enabled /etc/nginx/conf.d /etc/nginx/snippets
+mkdir -p /etc/nginx/sites-available /etc/nginx/sites-enabled /etc/nginx/conf.d /etc/nginx/snippets
+${renderRemoveLegacyNginxGlobsScript()}
 ${writeBlocks.join("\n")}
 if ! nginx -t; then
   restore_nginx_state
@@ -301,7 +339,7 @@ export function renderNginxVhostsApplyScript(entries: NginxVhostApplyEntry[]): s
       ? { symlinkTarget: `/etc/nginx/sites-enabled/${e.vhostPath.split("/").pop()}` }
       : {}),
   }));
-  return `${renderRemoveLegacyNginxGlobsScript()}\n${renderTransactionalNginxApplyScript(patches)}`;
+  return renderTransactionalNginxApplyScript(patches);
 }
 
 export function renderPanelNginxApplyScript(vhostPath: string, vhostContentB64: string): string {

@@ -5,8 +5,9 @@ After=network.target
 [Service]
 Type=simple
 EnvironmentFile=/etc/vpn-manager/env
-ExecStart=/root/.bun/bin/bun /etc/vpn-manager/start.ts
-WorkingDirectory=/opt/vpn-manager
+ExecStart=/usr/local/bin/bun /etc/vpn-manager/start.ts
+WorkingDirectory=/opt/vpn-manager/apps/server
+UMask=0077
 Restart=on-failure
 
 [Install]

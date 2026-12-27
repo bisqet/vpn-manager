@@ -115,13 +115,22 @@ export async function pollPanelTransferJobUntilDone(
   opts?: { intervalMs?: number; timeoutMs?: number },
 ): Promise<PanelTransferJob> {
   const intervalMs = opts?.intervalMs ?? 1500;
-  const timeoutMs = opts?.timeoutMs ?? 600_000;
+  const maxWaitMs = opts?.timeoutMs ?? 3_600_000;
+  const stallMs = 180_000;
   const started = Date.now();
+  let lastStepCount = 0;
+  let lastProgressAt = Date.now();
   for (;;) {
     const job = await fetchPanelTransferJob(jobId);
     if (job.status !== "running") return job;
-    if (Date.now() - started > timeoutMs) {
-      throw new Error("Panel transfer job timed out");
+    if (job.steps.length > lastStepCount) {
+      lastStepCount = job.steps.length;
+      lastProgressAt = Date.now();
+    }
+    const elapsed = Date.now() - started;
+    const stalledFor = Date.now() - lastProgressAt;
+    if (elapsed > maxWaitMs && stalledFor > stallMs) {
+      throw new Error("Panel transfer job timed out (no step progress)");
     }
     await new Promise((r) => setTimeout(r, intervalMs));
   }

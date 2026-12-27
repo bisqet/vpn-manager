@@ -48,7 +48,7 @@ export function buildCopyFileToRemoteViaSsh(sshExec: SshExecFn): CopyFileToRemot
     const dir = remotePath.replace(/\/[^/]+$/, "") || "/";
     const dirMode = remoteDirMode(remotePath);
     const script = `set -euo pipefail
-install -d -m ${dirMode} '${dir.replace(/'/g, "'\\''")}'
+mkdir -p '${dir.replace(/'/g, "'\\''")}'
 tmp=$(mktemp '${dir.replace(/'/g, "'\\''")}/.vpnmgr-upload.XXXXXX')
 echo '${b64}' | base64 -d > "$tmp"
 chmod ${mode.toString(8)} "$tmp"

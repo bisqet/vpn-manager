@@ -77,3 +77,17 @@ export function buildLocalPrimaryPanelUrl(
   const loopback = `http://127.0.0.1:${appPort}${slug ? `/${slug}/` : "/"}`;
   return loopback;
 }
+
+/** Standby sync / mirror must not use loopback as standby source URL. */
+export function requirePublicPrimaryPanelUrl(
+  db: Database,
+  opts?: { localAppPort?: number; requestHeaders?: Headers },
+): string {
+  const url = buildLocalPrimaryPanelUrl(db, opts);
+  if (isLoopbackPanelUrl(url)) {
+    throw new Error(
+      "No public panel URL is configured. Open the panel via its public HTTPS URL (or set a persisted primary URL) before configuring standby.",
+    );
+  }
+  return url;
+}

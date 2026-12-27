@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { migrate } from "../db/migrate";
 import { encryptVpnPassword } from "../crypto/vpnSecret";
 import { getPanelControlPlane } from "./controlPlaneDb";
+import { setPrimaryPublicPanelUrl } from "./panelPublicUrl";
 import { defaultPanelTransferDeps, type PanelTransferDeps } from "./panelTransfer";
 import { configureStandbyMirror, switchPrimaryToStandby, syncStandbySnapshotOnce } from "./standbySync";
 import type { SshExecFn } from "../vpn/sshExec";
@@ -77,6 +78,12 @@ function happySshExec(): SshExecFn {
     if (remoteScript.includes("systemctl")) {
       return { exitCode: 0, stdout: "ok", stderr: "" };
     }
+    if (remoteScript.includes("hostname -I")) {
+      return { exitCode: 0, stdout: "203.0.113.10", stderr: "" };
+    }
+    if (remoteScript.includes("mgmt") || remoteScript.includes("BRIDGE_REPOINT_OK")) {
+      return { exitCode: 0, stdout: "BRIDGE_REPOINT_OK\n", stderr: "" };
+    }
     return { exitCode: 0, stdout: "ok", stderr: "" };
   };
 }
@@ -102,6 +109,8 @@ describe("standbySync", () => {
        VALUES (?, ?, 22, 'root', ?, ?)`,
     ).run("standby", "198.51.100.55", enc.ciphertext, enc.nonce);
     db.query(`UPDATE app_settings SET vpn_ssh_enabled = 1 WHERE id = 1`).run();
+    getPanelControlPlane(db);
+    setPrimaryPublicPanelUrl(db, "https://panel.example.test/");
     deps = defaultPanelTransferDeps({
       sshExec: happySshExec(),
       databasePath: dbPath,
