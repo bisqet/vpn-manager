@@ -1,6 +1,7 @@
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { CSSProperties, FormEvent } from "react";
+import type { CSSProperties, FormEvent, KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { ApiError, apiFetch } from "../api/client";
 import {
   chainsQueryKey,
@@ -25,6 +26,7 @@ import {
   protocolProfilesQueryKey,
 } from "../api/protocolProfiles";
 import { ChainRelayProfileChecklist } from "../components/ChainRelayProfileChecklist";
+import { ChainDetailsHeader } from "../components/ChainDetailsHeader";
 
 const profilesQueryKey = ["profiles"] as const;
 
@@ -85,10 +87,25 @@ type HopRow = {
 
 type EditorState =
   | { mode: "create" }
+  | { mode: "view"; chainId: number }
   | { mode: "edit"; chainId: number };
 
 function editorTargetKey(state: EditorState): string {
-  return state.mode === "create" ? "create" : `edit:${state.chainId}`;
+  if (state.mode === "create") {
+    return "create";
+  }
+  return `${state.mode}:${state.chainId}`;
+}
+
+function parseChainIdParam(value: string | null): number | null {
+  if (!value) {
+    return null;
+  }
+  const parsed = Number.parseInt(value, 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return null;
+  }
+  return parsed;
 }
 
 const EMPTY_VPN_PROFILES: VpnProfile[] = [];
@@ -216,6 +233,7 @@ function hasValidationError(
 
 export default function ChainsPage() {
   const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
   const nextHopKeyRef = useRef(0);
   const diagramContainerRef = useRef<HTMLDivElement>(null);
   const [diagramWidth, setDiagramWidth] = useState(0);
@@ -277,6 +295,7 @@ export default function ChainsPage() {
   const [hopRows, setHopRows] = useState<HopRow[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
   const userRequestedCreateRef = useRef(false);
+  const hasInitializedSelectionRef = useRef(false);
   const editorLoadedTargetRef = useRef<string | null>(null);
   const createHopsUserEditedRef = useRef(false);
   const kindsUserTouchedRef = useRef(false);
@@ -288,9 +307,27 @@ export default function ChainsPage() {
   const profiles = profilesQuery.data ?? EMPTY_VPN_PROFILES;
   const chains = chainsQuery.data ?? EMPTY_CHAINS;
   const selectedChain =
-    editorState.mode === "edit"
+    editorState.mode === "view" || editorState.mode === "edit"
       ? chains.find((chain) => chain.id === editorState.chainId) ?? null
       : null;
+
+  const syncChainQueryParam = useCallback(
+    (chainId: number | null) => {
+      setSearchParams(
+        (current) => {
+          const next = new URLSearchParams(current);
+          if (chainId === null) {
+            next.delete("chain");
+          } else {
+            next.set("chain", String(chainId));
+          }
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
 
   useEffect(() => {
     const targetKey = editorTargetKey(editorState);
@@ -367,26 +404,77 @@ export default function ChainsPage() {
   }, [catalogKindIds, chains, draftEnabledKinds.size, editorState]);
 
   useEffect(() => {
-    if (
-      editorState.mode === "edit" &&
-      chainsQuery.isSuccess &&
-      !chains.some((chain) => chain.id === editorState.chainId)
-    ) {
-      setEditorState({ mode: "create" });
+    if (editorState.mode === "create") {
+      return;
     }
-  }, [chains, chainsQuery.isSuccess, editorState]);
+    if (!chainsQuery.isSuccess) {
+      return;
+    }
+    if (chains.some((chain) => chain.id === editorState.chainId)) {
+      return;
+    }
+    if (chains.length > 0) {
+      const nextId = chains[0].id;
+      setEditorState({ mode: "view", chainId: nextId });
+      syncChainQueryParam(nextId);
+      return;
+    }
+    setEditorState({ mode: "create" });
+    syncChainQueryParam(null);
+  }, [chains, chainsQuery.isSuccess, editorState, syncChainQueryParam]);
 
   useEffect(() => {
-    if (
-      editorState.mode === "create" &&
-      !userRequestedCreateRef.current &&
-      chainsQuery.isSuccess &&
-      chains.length > 0
-    ) {
-      const preferred = chains.find((c) => c.relay) ?? chains[0];
-      setEditorState({ mode: "edit", chainId: preferred.id });
+    if (!chainsQuery.isSuccess) {
+      return;
     }
-  }, [chains, chainsQuery.isSuccess, editorState.mode]);
+
+    if (!hasInitializedSelectionRef.current) {
+      hasInitializedSelectionRef.current = true;
+      if (
+        editorState.mode === "create" &&
+        !userRequestedCreateRef.current &&
+        chains.length > 0
+      ) {
+        const paramId = parseChainIdParam(searchParams.get("chain"));
+        const fromUrl =
+          paramId !== null && chains.some((chain) => chain.id === paramId) ? paramId : null;
+        const preferred = chains.find((c) => c.relay) ?? chains[0];
+        const chainId = fromUrl ?? preferred.id;
+        setEditorState({ mode: "view", chainId });
+        if (fromUrl === null) {
+          syncChainQueryParam(chainId);
+        }
+      }
+      return;
+    }
+
+    const paramId = parseChainIdParam(searchParams.get("chain"));
+    if (paramId === null) {
+      return;
+    }
+    if (!chains.some((chain) => chain.id === paramId)) {
+      return;
+    }
+    if (userRequestedCreateRef.current && editorState.mode === "create") {
+      return;
+    }
+    const activeChainId =
+      editorState.mode === "view" || editorState.mode === "edit"
+        ? editorState.chainId
+        : null;
+    if (activeChainId === paramId && editorState.mode !== "create") {
+      return;
+    }
+
+    editorLoadedTargetRef.current = editorTargetKey({ mode: "view", chainId: paramId });
+    setEditorState({ mode: "view", chainId: paramId });
+  }, [
+    chains,
+    chainsQuery.isSuccess,
+    editorState,
+    searchParams,
+    syncChainQueryParam,
+  ]);
 
   const createMutation = useMutation({
     mutationFn: createChain,
@@ -421,8 +509,16 @@ export default function ChainsPage() {
           hosts: data.teardown.hosts,
         });
       }
-      if (editorState.mode === "edit" && editorState.chainId === vars.id) {
-        setEditorState({ mode: "create" });
+      if (editorState.mode !== "create" && editorState.chainId === vars.id) {
+        const remaining = chains.filter((chain) => chain.id !== vars.id);
+        if (remaining.length > 0) {
+          const nextId = remaining[0].id;
+          setEditorState({ mode: "view", chainId: nextId });
+          syncChainQueryParam(nextId);
+        } else {
+          setEditorState({ mode: "create" });
+          syncChainQueryParam(null);
+        }
       }
       setDeleteTarget(null);
     },
@@ -452,6 +548,9 @@ export default function ChainsPage() {
   const isSaving = createMutation.isPending || updateMutation.isPending;
   const isDeleting = deleteMutation.isPending;
   const isCreateMode = editorState.mode === "create";
+  const isEditMode = editorState.mode === "edit";
+  const isViewMode = editorState.mode === "view";
+  const showEditorForm = isCreateMode || isEditMode;
 
   const sortedHopsForDiagram = useMemo((): ChainHopInput[] => {
     if (!selectedChain) {
@@ -464,7 +563,9 @@ export default function ChainsPage() {
     queries: sortedHopsForDiagram.map((h) => ({
       queryKey: ["routing", "by-hop", h.id] as const,
       queryFn: () => fetchRoutingByHop(h.id),
-      enabled: editorState.mode === "edit" && sortedHopsForDiagram.length > 0,
+      enabled:
+        (editorState.mode === "view" || editorState.mode === "edit") &&
+        sortedHopsForDiagram.length > 0,
     })),
   });
 
@@ -528,6 +629,26 @@ export default function ChainsPage() {
       hopIdsInOrder: sortedHopsForDiagram.map((h) => h.id),
     });
   }, [editorState, hopRows, sortedHopsForDiagram]);
+
+  function openChainInView(chain: Chain) {
+    userRequestedCreateRef.current = false;
+    setEditorState({ mode: "view", chainId: chain.id });
+    syncChainQueryParam(chain.id);
+  }
+
+  function openChainInViewAfterSave(chain: Chain) {
+    userRequestedCreateRef.current = false;
+    editorLoadedTargetRef.current = editorTargetKey({ mode: "view", chainId: chain.id });
+    setEditorState({ mode: "view", chainId: chain.id });
+    syncChainQueryParam(chain.id);
+  }
+
+  function handleChainCardKeyDown(event: ReactKeyboardEvent<HTMLElement>, chain: Chain) {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      openChainInView(chain);
+    }
+  }
 
   useLayoutEffect(() => {
     const element = diagramContainerRef.current;
@@ -624,7 +745,9 @@ export default function ChainsPage() {
   function loadChainIntoEditor(chain: Chain) {
     editorLoadedTargetRef.current = editorTargetKey({ mode: "edit", chainId: chain.id });
     kindsUserTouchedRef.current = false;
+    userRequestedCreateRef.current = false;
     setEditorState({ mode: "edit", chainId: chain.id });
+    syncChainQueryParam(chain.id);
     setChainName(chain.name);
     setHopRows(chainHopRowsFromChain(chain));
     applyDraftEnabledKindsForChain(chain);
@@ -700,6 +823,7 @@ export default function ChainsPage() {
     editorLoadedTargetRef.current = null;
     resetCreateDraftKinds();
     setEditorState({ mode: "create" });
+    syncChainQueryParam(null);
     setCreateCdnEnabled(false);
     setCreateCdnDomain("");
     setCreateCdnPath("/assets/v2/feed");
@@ -795,7 +919,7 @@ export default function ChainsPage() {
         await queryClient.invalidateQueries({ queryKey: chainsQueryKey });
       }
       userRequestedCreateRef.current = false;
-      loadChainIntoEditor(nextChain);
+      openChainInViewAfterSave(nextChain);
       return;
     }
 
@@ -803,7 +927,7 @@ export default function ChainsPage() {
       id: editorState.chainId,
       payload: savePayload,
     });
-    loadChainIntoEditor(updated);
+    openChainInViewAfterSave(updated);
   }
 
   function handleDelete(chain: Chain) {
@@ -896,6 +1020,9 @@ export default function ChainsPage() {
             <div style={chainRailStyle}>
               {chains.map((chain) => {
                 const isSelected =
+                  (editorState.mode === "view" || editorState.mode === "edit") &&
+                  editorState.chainId === chain.id;
+                const isEditingThisChain =
                   editorState.mode === "edit" && editorState.chainId === chain.id;
                 const isDeletingThisChain =
                   isDeleting && deleteMutation.variables?.id === chain.id;
@@ -914,18 +1041,27 @@ export default function ChainsPage() {
                   <article
                     key={chain.id}
                     className="vm-chain-rail-card"
+                    tabIndex={0}
+                    aria-label={`View chain ${chain.name}`}
+                    aria-current={isSelected ? "true" : undefined}
+                    onClick={() => openChainInView(chain)}
+                    onKeyDown={(event) => handleChainCardKeyDown(event, chain)}
                     style={{
                       ...chainCardStyle,
                       borderColor: isSelected ? "#111827" : "#e5e7eb",
                       background: isSelected ? "#f9fafb" : "#ffffff",
                       minWidth: "240px",
                       flex: "0 0 auto",
+                      cursor: "pointer",
+                      outline: "none",
                     }}
                   >
                     <div className="vm-chain-rail-card-content" style={chainCardContentStyle}>
                       <div>
                         <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                          <h3 style={chainNameStyle}>{chain.name}</h3>
+                          <h3 id={`chain-card-name-${chain.id}`} style={chainNameStyle}>
+                            {chain.name}
+                          </h3>
                           {chain.hops.length === 2 ? (() => {
                             const st = statusBadgeInfo(chain.relay);
                             return (
@@ -971,11 +1107,14 @@ export default function ChainsPage() {
                         <div style={actionRowStyle}>
                           <button
                             disabled={isSaving || isDeletingThisChain}
-                            onClick={() => loadChainIntoEditor(chain)}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              loadChainIntoEditor(chain);
+                            }}
                             style={secondaryButtonStyle}
                             type="button"
                           >
-                            {isSelected ? "Editing" : "Edit"}
+                            {isEditingThisChain ? "Editing" : "Edit"}
                           </button>
                           {!chain.relay ? (
                           <button
@@ -985,7 +1124,10 @@ export default function ChainsPage() {
                               isDeletingThisChain ||
                               isGeneratingThisChain
                             }
-                            onClick={() => generateProfileMutation.mutate(chain.id)}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              generateProfileMutation.mutate(chain.id);
+                            }}
                             title={
                               canGenerateProfile
                                 ? "Generate VLESS share link and subscription URL"
@@ -999,7 +1141,10 @@ export default function ChainsPage() {
                           ) : null}
                           <button
                             disabled={isDeletingThisChain}
-                            onClick={() => handleDelete(chain)}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              handleDelete(chain);
+                            }}
                             style={dangerButtonStyle}
                             type="button"
                           >
@@ -1029,6 +1174,16 @@ export default function ChainsPage() {
         )}
       </section>
 
+      {isViewMode && selectedChain ? (
+        <ChainDetailsHeader
+          chain={selectedChain}
+          protocolCatalog={protocolCatalog.map((entry) => ({
+            kind: entry.kind,
+            label: entry.label,
+          }))}
+        />
+      ) : null}
+
       {!isCreateMode && selectedChain && selectedChain.hops.length === 2 ? (
         <ChainRelayPanel
           chainId={selectedChain.id}
@@ -1049,6 +1204,7 @@ export default function ChainsPage() {
         </section>
       ) : null}
 
+      {showEditorForm ? (
       <section className="vm-card" style={cardStyle}>
         <div style={editorHeaderStyle}>
           <div>
@@ -1288,6 +1444,7 @@ export default function ChainsPage() {
           </div>
         </form>
       </section>
+      ) : null}
 
       <section className="vm-card" style={cardStyle}>
         <div style={sectionHeaderStyle}>
