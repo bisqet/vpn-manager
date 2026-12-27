@@ -40,8 +40,12 @@ describe("ReverseTunnelModal", () => {
               realityPublicKey: "pubkey123",
               realityShortId: "a1b2c3d4",
               cdnOriginPort: 24444,
+              cdnPath: "/f00dcafebabe0000f00dcafebabe0000",
             },
-            nginxSnippet: "location /mgmt-tunnel { proxy_pass http://127.0.0.1:24444; }",
+            nginxSnippet:
+              "location /f00dcafebabe0000f00dcafebabe0000 { proxy_pass http://127.0.0.1:24444; }",
+            cdnEndpoints: [],
+            cdnOriginWarning: null,
             uninstallCommand: "sudo systemctl disable --now vpn-manager-mgmt-bridge.service",
             setupGuide: {
               targetServerLabel: "DE Exit",
@@ -258,8 +262,12 @@ describe("ReverseTunnelModal", () => {
               realityPublicKey: "pubkey123",
               realityShortId: "a1b2c3d4",
               cdnOriginPort: 24444,
+              cdnPath: "/f00dcafebabe0000f00dcafebabe0000",
             },
-            nginxSnippet: "location /mgmt-tunnel { proxy_pass http://127.0.0.1:24444; }",
+            nginxSnippet:
+              "location /f00dcafebabe0000f00dcafebabe0000 { proxy_pass http://127.0.0.1:24444; }",
+            cdnEndpoints: [],
+            cdnOriginWarning: null,
             uninstallCommand: "sudo systemctl disable --now vpn-manager-mgmt-bridge.service",
             setupGuide: {
               targetServerLabel: "FR Exit",

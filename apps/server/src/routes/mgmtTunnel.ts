@@ -4,7 +4,6 @@ import { Hono } from "hono";
 import { z } from "zod";
 import {
   MGMT_BRIDGE_UNINSTALL_COMMAND,
-  normalizeCdnPath,
   buildMgmtTunnelSetupGuide,
   renderCdnNginxLocationSnippet,
   renderMgmtBootstrapInlineCommand,
@@ -15,7 +14,6 @@ import {
   consumeMgmtTunnelBootstrapToken,
   createMgmtTunnelBootstrapToken,
   DEFAULT_MGMT_CDN_ORIGIN_PORT,
-  DEFAULT_MGMT_CDN_PATH,
   DEFAULT_MGMT_REALITY_PORT,
   DEFAULT_MGMT_REALITY_SNI,
   disableProfileMgmtTunnel,
@@ -25,6 +23,11 @@ import {
   updateMgmtTunnelPanelDefaults,
   upsertProfileMgmtTunnel,
 } from "../vpn/mgmtTunnelDb";
+import {
+  buildMgmtTunnelCdnWarningPayload,
+  resolvePanelProfileIdForMgmtTunnel,
+} from "../vpn/mgmtTunnelCdnOrigin";
+import { ensurePanelCdnPath, normalizeCdnPath, resolveCdnWsTunnelPath } from "../vpn/mgmtTunnelCdnPath";
 import { applyMgmtTunnelCdnNginx } from "../vpn/mgmtTunnelNginxApply";
 import {
   applyMgmtTunnelPortal,
@@ -147,6 +150,18 @@ function resolveSetupGuide(
   });
 }
 
+async function mgmtTunnelCdnExtras(
+  db: Database,
+  opts: MgmtTunnelRoutesOptions,
+  cdnDomain: string | null | undefined,
+) {
+  const panelProfileId = await resolvePanelProfileIdForMgmtTunnel(db, {
+    masterKey: opts.masterKey,
+    sshExec: opts.sshExec,
+  });
+  return buildMgmtTunnelCdnWarningPayload(db, { cdnDomain, panelProfileId });
+}
+
 function buildBootstrapArtifacts(args: {
   c: Context;
   tunnel: ProfileMgmtTunnelRow;
@@ -189,9 +204,12 @@ export function profileMgmtTunnelRoutes(db: Database, opts: MgmtTunnelRoutesOpti
     const panel = await ensureMgmtTunnelPanelSettings(db, opts.masterKey);
     const tunnel = getProfileMgmtTunnel(db, id);
 
-    const effectiveCdnPath = normalizeCdnPath(tunnel?.cdn_path ?? DEFAULT_MGMT_CDN_PATH);
+    const panelCdnPath = ensurePanelCdnPath(db);
+    const effectiveCdnPath = normalizeCdnPath(panelCdnPath);
     const effectiveCdnOriginPort =
       tunnel?.cdn_origin_port ?? panel.cdnOriginPort ?? DEFAULT_MGMT_CDN_ORIGIN_PORT;
+
+    const cdnExtras = await mgmtTunnelCdnExtras(db, opts, tunnel?.cdn_domain);
 
     return c.json({
       profile: { id: profile.id, label: profile.label, host: profile.host, sshPort: profile.ssh_port },
@@ -203,6 +221,7 @@ export function profileMgmtTunnelRoutes(db: Database, opts: MgmtTunnelRoutesOpti
         realityPublicKey: panel.realityPublicKey,
         realityShortId: panel.realityShortId,
         cdnOriginPort: panel.cdnOriginPort,
+        cdnPath: effectiveCdnPath,
       },
       nginxSnippet: renderCdnNginxLocationSnippet({
         cdnPath: effectiveCdnPath,
@@ -210,6 +229,7 @@ export function profileMgmtTunnelRoutes(db: Database, opts: MgmtTunnelRoutesOpti
       }),
       uninstallCommand: MGMT_BRIDGE_UNINSTALL_COMMAND,
       setupGuide: resolveSetupGuide(c, profile, panel, tunnel, effectiveCdnPath, effectiveCdnOriginPort),
+      ...cdnExtras,
     });
   });
 
@@ -265,7 +285,14 @@ export function profileMgmtTunnelRoutes(db: Database, opts: MgmtTunnelRoutesOpti
         realitySni,
       });
     } else {
-      const cdnPath = normalizeCdnPath(data.cdnPath);
+      const resolved = resolveCdnWsTunnelPath(db, {
+        profileId: id,
+        requestedPath: data.cdnPath,
+      });
+      if (!resolved.ok) {
+        return c.json({ error: resolved.error }, 409);
+      }
+      const cdnPath = resolved.path;
       const cdnOriginPort = data.cdnOriginPort ?? panel.cdnOriginPort ?? DEFAULT_MGMT_CDN_ORIGIN_PORT;
       updateMgmtTunnelPanelDefaults(db, {
         ...(data.panelHost ? { panelHost: data.panelHost } : {}),
@@ -291,7 +318,7 @@ export function profileMgmtTunnelRoutes(db: Database, opts: MgmtTunnelRoutesOpti
     let nginxError: string | undefined;
     if (tunnelRow.mode === "cdn-ws") {
       const nginxApply = await applyMgmtTunnelCdnNginx({
-        cdnPath: normalizeCdnPath(tunnelRow.cdn_path),
+        cdnPath: normalizeCdnPath(tunnelRow.cdn_path ?? ensurePanelCdnPath(db)),
         originPort: tunnelRow.cdn_origin_port ?? panel.cdnOriginPort ?? DEFAULT_MGMT_CDN_ORIGIN_PORT,
         localExec: opts.localExec,
       });
@@ -308,13 +335,23 @@ export function profileMgmtTunnelRoutes(db: Database, opts: MgmtTunnelRoutesOpti
       token,
     });
 
+    const cdnExtras =
+      tunnelRow.mode === "cdn-ws"
+        ? await mgmtTunnelCdnExtras(db, opts, tunnelRow.cdn_domain)
+        : { cdnOriginWarning: null as string | null, cdnEndpoints: [] };
+
+    const savedCdnPath =
+      tunnelRow.mode === "cdn-ws"
+        ? normalizeCdnPath(tunnelRow.cdn_path ?? ensurePanelCdnPath(db))
+        : normalizeCdnPath(ensurePanelCdnPath(db));
+
     return c.json({
       tunnel: toProfileMgmtTunnelDto(tunnelRow),
       ...bootstrap,
       nginxSnippet:
         tunnelRow.mode === "cdn-ws"
           ? renderCdnNginxLocationSnippet({
-              cdnPath: tunnelRow.cdn_path,
+              cdnPath: savedCdnPath,
               originPort: tunnelRow.cdn_origin_port,
             })
           : null,
@@ -324,12 +361,13 @@ export function profileMgmtTunnelRoutes(db: Database, opts: MgmtTunnelRoutesOpti
         profile,
         panel,
         tunnelRow,
-        normalizeCdnPath(tunnelRow.cdn_path),
+        savedCdnPath,
         tunnelRow.cdn_origin_port ?? panel.cdnOriginPort ?? DEFAULT_MGMT_CDN_ORIGIN_PORT,
       ),
       portalApply,
       nginxConfigured,
       ...(nginxError ? { nginxError } : {}),
+      ...cdnExtras,
     });
   });
 

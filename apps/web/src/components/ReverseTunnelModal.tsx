@@ -46,6 +46,12 @@ type MgmtTunnelSetupGuide = {
   };
 };
 
+type MgmtTunnelCdnEndpointHint = {
+  deliveryDomain: string;
+  originServerLabel: string;
+  originIsPanel: boolean;
+};
+
 type MgmtTunnelGetResponse = {
   profile: { id: number; label: string; host: string; sshPort: number };
   tunnel: MgmtTunnelDto | null;
@@ -56,10 +62,13 @@ type MgmtTunnelGetResponse = {
     realityPublicKey: string;
     realityShortId: string;
     cdnOriginPort: number;
+    cdnPath: string;
   };
   nginxSnippet: string;
   uninstallCommand: string;
   setupGuide: MgmtTunnelSetupGuide;
+  cdnOriginWarning?: string | null;
+  cdnEndpoints?: MgmtTunnelCdnEndpointHint[];
 };
 
 type MgmtTunnelSaveResponse = {
@@ -80,6 +89,8 @@ type MgmtTunnelSaveResponse = {
     activeTunnels: number;
     error?: string;
   };
+  cdnOriginWarning?: string | null;
+  cdnEndpoints?: MgmtTunnelCdnEndpointHint[];
 };
 
 type MgmtTunnelTokenResponse = {
@@ -148,6 +159,23 @@ async function copyText(text: string): Promise<boolean> {
   return false;
 }
 
+function resolveCdnPathForDisplay(formPath: string, panelDefaultPath: string): string {
+  const trimmed = formPath.trim() || panelDefaultPath.trim();
+  if (!trimmed) return panelDefaultPath;
+  return trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+}
+
+function liveCdnOriginWarning(
+  cdnDomain: string,
+  endpoints: MgmtTunnelCdnEndpointHint[],
+): string | null {
+  const trimmed = cdnDomain.trim();
+  if (!trimmed) return null;
+  const match = endpoints.find((e) => e.deliveryDomain.toLowerCase() === trimmed.toLowerCase());
+  if (!match || match.originIsPanel) return null;
+  return `CDN endpoint for ${match.deliveryDomain} uses origin server “${match.originServerLabel}”. For a CDN WebSocket management tunnel, the CDN origin must be this panel server.`;
+}
+
 function mergeSetupGuide(
   base: MgmtTunnelSetupGuide | null,
   profile: ReverseTunnelModalProps["profile"],
@@ -158,11 +186,11 @@ function mergeSetupGuide(
     cdnDomain: string;
     cdnPath: string;
     cdnOriginPort: string;
+    panelDefaultCdnPath: string;
   },
 ): MgmtTunnelSetupGuide {
   const panelPublicHost = form.panelHost.trim() || base?.panelPublicHost || defaultBrowserHost();
-  const trimmedPath = form.cdnPath.trim() || "mgmt-tunnel";
-  const webSocketPath = trimmedPath.startsWith("/") ? trimmedPath : `/${trimmedPath}`;
+  const webSocketPath = resolveCdnPathForDisplay(form.cdnPath, form.panelDefaultCdnPath);
   const deliveryDomain = form.cdnDomain.trim() || base?.cdn.deliveryDomain || null;
 
   return {
@@ -300,8 +328,11 @@ export function ReverseTunnelModal({
 
   // CDN fields
   const [cdnDomain, setCdnDomain] = useState("");
-  const [cdnPath, setCdnPath] = useState("/mgmt-tunnel");
+  const [cdnPath, setCdnPath] = useState("");
+  const [panelDefaultCdnPath, setPanelDefaultCdnPath] = useState("");
   const [cdnOriginPort, setCdnOriginPort] = useState("24444");
+  const [cdnEndpointHints, setCdnEndpointHints] = useState<MgmtTunnelCdnEndpointHint[]>([]);
+  const [cdnOriginWarning, setCdnOriginWarning] = useState<string | null>(null);
 
   // Active state & generated artifacts
   const [currentTunnel, setCurrentTunnel] = useState<MgmtTunnelDto | null>(null);
@@ -342,11 +373,14 @@ export function ReverseTunnelModal({
         setPanelHost(initialHost);
         setRealityPort(String(data.tunnel?.realityPort ?? data.panelDefaults.realityPort ?? 24443));
         setRealitySni(data.tunnel?.realitySni || data.panelDefaults.realitySni || "www.microsoft.com");
+        setPanelDefaultCdnPath(data.panelDefaults.cdnPath);
         setCdnDomain(data.tunnel?.cdnDomain ?? "");
-        setCdnPath(data.tunnel?.cdnPath || "/mgmt-tunnel");
+        setCdnPath(data.tunnel?.cdnPath ?? data.panelDefaults.cdnPath ?? "");
         setCdnOriginPort(
           String(data.tunnel?.cdnOriginPort ?? data.panelDefaults.cdnOriginPort ?? 24444),
         );
+        setCdnEndpointHints(data.cdnEndpoints ?? []);
+        setCdnOriginWarning(data.cdnOriginWarning ?? null);
 
         if (data.tunnel?.enabled && (data.tunnel.mode === "vless-reality" || data.tunnel.mode === "cdn-ws")) {
           setSelectedMode(data.tunnel.mode);
@@ -415,7 +449,7 @@ export function ReverseTunnelModal({
           : {
               mode: "cdn-ws" as const,
               cdnDomain: cdnDomain.trim(),
-              cdnPath: cdnPath.trim() || "/mgmt-tunnel",
+              ...(cdnPath.trim() ? { cdnPath: cdnPath.trim() } : {}),
               cdnOriginPort: Number(cdnOriginPort),
               ...(panelHost.trim() ? { panelHost: panelHost.trim() } : {}),
             };
@@ -435,6 +469,9 @@ export function ReverseTunnelModal({
       if (selectedMode === "cdn-ws") {
         setNginxConfigured(res.nginxConfigured);
         setNginxError(res.nginxError ?? null);
+        setCdnOriginWarning(res.cdnOriginWarning ?? null);
+        if (res.cdnEndpoints) setCdnEndpointHints(res.cdnEndpoints);
+        if (res.tunnel.cdnPath) setCdnPath(res.tunnel.cdnPath);
       }
       if (!res.portalApply.applied && res.portalApply.error) {
         setPortalWarning(
@@ -506,9 +543,7 @@ export function ReverseTunnelModal({
     }
   }
 
-  const effectiveCdnPath = cdnPath.trim().startsWith("/")
-    ? cdnPath.trim()
-    : `/${cdnPath.trim() || "mgmt-tunnel"}`;
+  const effectiveCdnPath = resolveCdnPathForDisplay(cdnPath, panelDefaultCdnPath);
   const effectiveCdnOriginPort = Number(cdnOriginPort) || 24444;
   const guide = mergeSetupGuide(setupGuideBase, profile, {
     panelHost,
@@ -517,7 +552,10 @@ export function ReverseTunnelModal({
     cdnDomain,
     cdnPath,
     cdnOriginPort,
+    panelDefaultCdnPath,
   });
+  const displayedCdnOriginWarning =
+    cdnOriginWarning ?? liveCdnOriginWarning(cdnDomain, cdnEndpointHints);
   const cdnDeliveryLabel =
     guide.cdn.deliveryDomain ?? (cdnDomain.trim() || "your CDN delivery domain from the form above");
   const liveNginxSnippet =
@@ -629,7 +667,8 @@ export function ReverseTunnelModal({
                 <div style={modeCardTitleStyle}>2. Reverse tunnel SSH through CDN</div>
                 <div style={modeCardDescStyle}>
                   Routes through any whitelisted CDN over HTTPS WebSocket — survives panel IP blocks
-                  and strict whitelists.
+                  and strict whitelists. A random WebSocket path is generated per panel (shared by all
+                  CDN tunnels).
                 </div>
               </button>
             </div>
@@ -681,9 +720,18 @@ export function ReverseTunnelModal({
                     <input
                       value={cdnPath}
                       onChange={(e) => setCdnPath(e.target.value)}
-                      placeholder="/mgmt-tunnel"
+                      placeholder={panelDefaultCdnPath || "Generated on save"}
                       style={inputStyle}
                     />
+                    <span style={fieldHintStyle}>
+                      Leave empty to use the panel path{" "}
+                      {panelDefaultCdnPath ? (
+                        <code>{panelDefaultCdnPath}</code>
+                      ) : (
+                        "(generated automatically)"
+                      )}
+                      . All CDN management tunnels on this panel share one path.
+                    </span>
                   </label>
                   <label style={labelStyle}>
                     Panel Origin Port (localhost)
@@ -721,6 +769,12 @@ export function ReverseTunnelModal({
             ) : null}
 
             {portalWarning ? <p style={warningBoxStyle}>{portalWarning}</p> : null}
+
+            {selectedMode === "cdn-ws" && displayedCdnOriginWarning ? (
+              <p role="status" data-testid="cdn-origin-warning" style={warningBoxStyle}>
+                {displayedCdnOriginWarning}
+              </p>
+            ) : null}
 
             {selectedMode === "cdn-ws" && nginxConfigured ? (
               <p role="status" style={successBoxStyle}>
@@ -1399,6 +1453,14 @@ const mutedTextStyle: CSSProperties = {
   margin: 0,
   fontSize: "13px",
   color: "#64748b",
+};
+
+const fieldHintStyle: CSSProperties = {
+  display: "block",
+  marginTop: "4px",
+  fontSize: "11px",
+  color: "#64748b",
+  lineHeight: 1.4,
 };
 
 const footerStyle: CSSProperties = {

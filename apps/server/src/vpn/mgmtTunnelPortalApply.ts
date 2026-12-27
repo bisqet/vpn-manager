@@ -10,6 +10,7 @@ import {
   ensureMgmtTunnelPanelSettings,
   listEnabledMgmtTunnelsWithSshPort,
 } from "./mgmtTunnelDb";
+import { ensurePanelCdnPath } from "./mgmtTunnelCdnPath";
 
 export type LocalExecResult = {
   code: number;
@@ -72,7 +73,8 @@ rm -f ${MGMT_PORTAL_CONFIG_PATH}
   }
 
   const panel = await ensureMgmtTunnelPanelSettings(opts.db, opts.masterKey);
-  const config = renderMgmtPortalXrayConfig(enabled, panel);
+  const panelCdnPath = ensurePanelCdnPath(opts.db);
+  const config = renderMgmtPortalXrayConfig(enabled, { ...panel, cdnPath: panelCdnPath });
   const configJson = JSON.stringify(config, null, 2);
 
   const realityTunnels = enabled.filter((t) => t.mode === "vless-reality");

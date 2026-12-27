@@ -35,10 +35,10 @@ import {
   writePanelIdentityOnRemote,
 } from "./panelIdentity";
 import {
-  DEFAULT_MGMT_CDN_PATH,
   listEnabledMgmtTunnelsWithSshPort,
   updateEnabledMgmtTunnelPanelHosts,
 } from "../vpn/mgmtTunnelDb";
+import { resolvePanelCdnPathForOps } from "../vpn/mgmtTunnelCdnPath";
 import {
   MGMT_PORTAL_SERVICE_NAME,
   renderCdnNginxLocationSnippet,
@@ -866,7 +866,7 @@ export async function configurePanelNginxOnTarget(
   if (includeMgmtTunnelSnippet) {
     const cdnRow = listEnabledMgmtTunnelsWithSshPort(input.db).find((t) => t.mode === "cdn-ws");
     const locationSnippet = renderCdnNginxLocationSnippet({
-      cdnPath: cdnRow?.cdn_path ?? DEFAULT_MGMT_CDN_PATH,
+      cdnPath: resolvePanelCdnPathForOps(input.db),
       originPort: cdnRow?.cdn_origin_port ?? null,
     });
   const snippetBody = buildMgmtTunnelNginxSnippetFile(locationSnippet);

@@ -21,6 +21,7 @@ export type MgmtTunnelPanelSettings = {
   realityPublicKey: string;
   realityPrivateKey: string;
   cdnOriginPort: number;
+  cdnPath: string | null;
   updatedAt: string;
 };
 
@@ -33,6 +34,7 @@ type PanelSettingsRow = {
   reality_private_key_ciphertext: Uint8Array;
   reality_private_key_nonce: Uint8Array;
   cdn_origin_port: number;
+  cdn_path: string | null;
   updated_at: string;
 };
 
@@ -124,6 +126,7 @@ export async function ensureMgmtTunnelPanelSettings(
         reality_private_key_ciphertext,
         reality_private_key_nonce,
         cdn_origin_port,
+        cdn_path,
         updated_at
        FROM mgmt_tunnel_panel_settings
        WHERE id = 1`,
@@ -144,6 +147,7 @@ export async function ensureMgmtTunnelPanelSettings(
       realityPublicKey: existing.reality_public_key,
       realityPrivateKey,
       cdnOriginPort: existing.cdn_origin_port,
+      cdnPath: existing.cdn_path,
       updatedAt: existing.updated_at,
     };
   }
@@ -183,6 +187,7 @@ export function updateMgmtTunnelPanelDefaults(
     realityPort?: number;
     realitySni?: string;
     cdnOriginPort?: number;
+    cdnPath?: string;
   },
 ): void {
   const sets: string[] = [];
@@ -202,6 +207,10 @@ export function updateMgmtTunnelPanelDefaults(
   if (patch.cdnOriginPort !== undefined) {
     sets.push("cdn_origin_port = ?");
     params.push(patch.cdnOriginPort);
+  }
+  if (patch.cdnPath !== undefined) {
+    sets.push("cdn_path = ?");
+    params.push(patch.cdnPath);
   }
   if (sets.length === 0) return;
   sets.push("updated_at = datetime('now')");

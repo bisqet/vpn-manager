@@ -404,6 +404,10 @@ describe("mgmtTunnel HTTP routes", () => {
     expect(getBody.tunnel).toBeNull();
     expect(getBody.panelDefaults.realityPublicKey.length).toBeGreaterThan(20);
     expect(getBody.setupGuide.vlessReality.portalTcpPort).toBe(24443);
+    const getWithDefaults = getBody as {
+      panelDefaults: { cdnPath: string };
+    };
+    expect(getWithDefaults.panelDefaults.cdnPath).toMatch(/^\/[0-9a-f]{32}$/);
 
     // 2. POST enable VLESS-Reality
     const postRes = await app.request(`/api/profiles/${p1}/mgmt-tunnel`, {
@@ -493,5 +497,37 @@ describe("mgmtTunnel HTTP routes", () => {
     });
     expect(delRes.status).toBe(200);
     expect(execCalls.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("returns 409 when a second cdn-ws tunnel requests a different shared path", async () => {
+    const db = openDatabase(":memory:");
+    const cookie = seedAuthedCookie(db);
+    const p1 = await seedProfile(db, { label: "DE Exit", host: "198.51.100.10" });
+    const p2 = await seedProfile(db, { label: "NL Exit", host: "198.51.100.20" });
+    const app = createApp(db, { masterKey: TEST_MASTER_KEY, staticDir: "" }, { profiles: {} });
+
+    const first = await app.request(`/api/profiles/${p1}/mgmt-tunnel`, {
+      method: "POST",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mode: "cdn-ws",
+        cdnDomain: "cdn-a.example.test",
+        cdnPath: "/shared-panel-path",
+      }),
+    });
+    expect(first.status).toBe(200);
+
+    const conflict = await app.request(`/api/profiles/${p2}/mgmt-tunnel`, {
+      method: "POST",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mode: "cdn-ws",
+        cdnDomain: "cdn-b.example.test",
+        cdnPath: "/other-path",
+      }),
+    });
+    expect(conflict.status).toBe(409);
+    const conflictBody = (await conflict.json()) as { error: string };
+    expect(conflictBody.error).toContain("share one WebSocket path");
   });
 });
