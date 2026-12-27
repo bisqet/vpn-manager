@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { mkdir } from "node:fs/promises";
 import { withDefaultRelayConfig } from "./defaults";
 import { generateRelayPairSecrets } from "./keys";
 import { redactForDiff } from "./fileDiff";
@@ -19,6 +20,44 @@ import { cdnFallbackEndpointSchema, type CdnFallbackEndpoint } from "./cdnFallba
 
 function parsedCdn(cf: Partial<CdnFallbackEndpoint>): CdnFallbackEndpoint {
   return cdnFallbackEndpointSchema.parse({ enabled: true, deliveryDomain: "cdn.example.com", ...cf });
+}
+
+async function writeTempTlsCerts(dir: string): Promise<{ cert: string; key: string }> {
+  await mkdir(dir, { recursive: true });
+  const cert = `${dir}/fullchain.pem`;
+  const key = `${dir}/privkey.pem`;
+  const proc = Bun.spawn(
+    [
+      "openssl",
+      "req",
+      "-x509",
+      "-nodes",
+      "-newkey",
+      "rsa:2048",
+      "-days",
+      "1",
+      "-subj",
+      "/CN=cdn.example.com",
+      "-keyout",
+      key,
+      "-out",
+      cert,
+    ],
+    { stdout: "pipe", stderr: "pipe" },
+  );
+  const code = await proc.exited;
+  if (code !== 0) {
+    const err = await new Response(proc.stderr).text();
+    throw new Error(`openssl cert generation failed: ${err.trim()}`);
+  }
+  return { cert, key };
+}
+
+function nginxConfForSyntaxTest(nginxOrigin: string, domain: string, cert: string, key: string): string {
+  const substituted = nginxOrigin
+    .replace(`/etc/letsencrypt/live/${domain}/fullchain.pem`, cert)
+    .replace(`/etc/letsencrypt/live/${domain}/privkey.pem`, key);
+  return `events {}\nhttp {\n${substituted}\n}\n`;
 }
 
 const baseConfig = () =>
@@ -96,11 +135,21 @@ describe("cdn fallback render", () => {
     const whichProc = Bun.spawn(["which", "nginx"], { stdout: "pipe" });
     const whichOut = await new Response(whichProc.stdout).text();
     await whichProc.exited;
-    if (whichOut.trim()) {
-      const tmp = `/tmp/vpn-mgr-cdn-nginx-test-${Date.now()}.conf`;
-      await Bun.write(tmp, `events {}\nhttp {\n${nginx}\n}\n`);
+    const whichOpenssl = Bun.spawn(["which", "openssl"], { stdout: "pipe" });
+    const opensslOut = await new Response(whichOpenssl.stdout).text();
+    await whichOpenssl.exited;
+    if (whichOut.trim() && opensslOut.trim()) {
+      const stamp = Date.now();
+      const certDir = `/tmp/vpn-mgr-cdn-nginx-certs-${stamp}`;
+      const { cert, key } = await writeTempTlsCerts(certDir);
+      const tmp = `/tmp/vpn-mgr-cdn-nginx-test-${stamp}.conf`;
+      await Bun.write(tmp, nginxConfForSyntaxTest(nginx, "cdn.example.com", cert, key));
       const proc = Bun.spawn(["nginx", "-t", "-c", tmp], { stdout: "pipe", stderr: "pipe" });
       const code = await proc.exited;
+      if (code !== 0) {
+        const err = await new Response(proc.stderr).text();
+        throw new Error(`nginx -t failed: ${err.trim()}`);
+      }
       expect(code).toBe(0);
     }
   });
