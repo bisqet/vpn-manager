@@ -148,31 +148,30 @@ exit 1
 `;
 }
 
-async function probeSshBannerOnPanelHost(
-  panelSshPort: number,
+async function probeSshBannerInContainer(
+  docker: string,
+  composeService: string,
   localPort: number,
 ): Promise<boolean> {
-  const ssh = buildSshExecUsingSshpass();
-  const res = await ssh({
-    host: "127.0.0.1",
-    port: panelSshPort,
-    user: "root",
-    password: E2E_SSH_PASSWORD,
-    remoteScript: renderSshBannerProbeScript(localPort, 5),
-    timeoutMs: 25_000,
-  });
-  return res.code === 0 && res.stdout.includes("BANNER_OK");
+  const res = await composeExec(
+    docker,
+    composeService,
+    renderSshBannerProbeScript(localPort, 3),
+    30_000,
+  );
+  return res.exitCode === 0 && res.stdout.includes("BANNER_OK");
 }
 
 async function waitForMgmtTunnelBanner(
-  panelSshPort: number,
+  docker: string,
+  composeService: string,
   localPort: number,
   label: string,
   maxWaitMs = 120_000,
 ): Promise<void> {
   const deadline = Date.now() + maxWaitMs;
   while (Date.now() < deadline) {
-    if (await probeSshBannerOnPanelHost(panelSshPort, localPort)) {
+    if (await probeSshBannerInContainer(docker, composeService, localPort)) {
       log(`${label}: mgmt tunnel SSH banner OK on :${localPort}`);
       return;
     }
