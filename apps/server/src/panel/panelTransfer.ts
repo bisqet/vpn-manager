@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import type { Database as DatabaseType } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readdir, readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAppSettings, resolveEffectiveSubscriptionBaseUrl } from "../db/appSettings";
@@ -13,16 +13,23 @@ import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
 import type { SshExecFn } from "../vpn/sshExec";
 import {
   bumpPanelEpoch,
+  clearStandbyMirrorConfig,
   getPanelControlPlane,
   isPrimaryPanel,
   recordLastTransfer,
   setPanelRole,
+  setStandbyMirrorConfig,
   setStandbyTargetProfile,
 } from "./controlPlaneDb";
 import { stampOwnerOnReachableProfiles } from "./ownerFence";
 import { readLocalLetsEncryptPems, installCopiedSubscriptionTlsOnTarget } from "./panelTlsCopy";
 import { repointMgmtTunnels } from "./repointMgmtTunnels";
-import { listEnabledMgmtTunnelsWithSshPort } from "../vpn/mgmtTunnelDb";
+import {
+  DEFAULT_MGMT_CDN_PATH,
+  listEnabledMgmtTunnelsWithSshPort,
+} from "../vpn/mgmtTunnelDb";
+import { normalizeCdnPath, renderCdnNginxLocationSnippet } from "../vpn/mgmtTunnelConfig";
+import { buildMgmtTunnelNginxSnippetFile } from "../vpn/mgmtTunnelNginxApply";
 import {
   captureSourcePanelState,
   parseTargetControlPlaneRow,
@@ -32,14 +39,18 @@ import {
 import { renderWalSafeDbSwapScript } from "./panelDbSwap";
 import { buildLocalPrimaryPanelUrl, setPrimaryPublicPanelUrl } from "./panelPublicUrl";
 import {
+  MGMT_CDN_DEDICATED_VHOST_PATH,
+  MGMT_TUNNEL_NGINX_SNIPPET_PATH,
   PANEL_NGINX_ENABLED_LINK,
   PANEL_NGINX_VHOST_PATH,
   SUBSCRIPTION_NGINX_VHOST_PATH,
   panelPublicHealthCheckPath,
   parseSubscriptionNginxHostname,
-  renderNginxVhostsApplyScript,
+  renderMgmtCdnDedicatedNginxVhost,
   renderSubscriptionNginxVhost,
+  renderTransactionalNginxApplyScript,
   shouldProvisionSubscriptionNginxVhost,
+  type NginxFilePatch,
 } from "./panelNginx";
 import {
   missingToolIdsFromChecks,
@@ -48,7 +59,7 @@ import {
   renderOpenFirewallPortsScript,
   renderPanelNginxWithTls,
   renderResolvePanelTlsScript,
-  renderStageCodeScript,
+  renderStageCodeFromArchiveScript,
 } from "./panelTransferScripts";
 import { getVpnProfileRow, resolveProfileSshConnection } from "./profileSshConn";
 
@@ -266,6 +277,34 @@ export async function runPanelTransferPreflight(
 
   const targetPanelPort = opts.targetPanelPort ?? DEFAULT_PANEL_PORT;
   const targetHost = resolveTargetPanelHost(profile.host, opts.targetPanelHost);
+  if (opts.targetPanelPort != null) {
+    const p = opts.targetPanelPort;
+    if (!Number.isInteger(p) || p < 1 || p > 65_535) {
+      checks.push({
+        id: "target_panel_port",
+        label: "Target panel port",
+        status: "fail",
+        detail: `Invalid panel port ${String(opts.targetPanelPort)}`,
+      });
+    } else {
+      checks.push({
+        id: "target_panel_port",
+        label: "Target panel port",
+        status: "ok",
+        detail: String(p),
+      });
+    }
+  }
+  if (opts.targetPanelHost?.trim()) {
+    const th = opts.targetPanelHost.trim();
+    const hostOk = th.length > 0 && !/\s/.test(th);
+    checks.push({
+      id: "target_panel_host",
+      label: "Target panel host override",
+      status: hostOk ? "ok" : "fail",
+      detail: hostOk ? th : "Invalid target panel host",
+    });
+  }
   const settings = getAppSettings(db);
   const slug = normalizeWebBasePathSlug(settings.webBasePath);
   const recommendedPanelUrl = buildRecommendedPanelUrl({
@@ -291,12 +330,65 @@ export async function runPanelTransferPreflight(
         detail: ping.stderr || "SSH failed",
       });
     } else {
+      const lines = ping.stdout.trim().split("\n");
+      const who = lines[lines.length - 1]?.trim() ?? "";
       checks.push({
         id: "ssh",
         label: "SSH reachability",
         status: "ok",
         detail: ping.stdout.trim().replace(/\n/g, " · "),
       });
+      if (who !== "root") {
+        checks.push({
+          id: "ssh_root",
+          label: "SSH user is root",
+          status: "fail",
+          detail: `Remote user is ${who || "unknown"}; panel transfer requires root`,
+        });
+      } else {
+        checks.push({
+          id: "ssh_root",
+          label: "SSH user is root",
+          status: "ok",
+          detail: "root",
+        });
+      }
+      try {
+        const remoteMid = await remoteExec(
+          deps.sshExec,
+          ssh,
+          "cat /etc/machine-id 2>/dev/null || true",
+          15_000,
+        );
+        const localMid = await deps.localExec({
+          cmd: ["cat", "/etc/machine-id"],
+          timeoutMs: 5_000,
+        });
+        const r = remoteMid.stdout.trim();
+        const l = localMid.stdout.trim();
+        if (r && l && r === l) {
+          checks.push({
+            id: "machine_id",
+            label: "Distinct target machine",
+            status: "fail",
+            detail: "Target shares this panel's /etc/machine-id; transfer to self is not allowed",
+          });
+        } else {
+          checks.push({
+            id: "machine_id",
+            label: "Distinct target machine",
+            status: "ok",
+            detail: "machine-id differs",
+          });
+        }
+      } catch {
+        checks.push({
+          id: "machine_id",
+          label: "Distinct target machine",
+          status: "warn",
+          detail: "Could not compare machine-id",
+        });
+      }
     }
   } catch (e) {
     checks.push({
@@ -403,18 +495,25 @@ command -v systemctl >/dev/null 2>&1 && echo SYSTEMD=1 || echo SYSTEMD=0`;
   const missingTools = missingToolIdsFromChecks(checks);
 
   const appPort = deps.localAppPort ?? DEFAULT_APP_PORT;
-  const portScript = `ss -H -tuln | awk '{print $1, $5}'`;
+  const portScript = `ss -H -tlnp 2>/dev/null | awk '{print $1, $4, $6}'`;
   const portRes = await remoteExec(deps.sshExec, ssh, portScript, 30_000);
   const portLines = portRes.stdout.split("\n").filter(Boolean);
   const checkPort = (port: number, id: string, label: string) => {
-    const hit = portLines.find((l) => l.includes(`:${port}`));
+    const portRe = new RegExp(`:${port}(?:$|\\s)`);
+    const hit = portLines.find((l) => {
+      const local = l.split(/\s+/)[1] ?? "";
+      return portRe.test(local);
+    });
     if (!hit) {
       checks.push({ id, label, status: "ok", detail: `port ${port} is free` });
       return;
     }
     const lowered = hit.toLowerCase();
-  const allowed =
-      lowered.includes("nginx") || lowered.includes("vpn-manager") || hit.includes("127.0.0.1");
+    const allowed =
+      lowered.includes("nginx") ||
+      lowered.includes("vpn-manager") ||
+      lowered.includes("bun") ||
+      hit.includes("127.0.0.1");
     checks.push({
       id,
       label,
@@ -496,6 +595,11 @@ command -v systemctl >/dev/null 2>&1 && echo SYSTEMD=1 || echo SYSTEMD=0`;
 
 export { buildLocalPrimaryPanelUrl } from "./panelPublicUrl";
 
+export function buildMgmtTunnelPanelHostPatchSql(panelHost: string): string {
+  const esc = panelHost.replace(/'/g, "''");
+  return `UPDATE vpn_profile_mgmt_tunnels SET panel_host = '${esc}' WHERE enabled = 1 AND mode != 'none';`;
+}
+
 export async function vacuumIntoSnapshot(
   db: DatabaseType,
   sourcePath: string,
@@ -548,10 +652,6 @@ export async function syncEnvAndServiceToTarget(
   let syncOk = true;
   let syncDetail = "";
   for (const pair of syncPairs) {
-    if (!existsSync(pair.local)) {
-      syncDetail += `skip missing ${pair.local}; `;
-      continue;
-    }
     try {
       await deps.copyFileToRemote({
         ssh,
@@ -564,7 +664,53 @@ export async function syncEnvAndServiceToTarget(
       syncDetail += `${pair.local}: ${e instanceof Error ? e.message : String(e)}; `;
     }
   }
+  try {
+    const names = await readdir(configDir);
+    for (const name of names) {
+      if (name === "env" || name === "start.ts" || name === "vpn-manager.service") continue;
+      const local = `${configDir}/${name}`;
+      if (!existsSync(local)) continue;
+      try {
+        await deps.copyFileToRemote({
+          ssh,
+          localPath: local,
+          remotePath: `/etc/vpn-manager/${name}`,
+          mode: 0o644,
+        });
+      } catch (e) {
+        syncOk = false;
+        syncDetail += `${local}: ${e instanceof Error ? e.message : String(e)}; `;
+      }
+    }
+  } catch {
+    /* ignore readdir errors */
+  }
   return { ok: syncOk, detail: syncDetail || "synced" };
+}
+
+export async function createStagedCommitArchive(
+  deps: PanelTransferDeps,
+  repoRoot: string,
+): Promise<{ localPath: string; commitSha: string }> {
+  const commitRes = await deps.localExec({
+    cmd: ["git", "rev-parse", "HEAD"],
+    cwd: repoRoot,
+    timeoutMs: 60_000,
+  });
+  if (commitRes.exitCode !== 0) {
+    throw new Error(commitRes.stderr || "git rev-parse failed");
+  }
+  const commitSha = commitRes.stdout.trim();
+  const localPath = `/tmp/vpn-manager-code-${Date.now()}.tar.gz`;
+  const archiveRes = await deps.localExec({
+    cmd: ["git", "archive", "--format=tar.gz", "-o", localPath, "HEAD"],
+    cwd: repoRoot,
+    timeoutMs: 300_000,
+  });
+  if (archiveRes.exitCode !== 0) {
+    throw new Error(archiveRes.stderr || "git archive failed");
+  }
+  return { localPath, commitSha };
 }
 
 export async function configurePanelNginxOnTarget(
@@ -630,6 +776,7 @@ export async function configurePanelNginxOnTarget(
 
   const subHost = parseSubscriptionNginxHostname(input.subscriptionBaseUrl ?? "");
   const subUrl = input.subscriptionBaseUrl?.trim() ?? "";
+  let subscriptionVhostProvisioned = false;
   if (
     subHost &&
     shouldProvisionSubscriptionNginxVhost({
@@ -638,6 +785,7 @@ export async function configurePanelNginxOnTarget(
       panelPort: input.panelPort,
     })
   ) {
+    subscriptionVhostProvisioned = true;
     let subTlsKv: Record<string, string> | null = null;
     let subSelfSigned = true;
     const localLe = await readLocalLetsEncryptPems(subHost);
@@ -692,6 +840,48 @@ export async function configurePanelNginxOnTarget(
     }
   }
 
+  const nginxPatches: NginxFilePatch[] = applyEntries.map((e) => {
+    const baseName = e.vhostPath.split("/").pop() ?? "vhost.conf";
+    return {
+      path: e.vhostPath,
+      contentB64: e.vhostContentB64,
+      mode: "644",
+      ...(e.linkInSitesEnabled !== false
+        ? { symlinkTarget: `/etc/nginx/sites-enabled/${baseName}` }
+        : {}),
+    };
+  });
+
+  if (includeMgmtTunnelSnippet) {
+    const cdnRow = listEnabledMgmtTunnelsWithSshPort(input.db).find((t) => t.mode === "cdn-ws");
+    const locationSnippet = renderCdnNginxLocationSnippet({
+      cdnPath: cdnRow?.cdn_path ?? DEFAULT_MGMT_CDN_PATH,
+      originPort: cdnRow?.cdn_origin_port ?? null,
+    });
+  const snippetBody = buildMgmtTunnelNginxSnippetFile(locationSnippet);
+    nginxPatches.push({
+      path: MGMT_TUNNEL_NGINX_SNIPPET_PATH,
+      contentB64: Buffer.from(snippetBody, "utf8").toString("base64"),
+      mode: "644",
+    });
+    if (!subscriptionVhostProvisioned) {
+      const dedicated = renderMgmtCdnDedicatedNginxVhost({
+        serverName: input.panelHost,
+        sslCertPath: tlsKv.SSL_CERT ?? "",
+        sslKeyPath: tlsKv.SSL_KEY ?? "",
+        includeMgmtTunnelSnippet: true,
+      });
+      nginxPatches.push({
+        path: MGMT_CDN_DEDICATED_VHOST_PATH,
+        contentB64: Buffer.from(dedicated, "utf8").toString("base64"),
+        mode: "644",
+      });
+      warnings.push(
+        "Provisioned dedicated 443 vhost for CDN WebSocket management tunnel (no subscription vhost).",
+      );
+    }
+  }
+
   const fwPorts = [
     input.panelPort,
     443,
@@ -699,13 +889,7 @@ export async function configurePanelNginxOnTarget(
     80,
     ...parseSubscriptionNginxHostname(subUrl) ? [443, 8443] : [],
   ];
-  const nginxApply = `${renderNginxVhostsApplyScript(
-    applyEntries.map((e) =>
-      e.vhostPath === PANEL_NGINX_VHOST_PATH
-        ? { ...e, vhostPath: PANEL_NGINX_VHOST_PATH }
-        : e,
-    ),
-  )}\n${renderOpenFirewallPortsScript(fwPorts)}`;
+  const nginxApply = `${renderTransactionalNginxApplyScript(nginxPatches)}\n${renderOpenFirewallPortsScript(fwPorts)}`;
   const nginxRes = await remoteExec(deps.sshExec, ssh, nginxApply, 120_000);
   if (nginxRes.exitCode !== 0) {
     return {
@@ -847,8 +1031,14 @@ export async function executePanelTransfer(
     const ts = Date.now();
     const script = `set -e
 systemctl stop vpn-manager.service 2>/dev/null || true
-if [ -f /var/lib/vpn-manager/vpn-manager.sqlite ]; then
-  mv /var/lib/vpn-manager/vpn-manager.sqlite /var/lib/vpn-manager/vpn-manager.sqlite.pre-transfer-${ts}.bak
+DB=/var/lib/vpn-manager/vpn-manager.sqlite
+if [ -f "$DB" ]; then
+  mv -f "$DB" /var/lib/vpn-manager/vpn-manager.sqlite.pre-transfer-${ts}.bak
+  for ext in -wal -shm -journal; do
+    if [ -f "$DB$ext" ]; then
+      mv -f "$DB$ext" /var/lib/vpn-manager/vpn-manager.sqlite.pre-transfer-${ts}.bak$ext
+    fi
+  done
 fi
 echo BACKUP_OK`;
     const res = await remoteExec(deps.sshExec, ssh, script, 120_000);
@@ -892,34 +1082,43 @@ echo BACKUP_OK`;
 
   t = Date.now();
   const repoRoot = deps.repoRoot ?? process.cwd();
-  const bundleLocal = `/tmp/vpn-manager-transfer-${Date.now()}.bundle`;
-  const bundleRes = await deps.localExec({
-    cmd: ["git", "bundle", "create", bundleLocal, "HEAD"],
-    cwd: repoRoot,
-    timeoutMs: 180_000,
-  });
-  if (bundleRes.exitCode !== 0) {
-    recordStep(steps, "stage_code", "fail", bundleRes.stderr || bundleRes.stdout, t);
-    return { ok: false, code: "STEP_FAILED", steps, preflight, detail: "git bundle failed" };
-  }
-  const remoteBundle = "/tmp/vpn-manager.bundle";
-  await deps.copyFileToRemote({
-    ssh,
-    localPath: bundleLocal,
-    remotePath: remoteBundle,
-    mode: 0o600,
-  });
-  const stageCodeScript = renderStageCodeScript(remoteBundle);
-  const stageRes = await remoteExec(deps.sshExec, ssh, stageCodeScript, 600_000);
-  recordStep(
-    steps,
-    "stage_code",
-    stageRes.exitCode === 0 ? "ok" : "fail",
-    stageRes.stdout.trim() || stageRes.stderr.trim(),
-    t,
-  );
-  if (stageRes.exitCode !== 0) {
+  let archiveLocal = "";
+  let remoteArchive = "";
+  try {
+    const staged = await createStagedCommitArchive(deps, repoRoot);
+    archiveLocal = staged.localPath;
+    remoteArchive = `/tmp/vpn-manager-code-${Date.now()}.tar.gz`;
+    await deps.copyFileToRemote({
+      ssh,
+      localPath: archiveLocal,
+      remotePath: remoteArchive,
+      mode: 0o600,
+    });
+    const stageCodeScript = renderStageCodeFromArchiveScript(remoteArchive, staged.commitSha);
+    const stageRes = await remoteExec(deps.sshExec, ssh, stageCodeScript, 600_000);
+    recordStep(
+      steps,
+      "stage_code",
+      stageRes.exitCode === 0 ? "ok" : "fail",
+      stageRes.stdout.trim() || stageRes.stderr.trim(),
+      t,
+    );
+    if (stageRes.exitCode !== 0) {
+      return { ok: false, code: "STEP_FAILED", steps, preflight, detail: "stage_code failed" };
+    }
+  } catch (e) {
+    recordStep(steps, "stage_code", "fail", e instanceof Error ? e.message : String(e), t);
     return { ok: false, code: "STEP_FAILED", steps, preflight, detail: "stage_code failed" };
+  } finally {
+    await deps.localExec({ cmd: ["rm", "-f", archiveLocal], timeoutMs: 10_000 }).catch(() => {});
+    if (remoteArchive) {
+      await remoteExec(
+        deps.sshExec,
+        ssh,
+        `rm -f '${remoteArchive.replace(/'/g, "'\\''")}' 2>/dev/null || true`,
+        30_000,
+      ).catch(() => {});
+    }
   }
 
   t = Date.now();
@@ -992,7 +1191,8 @@ echo BACKUP_OK`;
     standby_panel_host = NULL,
     standby_panel_port = NULL,
     updated_at = datetime('now')
-  WHERE id = 1;`;
+  WHERE id = 1;
+  ${buildMgmtTunnelPanelHostPatchSql(preflight.targetHost)}`;
   let cutoverOk = false;
   let cutoverDetail = "";
   try {
@@ -1001,14 +1201,17 @@ echo BACKUP_OK`;
     const rowRes = await remoteExec(deps.sshExec, ssh, renderReadTargetControlPlaneScript(), 60_000);
     const row = parseTargetControlPlaneRow(rowRes.stdout);
   const publicPath = panelPublicHealthCheckPath(slug);
-  const origin = new URL(newPanelUrl).origin;
-  const publicCheck = await remoteExec(
-      deps.sshExec,
-      ssh,
-      `curl -sk -o /dev/null -w "%{http_code}" -H "Origin: ${origin}" "https://127.0.0.1:${preflight.targetPanelPort}${publicPath}" || echo 000`,
-      60_000,
-    );
-    const publicCode = publicCheck.stdout.trim().slice(-3);
+    const origin = new URL(newPanelUrl).origin;
+    const publicUrl = `${newPanelUrl.replace(/\/$/, "")}${publicPath}`;
+    const publicCheck = await deps.localExec({
+      cmd: [
+        "bash",
+        "-c",
+        `curl -sk -o /dev/null -w "%{http_code}" -H "Origin: ${origin.replace(/"/g, '\\"')}" "${publicUrl.replace(/"/g, '\\"')}" || echo 000`,
+      ],
+      timeoutMs: 60_000,
+    });
+    const publicCode = (publicCheck.stdout ?? "").trim().slice(-3);
     const dbOk =
       row?.role === "primary" &&
       row.epoch === nextEpoch &&
@@ -1064,7 +1267,7 @@ echo BACKUP_OK`;
   });
   const stamped = stampResults.filter((r) => r.ok).length;
   const stampPartial = stamped < stampResults.length;
-  const stampStatus =
+  const stampStatus: TransferStepLog["status"] =
     stamped === stampResults.length ? "ok" : stamped > 0 ? "ok" : "fail";
   if (stampPartial) {
     nginxWarnings.push(
@@ -1145,25 +1348,74 @@ export async function promoteStandbyPanel(
   opts?: { instanceId?: string },
 ) {
   const before = getPanelControlPlane(db);
+  let panelHost = before.standby_panel_host?.trim() ?? "";
+  if (!panelHost && before.standby_source_url) {
+    try {
+      panelHost = new URL(before.standby_source_url).hostname;
+    } catch {
+      panelHost = "";
+    }
+  }
+  if (!panelHost) {
+    try {
+      panelHost = new URL(
+        buildLocalPrimaryPanelUrl(db, { localAppPort: deps.localAppPort }),
+      ).hostname;
+    } catch {
+      panelHost = "";
+    }
+  }
+  if (!panelHost || panelHost === "127.0.0.1" || panelHost === "localhost") {
+    throw new Error(
+      "Cannot promote: no public panel hostname is configured (standby_panel_host or standby_source_url)",
+    );
+  }
+
   const row = bumpPanelEpoch(db, { instanceId: opts?.instanceId });
-  const settings = getAppSettings(db);
-  const panelHost =
-    before.standby_panel_host?.trim() ||
-    (() => {
-      try {
-        const u = new URL(buildLocalPrimaryPanelUrl(db));
-        return u.hostname;
-      } catch {
-        return "127.0.0.1";
-      }
-    })();
+  updateMgmtTunnelPanelDefaultsInDb(db, panelHost);
+
+  let formerPrimaryProfileId: number | null = null;
+  if (before.standby_source_url) {
+    try {
+      const formerHost = new URL(before.standby_source_url).hostname;
+      const match = db
+        .query<{ id: number }, [string, string]>(
+          `SELECT id FROM vpn_profiles WHERE host = ? OR panel_hostname = ? LIMIT 1`,
+        )
+        .get(formerHost, formerHost);
+      formerPrimaryProfileId = match?.id ?? null;
+    } catch {
+      formerPrimaryProfileId = null;
+    }
+  }
+
+  if (formerPrimaryProfileId != null) {
+    const selfProfile = db
+      .query<{ id: number }, []>(`SELECT id FROM vpn_profiles ORDER BY id LIMIT 1`)
+      .get();
+    if (selfProfile && formerPrimaryProfileId === selfProfile.id) {
+      clearStandbyMirrorConfig(db);
+    } else {
+      setStandbyMirrorConfig(db, {
+        targetProfileId: formerPrimaryProfileId,
+        panelUrl: before.standby_source_url!,
+        panelHost: new URL(before.standby_source_url!).hostname,
+        panelPort: new URL(before.standby_source_url!).port
+          ? Number(new URL(before.standby_source_url!).port)
+          : 443,
+      });
+    }
+  } else if (before.standby_target_profile_id != null) {
+    clearStandbyMirrorConfig(db);
+  }
+
   const repoint = await repointMgmtTunnels({
     db,
     deps,
     masterKey: deps.masterKey,
     newPanelHost: panelHost,
     runPortalLocally: true,
-    primaryProfileId: before.standby_target_profile_id ?? undefined,
+    primaryProfileId: undefined,
   });
   const stampResults = await stampOwnerOnReachableProfiles({
     db,
@@ -1173,4 +1425,10 @@ export async function promoteStandbyPanel(
     epoch: row.epoch,
   });
   return { before, after: row, stampResults, repoint };
+}
+
+function updateMgmtTunnelPanelDefaultsInDb(db: DatabaseType, panelHost: string): void {
+  db.query(
+    `UPDATE vpn_profile_mgmt_tunnels SET panel_host = ? WHERE enabled = 1 AND mode != 'none'`,
+  ).run(panelHost);
 }

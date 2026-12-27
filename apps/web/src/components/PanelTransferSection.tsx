@@ -7,6 +7,7 @@ import {
   fetchPanelTransferStatus,
   panelTransferStatusQueryKey,
   pollPanelTransferJobUntilDone,
+  postPanelTransferAcknowledgeRetire,
   postPanelTransferExecute,
   postPanelTransferPreflight,
   postStandbyMirrorConfigure,
@@ -98,6 +99,9 @@ export default function PanelTransferSection() {
       if (job.status === "ok" && result?.newPanelUrl) {
         setNewPanelUrl(result.newPanelUrl);
         setError(null);
+        if (job.pendingRetireSource && !job.retireAcknowledged) {
+          void postPanelTransferAcknowledgeRetire(job.id).catch(() => undefined);
+        }
       } else {
         setError(job.errorDetail ?? result?.detail ?? "Transfer failed");
       }

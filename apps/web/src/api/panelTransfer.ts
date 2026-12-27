@@ -75,6 +75,8 @@ export type PanelTransferJob = {
   errorDetail?: string;
   startedAt: string;
   finishedAt?: string;
+  pendingRetireSource?: boolean;
+  retireAcknowledged?: boolean;
 };
 
 export function fetchPanelTransferStatus() {
@@ -108,6 +110,13 @@ export function postPanelTransferExecute(body: {
 
 export function fetchPanelTransferJob(jobId: string) {
   return apiFetch<PanelTransferJob>(`/api/panel-transfer/jobs/${encodeURIComponent(jobId)}`);
+}
+
+export function postPanelTransferAcknowledgeRetire(jobId: string) {
+  return apiFetch<{ ok: true; job: PanelTransferJob }>(
+    `/api/panel-transfer/jobs/${encodeURIComponent(jobId)}/acknowledge-retire`,
+    { method: "POST", body: {} },
+  );
 }
 
 export async function pollPanelTransferJobUntilDone(

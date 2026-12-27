@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { PanelTransferDeps } from "./panelTransfer";
 import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
+import { execSshWithMgmtTunnelFallback } from "../vpn/mgmtTunnelTransport";
 import { renderInstallCopiedTlsScript } from "./panelTransferScripts";
 
 async function remoteExec(
@@ -11,14 +12,7 @@ async function remoteExec(
   remoteScript: string,
   timeoutMs = 120_000,
 ) {
-  const res = await deps.sshExec({
-    host: ssh.host,
-    port: ssh.port,
-    user: ssh.user,
-    password: ssh.password,
-    remoteScript,
-    timeoutMs,
-  });
+  const res = await execSshWithMgmtTunnelFallback(deps.sshExec, ssh, { remoteScript, timeoutMs });
   return { exitCode: res.code, stdout: res.stdout, stderr: res.stderr };
 }
 
@@ -39,6 +33,16 @@ export async function readLocalLetsEncryptPems(
       readFile(keyPath, "utf8"),
     ]);
     if (!certPem.includes("BEGIN CERTIFICATE") || !keyPem.includes("BEGIN")) return null;
+    const expiryProbe = await import("node:child_process").then(({ spawnSync }) => {
+      const p = spawnSync("openssl", ["x509", "-checkend", "0", "-noout"], {
+        input: certPem,
+        encoding: "utf8",
+      });
+      return p.status === 0;
+    });
+    if (!expiryProbe) {
+      return null;
+    }
     let renewalWarning: string | undefined;
     const renewalConf = join("/etc/letsencrypt/renewal", `${hostname}.conf`);
     if (!existsSync(renewalConf)) {

@@ -1,0 +1,14 @@
+[Unit]
+Description=Panel transfer E2E one-shot bootstrap
+DefaultDependencies=no
+After=local-fs.target network-online.target
+Before=nginx.service vpn-manager.service ssh.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/panel-e2e-bootstrap.sh
+
+[Install]
+WantedBy=multi-user.target

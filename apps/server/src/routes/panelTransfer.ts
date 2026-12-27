@@ -20,7 +20,7 @@ import {
 } from "../panel/panelTransfer";
 import { buildCopyFileToRemoteViaSsh } from "../panel/panelTransferCopy";
 import {
-  acknowledgePanelTransferJobPoll,
+  acknowledgePanelTransferJobRetire,
   beginPanelTransferJob,
   failPanelTransferJob,
   finishPanelTransferJob,
@@ -79,12 +79,19 @@ export function panelTransferRoutes(db: Database, opts: PanelTransferRouteOption
     return c.json({ role: row.role, epoch: row.epoch, isPrimary: isPrimaryPanel(db) });
   });
 
-  app.get("/jobs/:jobId", async (c) => {
+  app.get("/jobs/:jobId", (c) => {
     const jobId = c.req.param("jobId");
-    await acknowledgePanelTransferJobPoll(jobId);
     const job = getPanelTransferJob(jobId);
     if (!job) return c.json({ error: "Job not found" }, 404);
     return c.json(job);
+  });
+
+  app.post("/jobs/:jobId/acknowledge-retire", async (c) => {
+    const jobId = c.req.param("jobId");
+    await acknowledgePanelTransferJobRetire(jobId);
+    const job = getPanelTransferJob(jobId);
+    if (!job) return c.json({ error: "Job not found" }, 404);
+    return c.json({ ok: true, job });
   });
 
   app.post("/preflight", async (c) => {
@@ -304,14 +311,22 @@ export function panelTransferRoutes(db: Database, opts: PanelTransferRouteOption
     if (!isPrimaryPanel(db)) {
       return c.json({ error: "Standby sync requires primary role" }, 400);
     }
+    const jobId = beginPanelTransferJob("standby_configure");
     const deps = defaultPanelTransferDeps({
       sshExec: opts.sshExec,
       databasePath: opts.databasePath,
       masterKey: opts.masterKey,
       copyFileToRemote: buildCopyFileToRemoteViaSsh(opts.sshExec),
     });
-    const result = await syncStandbySnapshotOnce(db, deps);
-    return c.json(result, result.ok ? 200 : 400);
+    try {
+      const result = await syncStandbySnapshotOnce(db, deps);
+      finishPanelTransferJob(jobId, result, result.ok, result.ok ? undefined : result.error);
+      return c.json({ ...result, jobId }, result.ok ? 200 : 400);
+    } catch (e) {
+      const detail = e instanceof Error ? e.message : String(e);
+      failPanelTransferJob(jobId, detail);
+      return c.json({ ok: false, error: detail, jobId }, 500);
+    }
   });
 
   app.post("/standby/switch-primary", async (c) => {
@@ -363,6 +378,7 @@ export function panelTransferRoutes(db: Database, opts: PanelTransferRouteOption
     return c.json({
       ...statusDto(db),
       stampResults: promoted.stampResults,
+      repoint: promoted.repoint,
       previousEpoch: promoted.before.epoch,
     });
   });

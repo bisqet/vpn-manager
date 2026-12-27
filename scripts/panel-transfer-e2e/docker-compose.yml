@@ -2,14 +2,43 @@
 # Root SSH password is test-only: panel-e2e-test (see README).
 name: panel-transfer-e2e
 
+x-e2e-common: &e2e-common
+  build:
+    context: ../..
+    dockerfile: scripts/panel-transfer-e2e/docker/Dockerfile
+  privileged: true
+  cgroup: host
+  tmpfs:
+    - /run
+    - /run/lock
+  volumes:
+    - /sys/fs/cgroup:/sys/fs/cgroup:rw
+  networks:
+    panel_e2e: {}
+  stop_signal: SIGRTMIN+3
+
 services:
+  source-panel:
+    <<: *e2e-common
+    hostname: panel-source-target
+    environment:
+      PANEL_E2E_ROLE: source
+      PANEL_E2E_PANEL_HOST: panel-source.example.test
+      PANEL_E2E_PANEL_PORT: "2053"
+      PANEL_E2E_WEB_SLUG: e2epanel
+      PANEL_E2E_SUB_BASE: https://sub.example.test
+    networks:
+      panel_e2e:
+        ipv4_address: 203.0.113.10
+    ports:
+      - "127.0.0.1:22210:22"
+      - "127.0.0.1:12050:2053"
+
   standby-target:
-    build:
-      context: ../..
-      dockerfile: scripts/panel-transfer-e2e/docker/Dockerfile
+    <<: *e2e-common
     hostname: panel-standby-target
-    volumes:
-      - ${PANEL_E2E_REPO_MOUNT_STANDBY:?set PANEL_E2E_REPO_MOUNT_STANDBY}:/opt/vpn-manager
+    environment:
+      PANEL_E2E_ROLE: target
     networks:
       panel_e2e:
         ipv4_address: 203.0.113.11
@@ -18,12 +47,10 @@ services:
       - "127.0.0.1:12053:2053"
 
   transfer-target:
-    build:
-      context: ../..
-      dockerfile: scripts/panel-transfer-e2e/docker/Dockerfile
+    <<: *e2e-common
     hostname: panel-transfer-target
-    volumes:
-      - ${PANEL_E2E_REPO_MOUNT_TRANSFER:?set PANEL_E2E_REPO_MOUNT_TRANSFER}:/opt/vpn-manager
+    environment:
+      PANEL_E2E_ROLE: target
     networks:
       panel_e2e:
         ipv4_address: 203.0.113.12

@@ -87,7 +87,8 @@ export function finishPanelTransferJob(
   if (activeJobId === id) activeJobId = null;
 }
 
-export async function acknowledgePanelTransferJobPoll(id: string): Promise<void> {
+/** Client explicitly acknowledged final transfer result; retire source when requested. */
+export async function acknowledgePanelTransferJobRetire(id: string): Promise<void> {
   const job = jobs.get(id);
   if (!job || job.status !== "ok" || !job.pendingRetireSource || job.retireAcknowledged) {
     return;

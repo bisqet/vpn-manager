@@ -22,6 +22,8 @@ import {
   type ServerReachabilityStatus,
   type SshReachabilityCheckFn,
 } from "../vpn/serverReachabilityProbe";
+import { mapPanelFenceError } from "../panel/panelFenceHttp";
+import { assertCanMutateRemoteNode } from "../panel/panelRemoteFence";
 import { buildSshExecUsingSpawn, type SshExecFn } from "../vpn/sshExec";
 import {
   getProfileMgmtTunnel,
@@ -372,29 +374,42 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
       host: existing.host,
       port: existing.ssh_port,
     });
-    const result = await runHostTeardown({
-      profile: {
-        id: existing.id,
-        label: existing.label,
-        host: clearEndpoint.host,
-        sshPort: clearEndpoint.port,
-        sshUser: existing.ssh_user,
-      },
+    const sshTarget = {
+      host: clearEndpoint.host,
+      port: clearEndpoint.port,
+      user: existing.ssh_user,
       password,
-      script,
-      sshExec,
-      knownHostsFile,
-    });
+    };
+    try {
+      await assertCanMutateRemoteNode({ db, sshExec, ssh: sshTarget });
+      const result = await runHostTeardown({
+        profile: {
+          id: existing.id,
+          label: existing.label,
+          host: clearEndpoint.host,
+          sshPort: clearEndpoint.port,
+          sshUser: existing.ssh_user,
+        },
+        password,
+        script,
+        sshExec,
+        knownHostsFile,
+      });
 
-    return c.json(
-      {
-        ok: result.ok,
-        dryRun: false,
-        plan,
-        result,
-      },
-      result.ok ? 200 : 502,
-    );
+      return c.json(
+        {
+          ok: result.ok,
+          dryRun: false,
+          plan,
+          result,
+        },
+        result.ok ? 200 : 502,
+      );
+    } catch (e) {
+      const fenced = mapPanelFenceError(c, e);
+      if (fenced) return fenced;
+      throw e;
+    }
   });
 
   app.patch("/:id", async (c) => {

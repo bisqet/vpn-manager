@@ -72,8 +72,10 @@ async function copyXrayToTargetIfMissing(
   }
 }
 
-function renderDetachedBridgeRestartScript(inlineScript: string): string {
+/** Exported for tests that execute the wrapper with bash. */
+export function renderDetachedBridgeRestartScript(inlineScript: string): string {
   const b64 = Buffer.from(inlineScript, "utf8").toString("base64");
+  const unitSuffix = Math.random().toString(36).slice(2, 10);
   return `set -euo pipefail
 BRIDGE_BACKUP=""
 if [ -f /etc/vpn-manager-mgmt/bridge.json ]; then
@@ -83,13 +85,33 @@ fi
 restore_bridge() {
   if [ -n "$BRIDGE_BACKUP" ] && [ -f "$BRIDGE_BACKUP" ]; then
     mv -f "$BRIDGE_BACKUP" /etc/vpn-manager-mgmt/bridge.json
-    systemctl restart vpn-manager-mgmt-bridge.service 2>/dev/null || true
+    systemd-run --on-active=2s systemctl restart vpn-manager-mgmt-bridge.service 2>/dev/null || true
   fi
 }
 trap restore_bridge ERR
-echo '${b64}' | base64 -d | bash < /dev/null
+TMP=$(mktemp /tmp/vpnmgr-bridge-repoint.XXXXXX.sh)
+echo '${b64}' | base64 -d > "$TMP"
+chmod +x "$TMP"
+# Apply config and validate without restarting (restart kills the SSH session).
+sed -i '/^systemctl enable --now vpn-manager-mgmt-bridge\\.service$/d;/^systemctl restart vpn-manager-mgmt-bridge\\.service$/d' "$TMP"
+bash "$TMP" </dev/null
+systemd-run --unit="vpnmgr-bridge-repoint-${unitSuffix}" --on-active=2s systemctl restart vpn-manager-mgmt-bridge.service
+sleep 3
+if ! systemctl is-active --quiet vpn-manager-mgmt-bridge.service 2>/dev/null; then
+  echo BRIDGE_REPOINT_FAIL=service_inactive >&2
+  restore_bridge
+  exit 1
+fi
+if command -v xray >/dev/null 2>&1 || [ -x /usr/local/bin/xray ]; then
+  XRAY_BIN=$(command -v xray 2>/dev/null || echo /usr/local/bin/xray)
+  if ! "$XRAY_BIN" run -test -c /etc/vpn-manager-mgmt/bridge.json >/dev/null 2>&1; then
+    echo BRIDGE_REPOINT_FAIL=xray_test >&2
+    restore_bridge
+    exit 1
+  fi
+fi
 trap - ERR
-rm -f "$BRIDGE_BACKUP" 2>/dev/null || true
+rm -f "$BRIDGE_BACKUP" "$TMP" 2>/dev/null || true
 echo BRIDGE_REPOINT_OK`;
 }
 
@@ -116,6 +138,7 @@ export async function repointMgmtTunnels(opts: {
   /** Profile id of the new primary VPN row (skip bridge push to self). */
   primaryProfileId?: number;
   steps?: TransferStepLog[];
+  onStepRecorded?: (step: TransferStepLog) => void;
   /** When promoting, run portal on this machine instead of SSH target. */
   runPortalLocally?: boolean;
 }): Promise<RepointMgmtTunnelResult> {
@@ -245,6 +268,7 @@ export async function repointMgmtTunnels(opts: {
       failed.length === 0 ? "ok" : "fail",
       `${perTunnel.length - failed.length}/${perTunnel.length} tunnels; ${failed.map((f) => f.label).join(", ") || "all ok"}`,
       t0,
+      opts.onStepRecorded,
     );
   }
 

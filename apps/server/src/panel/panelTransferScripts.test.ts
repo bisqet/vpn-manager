@@ -3,6 +3,7 @@ import {
   missingToolIdsFromChecks,
   renderBootstrapDepsScript,
   renderResolvePanelTlsScript,
+  renderStageCodeFromArchiveScript,
   renderStageCodeScript,
 } from "./panelTransferScripts";
 
@@ -35,6 +36,14 @@ describe("panelTransferScripts", () => {
     expect(script).toContain("rm -rf apps/web/dist");
     expect(script).toContain("bun --cwd apps/web build");
     expect(script).not.toContain("DIST_PRESENT");
+  });
+
+  test("renderStageCodeFromArchiveScript unpacks archive and records commit", () => {
+    const script = renderStageCodeFromArchiveScript("/tmp/code.tar.gz", "abc123");
+    expect(script).toContain("tar -xzf '/tmp/code.tar.gz'");
+    expect(script).toContain(".vpn-manager-staged-commit");
+    expect(script).toContain("abc123");
+    expect(script).toContain("bun --cwd apps/web build");
   });
 
   test("renderResolvePanelTlsScript falls back to self-signed paths", () => {

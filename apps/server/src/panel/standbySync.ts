@@ -20,6 +20,9 @@ import { buildLocalPrimaryPanelUrl, requirePublicPrimaryPanelUrl } from "./panel
 import { repointMgmtTunnels } from "./repointMgmtTunnels";
 import { stampOwnerOnReachableProfiles } from "./ownerFence";
 import {
+  buildMgmtTunnelPanelHostPatchSql,
+  configurePanelNginxOnTarget,
+  createStagedCommitArchive,
   pushDbSnapshotToTarget,
   recordTransferStep,
   runPanelTransferPreflight,
@@ -28,9 +31,8 @@ import {
   type TransferStepLog,
   vacuumIntoSnapshot,
   verifyPanelHealthOnTarget,
-  configurePanelNginxOnTarget,
 } from "./panelTransfer";
-import { renderBootstrapDepsScript, renderStageCodeScript } from "./panelTransferScripts";
+import { renderBootstrapDepsScript, renderStageCodeFromArchiveScript } from "./panelTransferScripts";
 import { resolveProfileSshConnection } from "./profileSshConn";
 import { execSshWithMgmtTunnelFallback } from "../vpn/mgmtTunnelTransport";
 import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
@@ -65,6 +67,17 @@ export type ConfigureStandbyMirrorResult =
       steps: TransferStepLog[];
       detail?: string;
     };
+
+function recordStep(
+  deps: StandbySyncDeps,
+  steps: TransferStepLog[],
+  step: string,
+  status: TransferStepLog["status"],
+  detail: string,
+  started: number,
+) {
+  recordTransferStep(steps, step, status, detail, started, deps.onStepRecorded);
+}
 
 export async function configureStandbyMirror(
   db: Database,
@@ -149,7 +162,7 @@ if [ -f /var/lib/vpn-manager/vpn-manager.sqlite ]; then
 fi
 echo BACKUP_OK`;
     const res = await remoteExec(deps, ssh, script, 120_000);
-    recordTransferStep(steps, "backup_existing_target", res.exitCode === 0 ? "ok" : "fail", res.stdout.trim(), t);
+    recordStep(deps, steps, "backup_existing_target", res.exitCode === 0 ? "ok" : "fail", res.stdout.trim(), t);
     if (res.exitCode !== 0) {
       return { ok: false, code: "STEP_FAILED", steps, detail: "backup_existing_target failed" };
     }
@@ -176,22 +189,41 @@ echo BACKUP_OK`;
 
   t = Date.now();
   const repoRoot = deps.repoRoot ?? process.cwd();
-  const bundleLocal = `/tmp/vpn-manager-standby-${Date.now()}.bundle`;
-  const bundleRes = await deps.localExec({
-    cmd: ["git", "bundle", "create", bundleLocal, "HEAD"],
-    cwd: repoRoot,
-    timeoutMs: 180_000,
-  });
-  if (bundleRes.exitCode !== 0) {
-    recordTransferStep(steps, "stage_code", "fail", bundleRes.stderr, t);
-    return { ok: false, code: "STEP_FAILED", steps, detail: "git bundle failed" };
-  }
-  const remoteBundle = "/tmp/vpn-manager-standby.bundle";
-  await deps.copyFileToRemote({ ssh, localPath: bundleLocal, remotePath: remoteBundle, mode: 0o600 });
-  const stageRes = await remoteExec(deps, ssh, renderStageCodeScript(remoteBundle), 600_000);
-  recordTransferStep(steps, "stage_code", stageRes.exitCode === 0 ? "ok" : "fail", stageRes.stdout.trim(), t);
-  if (stageRes.exitCode !== 0) {
+  let archiveLocal = "";
+  let remoteArchive = "";
+  try {
+    const staged = await createStagedCommitArchive(deps, repoRoot);
+    archiveLocal = staged.localPath;
+    remoteArchive = `/tmp/vpn-manager-standby-code-${Date.now()}.tar.gz`;
+    await deps.copyFileToRemote({
+      ssh,
+      localPath: archiveLocal,
+      remotePath: remoteArchive,
+      mode: 0o600,
+    });
+    const stageRes = await remoteExec(
+      deps,
+      ssh,
+      renderStageCodeFromArchiveScript(remoteArchive, staged.commitSha),
+      600_000,
+    );
+    recordStep(deps, steps, "stage_code", stageRes.exitCode === 0 ? "ok" : "fail", stageRes.stdout.trim(), t);
+    if (stageRes.exitCode !== 0) {
+      return { ok: false, code: "STEP_FAILED", steps, detail: "stage_code failed" };
+    }
+  } catch (e) {
+    recordStep(deps, steps, "stage_code", "fail", e instanceof Error ? e.message : String(e), t);
     return { ok: false, code: "STEP_FAILED", steps, detail: "stage_code failed" };
+  } finally {
+    await deps.localExec({ cmd: ["rm", "-f", archiveLocal], timeoutMs: 10_000 }).catch(() => {});
+    if (remoteArchive) {
+      await remoteExec(
+        deps,
+        ssh,
+        `rm -f '${remoteArchive.replace(/'/g, "'\\''")}' 2>/dev/null || true`,
+        30_000,
+      ).catch(() => {});
+    }
   }
 
   t = Date.now();
@@ -295,6 +327,46 @@ export async function syncStandbySnapshotOnce(
       });
       throw new Error("local panel fenced: standby target has newer primary epoch");
     }
+    const repoRoot = deps.repoRoot ?? process.cwd();
+    const localShaRes = await deps.localExec({
+      cmd: ["git", "rev-parse", "HEAD"],
+      cwd: repoRoot,
+      timeoutMs: 60_000,
+    });
+    const remoteShaRes = await remoteExec(
+      deps,
+      ssh,
+      "cat /opt/vpn-manager/.vpn-manager-staged-commit 2>/dev/null || true",
+      30_000,
+    );
+    const localSha = localShaRes.stdout.trim();
+    const remoteSha = remoteShaRes.stdout.trim();
+    if (localSha && remoteSha !== localSha) {
+      const staged = await createStagedCommitArchive(deps, repoRoot);
+      const remoteArchive = `/tmp/vpn-manager-standby-sync-code-${Date.now()}.tar.gz`;
+      try {
+        await deps.copyFileToRemote({
+          ssh,
+          localPath: staged.localPath,
+          remotePath: remoteArchive,
+          mode: 0o600,
+        });
+        await remoteExec(
+          deps,
+          ssh,
+          renderStageCodeFromArchiveScript(remoteArchive, staged.commitSha),
+          600_000,
+        );
+      } finally {
+        await deps.localExec({ cmd: ["rm", "-f", staged.localPath], timeoutMs: 10_000 }).catch(() => {});
+        await remoteExec(
+          deps,
+          ssh,
+          `rm -f '${remoteArchive.replace(/'/g, "'\\''")}' 2>/dev/null || true`,
+          30_000,
+        ).catch(() => {});
+      }
+    }
     await vacuumIntoSnapshot(
       db,
       deps.databasePath,
@@ -333,13 +405,13 @@ async function findLocalPanelProfileId(
     /* ignore */
   }
   const profiles = db
-    .query<{ id: number; host: string; ip: string | null }, []>(
-      `SELECT id, host, ip FROM vpn_profiles`,
+    .query<{ id: number; host: string; panel_hostname: string }, []>(
+      `SELECT id, host, panel_hostname FROM vpn_profiles`,
     )
     .all();
   for (const p of profiles) {
-    if (p.ip && localIps.has(p.ip)) return p.id;
     if (p.host && localIps.has(p.host)) return p.id;
+    if (p.panel_hostname && localIps.has(p.panel_hostname)) return p.id;
   }
   if (localMachine) {
     for (const p of profiles) {
@@ -362,8 +434,10 @@ export type SwitchPrimaryResult =
       epoch: number;
       steps: TransferStepLog[];
       dnsReminders: string[];
+      cutoverSucceeded: true;
+      postCutoverWarnings?: string[];
     }
-  | { ok: false; code: string; detail?: string; steps: TransferStepLog[] };
+  | { ok: false; code: string; detail?: string; steps: TransferStepLog[]; cutoverSucceeded?: boolean };
 
 export async function switchPrimaryToStandby(
   db: Database,
@@ -394,11 +468,18 @@ export async function switchPrimaryToStandby(
     standbySourceUrl: standbyUrl,
     lastFencedReason: "switched primary to hot-standby",
   });
-  recordTransferStep(steps, "freeze_primary", "ok", "local role=standby", t);
+  recordStep(deps, steps, "freeze_primary", "ok", "local role=standby", t);
 
   t = Date.now();
   const cutoverSnap = `/tmp/vpn-manager-switch-primary-${Date.now()}.sqlite`;
   let sshTarget: ProfileSshTarget | null = null;
+  const newPrimaryHost = row.standby_panel_host ?? new URL(standbyUrl).hostname;
+  let formerPrimaryUrl = "";
+  try {
+    formerPrimaryUrl = requirePublicPrimaryPanelUrl(db, { localAppPort: appPort });
+  } catch {
+    formerPrimaryUrl = "";
+  }
   const patch = `UPDATE panel_control_plane SET
     role = 'primary',
     epoch = ${nextEpoch},
@@ -409,7 +490,8 @@ export async function switchPrimaryToStandby(
     standby_panel_host = NULL,
     standby_panel_port = NULL,
     updated_at = datetime('now')
-  WHERE id = 1;`;
+  WHERE id = 1;
+  ${buildMgmtTunnelPanelHostPatchSql(newPrimaryHost)}`;
   try {
     await vacuumIntoSnapshot(db, deps.databasePath, cutoverSnap, patch);
     sshTarget = await resolveProfileSshConnection(db, deps.masterKey, row.standby_target_profile_id);
@@ -421,10 +503,20 @@ export async function switchPrimaryToStandby(
     if (!healthOk) {
       throw new Error("new primary health check failed");
     }
-    recordTransferStep(steps, "promote_standby", "ok", `epoch=${nextEpoch}`, t);
+    const rowRes = await remoteExec(deps, sshTarget, renderReadTargetControlPlaneScript(), 60_000);
+    const promotedRow = parseTargetControlPlaneRow(rowRes.stdout);
+    if (
+      !promotedRow ||
+      promotedRow.role !== "primary" ||
+      promotedRow.epoch !== nextEpoch ||
+      promotedRow.instanceId !== targetInstanceId
+    ) {
+      throw new Error("new primary DB control plane row verification failed");
+    }
+    recordStep(deps, steps, "promote_standby", "ok", `epoch=${nextEpoch}`, t);
   } catch (e) {
     const detail = e instanceof Error ? e.message : String(e);
-    recordTransferStep(steps, "promote_standby", "fail", detail, t);
+    recordStep(deps, steps, "promote_standby", "fail", detail, t);
     if (sshTarget) {
       await rollbackCutoverPreferSinglePrimary({
         db,
@@ -439,28 +531,54 @@ export async function switchPrimaryToStandby(
         neutralizeTarget: true,
       });
     } else {
-      setPanelRole(db, { role: "primary", standbySourceUrl: null, lastFencedReason: null });
-      recordTransferStep(steps, "rollback_primary", "ok", "restored local primary (no ssh)", Date.now());
+      setPanelRole(db, {
+        role: "primary",
+        epoch: nextEpoch + 1,
+        standbySourceUrl: capturedSource.standbySourceUrl,
+        lastFencedReason: null,
+        standbyTargetProfileId: capturedSource.standbyTargetProfileId,
+      });
+      recordStep(deps, steps, "rollback_primary", "ok", "restored local primary (no ssh)", Date.now());
     }
     return { ok: false, code: "STEP_FAILED", steps, detail };
   } finally {
     await deps.localExec({ cmd: ["rm", "-f", cutoverSnap], timeoutMs: 10_000 }).catch(() => {});
   }
 
+  const postCutoverWarnings: string[] = [];
   const oldPrimaryProfileId = await findLocalPanelProfileId(db, deps);
   clearStandbyMirrorConfig(db);
-  if (oldPrimaryProfileId != null) {
-    setStandbyMirrorConfig(db, {
-      targetProfileId: oldPrimaryProfileId,
-      panelUrl: standbyUrl,
-      panelHost: row.standby_panel_host ?? new URL(standbyUrl).hostname,
-      panelPort: row.standby_panel_port ?? 2053,
-      syncIntervalMin: row.standby_sync_interval_min ?? 60,
-    });
-    dnsReminders.push(`Relinked standby mirror to former primary profile #${oldPrimaryProfileId}.`);
+
+  if (oldPrimaryProfileId != null && sshTarget && formerPrimaryUrl) {
+    try {
+      const formerHost = new URL(formerPrimaryUrl).hostname;
+      const formerPort = new URL(formerPrimaryUrl).port
+        ? Number(new URL(formerPrimaryUrl).port)
+        : 2053;
+      const syncInterval = row.standby_sync_interval_min ?? 60;
+      const escUrl = formerPrimaryUrl.replace(/'/g, "''");
+      const escHost = formerHost.replace(/'/g, "''");
+      const relinkScript = `set -e
+sqlite3 /var/lib/vpn-manager/vpn-manager.sqlite "UPDATE panel_control_plane SET standby_target_profile_id = ${oldPrimaryProfileId}, standby_panel_url = '${escUrl}', standby_panel_host = '${escHost}', standby_panel_port = ${formerPort}, standby_sync_interval_min = ${syncInterval}, updated_at = datetime('now') WHERE id = 1;"
+echo RELINK_OK`;
+      const relinkRes = await remoteExec(deps, sshTarget, relinkScript, 60_000);
+      if (relinkRes.exitCode === 0 && relinkRes.stdout.includes("RELINK_OK")) {
+        dnsReminders.push(
+          `Relinked standby mirror on new primary to former primary profile #${oldPrimaryProfileId}.`,
+        );
+      } else {
+        postCutoverWarnings.push(
+          "Cutover succeeded but failed to write standby mirror config on the new primary.",
+        );
+      }
+    } catch (e) {
+      postCutoverWarnings.push(
+        `Cutover succeeded but standby relink failed: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
   } else {
-    dnsReminders.push(
-      "Could not find former primary VPN profile for standby relink; configure standby manually.",
+    postCutoverWarnings.push(
+      "Cutover succeeded; could not identify former primary profile — configure standby on the new primary manually.",
     );
   }
 
@@ -469,16 +587,18 @@ export async function switchPrimaryToStandby(
     db,
     deps,
     masterKey: deps.masterKey,
-    newPanelHost: row.standby_panel_host ?? new URL(standbyUrl).hostname,
+    newPanelHost: newPrimaryHost,
     primarySsh: sshTarget!,
     primaryProfileId: row.standby_target_profile_id ?? undefined,
     steps,
+    onStepRecorded: deps.onStepRecorded,
   });
   if (!repoint.ok) {
-    recordTransferStep(steps, "repoint_mgmt_tunnels", "fail", repoint.detail, t);
-    return { ok: false, code: "STEP_FAILED", steps, detail: repoint.detail };
+    recordStep(deps, steps, "repoint_mgmt_tunnels", "fail", repoint.detail, t);
+    postCutoverWarnings.push(`Management tunnel repoint: ${repoint.detail}`);
+  } else {
+    recordStep(deps, steps, "repoint_mgmt_tunnels", "ok", repoint.detail, t);
   }
-  recordTransferStep(steps, "repoint_mgmt_tunnels", "ok", repoint.detail, t);
 
   t = Date.now();
   const stampResults = await stampOwnerOnReachableProfiles({
@@ -488,11 +608,16 @@ export async function switchPrimaryToStandby(
     instanceId: targetInstanceId,
     epoch: nextEpoch,
   });
-  recordTransferStep(
+  const stamped = stampResults.filter((r) => r.ok).length;
+  if (stamped < stampResults.length) {
+    postCutoverWarnings.push(`Owner stamp partial: ${stamped}/${stampResults.length} nodes updated`);
+  }
+  recordStep(
+    deps,
     steps,
     "stamp_managed_nodes",
-    "ok",
-    `${stampResults.filter((r) => r.ok).length}/${stampResults.length} stamped`,
+    stamped === stampResults.length ? "ok" : "ok",
+    `${stamped}/${stampResults.length} stamped${stamped < stampResults.length ? " (partial)" : ""}`,
     t,
   );
 
@@ -509,6 +634,8 @@ export async function switchPrimaryToStandby(
     epoch: nextEpoch,
     steps,
     dnsReminders,
+    cutoverSucceeded: true,
+    postCutoverWarnings: postCutoverWarnings.length ? postCutoverWarnings : undefined,
   };
 }
 

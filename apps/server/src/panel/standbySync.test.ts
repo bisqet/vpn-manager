@@ -60,11 +60,21 @@ function happySshExec(): SshExecFn {
     ) {
       return { exitCode: 0, stdout: "SWAP_OK\n", stderr: "" };
     }
+    if (remoteScript.includes(".vpn-manager-staged-commit")) {
+      return { exitCode: 0, stdout: "deadbeef\n", stderr: "" };
+    }
+    if (remoteScript.includes("tar -xzf") || remoteScript.includes("STAGE_CODE_OK")) {
+      return { exitCode: 0, stdout: "STAGE_CODE_OK\n", stderr: "" };
+    }
     if (remoteScript.includes("SELECT role||")) {
       return { exitCode: 0, stdout: "standby|1|remote\n", stderr: "" };
     }
-    if (remoteScript.includes("UPDATE panel_control_plane SET role='standby'")) {
-      return { exitCode: 0, stdout: "REMOTE_ROLE=standby\n200", stderr: "" };
+    if (
+      remoteScript.includes("echo REMOTE_SVC=") ||
+      (remoteScript.includes("systemctl stop vpn-manager.service") &&
+        remoteScript.includes("role='standby'"))
+    ) {
+      return { exitCode: 0, stdout: "REMOTE_ROLE=standby\nREMOTE_SVC=active\n401", stderr: "" };
     }
     if (remoteScript.includes("curl")) {
       return { exitCode: 0, stdout: "200", stderr: "" };
@@ -119,6 +129,19 @@ describe("standbySync", () => {
       localAppPort: 3000,
       repoRoot: process.cwd(),
       sourceConfigDir: configDir,
+      localExec: async ({ cmd }) => {
+        const joined = cmd.join(" ");
+        if (joined.includes("git rev-parse")) {
+          return { exitCode: 0, stdout: "deadbeef\n", stderr: "" };
+        }
+        if (joined.includes("git archive")) {
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (cmd[0] === "cat" && cmd[1] === "/etc/machine-id") {
+          return { exitCode: 0, stdout: "local-test-machine-id\n", stderr: "" };
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
     });
   });
 

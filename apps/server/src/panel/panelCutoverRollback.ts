@@ -33,7 +33,9 @@ fi
 systemctl start vpn-manager.service 2>/dev/null || true
 sleep 1
 role=$(sqlite3 "$DB" "SELECT role FROM panel_control_plane WHERE id=1" 2>/dev/null || echo unknown)
+svc=$(systemctl is-active vpn-manager.service 2>/dev/null || echo unknown)
 echo REMOTE_ROLE=$role
+echo REMOTE_SVC=$svc
 curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:${appPort}${slugPrefix}api/auth/me || echo 000
 `;
 
@@ -49,10 +51,13 @@ export async function neutralizeTargetAsStandby(
   });
   const lines = res.stdout.split("\n");
   const roleLine = lines.find((l) => l.startsWith("REMOTE_ROLE="));
+  const svcLine = lines.find((l) => l.startsWith("REMOTE_SVC="));
   const remoteRole = roleLine?.split("=")[1]?.trim() ?? "unknown";
+  const remoteSvc = svcLine?.split("=")[1]?.trim() ?? "unknown";
   const http = res.stdout.trim().slice(-3);
   const exitCode = res.code ?? (res as { exitCode?: number }).exitCode ?? 0;
-  const ok = exitCode === 0 && remoteRole === "standby";
+  const httpOk = http === "200" || http === "401";
+  const ok = exitCode === 0 && remoteRole === "standby" && remoteSvc === "active" && httpOk;
   return { ok, detail: `remote_role=${remoteRole} http=${http}`, remoteRole };
 }
 

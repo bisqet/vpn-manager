@@ -1,5 +1,10 @@
 import { isIP } from "node:net";
 import { webBasePathPrefix } from "../security/webBasePath";
+import {
+  MGMT_TUNNEL_NGINX_BEGIN,
+  MGMT_TUNNEL_NGINX_END,
+  buildMgmtTunnelNginxIncludeLines,
+} from "../vpn/mgmtTunnelNginxApply";
 
 export const PANEL_NGINX_VHOST_PATH = "/etc/nginx/sites-available/vpn-manager";
 export const PANEL_NGINX_ENABLED_LINK = "/etc/nginx/sites-enabled/vpn-manager";
@@ -153,7 +158,7 @@ export function renderSubscriptionNginxVhost(input: SubscriptionNginxVhostInput)
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto https;`;
   const mgmtInclude = input.includeMgmtTunnelSnippet
-    ? `    include ${MGMT_TUNNEL_NGINX_SNIPPET_PATH};\n`
+    ? `    ${MGMT_TUNNEL_NGINX_BEGIN}\n${buildMgmtTunnelNginxIncludeLines()}\n    ${MGMT_TUNNEL_NGINX_END}\n`
     : "";
   return `# vpn-manager subscription (generated)
 server {
@@ -172,6 +177,36 @@ ${listenLines}
   location ^~ /sub/ {
     proxy_pass http://127.0.0.1:${input.appPort}/sub/;
 ${proxyCommon}
+  }
+${mgmtInclude}
+}
+`;
+}
+
+export const MGMT_CDN_DEDICATED_VHOST_PATH = "/etc/nginx/conf.d/vpn-manager-mgmt-cdn-443.conf";
+
+export function renderMgmtCdnDedicatedNginxVhost(input: {
+  serverName: string;
+  sslCertPath: string;
+  sslKeyPath: string;
+  includeMgmtTunnelSnippet: boolean;
+}): string {
+  const mgmtInclude = input.includeMgmtTunnelSnippet
+    ? `    ${MGMT_TUNNEL_NGINX_BEGIN}\n${buildMgmtTunnelNginxIncludeLines()}\n    ${MGMT_TUNNEL_NGINX_END}\n`
+    : "";
+  return `# vpn-manager mgmt CDN (generated)
+server {
+  listen 443 ssl http2;
+  listen [::]:443 ssl http2;
+  server_name ${input.serverName};
+  server_tokens off;
+
+  ssl_certificate ${input.sslCertPath};
+  ssl_certificate_key ${input.sslKeyPath};
+  ssl_protocols TLSv1.2 TLSv1.3;
+
+  location / {
+    return 404;
   }
 ${mgmtInclude}
 }
@@ -263,8 +298,10 @@ fi`;
     })
     .join("\n");
   return `set -euo pipefail
+LEGACY_NGX_RESTORE=""
 restore_nginx_state() {
 ${restoreBlocks}
+eval "$LEGACY_NGX_RESTORE"
 nginx -t && systemctl reload nginx 2>/dev/null || systemctl start nginx 2>/dev/null || true
 }
 trap 'restore_nginx_state' ERR
@@ -296,16 +333,41 @@ export function renderLegacyNginxCleanupPaths(): string[] {
 
 export function renderRemoveLegacyNginxGlobsScript(): string {
   return `set -e
+LEGACY_NGX_RESTORE=""
+backup_legacy_nginx_path() {
+  local p="$1"
+  [ -e "$p" ] || return 0
+  local meta bak
+  meta=$(mktemp /tmp/vpnmgr-legacy-meta.XXXXXX)
+  bak=$(mktemp /tmp/vpnmgr-legacy-bak.XXXXXX)
+  if [ -L "$p" ]; then
+    echo symlink > "$meta"
+    readlink "$p" > "$bak"
+  elif [ -f "$p" ]; then
+    echo file > "$meta"
+    cp -a "$p" "$bak"
+  else
+    return 0
+  fi
+  LEGACY_NGX_RESTORE="$LEGACY_NGX_RESTORE
+if [ -f '$meta' ]; then
+  k=$(cat '$meta')
+  rm -f '$p'
+  if [ \"\$k\" = symlink ]; then ln -sf \"\$(cat '$bak')\" '$p'; elif [ \"\$k\" = file ]; then cp -a '$bak' '$p'; fi
+  rm -f '$meta' '$bak'
+fi"
+  rm -f "$p"
+}
 shopt -s nullglob
 for g in /etc/nginx/sites-available/vpn-manager-panel-*.conf /etc/nginx/sites-enabled/vpn-manager-panel-*.conf; do
   [ -e "$g" ] || continue
   case "$(basename "$g")" in vpn-manager) continue ;; esac
-  rm -f "$g"
+  backup_legacy_nginx_path "$g"
 done
 for g in /etc/nginx/conf.d/vpn-manager-sub-*.conf; do
   [ -e "$g" ] || continue
   case "$(basename "$g")" in vpn-manager-sub-domain.conf|vpn-manager-subs.conf) continue ;; esac
-  rm -f "$g"
+  backup_legacy_nginx_path "$g"
 done
 `;
 }

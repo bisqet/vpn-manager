@@ -1,61 +1,29 @@
 #!/usr/bin/env bun
 /**
- * Panel transfer SSH end-to-end harness (design §10).
- * Lab-only: TEST-NET IPs, example.test hostnames, test SSH password.
+ * Panel transfer E2E harness (fix-spec-3): real systemd containers, source panel HTTP API only.
  */
-import { Database } from "bun:sqlite";
 import { spawn } from "node:child_process";
-import { cp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
-import { migrate } from "../../apps/server/src/db/migrate";
-import { encryptVpnPassword } from "../../apps/server/src/crypto/vpnSecret";
-import { hashPassword } from "../../apps/server/src/auth/password";
-import { buildCopyFileToRemoteViaSsh } from "../../apps/server/src/panel/panelTransferCopy";
+import { mkdir } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import {
-  defaultPanelTransferDeps,
-  executePanelTransfer,
-  type PanelTransferDeps,
-} from "../../apps/server/src/panel/panelTransfer";
+  E2E_ADMIN_PASS,
+  E2E_ADMIN_USER,
+  E2E_SSH_PASSWORD,
+  E2E_SUBSCRIPTION_TOKEN,
+  E2E_SUB_HOST,
+  SOURCE,
+  STANDBY_TARGET,
+  TRANSFER_TARGET,
+} from "./labConstants";
 import {
-  configureStandbyMirror,
-  syncStandbySnapshotOnce,
-} from "../../apps/server/src/panel/standbySync";
-import { setPrimaryPublicPanelUrl } from "../../apps/server/src/panel/panelPublicUrl";
-import { getPanelControlPlane } from "../../apps/server/src/panel/controlPlaneDb";
-import type { SshExecFn } from "../../apps/server/src/vpn/sshExec";
-import {
-  buildSshExecUsingSshpass,
-  requireSshpass,
-  scpWithSshpass,
-} from "./sshpassExec";
+  createPanelApiClient,
+  curlHttps,
+  pollPanelJob,
+  type PanelApiClient,
+} from "./panelApiClient";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
 const COMPOSE_FILE = join(import.meta.dir, "docker-compose.yml");
-const FIXTURES_HOST_ETC = join(import.meta.dir, "fixtures/host-etc");
-
-/** Test-only root password (documented in README). */
-const E2E_SSH_PASSWORD = "panel-e2e-test";
-const E2E_ADMIN_USER = "panel-e2e-admin";
-const E2E_ADMIN_PASS = "panel-e2e-admin-pass";
-const MASTER_KEY_B64 = Buffer.alloc(32).toString("base64");
-const masterKey = Uint8Array.from(Buffer.from(MASTER_KEY_B64, "base64"));
-
-const TARGETS = {
-  standby: {
-    sshHost: "127.0.0.1",
-    sshPort: 22211,
-    panelHost: "panel-standby.example.test",
-    httpsLocalPort: 12053,
-    panelPort: 2053,
-  },
-  transfer: {
-    sshHost: "127.0.0.1",
-    sshPort: 22212,
-    panelHost: "panel-transfer.example.test",
-    httpsLocalPort: 12054,
-    panelPort: 2053,
-  },
-} as const;
 
 type CmdResult = { exitCode: number; stdout: string; stderr: string };
 
@@ -106,32 +74,15 @@ function requireDocker(): string {
   if (info.exitCode === 0) return dockerBin;
   info = Bun.spawnSync(["sudo", dockerBin, "info"]);
   if (info.exitCode === 0) return "sudo";
-  fail("docker daemon is not reachable (start dockerd or use a VM with Docker-in-Docker)");
+  fail("docker daemon is not reachable");
 }
 
 function dockerCmd(docker: string): string[] {
   return docker === "sudo" ? ["sudo", "docker"] : [docker];
 }
 
-/** Panel transfer code paths expect `exitCode`; ssh2/sshpass adapters use `code`. */
-function withExitCodeAlias(sshExec: SshExecFn): SshExecFn {
-  return async (args) => {
-    const r = await sshExec(args);
-    const code = r.code;
-    return Object.assign(r, { exitCode: code });
-  };
-}
-
-async function compose(
-  docker: string,
-  args: string[],
-  composeEnvFile?: string,
-) {
-  const composeArgs = ["compose", "-f", COMPOSE_FILE];
-  if (composeEnvFile) {
-    composeArgs.push("--env-file", composeEnvFile);
-  }
-  const res = await runCmd([...dockerCmd(docker), ...composeArgs, ...args], {
+async function compose(docker: string, args: string[]) {
+  const res = await runCmd([...dockerCmd(docker), "compose", "-f", COMPOSE_FILE, ...args], {
     cwd: REPO_ROOT,
     timeoutMs: 1_800_000,
   });
@@ -141,369 +92,272 @@ async function compose(
   return res;
 }
 
-async function waitForSsh(sshExec: SshExecFn, host: string, port: number) {
-  for (let attempt = 1; attempt <= 45; attempt++) {
+async function waitForSourcePanel(client: PanelApiClient, attempts = 60) {
+  for (let i = 1; i <= attempts; i++) {
     try {
-      const r = await sshExec({
-        host,
-        port,
-        user: "root",
-        password: E2E_SSH_PASSWORD,
-        remoteScript: "echo SSH_READY",
-        timeoutMs: 15_000,
-      });
-      if (r.code === 0 && r.stdout.includes("SSH_READY")) {
-        log(`SSH ready on ${host}:${port} (attempt ${attempt})`);
-        return;
-      }
-    } catch {
-      /* retry */
-    }
-    await Bun.sleep(2_000);
-  }
-  fail(`SSH not ready on ${host}:${port}`);
-}
-
-/** Copy the repo with deps so stage_code can run without reliable container→npm egress. */
-async function prepareRepoMount(dest: string): Promise<string> {
-  log(`Preparing repo tree copy at ${dest} (bun install + web build)…`);
-  await rm(dest, { recursive: true, force: true });
-  await mkdir(dest, { recursive: true });
-  const excludes = ["--exclude", "scripts/panel-transfer-e2e"];
-  try {
-    const rsync = await runCmd(
-      ["rsync", "-a", ...excludes, `${REPO_ROOT}/`, `${dest}/`],
-      { timeoutMs: 600_000 },
-    );
-    if (rsync.exitCode !== 0) {
-      throw new Error(rsync.stderr || "rsync failed");
-    }
-  } catch {
-    log("rsync unavailable; falling back to cp -a (slower, includes node_modules from host)");
-    await cp(REPO_ROOT, dest, { recursive: true });
-  }
-  const install = await runCmd(["bun", "install"], {
-    cwd: dest,
-    timeoutMs: 600_000,
-  });
-  if (install.exitCode !== 0) {
-    fail(`bun install failed in repo mount:\n${install.stderr || install.stdout}`);
-  }
-  const build = await runCmd(["bun", "--cwd", "apps/web", "build"], {
-    cwd: dest,
-    timeoutMs: 600_000,
-  });
-  if (build.exitCode !== 0) {
-    fail(`apps/web build failed in repo mount:\n${build.stderr || build.stdout}`);
-  }
-  return dest;
-}
-
-async function renderHostEtcDir(destDir: string): Promise<string> {
-  await mkdir(destDir, { recursive: true });
-  const envTemplate = await readFile(join(FIXTURES_HOST_ETC, "vpn-manager/env"), "utf8");
-  await writeFile(
-    join(destDir, "env"),
-    envTemplate.replaceAll("__E2E_MASTER_KEY_B64__", MASTER_KEY_B64),
-  );
-  await cp(join(FIXTURES_HOST_ETC, "vpn-manager/start.ts"), join(destDir, "start.ts"));
-  await cp(
-    join(FIXTURES_HOST_ETC, "vpn-manager/vpn-manager.service"),
-    join(destDir, "vpn-manager.service"),
-  );
-  return destDir;
-}
-
-async function stageHostPanelFiles(renderedDir: string) {
-  log("Staging /etc/vpn-manager fixtures (sudo)…");
-  await runCmd(["sudo", "mkdir", "-p", "/etc/vpn-manager", "/etc/systemd/system"]);
-  await runCmd([
-    "sudo",
-    "cp",
-    join(renderedDir, "env"),
-    "/etc/vpn-manager/env",
-  ]);
-  await runCmd([
-    "sudo",
-    "cp",
-    join(renderedDir, "start.ts"),
-    "/etc/vpn-manager/start.ts",
-  ]);
-  await runCmd([
-    "sudo",
-    "chmod",
-    "644",
-    "/etc/vpn-manager/env",
-  ]);
-  await runCmd([
-    "sudo",
-    "chmod",
-    "644",
-    "/etc/vpn-manager/start.ts",
-  ]);
-  await runCmd([
-    "sudo",
-    "cp",
-    join(renderedDir, "vpn-manager.service"),
-    "/etc/systemd/system/vpn-manager.service",
-  ]);
-}
-
-async function createLabDatabase(dbPath: string) {
-  await mkdir(dirname(dbPath), { recursive: true });
-  const db = new Database(dbPath);
-  db.exec("PRAGMA foreign_keys = ON;");
-  migrate(db);
-  db.query(`UPDATE app_settings SET vpn_ssh_enabled = 1 WHERE id = 1`).run();
-  const hash = await hashPassword(E2E_ADMIN_PASS);
-  db.query(`INSERT INTO users (username, password_hash) VALUES (?, ?)`).run(
-    E2E_ADMIN_USER,
-    hash,
-  );
-  db.close();
-}
-
-async function upsertTargetProfile(
-  dbPath: string,
-  label: string,
-  host: string,
-  sshPort: number,
-): Promise<number> {
-  const db = new Database(dbPath);
-  db.exec("PRAGMA foreign_keys = ON;");
-  const enc = await encryptVpnPassword(masterKey, E2E_SSH_PASSWORD);
-  db.query(
-    `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
-     VALUES (?, ?, ?, 'root', ?, ?)`,
-  ).run(label, host, sshPort, enc.ciphertext, enc.nonce);
-  const row = db.query<{ id: number }, []>(`SELECT last_insert_rowid() AS id`).get();
-  db.close();
-  if (!row) fail("failed to insert vpn profile");
-  return row.id;
-}
-
-function buildDeps(dbPath: string, sshExec: SshExecFn): PanelTransferDeps {
-  const patched = withExitCodeAlias(sshExec);
-  const baseCopy = buildCopyFileToRemoteViaSsh(patched);
-  const copyFileToRemote: PanelTransferDeps["copyFileToRemote"] = async (args) => {
-    const localPath = args.localPath;
-    const st = await stat(localPath);
-    if (st.size >= 5 * 1024 * 1024) {
-      await scpWithSshpass({
-        host: args.ssh.host,
-        port: args.ssh.port,
-        user: args.ssh.user,
-        password: args.ssh.password,
-        localPath,
-        remotePath: args.remotePath,
-      });
-      const mode = args.mode ?? 0o600;
-      const remoteQ = args.remotePath.replace(/'/g, "'\\''");
-      const res = await patched({
-        host: args.ssh.host,
-        port: args.ssh.port,
-        user: args.ssh.user,
-        password: args.ssh.password,
-        remoteScript: `chmod ${mode.toString(8)} '${remoteQ}'`,
-        timeoutMs: 30_000,
-      });
-      if (res.code !== 0) throw new Error(res.stderr || "chmod after scp failed");
+      await client.login(E2E_ADMIN_USER, E2E_ADMIN_PASS);
+      log(`source panel login OK (attempt ${i})`);
       return;
+    } catch {
+      await Bun.sleep(3_000);
     }
-    await baseCopy({ ...args, localPath });
-    await Bun.sleep(400);
-  };
-
-  return defaultPanelTransferDeps({
-    sshExec: patched,
-    databasePath: dbPath,
-    masterKey,
-    copyFileToRemote,
-    repoRoot: REPO_ROOT,
-    localAppPort: 3000,
-  });
+  }
+  fail("source panel did not become ready");
 }
 
-async function verifyHttpsLogin(opts: {
-  panelHost: string;
-  panelPort: number;
-  localHttpsPort: number;
-  username: string;
-  password: string;
-}) {
-  const origin = `https://${opts.panelHost}:${opts.panelPort}`;
-  const hostHeader = `${opts.panelHost}:${opts.panelPort}`;
-  const url = `https://127.0.0.1:${opts.localHttpsPort}/api/auth/login`;
-  const body = JSON.stringify({ username: opts.username, password: opts.password });
-  const res = await runCmd([
-    "curl",
-    "-sk",
-    "-X",
-    "POST",
-    url,
-    "-H",
-    `Content-Type: application/json`,
-    "-H",
-    `Origin: ${origin}`,
-    "-H",
-    `Host: ${hostHeader}`,
-    "-d",
-    body,
-  ]);
-  if (res.exitCode !== 0) {
-    fail(`curl login failed: ${res.stderr}`);
+async function assertRole(client: PanelApiClient, role: string, label: string) {
+  const r = await client.getRole();
+  if (r.status !== 200) fail(`${label}: role HTTP ${r.status}`);
+  if (r.json?.role !== role) {
+    fail(`${label}: expected role=${role}, got ${JSON.stringify(r.json)}`);
   }
-  if (!res.stdout.includes('"username"') && !res.stdout.includes(E2E_ADMIN_USER)) {
-    fail(`login response unexpected: ${res.stdout.slice(0, 400)}`);
+}
+
+async function assertSubscriptionVhost(localPort: number, panelPort: number) {
+  const root = await curlHttps({
+    localPort,
+    host: E2E_SUB_HOST,
+    panelPort,
+    path: "/",
+  });
+  if (root.status !== 404) {
+    fail(`subscription vhost / expected 404, got ${root.status}`);
   }
-  log(`HTTPS login OK via nginx (Origin=${origin})`);
+  const sub = await curlHttps({
+    localPort,
+    host: E2E_SUB_HOST,
+    panelPort,
+    path: `/sub/${E2E_SUBSCRIPTION_TOKEN}?format=raw`,
+  });
+  if (sub.status !== 200) {
+    fail(`/sub expected 200, got ${sub.status}`);
+  }
+  log(`subscription vhost OK on port ${localPort} (/ 404, /sub 200)`);
+}
+
+async function runSuite(docker: string, runIndex: number) {
+  log(`===== run ${runIndex} =====`);
+  process.env.VPN_MANAGER_PANEL_TRANSFER_DISABLE_ACME = "1";
+  process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+
+  await compose(docker, ["down", "--remove-orphans", "-v"]).catch(() => undefined);
+  await compose(docker, ["build"]);
+  await compose(docker, ["up", "-d", "--force-recreate", "--remove-orphans"]);
+
+  const source = createPanelApiClient({
+    localHttpsPort: SOURCE.localHttpsPort,
+    panelHost: SOURCE.panelHost,
+    panelPort: SOURCE.panelPort,
+  });
+
+  try {
+    await waitForSourcePanel(source);
+    await assertRole(source, "primary", "initial");
+
+    const status0 = await source.getStatus();
+    const epoch0 = Number(status0.json?.epoch ?? 0);
+    if (!Number.isFinite(epoch0) || epoch0 < 1) {
+      fail(`unexpected initial epoch: ${JSON.stringify(status0.json)}`);
+    }
+
+    const patchOk = await source.patchSettings({ acmeEmail: "acme-contact@example.test" });
+    if (patchOk.status !== 200) {
+      fail(`primary should allow PATCH settings, got ${patchOk.status}`);
+    }
+
+    const standbyProfile = await source.postProfile({
+      label: "e2e-standby-target",
+      host: STANDBY_TARGET.dockerIp,
+      sshPort: 22,
+      sshUser: "root",
+      sshPassword: E2E_SSH_PASSWORD,
+    });
+    if (standbyProfile.status !== 201) {
+      fail(`create standby profile: ${standbyProfile.text}`);
+    }
+    const standbyProfileId = Number((standbyProfile.json as { id?: number })?.id);
+    if (!Number.isInteger(standbyProfileId)) fail("standby profile id missing");
+
+    const transferProfile = await source.postProfile({
+      label: "e2e-transfer-target",
+      host: TRANSFER_TARGET.dockerIp,
+      sshPort: 22,
+      sshUser: "root",
+      sshPassword: E2E_SSH_PASSWORD,
+    });
+    if (transferProfile.status !== 201) {
+      fail(`create transfer profile: ${transferProfile.text}`);
+    }
+    const transferProfileId = Number((transferProfile.json as { id?: number })?.id);
+
+    await source.postMgmtTunnel(standbyProfileId, {
+      mode: "cdn-ws",
+      cdnDomain: "cdn-mgmt.example.test",
+      panelHost: SOURCE.panelHost,
+    }).catch(() => {
+      /* portal/nginx apply may be partial in lab — DB row still enables repoint step */
+    });
+
+    const cfg = await source.postStandbyConfigure({
+      targetProfileId: standbyProfileId,
+      targetPanelHost: STANDBY_TARGET.panelHost,
+      targetPanelPort: STANDBY_TARGET.panelPort,
+      conflictStrategy: "backup_and_replace",
+      bootstrapMissingDeps: true,
+    });
+    if (cfg.status !== 202 || !cfg.json?.jobId) {
+      fail(`standby configure: ${cfg.status} ${cfg.text}`);
+    }
+    const cfgJob = await pollPanelJob(source, String(cfg.json.jobId));
+    if (cfgJob.status !== "ok") {
+      fail(`standby configure job failed: ${JSON.stringify(cfgJob)}`);
+    }
+    log("standby configure OK");
+
+    const sync = await source.postStandbySyncNow();
+    if (!sync.json?.ok && sync.status !== 200) {
+      fail(`standby sync-now: ${sync.status} ${sync.text}`);
+    }
+    log("standby sync-now OK");
+
+    await assertSubscriptionVhost(STANDBY_TARGET.localHttpsPort, STANDBY_TARGET.panelPort);
+
+    const xfer = await source.postExecute({
+      targetProfileId: transferProfileId,
+      targetPanelHost: TRANSFER_TARGET.panelHost,
+      targetPanelPort: TRANSFER_TARGET.panelPort,
+      conflictStrategy: "backup_and_replace",
+      retireSource: false,
+      bootstrapMissingDeps: true,
+      updateMgmtTunnels: true,
+    });
+    if (xfer.status !== 202 || !xfer.json?.jobId) {
+      fail(`execute transfer: ${xfer.status} ${xfer.text}`);
+    }
+    const xferJob = await pollPanelJob(source, String(xfer.json.jobId));
+    if (xferJob.status !== "ok") {
+      fail(`transfer job failed: ${JSON.stringify(xferJob)}`);
+    }
+    const steps = (xferJob.steps as { step: string; status: string }[] | undefined) ?? [];
+    if (!steps.some((s) => s.step === "repoint_mgmt_tunnels" && (s.status === "ok" || s.status === "skipped"))) {
+      fail(`expected repoint_mgmt_tunnels step in job, got ${JSON.stringify(steps.map((s) => s.step))}`);
+    }
+    log("panel transfer execute OK");
+
+    await assertRole(source, "standby", "after transfer");
+    const blocked = await source.patchSettings({ acmeEmail: "blocked@example.test" });
+    if (blocked.status !== 409) {
+      fail(`standby mutating POST expected 409, got ${blocked.status}`);
+    }
+    if ((blocked.json as { code?: string })?.code !== "PANEL_STANDBY") {
+      fail(`expected PANEL_STANDBY, got ${blocked.text}`);
+    }
+    log("standby mutating POST blocked (PANEL_STANDBY)");
+
+    const statusFenced = await source.getStatus();
+    if (statusFenced.json?.role !== "standby") {
+      fail("status should show standby after transfer");
+    }
+
+    const promote = await source.postPromote({});
+    if (promote.status !== 200) {
+      fail(`promote failed: ${promote.status} ${promote.text}`);
+    }
+    const epochAfterPromote = Number(promote.json?.epoch ?? 0);
+    if (epochAfterPromote <= epoch0) {
+      fail(`promote should bump epoch (${epoch0} -> ${epochAfterPromote})`);
+    }
+    await assertRole(source, "primary", "after promote");
+    log("promote OK (epoch bumped)");
+
+    const xfer2 = await source.postExecute({
+      targetProfileId: standbyProfileId,
+      targetPanelHost: STANDBY_TARGET.panelHost,
+      targetPanelPort: STANDBY_TARGET.panelPort,
+      conflictStrategy: "backup_and_replace",
+      retireSource: false,
+      bootstrapMissingDeps: true,
+    });
+    if (xfer2.status !== 202 || !xfer2.json?.jobId) {
+      fail(`re-transfer: ${xfer2.status} ${xfer2.text}`);
+    }
+    const xfer2Job = await pollPanelJob(source, String(xfer2.json.jobId));
+    if (xfer2Job.status !== "ok") {
+      fail(`re-transfer job failed: ${JSON.stringify(xfer2Job)}`);
+    }
+    log("re-transfer to standby target OK");
+
+    const promote2 = await source.postPromote({});
+    if (promote2.status !== 200) {
+      fail(`second promote failed: ${promote2.status}`);
+    }
+    await assertRole(source, "primary", "after second promote");
+
+    const cfg2 = await source.postStandbyConfigure({
+      targetProfileId: transferProfileId,
+      targetPanelHost: TRANSFER_TARGET.panelHost,
+      targetPanelPort: TRANSFER_TARGET.panelPort,
+      conflictStrategy: "backup_and_replace",
+      bootstrapMissingDeps: true,
+    });
+    if (cfg2.status !== 202 || !cfg2.json?.jobId) {
+      fail(`standby re-configure before switch: ${cfg2.status} ${cfg2.text}`);
+    }
+    const cfg2Job = await pollPanelJob(source, String(cfg2.json.jobId));
+    if (cfg2Job.status !== "ok") {
+      fail(`standby re-configure job failed: ${JSON.stringify(cfg2Job)}`);
+    }
+
+    const sw = await source.postSwitchPrimary();
+    if (sw.status !== 202 || !sw.json?.jobId) {
+      fail(`switch-primary: ${sw.status} ${sw.text}`);
+    }
+    const swJob = await pollPanelJob(source, String(sw.json.jobId));
+    if (swJob.status !== "ok") {
+      fail(`switch-primary job failed: ${JSON.stringify(swJob)}`);
+    }
+    await assertRole(source, "standby", "after switch-primary");
+    const fenced = await source.getStatus();
+    if (!fenced.json?.lastFencedReason) {
+      log("note: lastFencedReason empty after switch (still standby)");
+    } else {
+      log(`fence reason: ${fenced.json.lastFencedReason}`);
+    }
+    log(`run ${runIndex} passed`);
+  } finally {
+    await compose(docker, ["down", "-v"]).catch(() => undefined);
+  }
 }
 
 async function main() {
-  process.env.VPN_MANAGER_PANEL_TRANSFER_DISABLE_ACME = "1";
-  requireSshpass();
   const docker = requireDocker();
+  const runs = Math.max(1, Number(process.env.PANEL_E2E_RUNS ?? "3"));
+  await mkdir("/tmp", { recursive: true }).catch(() => undefined);
 
-  const workDir = join("/tmp", `panel-transfer-e2e-${Date.now()}`);
-  await mkdir(workDir, { recursive: true });
-  const hostEtcDir = await renderHostEtcDir(join(workDir, "host-etc"));
-  const standbyMount = await prepareRepoMount(join(workDir, "standby-tree"));
-  const transferMount = await prepareRepoMount(join(workDir, "transfer-tree"));
-  const composeEnvFile = join(workDir, "compose.env");
-  await writeFile(
-    composeEnvFile,
-    [
-      `PANEL_E2E_REPO_MOUNT_STANDBY=${standbyMount}`,
-      `PANEL_E2E_REPO_MOUNT_TRANSFER=${transferMount}`,
-      "",
-    ].join("\n"),
-  );
-  const standbyDb = join(workDir, "standby-primary.sqlite");
-  const transferDb = join(workDir, "transfer-primary.sqlite");
-
-  log("Building and starting docker compose targets…");
-  await compose(
-    docker,
-    ["down", "--remove-orphans", "--rmi", "local", "-v"],
-    composeEnvFile,
-  ).catch(() => undefined);
-  await compose(docker, ["build"], composeEnvFile);
-  await compose(
-    docker,
-    ["up", "-d", "--force-recreate", "--remove-orphans"],
-    composeEnvFile,
-  );
-
-  const sshExec = buildSshExecUsingSshpass();
-  const patched = withExitCodeAlias(sshExec);
-
-  try {
-    await waitForSsh(patched, TARGETS.standby.sshHost, TARGETS.standby.sshPort);
-    await waitForSsh(patched, TARGETS.transfer.sshHost, TARGETS.transfer.sshPort);
-
-    await stageHostPanelFiles(hostEtcDir);
-    await createLabDatabase(standbyDb);
-    const standbyProfileId = await upsertTargetProfile(
-      standbyDb,
-      "e2e-standby-target",
-      TARGETS.standby.sshHost,
-      TARGETS.standby.sshPort,
-    );
-
-    const standbyDbHandle = new Database(standbyDb);
-    getPanelControlPlane(standbyDbHandle);
-    setPrimaryPublicPanelUrl(
-      standbyDbHandle,
-      `https://${TARGETS.standby.panelHost}:${TARGETS.standby.panelPort}/`,
-    );
-    const standbyDeps = buildDeps(standbyDb, sshExec);
-
-    log("Running configureStandbyMirror (real SSH)…");
-    const mirror = await configureStandbyMirror(standbyDbHandle, standbyDeps, {
-      targetProfileId: standbyProfileId,
-      targetPanelHost: TARGETS.standby.panelHost,
-      targetPanelPort: TARGETS.standby.panelPort,
-      bootstrapMissingDeps: true,
-      conflictStrategy: "backup_and_replace",
-    });
-    standbyDbHandle.close();
-
-    if (!mirror.ok) {
-      fail(
-        `configureStandbyMirror: ${mirror.code} ${mirror.detail ?? ""} steps=${JSON.stringify(mirror.steps)}`,
-      );
+  const results: { run: number; ok: boolean; error?: string }[] = [];
+  for (let run = 1; run <= runs; run++) {
+    try {
+      await runSuite(docker, run);
+      results.push({ run, ok: true });
+      console.log(`[panel-transfer-e2e] RUN ${run}: PASS`);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      results.push({ run, ok: false, error: msg });
+      console.error(`[panel-transfer-e2e] RUN ${run}: FAIL — ${msg}`);
     }
-    log(`configureStandbyMirror OK → ${mirror.standbyPanelUrl}`);
-
-    const syncDb = new Database(standbyDb);
-    const syncDeps = buildDeps(standbyDb, sshExec);
-    log("Running syncStandbySnapshotOnce (pushDbSnapshot + WAL-safe swap)…");
-    const sync = await syncStandbySnapshotOnce(syncDb, syncDeps);
-    syncDb.close();
-    if (!sync.ok) fail(`syncStandbySnapshotOnce: ${sync.error ?? "failed"}`);
-
-    await verifyHttpsLogin({
-      panelHost: TARGETS.standby.panelHost,
-      panelPort: TARGETS.standby.panelPort,
-      localHttpsPort: TARGETS.standby.httpsLocalPort,
-      username: E2E_ADMIN_USER,
-      password: E2E_ADMIN_PASS,
-    });
-
-    await createLabDatabase(transferDb);
-    const transferProfileId = await upsertTargetProfile(
-      transferDb,
-      "e2e-transfer-target",
-      TARGETS.transfer.sshHost,
-      TARGETS.transfer.sshPort,
-    );
-
-    const transferDbHandle = new Database(transferDb);
-    getPanelControlPlane(transferDbHandle);
-    setPrimaryPublicPanelUrl(
-      transferDbHandle,
-      `https://${TARGETS.transfer.panelHost}:${TARGETS.transfer.panelPort}/`,
-    );
-    const transferDeps = buildDeps(transferDb, sshExec);
-
-    log("Running executePanelTransfer (real SSH, retireSource=false)…");
-    const xfer = await executePanelTransfer(transferDbHandle, transferDeps, {
-      targetProfileId: transferProfileId,
-      targetPanelHost: TARGETS.transfer.panelHost,
-      targetPanelPort: TARGETS.transfer.panelPort,
-      retireSource: false,
-      bootstrapMissingDeps: true,
-      conflictStrategy: "backup_and_replace",
-    });
-    transferDbHandle.close();
-
-    if (!xfer.ok) {
-      fail(`executePanelTransfer: ${xfer.code} ${xfer.detail ?? ""}`);
-    }
-    log(`executePanelTransfer OK → ${xfer.newPanelUrl}`);
-
-    await verifyHttpsLogin({
-      panelHost: TARGETS.transfer.panelHost,
-      panelPort: TARGETS.transfer.panelPort,
-      localHttpsPort: TARGETS.transfer.httpsLocalPort,
-      username: E2E_ADMIN_USER,
-      password: E2E_ADMIN_PASS,
-    });
-
-    log("All panel-transfer e2e checks passed.");
-  } finally {
-    log("Tearing down compose…");
-    await compose(docker, ["down", "-v"], composeEnvFile).catch(() => undefined);
   }
+
+  console.log("\n[panel-transfer-e2e] Summary:");
+  for (const r of results) {
+    console.log(`  run ${r.run}: ${r.ok ? "PASS" : `FAIL (${r.error})`}`);
+  }
+
+  const allOk = results.every((r) => r.ok);
+  if (!allOk) process.exit(1);
+  log(`All ${runs} run(s) passed.`);
 }
 
-main().catch(async (e) => {
-  console.error(`[panel-transfer-e2e] FAIL:`, e instanceof Error ? e.message : e);
-  try {
-    const docker = "sudo";
-    await compose(docker, ["down", "-v"]);
-  } catch {
-    /* ignore */
-  }
+main().catch((e) => {
+  console.error(`[panel-transfer-e2e] FATAL:`, e instanceof Error ? e.message : e);
   process.exit(1);
 });

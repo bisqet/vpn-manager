@@ -39,14 +39,16 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y ${BOOTSTRAP_APT_PACKAGES} < /d
     parts.push(`if ! command -v bun >/dev/null 2>&1; then
   curl -fsSL https://bun.sh/install < /dev/null | bash
 fi
-if [ -x /root/.bun/bin/bun ] && [ ! -e /usr/local/bin/bun ]; then
-  ln -sf /root/.bun/bin/bun /usr/local/bin/bun
-elif [ -x /root/.bun/bin/bun ]; then
-  ln -sf /root/.bun/bin/bun /usr/local/bin/bun
+BUN_SRC=$(command -v bun 2>/dev/null || true)
+if [ -z "$BUN_SRC" ] && [ -x /root/.bun/bin/bun ]; then BUN_SRC=/root/.bun/bin/bun; fi
+if [ -n "$BUN_SRC" ] && [ ! -e /usr/local/bin/bun ]; then
+  ln -sf "$BUN_SRC" /usr/local/bin/bun
 fi`);
   } else {
-    parts.push(`if [ -x /root/.bun/bin/bun ] && [ ! -e /usr/local/bin/bun ]; then
-  ln -sf /root/.bun/bin/bun /usr/local/bin/bun
+    parts.push(`BUN_SRC=$(command -v bun 2>/dev/null || true)
+if [ -z "$BUN_SRC" ] && [ -x /root/.bun/bin/bun ]; then BUN_SRC=/root/.bun/bin/bun; fi
+if [ -n "$BUN_SRC" ] && [ ! -e /usr/local/bin/bun ]; then
+  ln -sf "$BUN_SRC" /usr/local/bin/bun
 fi`);
   }
   parts.push('echo "BOOTSTRAP_DEPS_OK"');
@@ -59,16 +61,35 @@ export function renderStageCodeScript(remoteBundle: string): string {
 install -d -m 755 /opt/vpn-manager
 cd /opt/vpn-manager
 if [ -d .git ]; then
-  git fetch '${escapedBundle}' HEAD
+  git fetch '${escapedBundle}' HEAD < /dev/null
   git checkout -f FETCH_HEAD
-elif git clone '${escapedBundle}' . 2>/dev/null; then
+elif git clone '${escapedBundle}' . 2>/dev/null < /dev/null; then
   git checkout -f HEAD
 else
   find /opt/vpn-manager -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-  git clone '${escapedBundle}' .
+  git clone '${escapedBundle}' . < /dev/null
   git checkout -f HEAD
 fi
 export PATH="/root/.bun/bin:/usr/local/bin:$PATH"
+if bun install --frozen-lockfile < /dev/null 2>/dev/null; then echo BUN_INSTALL_MODE=frozen; else bun install < /dev/null; fi
+rm -rf apps/web/dist
+bun --cwd apps/web build < /dev/null
+echo STAGE_CODE_OK`;
+}
+
+export function renderStageCodeFromArchiveScript(remoteArchive: string, commitSha: string): string {
+  const escapedArchive = remoteArchive.replace(/'/g, "'\\''");
+  const escapedSha = commitSha.replace(/'/g, "'\\''");
+  return `set -euo pipefail
+mkdir -p /opt/vpn-manager
+find /opt/vpn-manager -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+tar -xzf '${escapedArchive}' -C /opt/vpn-manager
+echo '${escapedSha}' > /opt/vpn-manager/.vpn-manager-staged-commit
+export PATH="/root/.bun/bin:/usr/local/bin:$PATH"
+BUN_SRC=$(command -v bun 2>/dev/null || true)
+if [ -z "$BUN_SRC" ] && [ -x /root/.bun/bin/bun ]; then BUN_SRC=/root/.bun/bin/bun; fi
+if [ -n "$BUN_SRC" ] && [ ! -e /usr/local/bin/bun ]; then ln -sf "$BUN_SRC" /usr/local/bin/bun; fi
+cd /opt/vpn-manager
 if bun install --frozen-lockfile < /dev/null 2>/dev/null; then echo BUN_INSTALL_MODE=frozen; else bun install < /dev/null; fi
 rm -rf apps/web/dist
 bun --cwd apps/web build < /dev/null
