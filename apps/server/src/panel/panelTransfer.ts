@@ -7,7 +7,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAppSettings, resolveEffectiveSubscriptionBaseUrl } from "../db/appSettings";
 import { ipToSslipIo } from "../relay/chainLink";
-import { normalizeWebBasePathSlug, webBasePathPrefix } from "../security/webBasePath";
+import { normalizeWebBasePathSlug } from "../security/webBasePath";
 import { execSshWithMgmtTunnelFallback } from "../vpn/mgmtTunnelTransport";
 import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
 import type { SshExecFn } from "../vpn/sshExec";
