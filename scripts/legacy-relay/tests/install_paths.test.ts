@@ -232,6 +232,43 @@ describe("install path: nginx subs-alt", () => {
     expect(readFileSync(reloadLog, "utf8").split("\n").filter(Boolean).length).toBeGreaterThan(0);
   });
 
+  test("reinstall rolls back ensure script and state files when systemctl enable fails", () => {
+    const root = mkRoot();
+    const shared = join(root, "etc/nginx/snippets/shared.conf");
+    writeFileSync(shared, "server { listen 80; }\n");
+    writeStub(root, "nginx-test", "#!/bin/sh\nexit 0\n");
+    writeStub(root, "nginx-reload", "#!/bin/sh\nexit 0\n");
+    const envBase = {
+      ...process.env,
+      LEGACY_RELAY_ROOT: root,
+      SYSTEMCTL_CMD: join(root, "bin/systemctl"),
+      NGINX_TEST_CMD: join(root, "bin/nginx-test"),
+      NGINX_RELOAD_CMD: join(root, "bin/nginx-reload"),
+    };
+    writeStub(root, "systemctl", "#!/bin/sh\nexit 0\n");
+
+    expect(spawnSync("bash", [NGINX_INSTALL, shared, "subs.example.test"], { encoding: "utf8", env: envBase }).status).toBe(0);
+
+    const installedEnsure = join(root, "usr/local/bin/ensure-vpn-subs-alt-include.sh");
+    const envFile = join(root, "var/lib/vpn-subs-alt/ensure.env");
+    const installConf = join(root, "var/lib/vpn-subs-alt/install.conf");
+    writeFileSync(installedEnsure, "# prior-ensure-marker\n");
+    writeFileSync(envFile, "PRIOR_ENV=1\n");
+    writeFileSync(installConf, "PRIOR_INSTALL=1\n");
+
+    writeStub(
+      root,
+      "systemctl",
+      '#!/bin/sh\nif echo "$@" | grep -q enable && echo "$@" | grep -q vpn-subs-alt; then exit 1; fi\nexit 0\n',
+    );
+
+    const fail = spawnSync("bash", [NGINX_INSTALL, shared, "other.example.test"], { encoding: "utf8", env: envBase });
+    expect(fail.status).not.toBe(0);
+    expect(readFileSync(installedEnsure, "utf8")).toBe("# prior-ensure-marker\n");
+    expect(readFileSync(envFile, "utf8")).toBe("PRIOR_ENV=1\n");
+    expect(readFileSync(installConf, "utf8")).toBe("PRIOR_INSTALL=1\n");
+  });
+
   test("fresh install rolls back when systemctl enable fails", () => {
     const root = mkRoot();
     const shared = join(root, "etc/nginx/snippets/shared.conf");
@@ -289,6 +326,42 @@ describe("install path: CDN xray profile patch", () => {
     expect(finalText.startsWith("# keep-me\n")).toBe(true);
     expect(finalText).toContain('json.dumps([px],ensure_ascii=False)');
     expect(existsSync(join(dir, "cdn_xray_profile.py"))).toBe(false);
+  });
+
+  test("reinstall succeeds without leaving staged module backup files", () => {
+    const dir = mkdtempSync(join(tmpdir(), "legacy-relay-xray-reinstall-"));
+    tempDirs.push(dir);
+    const rollbackDir = join(dir, "rollback");
+    mkdirSync(rollbackDir, { recursive: true });
+    cpSync(FIXTURE_BUILD, join(dir, "build.py"));
+    const env = { ...process.env, LEGACY_RELAY_ROLLBACK_DIR: rollbackDir };
+    expect(spawnSync("bash", [XRAY_INSTALL, dir], { encoding: "utf8", env }).status).toBe(0);
+    expect(spawnSync("bash", [XRAY_INSTALL, dir], { encoding: "utf8", env }).status).toBe(0);
+    expect(existsSync(join(rollbackDir, "cdn_xray_profile.py.bak"))).toBe(false);
+  });
+
+  test("failed reinstall keeps pre-existing build.py backup bytes", () => {
+    const dir = mkdtempSync(join(tmpdir(), "legacy-relay-xray-keep-bak-"));
+    tempDirs.push(dir);
+    writeFileSync(join(dir, "build.py"), "def cdn_link(u):\n  raise RuntimeError('broken')\n");
+    const backup = join(dir, "build.py.vpnmgr-legacy-relay.bak");
+    writeFileSync(backup, "operator-preserved-backup\n");
+    const r = spawnSync("bash", [XRAY_INSTALL, dir], { encoding: "utf8" });
+    expect(r.status).not.toBe(0);
+    expect(readFileSync(backup, "utf8")).toBe("operator-preserved-backup\n");
+  });
+
+  test("installed cdn_xray_profile.py matches build.py owner and mode", () => {
+    const dir = mkdtempSync(join(tmpdir(), "legacy-relay-xray-owner-"));
+    tempDirs.push(dir);
+    cpSync(FIXTURE_BUILD, join(dir, "build.py"));
+    chmodSync(join(dir, "build.py"), 0o600);
+    const buildStat = statSync(join(dir, "build.py"));
+    expect(spawnSync("bash", [XRAY_INSTALL, dir], { encoding: "utf8" }).status).toBe(0);
+    const moduleStat = statSync(join(dir, "cdn_xray_profile.py"));
+    expect(moduleStat.mode & 0o777).toBe(buildStat.mode & 0o777);
+    expect(moduleStat.uid).toBe(buildStat.uid);
+    expect(moduleStat.gid).toBe(buildStat.gid);
   });
 
   test("uninstall keeps module when unpatch fails", () => {

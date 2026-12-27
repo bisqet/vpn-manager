@@ -1,13 +1,15 @@
 import { freedomLoopbackRedirect } from "../relay/xrayTieredBackbone/renderBackboneXray";
 import {
   DEFAULT_MGMT_CDN_ORIGIN_PORT,
-  DEFAULT_MGMT_CDN_PATH,
   DEFAULT_MGMT_REALITY_PORT,
   DEFAULT_MGMT_REALITY_SNI,
   type EnabledTunnelWithSshPort,
   type MgmtTunnelPanelSettings,
   type ProfileMgmtTunnelRow,
 } from "./mgmtTunnelDb";
+import { normalizeCdnPath } from "./mgmtTunnelCdnPath";
+
+export { normalizeCdnPath } from "./mgmtTunnelCdnPath";
 
 export const MGMT_PORTAL_CONFIG_PATH = "/etc/vpn-manager-mgmt/portal.json";
 export const MGMT_PORTAL_SERVICE_NAME = "vpn-manager-mgmt-portal.service";
@@ -73,12 +75,6 @@ function mgmtVlessDialOutbound(opts: {
   };
 }
 
-export function normalizeCdnPath(raw: string | null | undefined): string {
-  const trimmed = (raw ?? "").trim();
-  if (!trimmed) return DEFAULT_MGMT_CDN_PATH;
-  return trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
-}
-
 export function renderMgmtPortalXrayConfig(
   tunnels: readonly EnabledTunnelWithSshPort[],
   panel: MgmtTunnelPanelSettings,
@@ -128,7 +124,7 @@ export function renderMgmtPortalXrayConfig(
       realityTunnels.push(t);
     } else if (t.mode === "cdn-ws") {
       const originPort = t.cdn_origin_port ?? panel.cdnOriginPort ?? DEFAULT_MGMT_CDN_ORIGIN_PORT;
-      const cdnPath = normalizeCdnPath(t.cdn_path);
+      const cdnPath = normalizeCdnPath(panel.cdnPath ?? t.cdn_path);
       const key = `${originPort}|${cdnPath}`;
       let group = cdnGroups.get(key);
       if (!group) {

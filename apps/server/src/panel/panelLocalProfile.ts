@@ -41,6 +41,32 @@ export function profileIdForPanelHost(
   return match?.id ?? null;
 }
 
+/** Match local machine to a vpn_profiles row by host / panel_hostname vs local IPs only (no SSH). */
+export async function findLocalProfileIdByHostIpOnly(
+  db: Database,
+  localExec: LocalProfileLookupDeps["localExec"],
+): Promise<number | null> {
+  const localIps = new Set<string>(["127.0.0.1"]);
+  try {
+    const ipRes = await localExec({ cmd: ["bash", "-c", "hostname -I"], timeoutMs: 5_000 });
+    for (const ip of ipRes.stdout.trim().split(/\s+/)) {
+      if (ip) localIps.add(ip);
+    }
+  } catch {
+    /* ignore */
+  }
+  const profiles = db
+    .query<{ id: number; host: string; panel_hostname: string }, []>(
+      `SELECT id, host, panel_hostname FROM vpn_profiles`,
+    )
+    .all();
+  for (const p of profiles) {
+    if (p.host && localIps.has(p.host)) return p.id;
+    if (p.panel_hostname && localIps.has(p.panel_hostname)) return p.id;
+  }
+  return null;
+}
+
 /** Match local machine to a vpn_profiles row (IP / machine-id only; not identity file or URL). */
 export async function findLocalProfileIdByMachineOrIp(
   db: Database,

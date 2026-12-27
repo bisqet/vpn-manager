@@ -368,16 +368,24 @@ cmd_install() {
   watch_dir="$(dirname "$shared_snippet")"
 
   local had_alt=0 had_path=0 had_service=0 had_timer=0
+  local had_ensure=0 had_env=0 had_install_conf=0
   [[ -f "$ALT_SNIPPET_PATH" ]] && had_alt=1
   [[ -f "${SYSTEMD_UNIT_DIR}/${PATH_UNIT}" ]] && had_path=1
   [[ -f "${SYSTEMD_UNIT_DIR}/${SERVICE_UNIT}" ]] && had_service=1
   [[ -f "${SYSTEMD_UNIT_DIR}/${TIMER_UNIT}" ]] && had_timer=1
+  [[ -f "$ENSURE_SCRIPT" ]] && had_ensure=1
+  [[ -f "$ENV_FILE" ]] && had_env=1
+  [[ -f "$INSTALL_CONF" ]] && had_install_conf=1
 
   local alt_backup="" path_backup="" service_backup="" timer_backup=""
+  local ensure_backup="" env_backup="" install_conf_backup=""
   ((had_alt)) && alt_backup="$(legacy_relay_stage_backup "$ALT_SNIPPET_PATH")"
   ((had_path)) && path_backup="$(legacy_relay_stage_backup "${SYSTEMD_UNIT_DIR}/${PATH_UNIT}")"
   ((had_service)) && service_backup="$(legacy_relay_stage_backup "${SYSTEMD_UNIT_DIR}/${SERVICE_UNIT}")"
   ((had_timer)) && timer_backup="$(legacy_relay_stage_backup "${SYSTEMD_UNIT_DIR}/${TIMER_UNIT}")"
+  ((had_ensure)) && ensure_backup="$(legacy_relay_stage_backup "$ENSURE_SCRIPT")"
+  ((had_env)) && env_backup="$(legacy_relay_stage_backup "$ENV_FILE")"
+  ((had_install_conf)) && install_conf_backup="$(legacy_relay_stage_backup "$INSTALL_CONF")"
 
   rollback() {
     [[ -n "$alt_backup" ]] && legacy_relay_restore_backup "$ALT_SNIPPET_PATH" "$alt_backup"
@@ -394,7 +402,24 @@ cmd_install() {
     if ((had_alt == 0)); then
       rm -f "$ALT_SNIPPET_PATH"
     fi
-    rm -f "$ENSURE_SCRIPT" "$ENV_FILE" "$INSTALL_CONF"
+    if ((had_ensure)); then
+      [[ -n "$ensure_backup" ]] && legacy_relay_restore_backup "$ENSURE_SCRIPT" "$ensure_backup"
+      legacy_relay_remove_backup "$ensure_backup"
+    else
+      rm -f "$ENSURE_SCRIPT"
+    fi
+    if ((had_env)); then
+      [[ -n "$env_backup" ]] && legacy_relay_restore_backup "$ENV_FILE" "$env_backup"
+      legacy_relay_remove_backup "$env_backup"
+    else
+      rm -f "$ENV_FILE"
+    fi
+    if ((had_install_conf)); then
+      [[ -n "$install_conf_backup" ]] && legacy_relay_restore_backup "$INSTALL_CONF" "$install_conf_backup"
+      legacy_relay_remove_backup "$install_conf_backup"
+    else
+      rm -f "$INSTALL_CONF"
+    fi
     "${SYSTEMCTL}" daemon-reload 2>/dev/null || true
   }
   trap rollback ERR
@@ -426,6 +451,9 @@ cmd_install() {
   legacy_relay_remove_backup "$path_backup"
   legacy_relay_remove_backup "$service_backup"
   legacy_relay_remove_backup "$timer_backup"
+  legacy_relay_remove_backup "$ensure_backup"
+  legacy_relay_remove_backup "$env_backup"
+  legacy_relay_remove_backup "$install_conf_backup"
   trap - ERR
   echo "Installed nginx subs-alt for host ${allowed_host} -> ${upstream}"
 }

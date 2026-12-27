@@ -70,6 +70,18 @@ legacy_relay_remove_backup() {
   fi
 }
 
+legacy_relay_copy_preserving_ref() {
+  local src="$1"
+  local dst="$2"
+  local ref="$3"
+  local mode owner
+  mode="$(stat -c '%a' "$ref")"
+  owner="$(stat -c '%u:%g' "$ref")"
+  cp "$src" "$dst"
+  chown "$owner" "$dst" 2>/dev/null || true
+  chmod "$mode" "$dst"
+}
+
 legacy_relay_write_atomic() {
   local target="$1"
   local dir mode owner tmp

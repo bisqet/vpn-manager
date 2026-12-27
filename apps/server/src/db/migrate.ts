@@ -12,6 +12,7 @@ import { migrateUserTrafficStatsIfNeeded } from "./migrateUserTrafficStats";
 import { migrateSecurityHardeningIfNeeded } from "./migrateSecurityHardening";
 import { migrateDiscordMonitoringIfNeeded } from "./migrateDiscordMonitoring";
 import { migrateMgmtTunnelsIfNeeded } from "./migrateMgmtTunnels";
+import { migrateMgmtTunnelPanelCdnPathIfNeeded } from "./migrateMgmtTunnelPanelCdnPath";
 import { migrateObservabilityIfNeeded } from "./migrateObservability";
 import { migrateChainEnabledRelayProfilesIfNeeded } from "./migrateChainEnabledRelayProfiles";
 import { migrateHostPortAllocationsIfNeeded } from "./migrateHostPortAllocations";
@@ -37,6 +38,7 @@ export function migrate(db: Database): void {
   migrateVpnProfileServerStatusIfNeeded(db);
   migrateSecurityHardeningIfNeeded(db);
   migrateMgmtTunnelsIfNeeded(db);
+  migrateMgmtTunnelPanelCdnPathIfNeeded(db);
   migrateObservabilityIfNeeded(db);
   migrateChainEnabledRelayProfilesIfNeeded(db);
   migrateHostPortAllocationsIfNeeded(db);

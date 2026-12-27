@@ -54,4 +54,5 @@ VPN Manager is a monorepo with two apps — a Hono API server (`apps/server`, po
 - **Live browser SSH** can be enabled with an **empty ACME email** in app settings when validation allows; optional ACME contact is not documented here as requiring any particular TLS stack.
 - Per-hop routing **`default_action`** allows **`use_chain`**, **`direct`**, and **`block`**; the **terminal hop** in a chain must not default to **`use_chain`** (only **`direct`** or **`block`**).
 - **Panel client links:** VLESS/subscription outputs are **regenerated on each open** for now; longer-lived **profile or subscription management** for those links is planned as a later change.
+- **CDN management tunnel WebSocket path:** All `cdn-ws` management tunnels on one panel share a single randomly generated path (stored on `mgmt_tunnel_panel_settings.cdn_path`), not a fixed `/mgmt-tunnel`.
 - When **`VPN_MANAGER_PANEL_TLS_INSECURE`** is enabled, server-side panel HTTP clients should **use HTTP** and/or **retry with HTTP after HTTPS fails**, instead of forcing HTTPS-only access to the panel.
