@@ -238,8 +238,6 @@ export async function repointMgmtTunnels(opts: {
   cutoverAlreadySucceeded?: boolean;
   /** Test hook: override SSH banner probe on new primary. */
   bannerProbe?: LocalPortProbeFn;
-  /** Delay after scheduling repoint before banner probe (default 7s). */
-  postScheduleDelayMs?: number;
 }): Promise<RepointMgmtTunnelResult> {
   const warnings: string[] = [];
   const perTunnel: RepointMgmtTunnelResult["perTunnel"] = [];
@@ -571,7 +569,10 @@ export async function repointMgmtTunnels(opts: {
     return `host=${host} port=${port} local_port=${localPort}`;
   }
 
-  const concurrentResults = await Promise.all(tunnelRows.map((row) => repointOneTunnel(row)));
+  const concurrentResults = await Promise.all(
+    [...tunnelRows].map((row) => repointOneTunnel(row)),
+  );
+  concurrentResults.sort((a, b) => a.profileId - b.profileId);
   perTunnel.push(...concurrentResults);
 
   const failed = perTunnel.filter((p) => !p.ok);

@@ -77,15 +77,15 @@ bun --cwd apps/web build < /dev/null
 echo STAGE_CODE_OK`;
 }
 
-/** Read staged commit on a panel host: marker file first, else git HEAD under /opt/vpn-manager. */
+/** Read staged commit on a panel host: git HEAD when present, else marker (matches local resolve order). */
 export function renderReadRemoteStagedCommitScript(): string {
   return `set -euo pipefail
-if [ -f /opt/vpn-manager/.vpn-manager-staged-commit ]; then
-  tr -d ' \\n\\r\\t' < /opt/vpn-manager/.vpn-manager-staged-commit
-  exit 0
-fi
 if [ -d /opt/vpn-manager/.git ]; then
   git -C /opt/vpn-manager rev-parse HEAD
+  exit 0
+fi
+if [ -f /opt/vpn-manager/.vpn-manager-staged-commit ]; then
+  tr -d ' \\n\\r\\t' < /opt/vpn-manager/.vpn-manager-staged-commit
   exit 0
 fi
 exit 1

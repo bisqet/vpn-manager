@@ -424,6 +424,15 @@ export function panelTransferRoutes(db: Database, opts: PanelTransferRouteOption
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         failPanelTransferJob(jobId, msg);
+        const failed = getPanelTransferJob(jobId);
+        const startedMs = failed?.startedAt ? Date.parse(failed.startedAt) : Date.now();
+        recordLastPromote(db, {
+          at: new Date().toISOString(),
+          jobId,
+          durationMs: Math.max(0, Date.now() - startedMs),
+          steps: failed?.steps ?? [],
+          result: { error: msg, warnings: [] },
+        });
       }
     })();
     return c.json({ jobId, status: "running" }, 202);

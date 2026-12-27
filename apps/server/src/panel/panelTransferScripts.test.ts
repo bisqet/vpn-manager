@@ -47,12 +47,12 @@ describe("panelTransferScripts", () => {
     expect(script).toContain("bun --cwd apps/web build");
   });
 
-  test("renderReadRemoteStagedCommitScript prefers marker over git", () => {
+  test("renderReadRemoteStagedCommitScript prefers git over marker when both exist", () => {
     const script = renderReadRemoteStagedCommitScript();
     expect(script).toContain("/opt/vpn-manager/.vpn-manager-staged-commit");
     expect(script).toContain("git -C /opt/vpn-manager rev-parse HEAD");
-    expect(script.indexOf(".vpn-manager-staged-commit")).toBeLessThan(
-      script.indexOf("rev-parse HEAD"),
+    expect(script.indexOf("rev-parse HEAD")).toBeLessThan(
+      script.indexOf(".vpn-manager-staged-commit"),
     );
   });
 

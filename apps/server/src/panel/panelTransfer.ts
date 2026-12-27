@@ -765,29 +765,60 @@ export async function resolveLocalCommitSha(
 const STAGE_ARCHIVE_TAR_EXCLUDES = [
   "node_modules",
   "apps/web/dist",
+  "dist",
+  "build",
   ".vpn-manager-staged-commit",
   ".env",
+  ".env.*",
+  "data",
+  "apps/server/data",
+  "reference",
+  ".superpowers",
+  ".worktrees",
+  "tools/xray",
+  ".DS_Store",
+  "Thumbs.db",
   "*.sqlite",
   "*.sqlite-wal",
   "*.sqlite-shm",
   "*.sqlite-journal",
+  "*.db",
+  "*.db-wal",
+  "*.db-shm",
+  "*.db-journal",
+  "*.tsbuildinfo",
+  ".cursor/debug-*.log",
 ];
+
+export type RemotePanelCommitShaRead =
+  | { ok: true; sha: string }
+  | { ok: false; reason: "unavailable" }
+  | { ok: false; reason: "transport"; detail: string };
 
 export async function readRemotePanelCommitSha(
   deps: PanelTransferDeps,
   ssh: ProfileSshTarget,
-): Promise<string | null> {
+): Promise<RemotePanelCommitShaRead> {
   const res = await remoteExec(
     deps.sshExec,
     ssh,
     renderReadRemoteStagedCommitScript(),
     30_000,
   );
-  if (res.exitCode !== 0) return null;
+  if (res.exitCode !== 0) {
+    if (res.exitCode === 1 && !res.stderr.trim()) {
+      return { ok: false, reason: "unavailable" };
+    }
+    const detail =
+      res.stderr.trim() ||
+      res.stdout.trim() ||
+      `remote revision read exited ${res.exitCode}`;
+    return { ok: false, reason: "transport", detail };
+  }
   try {
-    return normalizeStagedCommitSha(res.stdout);
+    return { ok: true, sha: normalizeStagedCommitSha(res.stdout) };
   } catch {
-    return null;
+    return { ok: false, reason: "unavailable" };
   }
 }
 
@@ -835,8 +866,15 @@ export async function ensureRemotePanelCodeMatchesLocal(
   opts?: { remoteArchiveBasename?: string },
 ): Promise<{ localSha: string; restaged: boolean }> {
   const localSha = await resolveLocalCommitSha(deps, repoRoot);
-  const remoteSha = await readRemotePanelCommitSha(deps, ssh);
-  if (remoteSha === localSha) {
+  const remoteRead = await readRemotePanelCommitSha(deps, ssh);
+  if (!remoteRead.ok) {
+    if (remoteRead.reason === "transport") {
+      throw new Error(`remote panel revision check failed: ${remoteRead.detail}`);
+    }
+    await restagePanelCodeOnTarget(deps, ssh, repoRoot, opts);
+    return { localSha, restaged: true };
+  }
+  if (remoteRead.sha === localSha) {
     return { localSha, restaged: false };
   }
   await restagePanelCodeOnTarget(deps, ssh, repoRoot, opts);
@@ -1722,7 +1760,6 @@ export async function promoteStandbyPanel(
     steps,
     onStepRecorded: deps.onStepRecorded,
     cutoverAlreadySucceeded: true,
-    postScheduleDelayMs: 0,
   });
   warnings.push(...repoint.warnings);
   if (!repoint.ok) {

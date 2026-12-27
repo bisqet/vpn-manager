@@ -28,6 +28,9 @@ describe("mgmt bridge repoint renderers", () => {
     expect(script).toContain("BRIDGE_REPOINT_SCHEDULED repoint_id=p99-test");
     expect(script).toContain("repoint-p99-test.status");
     expect(script).toContain("idempotent=1");
+    expect(script).toContain("flock -n 9");
+    expect(script).toContain("repoint-p99-test.lock");
+    expect(script).toContain("RESUME=0");
     expect(script).not.toContain("rm -f /etc/vpn-manager-mgmt/repoint-*.sh");
     expect(script).not.toMatch(/systemd-run[^\n]*&\s*$/m);
   });

@@ -238,13 +238,15 @@ export async function highestOwnerEpochOnReachableProfiles(opts: {
     return localEpoch;
   }
   let maxEpoch = localEpoch;
-  const deadline = Date.now() + (opts.overallDeadlineMs ?? 15_000);
+  const deadlineAt = Date.now() + (opts.overallDeadlineMs ?? 15_000);
   const rows = opts.db
     .query<{ id: number; label: string }, []>(`SELECT id, label FROM vpn_profiles ORDER BY id`)
     .all();
-  const probes = rows.map(async (row) => {
+
+  const probeOne = async (row: { id: number; label: string }): Promise<number> => {
     const node = { profileId: row.id, label: row.label };
-    if (Date.now() > deadline) {
+    const remainingMs = deadlineAt - Date.now();
+    if (remainingMs <= 0) {
       opts.onNodeProbed?.(node, {
         reachable: false,
         epoch: null,
@@ -252,36 +254,51 @@ export async function highestOwnerEpochOnReachableProfiles(opts: {
       });
       return localEpoch;
     }
-    try {
-      const conn = await resolveProfileSshConnection(opts.db, opts.masterKey, row.id);
-      const res = await execSshWithMgmtTunnelFallback(opts.sshExec, conn, {
-        remoteScript: READ_OWNER_SCRIPT,
-        timeoutMs: 8_000,
-        readyTimeoutMs: 8_000,
-        maxAttempts: 2,
-      });
-      if (res.code !== 0) {
+    const work = async (): Promise<number> => {
+      try {
+        const conn = await resolveProfileSshConnection(opts.db, opts.masterKey, row.id);
+        const res = await execSshWithMgmtTunnelFallback(opts.sshExec, conn, {
+          remoteScript: READ_OWNER_SCRIPT,
+          timeoutMs: Math.min(8_000, remainingMs),
+          readyTimeoutMs: Math.min(8_000, remainingMs),
+          maxAttempts: 2,
+        });
+        if (res.code !== 0) {
+          opts.onNodeProbed?.(node, {
+            reachable: false,
+            epoch: null,
+            detail: `ssh exit ${res.code}`,
+          });
+          return localEpoch;
+        }
+        const owner = parseOwnerJson(res.stdout);
+        const epoch = owner?.epoch ?? null;
+        opts.onNodeProbed?.(node, {
+          reachable: true,
+          epoch,
+          detail: epoch != null ? `epoch=${epoch}` : "no owner stamp",
+        });
+        return epoch ?? localEpoch;
+      } catch (e) {
+        const detail = e instanceof Error ? e.message : String(e);
+        opts.onNodeProbed?.(node, { reachable: false, epoch: null, detail });
+        return localEpoch;
+      }
+    };
+    const onDeadline = new Promise<number>((resolve) => {
+      setTimeout(() => {
         opts.onNodeProbed?.(node, {
           reachable: false,
           epoch: null,
-          detail: `ssh exit ${res.code}`,
+          detail: "unreachable (epoch probe deadline)",
         });
-        return localEpoch;
-      }
-      const owner = parseOwnerJson(res.stdout);
-      const epoch = owner?.epoch ?? null;
-      opts.onNodeProbed?.(node, {
-        reachable: true,
-        epoch,
-        detail: epoch != null ? `epoch=${epoch}` : "no owner stamp",
-      });
-      return epoch ?? localEpoch;
-    } catch (e) {
-      const detail = e instanceof Error ? e.message : String(e);
-      opts.onNodeProbed?.(node, { reachable: false, epoch: null, detail });
-      return localEpoch;
-    }
-  });
+        resolve(localEpoch);
+      }, remainingMs);
+    });
+    return Promise.race([work(), onDeadline]);
+  };
+
+  const probes = rows.map((row) => probeOne(row));
   const epochs = await Promise.all(probes);
   for (const e of epochs) {
     if (e > maxEpoch) maxEpoch = e;
