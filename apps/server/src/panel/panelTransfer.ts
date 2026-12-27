@@ -39,7 +39,11 @@ import {
 } from "./panelCutoverRollback";
 import { renderWalSafeDbSwapScript } from "./panelDbSwap";
 import { isValidPanelHostOverride } from "./panelHostOverride";
-import { findLocalPanelProfileId, panelHostPortFromUrl } from "./panelLocalProfile";
+import {
+  findLocalPanelProfileId,
+  panelHostPortFromUrl,
+  profileIdForPanelHost,
+} from "./panelLocalProfile";
 import { buildLocalPrimaryPanelUrl, setPrimaryPublicPanelUrl } from "./panelPublicUrl";
 import {
   MGMT_CDN_DEDICATED_VHOST_PATH,
@@ -1375,18 +1379,17 @@ export async function promoteStandbyPanel(
   });
 
   let panelHost = "";
-  if (localProfileId != null) {
-    const envHost = process.env.VPN_MANAGER_PANEL_HOST?.trim();
-    if (envHost && envHost !== "127.0.0.1" && envHost !== "localhost") {
-      panelHost = envHost;
-    } else {
-      const prof = db
-        .query<{ panel_hostname: string; host: string }, [number]>(
-          `SELECT panel_hostname, host FROM vpn_profiles WHERE id = ?`,
-        )
-        .get(localProfileId);
-      panelHost = prof?.panel_hostname?.trim() || prof?.host?.trim() || "";
-    }
+  const envHost = process.env.VPN_MANAGER_PANEL_HOST?.trim();
+  if (envHost && envHost !== "127.0.0.1" && envHost !== "localhost") {
+    panelHost = envHost;
+  }
+  if (!panelHost && localProfileId != null) {
+    const prof = db
+      .query<{ panel_hostname: string; host: string }, [number]>(
+        `SELECT panel_hostname, host FROM vpn_profiles WHERE id = ?`,
+      )
+      .get(localProfileId);
+    panelHost = prof?.panel_hostname?.trim() || prof?.host?.trim() || "";
   }
 
   if (!panelHost) {
@@ -1448,13 +1451,15 @@ export async function promoteStandbyPanel(
     clearStandbyMirrorConfig(db);
   }
 
+  const repointPrimaryProfileId = profileIdForPanelHost(db, panelHost) ?? undefined;
+
   const repoint = await repointMgmtTunnels({
     db,
     deps,
     masterKey: deps.masterKey,
     newPanelHost: panelHost,
     runPortalLocally: true,
-    primaryProfileId: localProfileId ?? undefined,
+    primaryProfileId: repointPrimaryProfileId,
   });
   const stampResults = await stampOwnerOnReachableProfiles({
     db,

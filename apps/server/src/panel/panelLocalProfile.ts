@@ -28,7 +28,7 @@ async function remoteMachineId(
   return res.stdout.trim();
 }
 
-function profileMatchesHost(
+export function profileIdForPanelHost(
   db: Database,
   host: string,
 ): number | null {
@@ -82,7 +82,7 @@ export async function findLocalPanelProfileId(
   if (persisted) {
     try {
       const host = new URL(persisted).hostname;
-      const byUrl = profileMatchesHost(db, host);
+      const byUrl = profileIdForPanelHost(db, host);
       if (byUrl != null) return byUrl;
     } catch {
       /* ignore bad URL */

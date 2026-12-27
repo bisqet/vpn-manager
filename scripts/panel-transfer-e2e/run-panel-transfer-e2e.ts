@@ -718,6 +718,8 @@ async function runSuite(docker: string, runIndex: number) {
       fail(`promote should bump epoch (${epochAfterXfer} -> ${epochAfterPromote})`);
     }
     await assertRole(source, "primary", "after promote");
+    // Reverse-SSH banner on the panel requires the bridge to finish repoint back to source.
+    await waitForBridgeRepointOkOnNode(STANDBY_TARGET.sshPort, "after promote (node bridge)");
     await waitForMgmtTunnelBanner(
       docker,
       "source-panel",
@@ -728,7 +730,6 @@ async function runSuite(docker: string, runIndex: number) {
       STANDBY_TARGET.sshPort,
       SOURCE.panelHost,
       "after promote (node bridge)",
-      { waitRepointStatus: true },
     );
     log("promote OK (epoch bumped)");
 
