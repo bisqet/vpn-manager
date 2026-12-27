@@ -19,7 +19,7 @@ import {
 import { findLocalPanelProfileId } from "./panelLocalProfile";
 import { panelPublicHealthCheckPath } from "./panelNginx";
 import { requirePublicPrimaryPanelUrl } from "./panelPublicUrl";
-import { reapplyMgmtTunnelBridgesAfterPortalRestart, repointMgmtTunnels } from "./repointMgmtTunnels";
+import { repointMgmtTunnels } from "./repointMgmtTunnels";
 import { stampOwnerOnReachableProfiles } from "./ownerFence";
 import {
   buildMgmtTunnelPanelHostPatchSql,
@@ -38,8 +38,6 @@ import { renderBootstrapDepsScript, renderStageCodeFromArchiveScript } from "./p
 import { resolveProfileSshConnection } from "./profileSshConn";
 import { execSshWithMgmtTunnelFallback } from "../vpn/mgmtTunnelTransport";
 import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
-import { listEnabledMgmtTunnelsWithSshPort } from "../vpn/mgmtTunnelDb";
-import { applyMgmtTunnelPortal } from "../vpn/mgmtTunnelPortalApply";
 import { panelTransferJobBusy } from "./panelTransferJobs";
 
 const DEFAULT_APP_PORT = 3000;
@@ -52,31 +50,6 @@ async function remoteExec(
 ) {
   const res = await execSshWithMgmtTunnelFallback(deps.sshExec, ssh, { remoteScript, timeoutMs });
   return { exitCode: res.code, stdout: res.stdout, stderr: res.stderr };
-}
-
-/** After mirror jobs, ensure enabled tunnel rows are reflected in local portal.json (SSH inbounds). */
-async function refreshPrimaryMgmtPortalIfNeeded(
-  db: Database,
-  deps: StandbySyncDeps,
-): Promise<void> {
-  if (!isPrimaryPanel(db)) return;
-  const enabled = listEnabledMgmtTunnelsWithSshPort(db);
-  if (enabled.length === 0) return;
-  const portal = await applyMgmtTunnelPortal({
-    db,
-    masterKey: deps.masterKey,
-    localExec: async (script) => {
-      const res = await deps.localExec({
-        cmd: ["bash", "-c", script],
-        timeoutMs: 600_000,
-      });
-      return { code: res.exitCode, stdout: res.stdout, stderr: res.stderr };
-    },
-  });
-  if (!portal.applied) {
-    throw new Error(portal.error ?? "mgmt portal refresh failed after standby mirror job");
-  }
-  await reapplyMgmtTunnelBridgesAfterPortalRestart({ db, deps, masterKey: deps.masterKey });
 }
 
 export type StandbySyncDeps = PanelTransferDeps;
@@ -312,7 +285,6 @@ echo BACKUP_OK`;
     panelPort: preflight.targetPanelPort,
     syncIntervalMin: opts.syncIntervalMin,
   });
-  await refreshPrimaryMgmtPortalIfNeeded(db, deps);
   recordStandbySyncResult(db, { status: "ok" });
 
   return {
@@ -418,7 +390,6 @@ export async function syncStandbySnapshotOnce(
     if (!healthOk) {
       throw new Error("standby health check failed after sync");
     }
-    await refreshPrimaryMgmtPortalIfNeeded(db, deps);
     recordStandbySyncResult(db, { status: "ok" });
     return { ok: true };
   } catch (e) {

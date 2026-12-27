@@ -60,7 +60,8 @@ COPY scripts/panel-transfer-e2e/docker/entrypoint.sh /entrypoint.sh
 
 RUN chmod +x /entrypoint.sh /usr/local/sbin/panel-e2e-bootstrap.sh \
   && sed -i "s|__E2E_MASTER_KEY_B64__|${E2E_MASTER_KEY_B64}|g" /etc/vpn-manager/env.template \
-  && mkdir -p /var/run/sshd /var/lib/vpn-manager /etc/vpn-manager \
+  && sed -i 's/#Storage=auto/Storage=persistent/' /etc/systemd/journald.conf \
+  && mkdir -p /var/log/journal /var/run/sshd /var/lib/vpn-manager /etc/vpn-manager \
   && echo "root:${E2E_ROOT_PASSWORD}" | chpasswd \
   && ssh-keygen -A \
   && rm -f /etc/systemd/system/getty.target.wants/* \

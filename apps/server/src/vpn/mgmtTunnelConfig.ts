@@ -1,3 +1,4 @@
+import { freedomLoopbackRedirect } from "../relay/xrayTieredBackbone/renderBackboneXray";
 import {
   DEFAULT_MGMT_CDN_ORIGIN_PORT,
   DEFAULT_MGMT_CDN_PATH,
@@ -303,13 +304,7 @@ export function renderMgmtBridgeXrayConfig(args: {
     inbounds: [],
     outbounds: [
       tunnelOutbound,
-      {
-        tag: "local-ssh",
-        protocol: "freedom",
-        settings: {
-          redirect: `127.0.0.1:${sshPort}`,
-        },
-      },
+      freedomLoopbackRedirect("local-ssh", "127.0.0.1", sshPort) as Record<string, unknown>,
     ],
     routing: {
       domainStrategy: "AsIs",
@@ -491,11 +486,17 @@ PANEL_DIAL_PORT="\${PANEL_DIAL_PORT:-0}"
 panel_connection_established() {
   local host="$1" port="$2"
   [ -n "$host" ] && [ "$port" != "0" ] || return 0
+  local ip=""
+  ip=$(getent ahostsv4 "$host" 2>/dev/null | awk 'NR==1 {print $1; exit}')
+  if [ -z "$ip" ]; then
+    ip=$(getent hosts "$host" 2>/dev/null | awk '{print $1; exit}')
+  fi
+  if [ -z "$ip" ]; then
+    ip="$host"
+  fi
+  local peer="\${ip}:\${port}"
   for _ in $(seq 1 30); do
-    if ss -H -tn state established 2>/dev/null | grep -qE ":\${port}([[:space:]]|$)"; then
-      return 0
-    fi
-    if ss -H -tn state established 2>/dev/null | grep -qF "\${host}:\${port}"; then
+    if ss -H -tn state established 2>/dev/null | awk -v p="$peer" '{if ($5==p) {found=1; exit}} END{exit !found}'; then
       return 0
     fi
     sleep 1
@@ -572,6 +573,7 @@ if [ -z "$XRAY_BIN" ]; then
   exit 1
 fi
 install -d -m 700 /etc/vpn-manager-mgmt
+rm -f /etc/vpn-manager-mgmt/repoint-*.status 2>/dev/null || true
 NEW_CFG=${shellSingleQuote(newCfg)}
 BACKUP=${shellSingleQuote(backupFile)}
 JOB_PATH=${shellSingleQuote(jobPath)}
@@ -600,28 +602,6 @@ if ! systemd-run --on-active=2s --collect --timer-property=AccuracySec=1s \\
   exit 1
 fi
 echo BRIDGE_REPOINT_SCHEDULED repoint_id=${safeId} old_pid=$OLD_PID
-`;
-}
-
-export function renderMgmtBridgeRepointStatusCleanupScript(repointId: string): string {
-  const safeId = repointId.replace(/[^a-zA-Z0-9_-]/g, "") || "repoint";
-  const statusFile = `/etc/vpn-manager-mgmt/repoint-${safeId}.status`;
-  const backupFile = `/etc/vpn-manager-mgmt/bridge.json.repoint-bak-${safeId}`;
-  const jobPath = `/etc/vpn-manager-mgmt/repoint-${safeId}.sh`;
-  return `set -euo pipefail
-STATUS=${shellSingleQuote(statusFile)}
-BACKUP=${shellSingleQuote(backupFile)}
-JOB_PATH=${shellSingleQuote(jobPath)}
-for i in $(seq 1 15); do
-  if [ -f "$STATUS" ]; then break; fi
-  sleep 1
-done
-if [ ! -f "$STATUS" ]; then
-  echo BRIDGE_REPOINT_STATUS_PENDING
-  exit 1
-fi
-cat "$STATUS"
-rm -f "$STATUS" "$BACKUP" "$JOB_PATH"
 `;
 }
 

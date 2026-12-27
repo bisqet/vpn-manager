@@ -136,12 +136,22 @@ describe("mgmtTunnelConfig & DB", () => {
     expect((realityIn?.streamSettings as { sockopt: Record<string, unknown> }).sockopt).toEqual(
       mgmtReverseTunnelTcpSockopt(),
     );
-    expect((b1.outbounds[1]?.settings as { redirect: string }).redirect).toBe("127.0.0.1:22");
+    const localSsh1 = b1.outbounds[1]?.settings as {
+      redirect: string;
+      finalRules: Array<{ action: string }>;
+    };
+    expect(localSsh1.redirect).toBe("127.0.0.1:22");
+    expect(localSsh1.finalRules).toEqual([{ action: "allow" }]);
 
     const b2 = renderMgmtBridgeXrayConfig({ tunnel: t2, sshPort: 2222, panel });
     expect((b2.outbounds[0]?.streamSettings as { network: string; security: string }).network).toBe("ws");
     expect((b2.outbounds[0]?.streamSettings as { security: string }).security).toBe("tls");
-    expect((b2.outbounds[1]?.settings as { redirect: string }).redirect).toBe("127.0.0.1:2222");
+    const localSsh2 = b2.outbounds[1]?.settings as {
+      redirect: string;
+      finalRules: Array<{ action: string }>;
+    };
+    expect(localSsh2.redirect).toBe("127.0.0.1:2222");
+    expect(localSsh2.finalRules).toEqual([{ action: "allow" }]);
 
     // Bootstrap script never contains SSH password
     const script = renderMgmtBridgeBootstrapScript({ tunnel: t1, sshPort: 22, panel });

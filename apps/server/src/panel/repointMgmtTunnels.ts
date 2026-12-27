@@ -13,9 +13,7 @@ import {
 } from "../vpn/mgmtTunnelDb";
 import {
   normalizeCdnPath,
-  renderMgmtBridgeBootstrapScript,
   renderMgmtBridgeRepointScheduleScript,
-  renderMgmtBridgeRepointStatusCleanupScript,
   renderMgmtBridgeXrayConfig,
 } from "../vpn/mgmtTunnelConfig";
 import { applyMgmtTunnelCdnNginx } from "../vpn/mgmtTunnelNginxApply";
@@ -97,11 +95,12 @@ export async function waitForLocalSshBanner(
   return false;
 }
 
-export function renderRemoteSshBannerWaitScript(localPort: number, attempts = 25): string {
+export function renderRemoteSshBannerWaitScript(localPort: number, deadlineSec = 45): string {
   return `set -euo pipefail
 PORT=${localPort}
+DEADLINE=$(( $(date +%s) + ${deadlineSec} ))
 line=""
-for i in $(seq 1 ${attempts}); do
+while [ "$(date +%s)" -lt "$DEADLINE" ]; do
   line=""
   if { exec 3<>/dev/tcp/127.0.0.1/$PORT; } 2>/dev/null; then
     IFS= read -r -t 2 -n 12 line <&3 || line=""
@@ -140,38 +139,6 @@ function parseRepointSchedule(stdout: string): {
   const m = stdout.match(/BRIDGE_REPOINT_SCHEDULED repoint_id=([^\s]+)/);
   if (m) return { scheduled: true, repointId: m[1] };
   return { scheduled: false };
-}
-
-/** After a local portal xray restart, nodes must re-dial so reverse SSH inbounds bind again. */
-export async function reapplyMgmtTunnelBridgesAfterPortalRestart(opts: {
-  db: Database;
-  deps: PanelTransferDeps;
-  masterKey: Uint8Array;
-}): Promise<void> {
-  const enabled = listEnabledMgmtTunnelsWithSshPort(opts.db);
-  if (enabled.length === 0) return;
-
-  const panel = await ensureMgmtTunnelPanelSettings(opts.db, opts.masterKey);
-  for (const t of enabled) {
-    const tunnelRow = getProfileMgmtTunnel(opts.db, t.profile_id);
-    if (!tunnelRow || tunnelRow.enabled !== 1 || tunnelRow.mode === "none") continue;
-
-    const conn = await resolveProfileSshConnection(opts.db, opts.masterKey, t.profile_id);
-    const script = renderMgmtBridgeBootstrapScript({
-      tunnel: tunnelRow as ProfileMgmtTunnelRow,
-      sshPort: t.ssh_port,
-      panel,
-    });
-    const res = await execSshWithMgmtTunnelFallback(opts.deps.sshExec, conn, {
-      remoteScript: script,
-      timeoutMs: 600_000,
-    });
-    if (res.code !== 0) {
-      throw new Error(
-        `mgmt bridge re-apply failed for profile #${t.profile_id}: ${res.stderr.trim() || res.stdout.trim() || `exit ${res.code}`}`,
-      );
-    }
-  }
 }
 
 export async function repointMgmtTunnels(opts: {
@@ -356,22 +323,11 @@ export async function repointMgmtTunnels(opts: {
         continue;
       }
 
-      const cleanupScript = renderMgmtBridgeRepointStatusCleanupScript(
-        parsed.repointId ?? repointId,
-      );
-      const statusRes = await execSshWithMgmtTunnelFallback(opts.deps.sshExec, conn, {
-        remoteScript: cleanupScript,
-        timeoutMs: 90_000,
-      });
-      const statusOk =
-        statusRes.code === 0 && statusRes.stdout.includes("BRIDGE_REPOINT_OK");
       perTunnel.push({
         profileId: t.profile_id,
         label,
-        ok: statusOk,
-        detail: statusOk
-          ? "bridge repointed"
-          : statusRes.stdout.trim() || statusRes.stderr.slice(0, 200) || "repoint status check failed",
+        ok: true,
+        detail: "bridge repointed",
       });
     } catch (e) {
       perTunnel.push({

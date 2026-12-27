@@ -112,6 +112,15 @@ async function composeExec(
 }
 
 async function dumpFailureDiagnostics(docker: string) {
+  const mgmtConfigDump = `set +e
+for f in /etc/vpn-manager-mgmt/portal.json /etc/vpn-manager-mgmt/bridge.json; do
+  if [ ! -f "$f" ]; then continue; fi
+  echo "=== $f ==="
+  CFG="$f" python3 -c "import json, os; data=json.load(open(os.environ['CFG'])); print('routing:', json.dumps(data.get('routing'), indent=2)); [print('local-ssh settings:', json.dumps(o.get('settings'), indent=2)) for o in (data.get('outbounds') or []) if o.get('tag')=='local-ssh']"
+done
+for logf in /var/log/vpn-manager-mgmt-portal.log /var/log/vpn-manager-mgmt-bridge.log; do
+  if [ -f "$logf" ]; then echo "=== tail $logf ==="; tail -80 "$logf"; fi
+done`;
   for (const service of CONTAINER_SERVICES) {
     for (const unit of [
       "vpn-manager.service",
@@ -128,6 +137,10 @@ if [ -f /var/log/syslog ]; then grep -E '${unit.replace(/'/g, `'\\''`)}|vpn-mana
         60_000,
       );
       log(`--- ${service} ${unit} ---\n${(journal.stdout || journal.stderr).slice(-4000)}`);
+    }
+    const cfg = await composeExec(docker, service, mgmtConfigDump, 60_000);
+    if (cfg.stdout.trim() || cfg.stderr.trim()) {
+      log(`--- ${service} mgmt xray config ---\n${(cfg.stdout || cfg.stderr).slice(-4000)}`);
     }
     const nginx = await composeExec(docker, service, "nginx -t 2>&1 || true", 30_000);
     log(`--- ${service} nginx -t ---\n${(nginx.stdout || nginx.stderr).trim()}`);
@@ -211,7 +224,7 @@ async function probeSshBannerInContainer(
   const res = await composeExec(
     docker,
     composeService,
-    renderRemoteSshBannerWaitScript(localPort, 25),
+    renderRemoteSshBannerWaitScript(localPort),
     90_000,
   );
   return res.exitCode === 0 && res.stdout.includes("BANNER_OK");

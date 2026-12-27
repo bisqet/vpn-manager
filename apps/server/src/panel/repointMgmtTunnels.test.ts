@@ -7,7 +7,7 @@ import {
   renderMgmtBridgeRepointDetachedJobScript,
   renderMgmtBridgeRepointScheduleScript,
 } from "../vpn/mgmtTunnelConfig";
-import { waitForLocalSshBanner } from "./repointMgmtTunnels";
+import { renderRemoteSshBannerWaitScript, waitForLocalSshBanner } from "./repointMgmtTunnels";
 
 describe("mgmt bridge repoint renderers", () => {
   test("schedule script validates config and prints BRIDGE_REPOINT_SCHEDULED", () => {
@@ -21,7 +21,15 @@ describe("mgmt bridge repoint renderers", () => {
     expect(script).toContain("run -test");
     expect(script).toContain("bridge.repoint-new-p99-test.json");
     expect(script).toContain("BRIDGE_REPOINT_SCHEDULED repoint_id=p99-test");
+    expect(script).toContain("rm -f /etc/vpn-manager-mgmt/repoint-*.status");
     expect(script).not.toMatch(/systemd-run[^\n]*&\s*$/m);
+  });
+
+  test("renderRemoteSshBannerWaitScript uses wall-clock deadline", () => {
+    const script = renderRemoteSshBannerWaitScript(22_100, 45);
+    expect(script).toContain("DEADLINE=");
+    expect(script).toContain("date +%s");
+    expect(script).not.toContain("seq 1 25");
   });
 
   test("schedule temp config path ends with .json (xray format check)", () => {
@@ -51,6 +59,8 @@ describe("mgmt bridge repoint renderers", () => {
     expect(job).toContain("pid_unchanged");
     expect(job).toContain("panel_connection_established");
     expect(job).toContain("panel_unreachable");
+    expect(job).toContain("getent ahostsv4");
+    expect(job).toContain('$5==p');
   });
 });
 
