@@ -1,9 +1,11 @@
 import { Database } from "bun:sqlite";
 import type { Database as DatabaseType } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
+import { lookup } from "node:dns/promises";
 import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { readFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAppSettings, resolveEffectiveSubscriptionBaseUrl } from "../db/appSettings";
 import { ipToSslipIo } from "../relay/chainLink";
@@ -21,6 +23,7 @@ import {
   setStandbyMirrorConfig,
   setStandbySourceProfileId,
   setStandbyTargetProfile,
+  sqlClearLastPromoteField,
 } from "./controlPlaneDb";
 import { stampOwnerOnReachableProfiles } from "./ownerFence";
 import { readLocalLetsEncryptPems, installCopiedSubscriptionTlsOnTarget } from "./panelTlsCopy";
@@ -79,6 +82,7 @@ import {
   renderOpenFirewallPortsScript,
   renderPanelNginxWithTls,
   renderResolvePanelTlsScript,
+  renderReadRemoteStagedCommitScript,
   renderStageCodeFromArchiveScript,
 } from "./panelTransferScripts";
 import { getVpnProfileRow, resolveProfileSshConnection } from "./profileSshConn";
@@ -114,11 +118,15 @@ export type PanelTransferPreflightResult = {
   dnsReminders: string[];
 };
 
+export type TransferStepNodeRef = { profileId: number; label: string };
+
 export type TransferStepLog = {
   step: string;
-  status: "ok" | "skipped" | "fail" | "warning";
+  status: "running" | "ok" | "skipped" | "fail" | "warning";
   detail: string;
   durationMs: number;
+  at?: string;
+  node?: TransferStepNodeRef;
 };
 
 export type LocalExecFn = (args: {
@@ -657,10 +665,30 @@ export function recordTransferStep(
   detail: string,
   started: number,
   onRecorded?: (step: TransferStepLog) => void,
+  node?: TransferStepNodeRef,
 ) {
-  const entry: TransferStepLog = { step, status, detail, durationMs: Date.now() - started };
+  const entry: TransferStepLog = {
+    step,
+    status,
+    detail,
+    durationMs: status === "running" ? 0 : Date.now() - started,
+    at: new Date().toISOString(),
+    ...(node ? { node } : {}),
+  };
   steps.push(entry);
   onRecorded?.(entry);
+}
+
+export function logPanelPromoteStep(
+  jobId: string,
+  step: string,
+  status: TransferStepLog["status"],
+  detail: string,
+  node?: TransferStepNodeRef,
+) {
+  const nodeLabel = node?.label ?? "-";
+  const safe = detail.replace(/[\r\n]+/g, " ").slice(0, 400);
+  console.log(`[panel-promote] ${jobId} ${step} ${status} ${nodeLabel} ${safe}`);
 }
 
 export async function syncEnvAndServiceToTarget(
@@ -699,27 +727,184 @@ export async function syncEnvAndServiceToTarget(
   return { ok: syncOk, detail: syncDetail || "synced" };
 }
 
+const STAGED_COMMIT_SHA_RE = /^[0-9a-f]{40}$/i;
+
+export function normalizeStagedCommitSha(raw: string): string {
+  const sha = raw.trim();
+  if (!STAGED_COMMIT_SHA_RE.test(sha)) {
+    throw new Error(`Invalid staged commit SHA (expected 40 hex chars): ${sha.slice(0, 20)}`);
+  }
+  return sha.toLowerCase();
+}
+
+export async function resolveLocalCommitSha(
+  deps: PanelTransferDeps,
+  repoRoot: string,
+): Promise<string> {
+  const gitDir = join(repoRoot, ".git");
+  if (existsSync(gitDir)) {
+    const commitRes = await deps.localExec({
+      cmd: ["git", "rev-parse", "HEAD"],
+      cwd: repoRoot,
+      timeoutMs: 60_000,
+    });
+    if (commitRes.exitCode !== 0) {
+      throw new Error(commitRes.stderr || "git rev-parse failed");
+    }
+    return normalizeStagedCommitSha(commitRes.stdout);
+  }
+  const markerPath = join(repoRoot, ".vpn-manager-staged-commit");
+  if (existsSync(markerPath)) {
+    const contents = await readFile(markerPath, "utf8");
+    return normalizeStagedCommitSha(contents);
+  }
+  throw new Error(
+    `Cannot resolve panel code revision: no .git and no .vpn-manager-staged-commit under ${repoRoot}`,
+  );
+}
+
+const STAGE_ARCHIVE_TAR_EXCLUDES = [
+  "node_modules",
+  "./apps/web/dist",
+  "./apps/server/data",
+  "./data",
+  "./reference",
+  "./.superpowers",
+  "./.worktrees",
+  "./tools/xray",
+  ".vpn-manager-staged-commit",
+  ".env",
+  ".env.*",
+  ".DS_Store",
+  "Thumbs.db",
+  "*.sqlite",
+  "*.sqlite-wal",
+  "*.sqlite-shm",
+  "*.sqlite-journal",
+  "*.db",
+  "*.db-wal",
+  "*.db-shm",
+  "*.db-journal",
+  "*.tsbuildinfo",
+  ".cursor/debug-*.log",
+];
+
+export type RemotePanelCommitShaRead =
+  | { ok: true; sha: string }
+  | { ok: false; reason: "unavailable" }
+  | { ok: false; reason: "transport"; detail: string };
+
+export async function readRemotePanelCommitSha(
+  deps: PanelTransferDeps,
+  ssh: ProfileSshTarget,
+): Promise<RemotePanelCommitShaRead> {
+  const res = await remoteExec(
+    deps.sshExec,
+    ssh,
+    renderReadRemoteStagedCommitScript(),
+    30_000,
+  );
+  if (res.exitCode !== 0) {
+    if (res.exitCode === 1 && !res.stderr.trim()) {
+      return { ok: false, reason: "unavailable" };
+    }
+    const detail =
+      res.stderr.trim() ||
+      res.stdout.trim() ||
+      `remote revision read exited ${res.exitCode}`;
+    return { ok: false, reason: "transport", detail };
+  }
+  try {
+    return { ok: true, sha: normalizeStagedCommitSha(res.stdout) };
+  } catch {
+    return { ok: false, reason: "unavailable" };
+  }
+}
+
+export async function restagePanelCodeOnTarget(
+  deps: PanelTransferDeps,
+  ssh: ProfileSshTarget,
+  repoRoot: string,
+  opts?: { remoteArchiveBasename?: string },
+): Promise<string> {
+  const staged = await createStagedCommitArchive(deps, repoRoot);
+  const base = opts?.remoteArchiveBasename ?? "vpn-manager-code";
+  const remoteArchive = `/tmp/${base}-${Date.now()}.tar.gz`;
+  try {
+    await deps.copyFileToRemote({
+      ssh,
+      localPath: staged.localPath,
+      remotePath: remoteArchive,
+      mode: 0o600,
+    });
+    const stageRes = await remoteExec(
+      deps.sshExec,
+      ssh,
+      renderStageCodeFromArchiveScript(remoteArchive, staged.commitSha),
+      600_000,
+    );
+    if (stageRes.exitCode !== 0) {
+      throw new Error(stageRes.stderr || stageRes.stdout || "restage failed");
+    }
+    return staged.commitSha;
+  } finally {
+    await deps.localExec({ cmd: ["rm", "-f", staged.localPath], timeoutMs: 10_000 }).catch(() => {});
+    await remoteExec(
+      deps.sshExec,
+      ssh,
+      `rm -f '${remoteArchive.replace(/'/g, "'\\''")}' 2>/dev/null || true`,
+      30_000,
+    ).catch(() => undefined);
+  }
+}
+
+export async function ensureRemotePanelCodeMatchesLocal(
+  deps: PanelTransferDeps,
+  ssh: ProfileSshTarget,
+  repoRoot: string,
+  opts?: { remoteArchiveBasename?: string },
+): Promise<{ localSha: string; restaged: boolean }> {
+  const localSha = await resolveLocalCommitSha(deps, repoRoot);
+  const remoteRead = await readRemotePanelCommitSha(deps, ssh);
+  if (!remoteRead.ok) {
+    if (remoteRead.reason === "transport") {
+      throw new Error(`remote panel revision check failed: ${remoteRead.detail}`);
+    }
+    await restagePanelCodeOnTarget(deps, ssh, repoRoot, opts);
+    return { localSha, restaged: true };
+  }
+  if (remoteRead.sha === localSha) {
+    return { localSha, restaged: false };
+  }
+  await restagePanelCodeOnTarget(deps, ssh, repoRoot, opts);
+  return { localSha, restaged: true };
+}
+
 export async function createStagedCommitArchive(
   deps: PanelTransferDeps,
   repoRoot: string,
 ): Promise<{ localPath: string; commitSha: string }> {
-  const commitRes = await deps.localExec({
-    cmd: ["git", "rev-parse", "HEAD"],
-    cwd: repoRoot,
-    timeoutMs: 60_000,
-  });
-  if (commitRes.exitCode !== 0) {
-    throw new Error(commitRes.stderr || "git rev-parse failed");
-  }
-  const commitSha = commitRes.stdout.trim();
+  const commitSha = await resolveLocalCommitSha(deps, repoRoot);
   const localPath = `/tmp/vpn-manager-code-${Date.now()}.tar.gz`;
-  const archiveRes = await deps.localExec({
-    cmd: ["git", "archive", "--format=tar.gz", "-o", localPath, "HEAD"],
-    cwd: repoRoot,
-    timeoutMs: 300_000,
-  });
-  if (archiveRes.exitCode !== 0) {
-    throw new Error(archiveRes.stderr || "git archive failed");
+  if (existsSync(join(repoRoot, ".git"))) {
+    const archiveRes = await deps.localExec({
+      cmd: ["git", "archive", "--format=tar.gz", "-o", localPath, "HEAD"],
+      cwd: repoRoot,
+      timeoutMs: 300_000,
+    });
+    if (archiveRes.exitCode !== 0) {
+      throw new Error(archiveRes.stderr || "git archive failed");
+    }
+    return { localPath, commitSha };
+  }
+  const tarCmd = ["tar", "-czf", localPath, "-C", repoRoot];
+  for (const ex of STAGE_ARCHIVE_TAR_EXCLUDES) {
+    tarCmd.push(`--exclude=${ex}`);
+  }
+  tarCmd.push(".");
+  const tarRes = await deps.localExec({ cmd: tarCmd, timeoutMs: 300_000 });
+  if (tarRes.exitCode !== 0) {
+    throw new Error(tarRes.stderr || tarRes.stdout || "tar archive failed");
   }
   return { localPath, commitSha };
 }
@@ -1215,7 +1400,7 @@ echo BACKUP_OK`;
       db,
       deps.databasePath,
       standbySnap,
-      `UPDATE panel_control_plane SET role = 'standby', standby_target_profile_id = NULL, updated_at = datetime('now') WHERE id = 1;`,
+      `UPDATE panel_control_plane SET role = 'standby', standby_target_profile_id = NULL, ${sqlClearLastPromoteField()} updated_at = datetime('now') WHERE id = 1;`,
     );
     await pushDbSnapshotToTarget(deps, ssh, standbySnap, { appPort, webBasePathSlug: slug });
   } catch (e) {
@@ -1249,6 +1434,7 @@ echo BACKUP_OK`;
     standby_panel_host = NULL,
     standby_panel_port = NULL,
     standby_source_profile_id = NULL,
+    ${sqlClearLastPromoteField()}
     updated_at = datetime('now')
   WHERE id = 1;
   ${buildMgmtTunnelPanelHostPatchSql(preflight.targetHost)}`;
@@ -1433,16 +1619,59 @@ export class PanelPromoteConflictError extends Error {
   }
 }
 
+async function subscriptionDnsReminderForPromote(
+  db: DatabaseType,
+  panelHost: string,
+): Promise<string | null> {
+  const { effectiveSubscriptionBaseUrl } = resolveEffectiveSubscriptionBaseUrl(db);
+  const subHost = parseSubscriptionNginxHostname(effectiveSubscriptionBaseUrl);
+  if (!subHost) return null;
+  try {
+    const [subRecords, panelRecords] = await Promise.all([
+      lookup(subHost, { all: true }),
+      lookup(panelHost, { all: true }).catch(() => [] as { address: string }[]),
+    ]);
+    const panelIps = new Set(panelRecords.map((r) => r.address));
+    const matches = subRecords.some((r) => panelIps.has(r.address));
+    if (!matches) {
+      return `Update DNS for ${subHost} (subscription base URL) to point at the new panel (${panelHost}).`;
+    }
+  } catch {
+    return `Update DNS for ${subHost} (subscription base URL) to point at the new panel (${panelHost}).`;
+  }
+  return null;
+}
+
 export async function promoteStandbyPanel(
   db: DatabaseType,
   deps: PanelTransferDeps,
-  opts?: { instanceId?: string },
+  opts?: { instanceId?: string; jobId?: string },
 ) {
+  const jobId = opts?.jobId ?? "local";
+  const steps: TransferStepLog[] = [];
+  const startedAll = Date.now();
+  const record = (
+    step: string,
+    status: TransferStepLog["status"],
+    detail: string,
+    t0: number,
+    node?: TransferStepNodeRef,
+  ) => {
+    logPanelPromoteStep(jobId, step, status, detail, node);
+    recordTransferStep(steps, step, status, detail, t0, deps.onStepRecorded, node);
+  };
+
+  let t = Date.now();
+  record("promote_started", "running", "Promotion started", t);
+  record("promote_started", "ok", "Promotion started", t);
+
   if (isPrimaryPanel(db)) {
     throw new PanelPromoteConflictError("ALREADY_PRIMARY", "Panel is already primary");
   }
   const before = getPanelControlPlane(db);
   const identityPath = panelIdentityPathFromDeps(deps);
+  t = Date.now();
+  record("resolve_identity", "running", "Resolving local panel identity", t);
   const identity = await resolveLocalPanelIdentity(db, {
     masterKey: deps.masterKey,
     sshExec: deps.sshExec,
@@ -1452,13 +1681,37 @@ export async function promoteStandbyPanel(
   const localProfileId = identity.profileId;
   const panelHost = identity.panelHost;
   const formerPrimaryProfileId = resolveFormerPrimaryProfileId(db, before);
+  record(
+    "resolve_identity",
+    "ok",
+    `host=${panelHost} profile=${localProfileId ?? "none"}`,
+    t,
+  );
 
+  t = Date.now();
+  record("epoch_probe", "running", "Probing owner epochs on reachable nodes", t);
   const highestEpoch = await highestOwnerEpochOnReachableProfiles({
     db,
     masterKey: deps.masterKey,
     sshExec: deps.sshExec,
+    overallDeadlineMs: 15_000,
+    onNodeProbed: (node, result) => {
+      record(
+        "epoch_probe",
+        result.reachable ? "ok" : "warning",
+        result.detail,
+        t,
+        node,
+      );
+    },
   });
+  record("epoch_probe", "ok", `highest epoch ${highestEpoch}`, t);
+
   const nextEpoch = highestEpoch + 1;
+  record("epoch_selected", "ok", `using epoch ${nextEpoch}`, Date.now());
+
+  t = Date.now();
+  record("db_promoted", "running", "Promoting control plane in database", t);
   const instanceId = opts?.instanceId ?? randomUUID();
   const row = promotePanelControlPlane(db, { instanceId, epoch: nextEpoch });
   updateEnabledMgmtTunnelPanelHosts(db, panelHost);
@@ -1475,7 +1728,11 @@ export async function promoteStandbyPanel(
       mirror.standby_panel_host === panelHost)
   ) {
     clearStandbyMirrorConfig(db);
-  } else if (before.standby_source_url && formerPrimaryProfileId != null && formerPrimaryProfileId !== localProfileId) {
+  } else if (
+    before.standby_source_url &&
+    formerPrimaryProfileId != null &&
+    formerPrimaryProfileId !== localProfileId
+  ) {
     const { host, port } = panelHostPortFromUrl(before.standby_source_url);
     setStandbyMirrorConfig(db, {
       targetProfileId: formerPrimaryProfileId,
@@ -1486,6 +1743,12 @@ export async function promoteStandbyPanel(
   } else if (!before.standby_source_url) {
     clearStandbyMirrorConfig(db);
   }
+  record("db_promoted", "ok", `instance ${row.instance_id}`, t);
+
+  const warnings: string[] = [];
+  const dnsReminders: string[] = [];
+  const dnsNote = await subscriptionDnsReminderForPromote(db, panelHost);
+  if (dnsNote) dnsReminders.push(dnsNote);
 
   const repoint = await repointMgmtTunnels({
     db,
@@ -1494,31 +1757,74 @@ export async function promoteStandbyPanel(
     newPanelHost: panelHost,
     runPortalLocally: true,
     primaryProfileId: localProfileId ?? undefined,
+    steps,
+    onStepRecorded: deps.onStepRecorded,
+    cutoverAlreadySucceeded: true,
   });
+  warnings.push(...repoint.warnings);
+  if (!repoint.ok) {
+    warnings.push(repoint.detail);
+  }
 
+  t = Date.now();
+  record("stamp_nodes", "running", "Stamping owner on reachable profiles", t);
   const stampResults = await stampOwnerOnReachableProfiles({
     db,
     masterKey: deps.masterKey,
     sshExec: deps.sshExec,
     instanceId: row.instance_id,
     epoch: row.epoch,
+    onNodeStamped: (node, result) => {
+      record(
+        "stamp_node",
+        result.ok ? "ok" : "warning",
+        result.detail,
+        t,
+        node,
+      );
+    },
   });
+  const stampedOk = stampResults.filter((r) => r.ok).length;
+  record(
+    "stamp_nodes",
+    stampedOk === stampResults.length ? "ok" : "warning",
+    `${stampedOk}/${stampResults.length} stamped`,
+    t,
+  );
 
   if (
-    repointFullySucceeded(repoint) &&
     formerPrimaryProfileId != null &&
     (localProfileId == null || formerPrimaryProfileId !== localProfileId)
   ) {
+    t = Date.now();
+    record("disable_former_portal", "running", `profile ${formerPrimaryProfileId}`, t);
     try {
       const formerSsh = await resolveProfileSshConnection(db, deps.masterKey, formerPrimaryProfileId);
       await execSshWithMgmtTunnelFallback(deps.sshExec, formerSsh, {
         remoteScript: `systemctl disable --now ${MGMT_PORTAL_SERVICE_NAME} 2>/dev/null || true`,
-        timeoutMs: 30_000,
+        timeoutMs: 15_000,
+        readyTimeoutMs: 8_000,
+        maxAttempts: 1,
       });
-    } catch {
-      /* best-effort */
+      record("disable_former_portal", "ok", "former portal service disabled", t);
+    } catch (e) {
+      const detail = e instanceof Error ? e.message : String(e);
+      warnings.push(`disable former portal: ${detail}`);
+      record("disable_former_portal", "warning", detail, t);
     }
   }
 
-  return { before, after: row, stampResults, repoint };
+  const durationMs = Date.now() - startedAll;
+  record("promote_finished", "ok", `completed in ${durationMs}ms`, startedAll);
+
+  return {
+    before,
+    after: row,
+    stampResults,
+    repoint,
+    steps,
+    warnings,
+    dnsReminders,
+    durationMs,
+  };
 }

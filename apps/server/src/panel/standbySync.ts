@@ -10,6 +10,7 @@ import {
   setPanelRole,
   setStandbyMirrorConfig,
   setStandbySourceProfileId,
+  sqlClearLastPromoteField,
 } from "./controlPlaneDb";
 import {
   captureSourcePanelState,
@@ -34,7 +35,9 @@ import {
   buildMgmtTunnelPanelHostPatchSql,
   configurePanelNginxOnTarget,
   createStagedCommitArchive,
+  ensureRemotePanelCodeMatchesLocal,
   pushDbSnapshotToTarget,
+  resolveLocalCommitSha,
   recordTransferStep,
   runPanelTransferPreflight,
   syncEnvAndServiceToTarget,
@@ -57,7 +60,7 @@ export function buildStandbyTargetSnapshotSql(
 ): string {
   const escapedUrl = primaryUrl.replace(/'/g, "''");
   const sourceProfSql = sourceProfileId != null ? String(sourceProfileId) : "NULL";
-  return `UPDATE panel_control_plane SET role = 'standby', standby_source_url = '${escapedUrl}', standby_source_profile_id = ${sourceProfSql}, standby_target_profile_id = NULL, standby_panel_url = NULL, standby_panel_host = NULL, standby_panel_port = NULL, updated_at = datetime('now') WHERE id = 1;`;
+  return `UPDATE panel_control_plane SET role = 'standby', standby_source_url = '${escapedUrl}', standby_source_profile_id = ${sourceProfSql}, standby_target_profile_id = NULL, standby_panel_url = NULL, standby_panel_host = NULL, standby_panel_port = NULL, ${sqlClearLastPromoteField()} updated_at = datetime('now') WHERE id = 1;`;
 }
 
 async function remoteExec(
@@ -411,48 +414,15 @@ export async function syncStandbySnapshotOnce(
       throw new Error("local panel fenced: standby target has newer primary epoch");
     }
     const repoRoot = deps.repoRoot ?? process.cwd();
-    const localShaRes = await deps.localExec({
-      cmd: ["git", "rev-parse", "HEAD"],
-      cwd: repoRoot,
-      timeoutMs: 60_000,
-    });
-    const remoteShaRes = await remoteExec(
-      deps,
-      ssh,
-      "cat /opt/vpn-manager/.vpn-manager-staged-commit 2>/dev/null || true",
-      30_000,
-    );
-    const localSha = localShaRes.stdout.trim();
-    const remoteSha = remoteShaRes.stdout.trim();
-    if (localSha && remoteSha !== localSha) {
-      const staged = await createStagedCommitArchive(deps, repoRoot);
-      const remoteArchive = `/tmp/vpn-manager-standby-sync-code-${Date.now()}.tar.gz`;
-      try {
-        await deps.copyFileToRemote({
-          ssh,
-          localPath: staged.localPath,
-          remotePath: remoteArchive,
-          mode: 0o600,
-        });
-        const restageRes = await remoteExec(
-          deps,
-          ssh,
-          renderStageCodeFromArchiveScript(remoteArchive, staged.commitSha),
-          600_000,
-        );
-        if (restageRes.exitCode !== 0) {
-          throw new Error(restageRes.stderr || restageRes.stdout || "restage failed");
-        }
-      } finally {
-        await deps.localExec({ cmd: ["rm", "-f", staged.localPath], timeoutMs: 10_000 }).catch(() => {});
-        await remoteExec(
-          deps,
-          ssh,
-          `rm -f '${remoteArchive.replace(/'/g, "'\\''")}' 2>/dev/null || true`,
-          30_000,
-        ).catch(() => {});
-      }
+    try {
+      await resolveLocalCommitSha(deps, repoRoot);
+    } catch (e) {
+      const detail = e instanceof Error ? e.message : String(e);
+      throw new Error(`standby code sync blocked: ${detail}`);
     }
+    await ensureRemotePanelCodeMatchesLocal(deps, ssh, repoRoot, {
+      remoteArchiveBasename: "vpn-manager-standby-sync-code",
+    });
     await vacuumIntoSnapshot(
       db,
       deps.databasePath,
@@ -553,12 +523,32 @@ export async function switchPrimaryToStandby(
     standby_panel_host = NULL,
     standby_panel_port = NULL,
     standby_source_profile_id = NULL,
+    ${sqlClearLastPromoteField()}
     updated_at = datetime('now')
   WHERE id = 1;
   ${buildMgmtTunnelPanelHostPatchSql(newPrimaryHost)}`;
   try {
     await vacuumIntoSnapshot(db, deps.databasePath, cutoverSnap, patch);
     sshTarget = await resolveProfileSshConnection(db, deps.masterKey, row.standby_target_profile_id);
+    const repoRoot = deps.repoRoot ?? process.cwd();
+    const alignT = Date.now();
+    try {
+      const aligned = await ensureRemotePanelCodeMatchesLocal(deps, sshTarget, repoRoot, {
+        remoteArchiveBasename: "vpn-manager-switch-primary-code",
+      });
+      recordStep(
+        deps,
+        steps,
+        "align_standby_code",
+        "ok",
+        aligned.restaged ? `restaged to ${aligned.localSha}` : `already at ${aligned.localSha}`,
+        alignT,
+      );
+    } catch (e) {
+      const detail = e instanceof Error ? e.message : String(e);
+      recordStep(deps, steps, "align_standby_code", "fail", detail, alignT);
+      throw e;
+    }
     await pushDbSnapshotToTarget(deps, sshTarget, cutoverSnap, {
       appPort,
       webBasePathSlug: slug,

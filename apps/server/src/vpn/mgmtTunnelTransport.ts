@@ -120,11 +120,19 @@ async function sleepMs(ms: number): Promise<void> {
   await new Promise<void>((r) => setTimeout(r, ms));
 }
 
+export type MgmtTunnelSshPartial = Pick<
+  SshExecArgs,
+  "remoteScript" | "timeoutMs" | "stdoutLimit" | "readyTimeoutMs"
+> & {
+  /** Max SSH connection attempts (tunnel + direct fallback); default 1 + DEFAULT_DIRECT_SSH_ATTEMPTS. */
+  maxAttempts?: number;
+};
+
 function connFromTarget(
   target: ProfileSshTarget,
   host: string,
   port: number,
-  partial: Pick<SshExecArgs, "remoteScript" | "timeoutMs" | "stdoutLimit">,
+  partial: MgmtTunnelSshPartial,
 ): SshExecArgs {
   return {
     host,
@@ -133,6 +141,7 @@ function connFromTarget(
     password: target.password,
     knownHostsFile: target.knownHostsFile,
     timeoutMs: partial.timeoutMs ?? target.timeoutMs ?? 60_000,
+    readyTimeoutMs: partial.readyTimeoutMs,
     remoteScript: partial.remoteScript,
     stdoutLimit: partial.stdoutLimit,
   };
@@ -141,10 +150,12 @@ function connFromTarget(
 async function execDirectWithRetries(
   sshExec: SshExecFn,
   target: ProfileSshTarget,
-  partial: Pick<SshExecArgs, "remoteScript" | "timeoutMs" | "stdoutLimit">,
+  partial: MgmtTunnelSshPartial,
+  directAttempts: number,
 ): Promise<SshExecResult> {
   let lastErr: unknown;
-  for (let attempt = 1; attempt <= DEFAULT_DIRECT_SSH_ATTEMPTS; attempt++) {
+  const attempts = Math.max(1, directAttempts);
+  for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
       return await sshExec(
         connFromTarget(target, target.direct.host, target.direct.port, partial),
@@ -153,8 +164,7 @@ async function execDirectWithRetries(
       lastErr = err;
       const msg = formatSshErrorMessage(err);
       if (isSshAuthError(msg)) throw err;
-      const retry =
-        attempt < DEFAULT_DIRECT_SSH_ATTEMPTS && isTransientSshTransportError(msg);
+      const retry = attempt < attempts && isTransientSshTransportError(msg);
       if (!retry) throw err;
       await sleepMs(DEFAULT_DIRECT_RETRY_DELAY_MS);
     }
@@ -168,16 +178,16 @@ async function execDirectWithRetries(
 export async function execSshWithMgmtTunnelFallback(
   sshExec: SshExecFn,
   target: ProfileSshTarget,
-  partial: Pick<SshExecArgs, "remoteScript" | "timeoutMs" | "stdoutLimit">,
+  partial: MgmtTunnelSshPartial,
 ): Promise<SshExecResult> {
+  const maxAttempts = partial.maxAttempts ?? 1 + DEFAULT_DIRECT_SSH_ATTEMPTS;
   try {
     return await sshExec(connFromTarget(target, target.host, target.port, partial));
   } catch (firstErr) {
     const msg = formatSshErrorMessage(firstErr);
     if (!isSshTransportError(msg)) throw firstErr;
-    if (!target.viaTunnel) {
-      return execDirectWithRetries(sshExec, target, partial);
-    }
-    return execDirectWithRetries(sshExec, target, partial);
+    const remaining = Math.max(0, maxAttempts - 1);
+    if (remaining === 0) throw firstErr;
+    return execDirectWithRetries(sshExec, target, partial, remaining);
   }
 }

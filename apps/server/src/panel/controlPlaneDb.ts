@@ -22,6 +22,7 @@ export type PanelControlPlaneRow = {
   last_standby_sync_status: StandbySyncStatus;
   last_standby_sync_error: string | null;
   last_transfer_json: string | null;
+  last_promote_json: string | null;
   primary_public_panel_url: string | null;
   standby_source_profile_id: number | null;
   updated_at: string;
@@ -134,6 +135,77 @@ export function recordLastTransfer(db: Database, summary: PanelTransferSummary):
   db.query(
     `UPDATE panel_control_plane SET last_transfer_json = ?, updated_at = datetime('now') WHERE id = 1`,
   ).run(JSON.stringify(summary));
+}
+
+export type PanelPromotePersisted = {
+  at: string;
+  jobId: string;
+  durationMs: number;
+  steps: unknown[];
+  result: unknown;
+  /** Instance id of the panel that executed the promote job. */
+  panelInstanceId: string;
+  /** Epoch on that panel when the promote finished (success) or failed. */
+  panelEpoch: number;
+  status: "ok" | "fail";
+};
+
+/** SQL fragment to strip promote UI state from snapshots pushed to other hosts. */
+export function sqlClearLastPromoteField(): string {
+  return "last_promote_json = NULL,";
+}
+
+export function recordLastPromote(db: Database, summary: PanelPromotePersisted): void {
+  getPanelControlPlane(db);
+  db.query(
+    `UPDATE panel_control_plane SET last_promote_json = ?, updated_at = datetime('now') WHERE id = 1`,
+  ).run(JSON.stringify(summary));
+}
+
+export function dismissLastPromote(db: Database, jobId: string): boolean {
+  const row = getPanelControlPlane(db);
+  const parsed = parseLastPromote(row.last_promote_json);
+  if (!parsed || parsed.jobId !== jobId) {
+    return false;
+  }
+  db.query(
+    `UPDATE panel_control_plane SET last_promote_json = NULL, updated_at = datetime('now') WHERE id = 1`,
+  ).run();
+  return true;
+}
+
+export function parseLastPromote(
+  raw: string | null,
+): PanelPromotePersisted | null {
+  if (!raw?.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw) as PanelPromotePersisted;
+    if (!parsed.panelInstanceId || !parsed.status) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveLastPromoteForStatus(db: Database): PanelPromotePersisted | null {
+  const row = getPanelControlPlane(db);
+  const parsed = parseLastPromote(row.last_promote_json);
+  if (!parsed) return null;
+  if (parsed.panelInstanceId !== row.instance_id) {
+    return null;
+  }
+  if (parsed.status === "ok") {
+    if (row.role !== "primary" || row.epoch !== parsed.panelEpoch) {
+      return null;
+    }
+    return parsed;
+  }
+  if (parsed.status === "fail" && row.role === "standby") {
+    return parsed;
+  }
+  return null;
 }
 
 export function setStandbyTargetProfile(db: Database, profileId: number | null): void {
