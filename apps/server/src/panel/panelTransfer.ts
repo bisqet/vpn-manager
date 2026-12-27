@@ -1252,6 +1252,13 @@ echo BACKUP_OK`;
     return { ok: false, code: "STEP_FAILED", steps, preflight, detail: "atomic_cutover failed" };
   }
 
+  setPanelRole(db, {
+    role: "standby",
+    epoch: nextEpoch,
+    standbySourceUrl: newPanelUrl,
+    lastFencedReason: null,
+  });
+
   try {
     setPrimaryPublicPanelUrl(db, newPanelUrl);
   } catch {
