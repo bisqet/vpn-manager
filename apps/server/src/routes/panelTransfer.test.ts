@@ -4,6 +4,11 @@ import { SESSION_COOKIE } from "../auth/cookie";
 import { migrate } from "../db/migrate";
 import { createApp } from "../index";
 import { encryptVpnPassword } from "../crypto/vpnSecret";
+import {
+  getPanelControlPlane,
+  recordLastPromote,
+  setPanelRole,
+} from "../panel/controlPlaneDb";
 import type { SshExecFn } from "../vpn/sshExec";
 import { seedTestSession } from "../testHelpers/session";
 
@@ -114,5 +119,70 @@ describe("panelTransfer routes", () => {
     expect(res.status).toBe(409);
     const body = (await res.json()) as { code: string };
     expect(body.code).toBe("EXISTING_PANEL_DETECTED");
+  });
+
+  test("GET status omits lastPromote success on standby", async () => {
+    const row = getPanelControlPlane(db);
+    recordLastPromote(db, {
+      at: new Date().toISOString(),
+      jobId: "job-hidden",
+      durationMs: 1,
+      steps: [],
+      panelInstanceId: row.instance_id,
+      panelEpoch: row.epoch,
+      status: "ok",
+      result: {},
+    });
+    setPanelRole(db, { role: "standby", standbySourceUrl: "https://p/" });
+    const app = createApp(db, { masterKey, databasePath: ":memory:" }, { panelTransfer: { sshExec } });
+    const res = await app.request("/api/panel-transfer/status", {
+      headers: { Cookie: headers.Cookie },
+    });
+    const body = (await res.json()) as { lastPromote: unknown };
+    expect(body.lastPromote).toBeNull();
+  });
+
+  test("POST last-promote dismiss clears stored promote", async () => {
+    const row = getPanelControlPlane(db);
+    setPanelRole(db, { role: "standby", standbySourceUrl: "https://p/" });
+    recordLastPromote(db, {
+      at: new Date().toISOString(),
+      jobId: "job-dismiss",
+      durationMs: 1,
+      steps: [],
+      panelInstanceId: row.instance_id,
+      panelEpoch: getPanelControlPlane(db).epoch,
+      status: "fail",
+      result: { error: "nope" },
+    });
+    const app = createApp(db, { masterKey, databasePath: ":memory:" }, { panelTransfer: { sshExec } });
+    const dismiss = await app.request("/api/panel-transfer/last-promote/dismiss", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ jobId: "job-dismiss" }),
+    });
+    expect(dismiss.status).toBe(200);
+    const status = await app.request("/api/panel-transfer/status", {
+      headers: { Cookie: headers.Cookie },
+    });
+    const body = (await status.json()) as { lastPromote: unknown };
+    expect(body.lastPromote).toBeNull();
+  });
+
+  test("GET status exposes activeJob while promote is running", async () => {
+    setPanelRole(db, { role: "standby", standbySourceUrl: "https://198.51.100.5:2053/p/" });
+    const app = createApp(db, { masterKey, databasePath: ":memory:" }, { panelTransfer: { sshExec } });
+    const promote = await app.request("/api/panel-transfer/promote", {
+      method: "POST",
+      headers,
+      body: "{}",
+    });
+    expect(promote.status).toBe(202);
+    const status = await app.request("/api/panel-transfer/status", {
+      headers: { Cookie: headers.Cookie },
+    });
+    const body = (await status.json()) as { activeJob: { id: string; kind: string } | null };
+    expect(body.activeJob?.kind).toBe("promote");
+    expect(body.activeJob?.id).toMatch(/^ptj_/);
   });
 });

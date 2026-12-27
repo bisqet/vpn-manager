@@ -123,3 +123,10 @@ export function failPanelTransferJob(id: string, detail: string) {
 export function getPanelTransferJob(id: string): PanelTransferJob | null {
   return jobs.get(id) ?? null;
 }
+
+export function getActivePanelTransferJob(): { id: string; kind: PanelTransferJob["kind"] } | null {
+  if (!activeJobId) return null;
+  const job = jobs.get(activeJobId);
+  if (!job || job.status !== "running") return null;
+  return { id: job.id, kind: job.kind };
+}

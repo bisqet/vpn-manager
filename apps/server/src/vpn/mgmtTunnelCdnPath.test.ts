@@ -164,10 +164,12 @@ describe("mgmtTunnelCdnPath", () => {
     expect(validateCdnPathForWrite("/custom-segment").ok).toBe(true);
   });
 
-  test("validateMgmtCdnPathStructure rejects slashes-only, //, and ..", () => {
+  test("validateMgmtCdnPathStructure rejects slashes-only, //, .., and trailing slash", () => {
     expect(validateMgmtCdnPathStructure("//")).toBeTruthy();
     expect(validateMgmtCdnPathStructure("/a//b")).toBeTruthy();
     expect(validateMgmtCdnPathStructure("/../secret")).toBeTruthy();
+    expect(validateMgmtCdnPathStructure("/ws/")).toBeTruthy();
+    expect(validateMgmtCdnPathStructure("/a/./b")).toBeTruthy();
     expect(validateMgmtCdnPathStructure("/ws/ok")).toBe(null);
   });
 

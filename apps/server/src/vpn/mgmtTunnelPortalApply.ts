@@ -98,6 +98,7 @@ fi
 
   const script = `
 XRAY_BIN=""
+INSTALLED_XRAY=0
 for candidate in /usr/local/bin/xray /usr/bin/xray; do
   if [ -x "$candidate" ]; then
     XRAY_BIN="$candidate"
@@ -111,6 +112,7 @@ if [ -z "$XRAY_BIN" ]; then
     exit 1
   fi
   bash -c "$(curl -fsSL https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install --without-geodata
+  INSTALLED_XRAY=1
   for candidate in /usr/local/bin/xray /usr/bin/xray; do
     if [ -x "$candidate" ]; then
       XRAY_BIN="$candidate"
@@ -122,6 +124,20 @@ fi
 if [ -z "$XRAY_BIN" ]; then
   echo "xray binary not found" >&2
   exit 1
+fi
+
+STOCK_CFG=/usr/local/etc/xray/config.json
+if [ -f "$STOCK_CFG" ]; then
+  compact=$(tr -d ' \\n\\r\\t' < "$STOCK_CFG" || true)
+  has_inbounds=0
+  if echo "$compact" | grep -q '"inbounds":\\[' && ! echo "$compact" | grep -q '"inbounds":\\[\\]'; then
+    has_inbounds=1
+  fi
+  if [ "$has_inbounds" -eq 0 ]; then
+  if [ "$INSTALLED_XRAY" -eq 1 ] || systemctl is-active --quiet xray.service 2>/dev/null; then
+    systemctl disable --now xray.service 2>/dev/null || true
+  fi
+  fi
 fi
 
 install -d -m 700 /etc/vpn-manager-mgmt

@@ -178,7 +178,7 @@ export function resolveMgmtTunnelSshExec(
   db: Database,
   options: ProfilesRoutesOptions,
 ): SshExecFn | undefined {
-  if (!getAppSettings(db).vpnSshEnabled) return options.sshExec;
+  if (!getAppSettings(db).vpnSshEnabled) return undefined;
   return options.sshExec ?? buildSshExecUsingSpawn();
 }
 
@@ -638,7 +638,7 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
     profileMgmtTunnelRoutes(db, {
       masterKey: env.masterKey,
       localExec: options.mgmtTunnelLocalExec,
-      sshExec: resolveMgmtTunnelSshExec(db, options),
+      resolveSshExec: () => resolveMgmtTunnelSshExec(db, options),
     }),
   );
 
