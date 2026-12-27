@@ -545,7 +545,10 @@ if [ -n "$XRAY_BIN" ] && ! "$XRAY_BIN" run -test -c ${MGMT_BRIDGE_CONFIG_PATH} >
   restore_and_fail xray_test
 fi
 if ! panel_connection_established "$PANEL_DIAL_HOST" "$PANEL_DIAL_PORT"; then
-  restore_and_fail panel_unreachable
+  sleep 15
+  if ! panel_connection_established "$PANEL_DIAL_HOST" "$PANEL_DIAL_PORT"; then
+    restore_and_fail panel_unreachable
+  fi
 fi
 printf 'BRIDGE_REPOINT_OK\\n' > "$STATUS_FILE"
 chmod 600 "$STATUS_FILE"

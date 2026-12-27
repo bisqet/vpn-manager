@@ -227,6 +227,7 @@ export async function repointMgmtTunnels(opts: {
         warnings,
       };
     }
+    await opts.deps.localExec({ cmd: ["sleep", "5"], timeoutMs: 10_000 });
   } else if (opts.primarySsh) {
     const xrayCopy = await copyXrayToTargetIfMissing(opts.deps, opts.primarySsh);
     if (!xrayCopy.ok) {

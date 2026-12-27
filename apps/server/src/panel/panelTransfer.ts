@@ -29,7 +29,10 @@ import {
   listEnabledMgmtTunnelsWithSshPort,
   updateEnabledMgmtTunnelPanelHosts,
 } from "../vpn/mgmtTunnelDb";
-import { renderCdnNginxLocationSnippet } from "../vpn/mgmtTunnelConfig";
+import {
+  MGMT_PORTAL_SERVICE_NAME,
+  renderCdnNginxLocationSnippet,
+} from "../vpn/mgmtTunnelConfig";
 import { buildMgmtTunnelNginxSnippetFile } from "../vpn/mgmtTunnelNginxApply";
 import {
   captureSourcePanelState,
@@ -1279,6 +1282,17 @@ echo BACKUP_OK`;
     targetInstanceId,
   });
 
+  await deps
+    .localExec({
+      cmd: [
+        "bash",
+        "-c",
+        `systemctl stop ${MGMT_PORTAL_SERVICE_NAME} 2>/dev/null || true`,
+      ],
+      timeoutMs: 15_000,
+    })
+    .catch(() => undefined);
+
   t = Date.now();
   const stampResults = await stampOwnerOnReachableProfiles({
     db,
@@ -1461,6 +1475,23 @@ export async function promoteStandbyPanel(
     runPortalLocally: true,
     primaryProfileId: repointPrimaryProfileId,
   });
+
+  if (
+    repoint.ok &&
+    formerPrimaryProfileId != null &&
+    (localProfileId == null || formerPrimaryProfileId !== localProfileId)
+  ) {
+    try {
+      const formerSsh = await resolveProfileSshConnection(db, deps.masterKey, formerPrimaryProfileId);
+      await execSshWithMgmtTunnelFallback(deps.sshExec, formerSsh, {
+        remoteScript: `systemctl stop ${MGMT_PORTAL_SERVICE_NAME} 2>/dev/null || true`,
+        timeoutMs: 30_000,
+      });
+    } catch {
+      /* best-effort: former primary portal may already be down */
+    }
+  }
+
   const stampResults = await stampOwnerOnReachableProfiles({
     db,
     masterKey: deps.masterKey,
