@@ -2,14 +2,16 @@ import {
   buildRestartUnitsShell,
   buildRollbackScript,
   entryNginxPathsChanged,
-  entryRelayUnitNames,
+  entryRelayUnitNamesForContext,
   entryRestartUnitsForChangedPaths,
-  exitRelayUnitNames,
+  exitRelayUnitNamesForContext,
   exitRestartUnitsForChangedPaths,
   relayBackupPathsForSide,
   rollbackStackRestartUnits,
 } from "./relayApplyPaths";
+import type { RelayRenderContext } from "./relayRenderContext";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
+import { MGMT_PORTAL_CONFIG_PATH, MGMT_PORTAL_SERVICE_NAME } from "../vpn/mgmtTunnelConfig";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 
 export function buildRelayRollbackScript(
@@ -24,30 +26,40 @@ export function buildRelayRollbackScript(
     backboneActive?: "v4" | "v6";
     restartedUnits?: string[];
     xrayTieredBackbone?: boolean;
+    renderCtx?: RelayRenderContext;
   },
 ): string {
-  const paths = relayBackupPathsForSide(side, config, secrets);
+  const renderCtx = opts?.renderCtx;
+  const paths = relayBackupPathsForSide(side, config, secrets, renderCtx);
   const dockerE2e = opts?.dockerE2e ?? config.relayE2eDockerMode === true;
   const changed = opts?.changedPaths ?? new Set<string>();
   const xrayTieredBackbone = opts?.xrayTieredBackbone ?? usesXrayTieredBackbone(config);
+  const restartMgmtPortal =
+    changed.has(MGMT_PORTAL_CONFIG_PATH) ||
+    changed.has(`/etc/systemd/system/${MGMT_PORTAL_SERVICE_NAME}`);
   const pathBased =
     opts?.restartedUnits ??
     (side === "entry"
-      ? entryRestartUnitsForChangedPaths(changed)
+      ? entryRestartUnitsForChangedPaths(changed, renderCtx)
       : exitRestartUnitsForChangedPaths(changed, {
           backboneActive: opts?.backboneActive,
           xrayTieredBackbone,
+          renderCtx,
         }));
   const restarted = [
     ...new Set([
-      ...rollbackStackRestartUnits(side, { xrayTieredBackbone }),
+      ...rollbackStackRestartUnits(side, {
+        xrayTieredBackbone,
+        renderCtx,
+        restartMgmtPortal: renderCtx != null ? restartMgmtPortal : undefined,
+      }),
       ...pathBased,
     ]),
   ];
   const units = dockerE2e
     ? `# docker e2e: restore files only (stack left to proof harness)\n`
     : buildRestartUnitsShell(restarted, { daemonReload: false, skipMissingUnits: true });
-  const unitNames = side === "entry" ? entryRelayUnitNames() : exitRelayUnitNames();
+  const unitNames = side === "entry" ? entryRelayUnitNamesForContext(renderCtx) : exitRelayUnitNamesForContext(renderCtx);
   const nginxReload = side === "entry" && entryNginxPathsChanged(changed);
   return buildRollbackScript(stamp, paths, units, {
     createdPaths: opts?.createdPaths,

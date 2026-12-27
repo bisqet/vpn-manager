@@ -4,7 +4,10 @@ import { renderTransactionalNginxSnippetApplyScript } from "./relayNginxTransact
 import {
   portOnSide,
   statsPort,
+  subsBundleTunnelPort,
+  subsPromoteScriptPath,
   subsSyncKeyPath,
+  subsSyncScriptPath,
   type RelayRenderContext,
 } from "./relayRenderContext";
 import {
@@ -61,6 +64,12 @@ server {
 `;
 }
 
+function subsExitBundleListenPort(config: RelayPairConfig, ctx?: RelayRenderContext): number {
+  const fromRathole = (config.ratholeServices ?? []).find((s) => s.name === "subs")?.exitLocalPort;
+  if (fromRathole != null) return fromRathole;
+  return ctx ? subsBundleTunnelPort(ctx) : 8445;
+}
+
 function renderEntrySubsSyncScript(config: RelayPairConfig, ctx?: RelayRenderContext): string {
   const e2eHost =
     config.adoption?.subsSyncE2eBundleHost ??
@@ -70,12 +79,14 @@ function renderEntrySubsSyncScript(config: RelayPairConfig, ctx?: RelayRenderCon
     : "BUNDLE_HOST=127.0.0.1";
   const keyPath = ctx ? subsSyncKeyPath(ctx) : "/etc/vpn-subs/synckey";
   const subsDir = ctx?.entry.subscriptionsDir ?? "/var/lib/vpn-subs";
+  const bundlePort = ctx ? subsBundleTunnelPort(ctx) : 8445;
+  const promotePath = subsPromoteScriptPath(ctx);
   return `#!/bin/bash
 set -euo pipefail
 KEY=$(cat ${keyPath})
 ${hostLine}
-curl -fsSL "http://\${BUNDLE_HOST}:8445/$KEY/bundle.tar.gz" | tar -xzf - -C ${subsDir}/incoming
-/usr/local/bin/vpn-subs-promote
+curl -fsSL "http://\${BUNDLE_HOST}:${bundlePort}/$KEY/bundle.tar.gz" | tar -xzf - -C ${subsDir}/incoming
+${promotePath}
 `;
 }
 
@@ -154,6 +165,8 @@ export function renderEntryProvisionExtras(
   const subsHttpUnit = ctx?.entry.systemd.entrySubsHttp ?? "vpn-subs-http.service";
   const subsSyncUnit = ctx?.entry.systemd.entrySubsSync ?? "vpn-subs-sync.service";
   const subsSyncTimer = ctx?.entry.systemd.entrySubsSyncTimer ?? "vpn-subs-sync.timer";
+  const subsSyncScript = subsSyncScriptPath(ctx);
+  const subsPromoteScript = subsPromoteScriptPath(ctx);
   const nginxVhost =
     config.adoption?.entryNginxSubsConfSnapshot?.trim() ?? entryNginxSubsVhost(config, ctx);
   const subsServerPy =
@@ -172,7 +185,7 @@ export function renderEntryProvisionExtras(
   const files: Record<string, string> = {
     [nginxPath]: nginxVhost,
     "/usr/local/lib/vpn-subs/server.py": subsServerPy,
-    "/usr/local/bin/vpn-subs-sync":
+    [subsSyncScript]:
       config.adoption?.entryVpnSubsSyncSnapshot?.trim() ?? renderEntrySubsSyncScript(config, ctx),
     [`${SYSTEMD}/${subsHttpUnit}`]:
       config.adoption?.entryVpnSubsHttpServiceSnapshot?.trim() ??
@@ -206,15 +219,15 @@ WantedBy=timers.target
         "vpn-subs sync",
         `[Service]
 Type=oneshot
-ExecStart=/usr/local/bin/vpn-subs-sync
+ExecStart=${subsSyncScript}
 `,
       ),
   };
   const promoteSnap = config.adoption?.entryVpnSubsPromoteSnapshot?.trim();
   if (promoteSnap) {
-    files["/usr/local/bin/vpn-subs-promote"] = promoteSnap;
+    files[subsPromoteScript] = promoteSnap;
   } else if (!config.adoption) {
-    files["/usr/local/bin/vpn-subs-promote"] = renderExitSubsPromoteScript(
+    files[subsPromoteScript] = renderExitSubsPromoteScript(
       ctx ? { subscriptionsDir: subsDir, usersJsonPath: exitSubsUsersJsonPath(ctx) } : undefined,
     );
   }
@@ -393,6 +406,7 @@ WantedBy=multi-user.target
     files["/usr/local/bin/vpn-subs-build-exit"] = renderExitSubsBuildScript();
     files["/usr/local/lib/vpn-subs/exit-bundle-http.py"] = renderExitSubsHttpServerPy(
       secrets.subscriptionSyncKey,
+      subsExitBundleListenPort(config, ctx),
     );
   }
   if (!config.adoption?.skipGeoRefreshTimers) {

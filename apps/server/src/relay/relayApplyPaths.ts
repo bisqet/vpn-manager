@@ -12,9 +12,175 @@ import {
   XRAY_BACKBONE_UDP_EXIT_SYSTEMD_UNIT,
 } from "./xrayTieredBackbone/constants";
 import { relayApplyContentEqual } from "./fileDiff";
+import { backboneLayout } from "./relayBackboneLayout";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
-import type { RelayRenderContext, RelayRenderPairIds } from "./relayRenderContext";
+import { pairFwScriptPath, subsSyncScriptPath, type RelayRenderContext, type RelayRenderPairIds } from "./relayRenderContext";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
+
+const SYSTEMD_UNIT_DIR = "/etc/systemd/system";
+
+type RelayApplyPathContext = {
+  ladderPath: string;
+  xrayConfigPath: string;
+  xrayActiveRoutingPath: string;
+  udpBridgePath: string;
+  udpExitPath: string;
+  backboneUnit: string;
+  backboneUdpBridgeUnit: string;
+  backboneUdpExitUnit: string;
+  backboneWatchdogUnit: string;
+  backboneWatchUnit: string;
+  entryRelayUnit: string;
+  exitRelayUnit: string;
+  entryRelayFwUnit: string;
+  exitRuexitFwUnit: string;
+  entrySubsHttpUnit: string;
+  entrySubsSyncTimer: string;
+  entryFwScriptPath: string;
+  backboneWatchScriptPath: string;
+  exitRuexitFwScriptPath: string;
+};
+
+function shellQuote(path: string): string {
+  return `'${path.replace(/'/g, "'\\''")}'`;
+}
+
+function requireFileExistsShell(path: string): string {
+  const q = shellQuote(path);
+  return `if [ ! -f ${q} ]; then echo "missing file: ${path}" >&2; exit 1; fi`;
+}
+
+function relayApplyPathContext(renderCtx?: RelayRenderContext): RelayApplyPathContext {
+  if (!renderCtx) {
+    return {
+      ladderPath: BACKBONE_LADDER_PATH,
+      xrayConfigPath: XRAY_BACKBONE_CONFIG_PATH,
+      xrayActiveRoutingPath: XRAY_BACKBONE_ACTIVE_ROUTING_PATH,
+      udpBridgePath: XRAY_BACKBONE_UDP_BRIDGE_PATH,
+      udpExitPath: XRAY_BACKBONE_UDP_EXIT_CONFIG_PATH,
+      backboneUnit: "vpn-backbone.service",
+      backboneUdpBridgeUnit: "vpn-backbone-udp-bridge.service",
+      backboneUdpExitUnit: XRAY_BACKBONE_UDP_EXIT_SYSTEMD_UNIT,
+      backboneWatchdogUnit: "vpn-backbone-watchdog.service",
+      backboneWatchUnit: "vpn-backbone-watch.service",
+      entryRelayUnit: "vpn-relay.service",
+      exitRelayUnit: "vpn-relay.service",
+      entryRelayFwUnit: "vpn-relay-fw.service",
+      exitRuexitFwUnit: "vpn-ruexit-fw.service",
+      entrySubsHttpUnit: "vpn-subs-http.service",
+      entrySubsSyncTimer: "vpn-subs-sync.timer",
+      entryFwScriptPath: "/usr/local/sbin/vpn-relay-fw.sh",
+      backboneWatchScriptPath: "/usr/local/sbin/vpn-backbone-watch.sh",
+      exitRuexitFwScriptPath: "/usr/local/sbin/vpn-ruexit-fw.sh",
+    };
+  }
+  const layout = backboneLayout(renderCtx);
+  const entrySd = renderCtx.entry.systemd;
+  const exitSd = renderCtx.exit.systemd;
+  return {
+    ladderPath: layout.ladderPath,
+    xrayConfigPath: layout.xrayConfigPath,
+    xrayActiveRoutingPath: layout.xrayActiveRoutingPath,
+    udpBridgePath: layout.udpBridgePath,
+    udpExitPath: layout.udpExitPath,
+    backboneUnit: layout.backboneUnit,
+    backboneUdpBridgeUnit: layout.backboneUdpBridgeUnit,
+    backboneUdpExitUnit: layout.backboneUdpExitUnit,
+    backboneWatchdogUnit: layout.backboneWatchdogUnit,
+    backboneWatchUnit: entrySd.backboneWatch,
+    entryRelayUnit: entrySd.entryRelay,
+    exitRelayUnit: exitSd.exitRelay,
+    entryRelayFwUnit: entrySd.entryRelayFw,
+    exitRuexitFwUnit: exitSd.exitRuexitFw,
+    entrySubsHttpUnit: entrySd.entrySubsHttp,
+    entrySubsSyncTimer: entrySd.entrySubsSyncTimer,
+    entryFwScriptPath: pairFwScriptPath(renderCtx, "entry"),
+    backboneWatchScriptPath: "/usr/local/sbin/vpn-backbone-watch.sh",
+    exitRuexitFwScriptPath: "/usr/local/sbin/vpn-ruexit-fw.sh",
+  };
+}
+
+function pairOwnedRelayEtcPath(path: string, renderCtx?: RelayRenderContext): boolean {
+  if (!renderCtx) return path.startsWith(`${RELAY_ETC_DIR}/`);
+  const prefixes = [
+    renderCtx.entry.configDir,
+    renderCtx.exit.configDir,
+    renderCtx.entry.backboneConfigDir,
+    renderCtx.exit.backboneConfigDir,
+  ];
+  return prefixes.some((p) => path === p || path.startsWith(`${p}/`));
+}
+
+function shellRemoveSystemdEnablementSymlinks(unit: string): string {
+  const q = shellQuote(unit);
+  return `rm -f /etc/systemd/system/timers.target.wants/${unit} /etc/systemd/system/multi-user.target.wants/${unit}\n`;
+}
+
+function shellStopDisableUnit(unit: string): string {
+  const q = shellQuote(unit);
+  return `systemctl stop ${q} 2>/dev/null || true
+systemctl disable ${q} 2>/dev/null || true
+systemctl reset-failed ${q} 2>/dev/null || true
+${shellRemoveSystemdEnablementSymlinks(unit)}`;
+}
+
+export function buildStopDisableUnitsShell(units: string[]): string {
+  const unique = [...new Set(units)];
+  if (unique.length === 0) return "";
+  return unique.map(shellStopDisableUnit).join("");
+}
+
+function shellStopDisableUnitFile(path: string): string {
+  const unit = unitNameFromSystemdUnitPath(path);
+  if (!unit) return "";
+  return shellStopDisableUnit(unit);
+}
+
+export function buildOrphanUnitCleanupShell(
+  units: string[],
+  opts?: { geoRefreshEntryTimer?: boolean },
+): string {
+  const quoted = [...new Set(units)].map(shellQuote).join(" ");
+  let script = "";
+  if (quoted.length > 0) {
+    script += `for u in ${quoted}; do
+  load=$(systemctl show -p LoadState --value "$u" 2>/dev/null || echo "unknown")
+  active=$(systemctl show -p ActiveState --value "$u" 2>/dev/null || echo "unknown")
+  if [ "$load" = "not-found" ] && [ "$active" != "inactive" ] && [ "$active" != "dead" ] && [ "$active" != "unknown" ]; then
+    systemctl stop "$u" 2>/dev/null || true
+    systemctl reset-failed "$u" 2>/dev/null || true
+  fi
+done
+`;
+  }
+  if (opts?.geoRefreshEntryTimer) {
+    script += `geo_timer='vpn-geo-refresh-entry.timer'
+geo_svc='vpn-geo-refresh-entry.service'
+if [ ! -f ${shellQuote(`${SYSTEMD_UNIT_DIR}/vpn-geo-refresh-entry.timer`)} ]; then
+  if [ -e /etc/systemd/system/timers.target.wants/vpn-geo-refresh-entry.timer ] || systemctl is-active --quiet "$geo_timer" 2>/dev/null; then
+    systemctl stop "$geo_timer" "$geo_svc" 2>/dev/null || true
+    systemctl disable "$geo_timer" 2>/dev/null || true
+    systemctl reset-failed "$geo_timer" "$geo_svc" 2>/dev/null || true
+    rm -f /etc/systemd/system/timers.target.wants/vpn-geo-refresh-entry.timer
+  fi
+fi
+`;
+  }
+  return script;
+}
+
+export function buildEntrySubsSyncPostExitShell(renderCtx: RelayRenderContext): string {
+  const syncScript = subsSyncScriptPath(renderCtx);
+  const timer = renderCtx.entry.systemd.entrySubsSyncTimer;
+  const syncUnit = renderCtx.entry.systemd.entrySubsSync;
+  return `systemctl enable ${shellQuote(timer)} 2>/dev/null || true
+if [ -x ${shellQuote(syncScript)} ]; then
+  ${shellQuote(syncScript)}
+fi
+systemctl start ${shellQuote(syncUnit)} 2>/dev/null || true
+systemctl start ${shellQuote(timer)} 2>/dev/null || true
+`;
+}
 
 /** Active stack paths written by exit {@code deploy_configs} (must be backed up / rolled back). */
 export const EXIT_DEPLOY_ACTIVE_PATHS = [
@@ -125,22 +291,27 @@ fi
 /** Units that must be restarted after rollback so no daemon keeps a removed config path open. */
 export function rollbackStackRestartUnits(
   side: "entry" | "exit",
-  opts?: { xrayTieredBackbone?: boolean },
+  opts?: { xrayTieredBackbone?: boolean; renderCtx?: RelayRenderContext; restartMgmtPortal?: boolean },
 ): string[] {
   const xrayTiered = opts?.xrayTieredBackbone === true;
+  const ac = relayApplyPathContext(opts?.renderCtx);
+  const includeMgmtPortal =
+    opts?.renderCtx != null ? opts.restartMgmtPortal === true : opts?.restartMgmtPortal !== false;
   if (side === "entry") {
-    return xrayTiered
-      ? [
-          "vpn-backbone.service",
-          "vpn-backbone-udp-bridge.service",
-          "vpn-backbone-watchdog.service",
-          MGMT_PORTAL_SERVICE_NAME,
-        ]
-      : ["vpn-relay.service"];
+    if (xrayTiered) {
+      const units = [ac.backboneUnit, ac.backboneUdpBridgeUnit, ac.backboneWatchdogUnit];
+      if (includeMgmtPortal) units.push(MGMT_PORTAL_SERVICE_NAME);
+      return units;
+    }
+    return [ac.entryRelayUnit];
   }
-  return xrayTiered
-    ? [XRAY_BACKBONE_EXIT_SYSTEMD_UNIT, XRAY_BACKBONE_UDP_EXIT_SYSTEMD_UNIT, "vpn-ruexit-fw.service"]
-    : ["vpn-relay.service", "vpn-backbone-watch.service"];
+  if (xrayTiered) {
+    const xrayExitUnit = opts?.renderCtx
+      ? opts.renderCtx.exit.systemd.sidecarXrayExit
+      : XRAY_BACKBONE_EXIT_SYSTEMD_UNIT;
+    return [xrayExitUnit, ac.backboneUdpExitUnit, ac.exitRuexitFwUnit];
+  }
+  return [ac.exitRelayUnit, ac.backboneWatchUnit];
 }
 
 export function buildRollbackScript(
@@ -160,10 +331,28 @@ export function buildRollbackScript(
 fi
 `
     : "";
+  const stopBeforeRemoveHelper = `stop_disable_created_unit() {
+  f="$1"
+  case "$f" in
+    /etc/systemd/system/*)
+      case "$f" in
+        *.service|*.timer)
+          u=$(basename "$f")
+          systemctl stop "$u" 2>/dev/null || true
+          systemctl disable "$u" 2>/dev/null || true
+          systemctl reset-failed "$u" 2>/dev/null || true
+          rm -f "/etc/systemd/system/timers.target.wants/$u" "/etc/systemd/system/multi-user.target.wants/$u"
+          ;;
+      esac
+      ;;
+  esac
+}
+`;
   const removeCreated =
     created.length > 0
       ? `for f in ${created}; do
   if grep -q "^present $f$" "$manifest" 2>/dev/null; then continue; fi
+  stop_disable_created_unit "$f"
   rm -f "$f"
 done
 `
@@ -172,6 +361,7 @@ done
   while read -r f; do
     [ -n "$f" ] || continue
     if grep -q "^present $f$" "$manifest" 2>/dev/null; then continue; fi
+    stop_disable_created_unit "$f"
     rm -f "$f"
   done < "$base/CREATED"
 fi
@@ -214,12 +404,23 @@ done < "$manifest"
 fi
 `
       : "";
+  const stopManagedUnits =
+    units.length > 0
+      ? `for u in ${units}; do
+  systemctl stop "$u" 2>/dev/null || true
+  systemctl disable "$u" 2>/dev/null || true
+  systemctl reset-failed "$u" 2>/dev/null || true
+  rm -f "/etc/systemd/system/timers.target.wants/$u" "/etc/systemd/system/multi-user.target.wants/$u"
+done
+`
+      : "";
+
   return `set -euo pipefail
 base="/var/backups/vpn-manager-relay/${stamp.replace(/'/g, "'\\''")}"
 manifest="$base/MANIFEST"
 test -d "$base"
 test -f "$manifest"
-for f in ${quoted}; do
+${stopBeforeRemoveHelper}${stopManagedUnits}for f in ${quoted}; do
   src="$base$f"
   [ -f "$src" ] || continue
   mkdir -p "$(dirname "$f")"
@@ -261,11 +462,12 @@ done`;
 
 /** Stop legacy sing-box `ss-fast-exit` before Xray `ru-hub` binds the same localhost port on tiered exits. */
 /** Ensure ladder/stability modules exist and drop stale CPython bytecode before watchdog restart. */
-export function buildEntryBackboneWatchdogPreflightShell(): string {
+export function buildEntryBackboneWatchdogPreflightShell(renderCtx?: RelayRenderContext): string {
+  const ac = relayApplyPathContext(renderCtx);
   return `rm -rf '/usr/local/lib/vpn-backbone/__pycache__'
-test -f '${BACKBONE_LADDER_PATH.replace(/'/g, "'\\''")}'
-test -f '${BACKBONE_STABILITY_MODULE_PATH.replace(/'/g, "'\\''")}'
-test -f '${WATCHDOG_SCRIPT_PATH.replace(/'/g, "'\\''")}'
+${requireFileExistsShell(ac.ladderPath)}
+${requireFileExistsShell(BACKBONE_STABILITY_MODULE_PATH)}
+${requireFileExistsShell(WATCHDOG_SCRIPT_PATH)}
 `;
 }
 
@@ -333,13 +535,19 @@ export function filterChangedFiles(
   return out;
 }
 
-function changedUsesXrayBackbone(changed: Set<string>): boolean {
+function changedUsesXrayBackbone(changed: Set<string>, renderCtx?: RelayRenderContext): boolean {
+  const ac = relayApplyPathContext(renderCtx);
   return (
+    changed.has(ac.xrayConfigPath) ||
+    changed.has(ac.xrayActiveRoutingPath) ||
+    changed.has(ac.udpBridgePath) ||
+    changed.has(ac.udpExitPath) ||
+    changed.has(ac.ladderPath) ||
     changed.has(XRAY_BACKBONE_CONFIG_PATH) ||
     changed.has(XRAY_BACKBONE_ACTIVE_ROUTING_PATH) ||
     changed.has(XRAY_BACKBONE_UDP_BRIDGE_PATH) ||
     changed.has(XRAY_BACKBONE_UDP_EXIT_CONFIG_PATH) ||
-    changed.has(`${RELAY_ETC_DIR}/backbone-ladder.json`)
+    changed.has(BACKBONE_LADDER_PATH)
   );
 }
 
@@ -373,31 +581,35 @@ export function exitRelayUnitNames(): string[] {
   ];
 }
 
-export function entryRestartUnitsForChangedPaths(changed: Set<string>): string[] {
+export function entryRestartUnitsForChangedPaths(
+  changed: Set<string>,
+  renderCtx?: RelayRenderContext,
+): string[] {
+  const ac = relayApplyPathContext(renderCtx);
   const units = new Set<string>();
   const add = (u: string) => units.add(u);
   for (const p of changed) {
-    if (p.startsWith("/etc/vpn-relay/")) {
-      if (changedUsesXrayBackbone(changed) || p === XRAY_BACKBONE_CONFIG_PATH) {
-        add("vpn-backbone.service");
-        add("vpn-backbone-udp-bridge.service");
-        if (changed.has(XRAY_BACKBONE_ACTIVE_ROUTING_PATH)) {
-          add("vpn-backbone.service");
+  if (pairOwnedRelayEtcPath(p, renderCtx) || (!renderCtx && p.startsWith(`${RELAY_ETC_DIR}/`))) {
+      if (changedUsesXrayBackbone(changed, renderCtx) || p === ac.xrayConfigPath) {
+        add(ac.backboneUnit);
+        add(ac.backboneUdpBridgeUnit);
+        if (changed.has(ac.xrayActiveRoutingPath)) {
+          add(ac.backboneUnit);
         }
-        if (changed.has(BACKBONE_LADDER_PATH)) {
-          add("vpn-backbone-watchdog.service");
+        if (changed.has(ac.ladderPath)) {
+          add(ac.backboneWatchdogUnit);
         }
       } else {
-        add("vpn-relay.service");
+        add(ac.entryRelayUnit);
       }
     }
     if (p === "/usr/local/sbin/vpn-backbone-watchdog.sh" || p === "/usr/local/lib/vpn-backbone/watchdog.py") {
-      add("vpn-backbone-watchdog.service");
+      add(ac.backboneWatchdogUnit);
     }
-    if (p === "/usr/local/sbin/vpn-relay-fw.sh") add("vpn-relay-fw.service");
+    if (p === "/usr/local/sbin/vpn-relay-fw.sh" || p === ac.entryFwScriptPath) add(ac.entryRelayFwUnit);
     if (p.includes("vpn-subs") && !(p.includes("nginx") && p.endsWith(".conf"))) {
-      add("vpn-subs-http.service");
-      add("vpn-subs-sync.timer");
+      add(ac.entrySubsHttpUnit);
+      add(ac.entrySubsSyncTimer);
     }
     const um = p.match(/^\/etc\/systemd\/system\/(.+)\.(service|timer)$/);
     if (um) {
@@ -410,9 +622,12 @@ export function entryRestartUnitsForChangedPaths(changed: Set<string>): string[]
 
 export function exitRestartUnitsForChangedPaths(
   changed: Set<string>,
-  opts?: { backboneActive?: "v4" | "v6"; xrayTieredBackbone?: boolean },
+  opts?: { backboneActive?: "v4" | "v6"; xrayTieredBackbone?: boolean; renderCtx?: RelayRenderContext },
 ): string[] {
   const backboneActive = opts?.backboneActive ?? "v6";
+  const renderCtx = opts?.renderCtx;
+  const ac = relayApplyPathContext(renderCtx);
+  const xrayExitUnit = renderCtx ? renderCtx.exit.systemd.sidecarXrayExit : XRAY_BACKBONE_EXIT_SYSTEMD_UNIT;
   const units = new Set<string>();
   for (const p of changed) {
     const cdnCfgMatch = p.match(/^\/etc\/vpn-relay\/(xray-cdn[a-zA-Z0-9_-]*)\.json$/);
@@ -421,29 +636,45 @@ export function exitRestartUnitsForChangedPaths(
       continue;
     }
     const relayEtc =
-      p.startsWith("/etc/vpn-relay/") &&
+      pairOwnedRelayEtcPath(p, renderCtx) &&
       (p.endsWith(".toml") || p.endsWith(".json") || p.endsWith(".nft")) &&
       !isInactiveStackRelayPath(p, backboneActive);
-    if (relayEtc || EXIT_DEPLOY_ACTIVE_PATHS.some((ap) => ap === p)) {
-      if (changedUsesXrayBackbone(changed) || p === XRAY_BACKBONE_CONFIG_PATH) {
-        units.add(XRAY_BACKBONE_EXIT_SYSTEMD_UNIT);
-        if (changed.has(XRAY_BACKBONE_UDP_EXIT_CONFIG_PATH)) {
-          units.add(XRAY_BACKBONE_UDP_EXIT_SYSTEMD_UNIT);
+    const legacyRelayEtc =
+      !renderCtx &&
+      p.startsWith(`${RELAY_ETC_DIR}/`) &&
+      (p.endsWith(".toml") || p.endsWith(".json") || p.endsWith(".nft")) &&
+      !isInactiveStackRelayPath(p, backboneActive);
+    if (relayEtc || legacyRelayEtc || EXIT_DEPLOY_ACTIVE_PATHS.some((ap) => ap === p)) {
+      if (changedUsesXrayBackbone(changed, renderCtx) || p === ac.xrayConfigPath) {
+        units.add(xrayExitUnit);
+        if (changed.has(ac.udpExitPath)) {
+          units.add(ac.backboneUdpExitUnit);
         }
       } else {
-        units.add("vpn-relay.service");
+        units.add(ac.exitRelayUnit);
       }
     }
-    if (p === "/usr/local/sbin/vpn-backbone-watch.sh") units.add("vpn-backbone-watch.service");
-    if (p === "/usr/local/sbin/vpn-ruexit-fw.sh" || p === "/etc/vpn-relay/ruexit-awg.nft") {
-      units.add("vpn-ruexit-fw.service");
+    if (p === ac.backboneWatchScriptPath) units.add(ac.backboneWatchUnit);
+    if (p === ac.exitRuexitFwScriptPath || p.endsWith("/ruexit-awg.nft")) {
+      units.add(ac.exitRuexitFwUnit);
     }
-    if (p.startsWith("/opt/vpn-manager/test-hy2-b")) units.add("test-hy2-b.service");
-    else if (p.startsWith("/opt/vpn-manager/test-hy2")) units.add("test-hy2.service");
-    if (p.startsWith("/opt/vpn-manager/test-tuic")) units.add("test-tuic.service");
-    if (p.startsWith("/opt/vpn-manager/test-vless-vision")) units.add("test-vless-vision.service");
-    if (p.startsWith("/opt/vpn-manager/test-xray-exit")) units.add("test-xray-exit.service");
-    if (p.startsWith("/opt/vpn-manager/test-selfsteal")) units.add("test-selfsteal-caddy.service");
+    const sidecarsRoot = renderCtx ? renderCtx.exit.exitSidecarsDir : "/opt/vpn-manager";
+    if (renderCtx) {
+      const sd = renderCtx.exit.systemd;
+      if (p.startsWith(`${sidecarsRoot}/test-hy2-b`) || p.includes("/hy2-b/")) units.add(sd.sidecarHy2b);
+      else if (p.startsWith(`${sidecarsRoot}/test-hy2`) || p.includes("/hy2/")) units.add(sd.sidecarHy2);
+      if (p.startsWith(`${sidecarsRoot}/test-tuic`) || p.includes("/tuic/")) units.add(sd.sidecarTuic);
+      if (p.includes("vless-vision")) units.add(sd.sidecarVision);
+      if (p.includes("xray-exit")) units.add(sd.sidecarXrayExit);
+      if (p.includes("selfsteal")) units.add(sd.sidecarSelfsteal);
+    } else {
+      if (p.startsWith("/opt/vpn-manager/test-hy2-b")) units.add("test-hy2-b.service");
+      else if (p.startsWith("/opt/vpn-manager/test-hy2")) units.add("test-hy2.service");
+      if (p.startsWith("/opt/vpn-manager/test-tuic")) units.add("test-tuic.service");
+      if (p.startsWith("/opt/vpn-manager/test-vless-vision")) units.add("test-vless-vision.service");
+      if (p.startsWith("/opt/vpn-manager/test-xray-exit")) units.add("test-xray-exit.service");
+      if (p.startsWith("/opt/vpn-manager/test-selfsteal")) units.add("test-selfsteal-caddy.service");
+    }
     const um = p.match(/^\/etc\/systemd\/system\/(.+)\.(service|timer)$/);
     if (um) {
       if (um[2] === "service" && changed.has(`/etc/systemd/system/${um[1]}.timer`)) continue;
@@ -457,13 +688,18 @@ export function entryNginxPathsChanged(changed: Set<string>): boolean {
   return [...changed].some((p) => p.includes("nginx") && p.endsWith(".conf"));
 }
 
-export function systemdEnableNowShell(changed: Set<string>): string {
+export function systemdEnableNowShell(
+  changed: Set<string>,
+  opts?: { excludeUnits?: string[] },
+): string {
+  const exclude = new Set(opts?.excludeUnits ?? []);
   const units = new Set<string>();
   for (const p of changed) {
     const m = p.match(/^\/etc\/systemd\/system\/(.+)\.(service|timer)$/);
     if (m) {
       if (m[2] === "service" && changed.has(`/etc/systemd/system/${m[1]}.timer`)) continue;
-      units.add(`${m[1]}.${m[2]}`);
+      const unit = `${m[1]}.${m[2]}`;
+      if (!exclude.has(unit)) units.add(unit);
     }
   }
   if (units.size === 0) return "";

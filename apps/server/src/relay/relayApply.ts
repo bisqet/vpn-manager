@@ -34,7 +34,13 @@ import { decryptXuiSecretsJson } from "../crypto/xuiSecrets";
 import { buildPanelHttpsUrl } from "../net/panelAddress";
 import { effectiveRelaySftpFileMode, fetchRemoteFileMeta } from "./relayRemoteFileMeta";
 import { RELAY_ETC_DIR } from "./defaults";
-import { exitActiveStackDriftPaths, filterChangedFiles, relayBackupPathsForSide } from "./relayApplyPaths";
+import {
+  buildEntrySubsSyncPostExitShell,
+  exitActiveStackDriftPaths,
+  filterChangedFiles,
+  relayBackupPathsForSide,
+} from "./relayApplyPaths";
+import { buildRelayRenderContext, subsSyncScriptPath } from "./relayRenderContext";
 import { activeCdnFallback } from "./cdnFallback/schema";
 import { effectiveCdnSecrets, withEffectiveCdnConfig } from "../cdnEndpoints/effective";
 import { relayPairConfigSchema } from "./types";
@@ -43,7 +49,6 @@ import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import type { RelayPairConfig } from "./types";
 import { compensatePanelMutations, type PanelMutationLedgerEntry } from "../xui/panelClientCompensate";
 import { ensureRelayPairPortsOnApply } from "./relayPairPortsPreApply";
-import { buildRelayRenderContext } from "./relayRenderContext";
 
 const e2eXrayConfigPath = "/usr/local/etc/xray/e2e-config.json";
 
@@ -77,7 +82,10 @@ async function runPhases(
       remoteScript: phase.script,
       timeoutMs: target.timeoutMs ?? 300_000,
     });
-    if (r.code !== 0) throw new Error(`${label} ${phase.id}: ${r.stderr || r.stdout}`);
+    if (r.code !== 0) {
+      const detail = (r.stderr || r.stdout).trim() || `exit code ${r.code}`;
+      throw new Error(`${label} ${phase.id}: ${detail}`);
+    }
   }
 }
 
@@ -391,6 +399,7 @@ done
                 changedPaths: entryChangedSet,
                 backboneActive,
                 xrayTieredBackbone,
+                renderCtx,
               }),
             },
           ],
@@ -411,6 +420,7 @@ done
                 changedPaths: exitChangedSet,
                 backboneActive,
                 xrayTieredBackbone,
+                renderCtx,
               }),
             },
           ],
@@ -606,6 +616,33 @@ done
       exitPhases.filter((p) => !(dockerE2e && !forceExitDeploy && p.id === "deploy_configs")),
       "exit",
     );
+  }
+
+  if (renderCtx && !dockerE2e && exitChangedSet.size > 0 && entryChangedSet.size > 0) {
+    const subsSyncScript = subsSyncScriptPath(renderCtx);
+    const subsTouched = [...entryChangedSet].some(
+      (p) =>
+        p === subsSyncScript ||
+        p.includes(renderCtx.entry.subscriptionsDir) ||
+        p.includes("vpn-subs") ||
+        p === `/etc/systemd/system/${renderCtx.entry.systemd.entrySubsSyncTimer}` ||
+        p === `/etc/systemd/system/${renderCtx.entry.systemd.entrySubsSync}`,
+    );
+    if (subsTouched) {
+      await runPhases(
+        opts.sshExec,
+        entryTarget,
+        [
+          {
+            id: "subs_sync_initial",
+            title: "Initial subscription sync after exit is up",
+            script: `set -euo pipefail
+${buildEntrySubsSyncPostExitShell(renderCtx)}`,
+          },
+        ],
+        "entry",
+      );
+    }
   }
 
   const exitE2eXrayChanged = dockerE2e && exitChangedSet.has(e2eXrayConfigPath);

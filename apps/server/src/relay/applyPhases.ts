@@ -6,6 +6,7 @@ import { backboneLayout } from "./relayBackboneLayout";
 import {
   buildBackupScript,
   buildEntryBackboneWatchdogPreflightShell,
+  buildOrphanUnitCleanupShell,
   buildRestartUnitsShell,
   entryRelayUnitNamesForContext,
   entryRestartUnitsForChangedPaths,
@@ -167,6 +168,11 @@ function applyE2ePhasePatches(phases: RelayApplyPhase[]): RelayApplyPhase[] {
   );
 }
 
+function requireFileExistsInDeploy(path: string): string {
+  const q = `'${path.replace(/'/g, "'\\''")}'`;
+  return `if [ ! -f ${q} ]; then echo "missing file: ${path}" >&2; exit 1; fi`;
+}
+
 export function buildEntryRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayApplyPhase[] {
   const phases: RelayApplyPhase[] = [
     {
@@ -184,6 +190,15 @@ export function buildEntryRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayAppl
       }),
     },
   ];
+  if (opts.renderCtx && !opts.dockerE2e) {
+    phases.push({
+      id: "orphan_unit_cleanup",
+      title: "Stop orphaned units for this pair",
+      script: `set -euo pipefail
+${buildOrphanUnitCleanupShell(entryRelayUnitNamesForContext(opts.renderCtx), { geoRefreshEntryTimer: true })}
+`,
+    });
+  }
   const entryBackboneJson =
     opts.renderCtx && opts.xrayTieredBackbone
       ? backboneLayout(opts.renderCtx).xrayConfigPath
@@ -202,14 +217,14 @@ export function buildEntryRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayAppl
       title: "Deploy rendered configs (injected by vpn-manager)",
       script: opts.xrayTieredBackbone
         ? `set -euo pipefail
-test -f ${entryBackboneJson}
-test -f ${entryLadderPath}
-test -f ${entryUdpBridgePath}
+${requireFileExistsInDeploy(entryBackboneJson)}
+${requireFileExistsInDeploy(entryLadderPath)}
+${requireFileExistsInDeploy(entryUdpBridgePath)}
 ${buildStopAndDisableLegacyVpnFastShell()}
 ${buildRemoveLegacyFastConfigShell()}
 `
         : `set -euo pipefail
-test -f ${RELAY_ETC_DIR}/rathole-server.toml
+${requireFileExistsInDeploy(`${RELAY_ETC_DIR}/rathole-server.toml`)}
 ${buildStopAndDisableLegacyVpnFastShell()}
 ${buildRemoveLegacyFastConfigShell()}
 `,
@@ -227,8 +242,15 @@ ${entryFwScript}
     });
   }
   const entryChanged = opts.changedPaths ?? new Set<string>();
-  const entryRestartUnits = entryRestartUnitsForChangedPaths(entryChanged);
-  const entryEnable = systemdEnableNowShell(entryChanged);
+  const entryRestartUnits = entryRestartUnitsForChangedPaths(entryChanged, opts.renderCtx);
+  const entryWatchdogUnit =
+    opts.renderCtx && opts.xrayTieredBackbone
+      ? backboneLayout(opts.renderCtx).backboneWatchdogUnit
+      : "vpn-backbone-watchdog.service";
+  const deferSubsSyncTimer = opts.renderCtx?.entry.systemd.entrySubsSyncTimer;
+  const entryEnable = systemdEnableNowShell(entryChanged, {
+    excludeUnits: deferSubsSyncTimer ? [deferSubsSyncTimer] : undefined,
+  });
   const entryChmodLines = [
     entryChanged.has("/usr/local/lib/vpn-backbone/watchdog.py")
       ? "chmod +x /usr/local/lib/vpn-backbone/watchdog.py"
@@ -236,7 +258,8 @@ ${entryFwScript}
   ]
     .filter(Boolean)
     .join("\n");
-  if (opts.dockerE2e) {
+  const dockerRealSystemd = opts.dockerE2e && process.env.RELAY_E2E_REAL_SYSTEMD === "1";
+  if (opts.dockerE2e && !dockerRealSystemd) {
     if (entryRestartUnits.length > 0 || entryEnable.length > 0 || entryChmodLines.length > 0) {
       phases.push({
         id: "systemd",
@@ -248,8 +271,8 @@ if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh entry; fi
       });
     }
   } else if (entryRestartUnits.length > 0 || entryEnable.length > 0 || entryChmodLines.length > 0) {
-    const watchdogPreflight = entryRestartUnits.includes("vpn-backbone-watchdog.service")
-      ? buildEntryBackboneWatchdogPreflightShell()
+    const watchdogPreflight = entryRestartUnits.includes(entryWatchdogUnit)
+      ? buildEntryBackboneWatchdogPreflightShell(opts.renderCtx)
       : "";
     phases.push({
       id: "systemd",
@@ -310,6 +333,15 @@ export function buildExitRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayApply
       }),
     },
   ];
+  if (opts.renderCtx && !opts.dockerE2e) {
+    phases.push({
+      id: "orphan_unit_cleanup",
+      title: "Stop orphaned units for this pair",
+      script: `set -euo pipefail
+${buildOrphanUnitCleanupShell(exitRelayUnitNamesForContext(opts.renderCtx))}
+`,
+    });
+  }
   if (opts.xrayTieredBackbone && hasChanged(opts, (p) => p.includes("tier2"))) {
     phases.push({
       id: "tier2_cert",
@@ -350,7 +382,7 @@ chmod +x /usr/local/bin/vpn-subs-build-exit 2>/dev/null || true
       title: "Deploy exit configs + activate v6 or v4",
       script: opts.xrayTieredBackbone
         ? `set -euo pipefail
-test -f ${exitBackboneJson}
+${requireFileExistsInDeploy(exitBackboneJson)}
 ${buildStopAndDisableLegacyVpnFastShell()}
 ${buildRemoveLegacyFastConfigShell()}
 `
@@ -382,6 +414,7 @@ fi
   const exitRestartUnits = exitRestartUnitsForChangedPaths(exitChanged, {
     backboneActive: opts.backboneActive,
     xrayTieredBackbone: opts.xrayTieredBackbone,
+    renderCtx: opts.renderCtx,
   });
   const stopLegacyExitVpnFast = buildStopLegacyExitVpnFastBeforeXrayShell();
   const exitEnable = systemdEnableNowShell(exitChanged);
@@ -392,7 +425,8 @@ fi
   ]
     .filter(Boolean)
     .join("\n");
-  if (opts.dockerE2e) {
+  const dockerRealSystemdExit = opts.dockerE2e && process.env.RELAY_E2E_REAL_SYSTEMD === "1";
+  if (opts.dockerE2e && !dockerRealSystemdExit) {
     if (exitRestartUnits.length > 0 || exitEnable.length > 0 || exitChmodLines.length > 0) {
       phases.push({
         id: "systemd",

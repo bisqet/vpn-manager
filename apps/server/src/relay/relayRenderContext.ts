@@ -277,6 +277,19 @@ export function subsSyncKeyPath(ctx: RelayRenderContext): string {
   return `${ctx.entry.subscriptionsDir}/synckey`;
 }
 
+export function subsSyncScriptPath(ctx?: RelayRenderContext): string {
+  return ctx ? `/usr/local/bin/vpn-subs-sync-${ctx.pairNs}` : "/usr/local/bin/vpn-subs-sync";
+}
+
+export function subsPromoteScriptPath(ctx?: RelayRenderContext): string {
+  return ctx ? `/usr/local/bin/vpn-subs-promote-${ctx.pairNs}` : "/usr/local/bin/vpn-subs-promote";
+}
+
+/** Entry-side rathole bind port used to reach the exit subscription bundle HTTP server. */
+export function subsBundleTunnelPort(ctx: RelayRenderContext): number {
+  return portOnSide(ctx, "entry", "subs");
+}
+
 export function exitSubsSyncKeyPath(ctx: RelayRenderContext): string {
   return `/root/vpn-subs/${ctx.pairNs}/synckey`;
 }
@@ -292,6 +305,15 @@ export function ratholeServicesFromAllocation(
     const exitRef = ctx.allocatedPorts.exit[purpose];
     if (!entryRef || !exitRef) {
       if (svc.name === "yahoo" || svc.name === "yahoo_slitok") return svc;
+      if (svc.name === "subs" && entryRef && !exitRef) {
+        return {
+          ...svc,
+          entryBindPort: entryRef.port,
+          exitLocalPort: entryRef.port,
+          entryBindHost: "127.0.0.1",
+          exitLocalHost: svc.exitLocalHost,
+        };
+      }
       throw new Error(`rathole sync: missing ports for ${purpose}`);
     }
     const entryBindHost =
