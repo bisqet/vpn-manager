@@ -62,7 +62,11 @@ function nginxConfForSyntaxTest(
 ): string {
   const substituted = nginxOrigin
     .replace(`/etc/letsencrypt/live/${domain}/fullchain.pem`, cert)
-    .replace(`/etc/letsencrypt/live/${domain}/privkey.pem`, key);
+    .replace(`/etc/letsencrypt/live/${domain}/privkey.pem`, key)
+    .replaceAll("listen 80;", "listen 18080;")
+    .replaceAll("listen [::]:80;", "listen [::]:18080;")
+    .replaceAll("listen 443 ssl http2;", "listen 18443 ssl http2;")
+    .replaceAll("listen [::]:443 ssl http2;", "listen [::]:18443 ssl http2;");
   return `pid ${pidPath};\nevents {}\nhttp {\n${substituted}\n}\n`;
 }
 
