@@ -384,6 +384,9 @@ describe("Clear server & Chain teardown API routes", () => {
     const sshCalls: SshExecArgs[] = [];
     const sshExec: SshExecFn = async (args) => {
       sshCalls.push(args);
+      if (args.remoteScript.includes("/etc/vpn-manager/owner.json")) {
+        return { code: 0, stdout: "{}", stderr: "" };
+      }
       return {
         code: 0,
         stdout: [
@@ -411,9 +414,12 @@ describe("Clear server & Chain teardown API routes", () => {
       body: JSON.stringify({}),
     });
     expect(res.status).toBe(200);
-    expect(sshCalls).toHaveLength(1);
-    expect(sshCalls[0]!.host).toBe("198.51.100.10");
-    expect(sshCalls[0]!.remoteScript).toContain("# vpn-manager clear-server teardown");
+    expect(sshCalls.length).toBeGreaterThanOrEqual(1);
+    const teardownCall = sshCalls.find((c) =>
+      c.remoteScript.includes("# vpn-manager clear-server teardown"),
+    );
+    expect(teardownCall).toBeDefined();
+    expect(teardownCall!.host).toBe("198.51.100.10");
 
     const body = (await res.json()) as {
       ok: boolean;
