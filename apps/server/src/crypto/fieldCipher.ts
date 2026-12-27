@@ -19,9 +19,11 @@ export type DerivedFieldKeys = {
 
 export function deriveFieldKeys(masterKey: Uint8Array): DerivedFieldKeys {
   const ikm = Buffer.from(masterKey);
+  const fieldKey = hkdfSync("sha256", ikm, Buffer.alloc(0), "vpn-manager/field/v1", 32);
+  const lookupKey = hkdfSync("sha256", ikm, Buffer.alloc(0), "vpn-manager/lookup/v1", 32);
   return {
-    fieldKey: hkdfSync("sha256", ikm, Buffer.alloc(0), "vpn-manager/field/v1", 32),
-    lookupKey: hkdfSync("sha256", ikm, Buffer.alloc(0), "vpn-manager/lookup/v1", 32),
+    fieldKey: Buffer.isBuffer(fieldKey) ? fieldKey : Buffer.from(fieldKey),
+    lookupKey: Buffer.isBuffer(lookupKey) ? lookupKey : Buffer.from(lookupKey),
   };
 }
 
