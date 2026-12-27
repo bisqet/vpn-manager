@@ -18,6 +18,7 @@ import {
   type RelayPairConfig,
 } from "../relay/types";
 import { ensureChainForRelayPair } from "../relay/chainLink";
+import { provisionPendingRelaySubscribersForChain } from "../users/userProvisioning";
 import { withDefaultRelayConfig } from "../relay/defaults";
 import { redactRelayConfigForApi } from "../relay/relayDto";
 import { cdnFallbackEndpointSchema } from "../relay/cdnFallback/schema";
@@ -234,7 +235,14 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
         enc.ciphertext,
         enc.nonce,
       ) as { id: number };
-    ensureChainForRelayPair(db, entryProfileId, exitProfileId, name);
+    const chainId = ensureChainForRelayPair(db, entryProfileId, exitProfileId, name);
+    await provisionPendingRelaySubscribersForChain({
+      db,
+      masterKey: opts.masterKey,
+      sshExec: opts.sshExec,
+      chainId,
+      deferRelayApply: true,
+    });
     const row = db
       .query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?")
       .get(result.id)!;

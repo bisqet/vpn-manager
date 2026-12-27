@@ -140,6 +140,84 @@ describe("chains <-> relay unified API", () => {
     expect(updateBody.chain.relay?.protocols).toContain("whitelist bypass");
   });
 
+  test("POST /api/chains/:id/relay provisions pending user subscribers on create and existing pair", async () => {
+    const app = createApp(db, env, {
+      users: {
+        sshExec: async () => ({ stdout: "", stderr: "", code: 0 }),
+      },
+    });
+    const entryId = seedProfile("entry-pending", "198.51.100.44");
+    const exitId = seedProfile("exit-pending", "203.0.113.44");
+
+    const createChainRes = await app.request("/api/chains", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: `${SESSION_COOKIE}=session-token`,
+      },
+      body: JSON.stringify({ name: "Pending users chain", vpnProfileIds: [entryId, exitId] }),
+    });
+    const chain = (await createChainRes.json()) as { id: number };
+
+    const userBeforePair = crypto.randomUUID();
+    const tokenBefore = crypto.randomUUID();
+    db.query(
+      `INSERT INTO vpn_users (id, name, subscription_token, enabled, traffic_limit_bytes, expire_at)
+       VALUES (?, ?, ?, 1, 0, 0)`,
+    ).run(userBeforePair, "BeforePair", tokenBefore);
+    db.query(
+      `INSERT INTO vpn_user_chains (user_id, chain_id, relay_subscriber_id) VALUES (?, ?, NULL)`,
+    ).run(userBeforePair, chain.id);
+
+    const createRelayRes = await app.request(`/api/chains/${chain.id}/relay`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: `${SESSION_COOKIE}=session-token`,
+      },
+      body: JSON.stringify({}),
+    });
+    expect(createRelayRes.status).toBe(201);
+    const createRelayBody = (await createRelayRes.json()) as { created: boolean };
+    expect(createRelayBody.created).toBe(true);
+
+    const linkBefore = db
+      .query<{ relay_subscriber_id: number | null }, [string, number]>(
+        "SELECT relay_subscriber_id FROM vpn_user_chains WHERE user_id = ? AND chain_id = ?",
+      )
+      .get(userBeforePair, chain.id);
+    expect(linkBefore?.relay_subscriber_id).not.toBeNull();
+
+    const userExistingPair = crypto.randomUUID();
+    const tokenExisting = crypto.randomUUID();
+    db.query(
+      `INSERT INTO vpn_users (id, name, subscription_token, enabled, traffic_limit_bytes, expire_at)
+       VALUES (?, ?, ?, 1, 0, 0)`,
+    ).run(userExistingPair, "ExistingPair", tokenExisting);
+    db.query(
+      `INSERT INTO vpn_user_chains (user_id, chain_id, relay_subscriber_id) VALUES (?, ?, NULL)`,
+    ).run(userExistingPair, chain.id);
+
+    const existingRelayRes = await app.request(`/api/chains/${chain.id}/relay`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: `${SESSION_COOKIE}=session-token`,
+      },
+      body: JSON.stringify({}),
+    });
+    expect(existingRelayRes.status).toBe(200);
+    const existingRelayBody = (await existingRelayRes.json()) as { created: boolean };
+    expect(existingRelayBody.created).toBe(false);
+
+    const linkExisting = db
+      .query<{ relay_subscriber_id: number | null }, [string, number]>(
+        "SELECT relay_subscriber_id FROM vpn_user_chains WHERE user_id = ? AND chain_id = ?",
+      )
+      .get(userExistingPair, chain.id);
+    expect(linkExisting?.relay_subscriber_id).not.toBeNull();
+  });
+
   test("POST /api/chains/:id/relay rejects 1-hop chains and invalid CDN config", async () => {
     const app = createApp(db, env);
     const p1 = seedProfile("single", "198.51.100.11");

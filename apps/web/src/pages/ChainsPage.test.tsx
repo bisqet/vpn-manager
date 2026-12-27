@@ -3,6 +3,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
+import { chainsQueryKey } from "../api/chains";
+import { mockChainListItem, mockChainRelaySummary } from "../api/chains.fixtures";
 import ChainsPage from "./ChainsPage";
 
 describe("ChainsPage delete confirmation modal", () => {
@@ -241,5 +243,268 @@ describe("ChainsPage delete confirmation modal", () => {
 
     expect(calls).toContain("DELETE /api/chains/7");
     expect(calls).not.toContain("DELETE /api/chains/7?cleanupServers=1");
+  });
+});
+
+describe("ChainsPage editor draft stability", () => {
+  let root: Root | null = null;
+  let container: HTMLDivElement | null = null;
+  const origFetch = globalThis.fetch;
+  const origResizeObserver = globalThis.ResizeObserver;
+
+  class MockResizeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+
+  const protocolCatalog = {
+    profiles: [
+      { kind: "hy2", key: "hy2", label: "Hysteria2", transport: "udp", defaultPorts: [443], role: "exit", chains: [], health: { probeOk24h: 0, probeFail24h: 0, availabilityPct24h: null, lastProbeAt: null } },
+      { kind: "tuic", key: "tuic", label: "TUIC", transport: "udp", defaultPorts: [443], role: "exit", chains: [], health: { probeOk24h: 0, probeFail24h: 0, availabilityPct24h: null, lastProbeAt: null } },
+    ],
+    collectedAt: "2026-12-27T00:00:00.000Z",
+  };
+
+  function makeTwoHopChain(
+    overrides: Partial<{ id: number; name: string; enabledRelayProfileKinds: string[] | null }> = {},
+  ) {
+    return mockChainListItem({
+      id: overrides.id ?? 7,
+      name: overrides.name ?? "RU -> DE",
+      enabledRelayProfileKinds: overrides.enabledRelayProfileKinds ?? null,
+      hops: [
+        { id: 10, position: 0, vpnProfileId: 1, label: "RU Entry" },
+        { id: 11, position: 1, vpnProfileId: 2, label: "DE Exit" },
+      ],
+      relay: mockChainRelaySummary({ relayPairId: 1, applyStatus: "applied" }),
+    });
+  }
+
+  function setInputValue(input: HTMLInputElement, value: string) {
+    const prototype = Object.getPrototypeOf(input) as HTMLInputElement;
+    const descriptor = Object.getOwnPropertyDescriptor(prototype, "value");
+    descriptor?.set?.call(input, value);
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    input.dispatchEvent(new window.Event("change", { bubbles: true }));
+  }
+
+  afterEach(() => {
+    if (root) {
+      act(() => root?.unmount());
+      root = null;
+    }
+    if (container) {
+      container.remove();
+      container = null;
+    }
+    globalThis.fetch = origFetch;
+    globalThis.ResizeObserver = origResizeObserver;
+  });
+
+  function mountWithChains(chains: ReturnType<typeof makeTwoHopChain>[], queryClient: QueryClient) {
+    const profiles = [
+      {
+        id: 1,
+        label: "RU Entry",
+        host: "198.51.100.10",
+        sshPort: 22,
+        sshUser: "root",
+        serverStatus: "online",
+        serverStatusError: null,
+        serverStatusCheckedAt: "2026-12-21T10:00:00.000Z",
+        serverLatencyMs: 25,
+        createdAt: "2026-12-21T09:00:00.000Z",
+        updatedAt: "2026-12-21T09:00:00.000Z",
+      },
+      {
+        id: 2,
+        label: "DE Exit",
+        host: "198.51.100.20",
+        sshPort: 22,
+        sshUser: "root",
+        serverStatus: "online",
+        serverStatusError: null,
+        serverStatusCheckedAt: "2026-12-21T10:00:00.000Z",
+        serverLatencyMs: 40,
+        createdAt: "2026-12-21T09:00:00.000Z",
+        updatedAt: "2026-12-21T09:00:00.000Z",
+      },
+    ];
+
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/routing/")) {
+        return new Response(
+          JSON.stringify({ id: 1, name: "hop", chainHopId: 10, defaultAction: "direct", rules: [] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/api/protocol-profiles")) {
+        return new Response(JSON.stringify(protocolCatalog), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/api/profiles")) {
+        return new Response(JSON.stringify(profiles), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/api/cdn-endpoints")) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/api/chains")) {
+        return new Response(JSON.stringify(chains), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("Not found", { status: 404 });
+    }) as typeof fetch;
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    queryClient.setQueryData(["profiles"], profiles);
+    queryClient.setQueryData(chainsQueryKey, chains);
+    queryClient.setQueryData(["protocol-profiles"], protocolCatalog);
+  }
+
+  it("keeps unsaved name edits when chains refetch", async () => {
+    const chains = [makeTwoHopChain()];
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    mountWithChains(chains, queryClient);
+
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter><ChainsPage /></MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+
+    const nameInput = container!.querySelector('input[type="text"]') as HTMLInputElement;
+    expect(nameInput).toBeDefined();
+
+    await act(async () => {
+      setInputValue(nameInput, "Edited name");
+    });
+
+    await act(async () => {
+      queryClient.setQueryData(chainsQueryKey, [makeTwoHopChain({ name: "Server renamed" })]);
+    });
+
+    expect((container!.querySelector('input[type="text"]') as HTMLInputElement).value).toBe("Edited name");
+  });
+
+  it("checks protocol kinds for auto-selected chain", async () => {
+    const chains = [makeTwoHopChain()];
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    mountWithChains(chains, queryClient);
+
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter><ChainsPage /></MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+
+  const checkboxes = Array.from(container!.querySelectorAll('input[type="checkbox"]')).filter(
+      (el) => el.closest("label")?.textContent?.includes("Hysteria2") || el.closest("label")?.textContent?.includes("TUIC"),
+    ) as HTMLInputElement[];
+    expect(checkboxes.length).toBeGreaterThanOrEqual(2);
+    expect(checkboxes.every((box) => box.checked)).toBe(true);
+  });
+
+  it("resets protocol kinds to full catalog when starting a new chain after a subset edit", async () => {
+    const chains = [makeTwoHopChain({ enabledRelayProfileKinds: ["hy2"] })];
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    mountWithChains(chains, queryClient);
+
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter><ChainsPage /></MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const protocolCheckboxes = () =>
+      Array.from(container!.querySelectorAll('input[type="checkbox"]')).filter(
+        (el) =>
+          el.closest("label")?.textContent?.includes("Hysteria2") ||
+          el.closest("label")?.textContent?.includes("TUIC"),
+      ) as HTMLInputElement[];
+
+    expect(protocolCheckboxes().length).toBeGreaterThanOrEqual(2);
+    expect(protocolCheckboxes().filter((box) => box.checked).length).toBe(1);
+
+    const newChainBtn = Array.from(container!.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "New chain",
+    );
+    expect(newChainBtn).toBeDefined();
+    await act(async () => {
+      newChainBtn!.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+    });
+
+    expect(protocolCheckboxes().every((box) => box.checked)).toBe(true);
+  });
+
+  it("reset editor in edit mode restores saved values without leaving the chain", async () => {
+    const chains = [makeTwoHopChain()];
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    mountWithChains(chains, queryClient);
+
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter><ChainsPage /></MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const nameInput = container!.querySelector('label input') as HTMLInputElement;
+    expect(nameInput?.value).toBe("RU -> DE");
+
+    await act(async () => {
+      setInputValue(nameInput, "Temporary edit");
+    });
+    expect(nameInput.value).toBe("Temporary edit");
+
+    const resetBtn = Array.from(container!.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "Reset editor",
+    );
+    expect(resetBtn).toBeDefined();
+    await act(async () => {
+      resetBtn!.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+    });
+
+    expect((container!.querySelector("label input") as HTMLInputElement).value).toBe("RU -> DE");
+    expect(
+      Array.from(container!.querySelectorAll("button")).some((b) => b.textContent?.trim() === "Save changes"),
+    ).toBe(true);
   });
 });

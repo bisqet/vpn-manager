@@ -1,9 +1,3 @@
-declare global {
-  interface Window {
-    __VPN_MANAGER_BASE_PATH__?: string;
-  }
-}
-
 function readBaseHrefFromDom(): string | null {
   if (typeof document === "undefined") return null;
   const href = document.querySelector("base[href]")?.getAttribute("href");
@@ -19,10 +13,6 @@ function readBaseHrefFromDom(): string | null {
 
 /** App URL prefix with leading slash and trailing slash (or `/` at root). */
 export function getAppBaseHref(): string {
-  const raw = window.__VPN_MANAGER_BASE_PATH__;
-  if (raw && raw !== "/") {
-    return raw.endsWith("/") ? raw : `${raw}/`;
-  }
   const fromBaseTag = readBaseHrefFromDom();
   if (fromBaseTag) return fromBaseTag;
   return "/";

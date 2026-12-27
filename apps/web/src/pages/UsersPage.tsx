@@ -1061,6 +1061,10 @@ export default function UsersPage() {
                         const checked = effectiveIds.includes(chain.id);
                         const badge = chainStatusBadge(chain);
                         const protocols = chain.relay?.protocols ?? ["Hysteria2", "TUIC", "VLESS Vision"];
+                        const assignedSummary = user.chains.find((item) => item.id === chain.id);
+                        const missingRelaySubscriber =
+                          checked && assignedSummary != null && assignedSummary.relaySubscriberId == null;
+                        const chainHasRelay = chain.relay?.relayPairId != null;
                         const chainBusy =
                           isBusy ||
                           (saveChainAccessMutation.isPending && busyUserId === user.id);
@@ -1102,6 +1106,13 @@ export default function UsersPage() {
                                       {proto}
                                     </span>
                                   ))}
+                                </div>
+                              ) : null}
+                              {missingRelaySubscriber ? (
+                                <div style={{ ...metaTextStyle, color: "#92400e", marginTop: "2px" }}>
+                                  {chainHasRelay
+                                    ? "This user's access isn't provisioned yet. Re-sync the user to add subscription profiles for this chain."
+                                    : "This chain adds no profiles to the subscription because it has no relay."}
                                 </div>
                               ) : null}
                             </div>
