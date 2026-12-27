@@ -80,7 +80,7 @@ describe("migrateSecretFields", () => {
     `);
     finalizeDatabaseSecrets(db, masterKey);
     const bytes = readFileSync(dbPath);
-    for (const [label, needle] of Object.entries(secrets)) {
+    for (const needle of Object.values(secrets)) {
       expect(bytes.includes(Buffer.from(needle))).toBe(false);
     }
     db.close();

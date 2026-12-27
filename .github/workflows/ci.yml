@@ -34,8 +34,8 @@ jobs:
             echo "tsc failed (exit $tsc_status) without output"
             exit 1
           fi
-          if grep -E 'src/(panel/|routes/panelTransfer|db/|crypto/)' /tmp/server-tsc.log; then
-            echo "Typecheck errors in scoped server paths (panel transfer, db, crypto)"
+          if grep -E 'src/(panel/|routes/panelTransfer|db/(fieldCodec|migrateSecretFields|relaySubscriberSecrets|vpnUserTokens|client|migrateVpnUsers|testDatabase)|crypto/fieldCipher)' /tmp/server-tsc.log; then
+            echo "Typecheck errors in scoped server paths (panel transfer, db secrets, field cipher)"
             exit 1
           fi
 

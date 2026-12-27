@@ -97,7 +97,7 @@ function decryptStoredForVerify(fieldKey: Buffer, aad: string, stored: string): 
 
 function tableHasColumn(db: Database, table: string, column: string): boolean {
   const tableExists = db
-    .query<{ name: string }, []>(
+    .query<{ name: string }, [string]>(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
     )
     .get(table);

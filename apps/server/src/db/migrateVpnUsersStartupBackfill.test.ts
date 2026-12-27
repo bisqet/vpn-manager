@@ -36,7 +36,7 @@ describe("finalizeDatabaseSecrets backfill", () => {
 
     finalizeDatabaseSecrets(db, masterKey);
 
-    const app = createApp(db, { masterKey, staticDir: null, databasePath: ":memory:" });
+    const app = createApp(db, { masterKey, staticDir: "", databasePath: ":memory:" });
     const subRes = await app.request(`/sub/${legacyToken}?format=raw`);
     expect(subRes.status).toBe(200);
     const raw = await subRes.text();
