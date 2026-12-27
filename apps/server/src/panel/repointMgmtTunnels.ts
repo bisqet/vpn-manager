@@ -2,7 +2,6 @@ import type { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import {
-  DEFAULT_MGMT_CDN_PATH,
   DEFAULT_MGMT_REALITY_PORT,
   ensureMgmtTunnelPanelSettings,
   getProfileMgmtTunnel,
@@ -12,11 +11,11 @@ import {
   type ProfileMgmtTunnelRow,
 } from "../vpn/mgmtTunnelDb";
 import {
-  normalizeCdnPath,
   renderMgmtBridgeRepointScheduleScript,
   renderMgmtBridgeXrayConfig,
   renderWriteRepointAckScript,
 } from "../vpn/mgmtTunnelConfig";
+import { resolvePanelCdnPathForOps } from "../vpn/mgmtTunnelCdnPath";
 import { applyMgmtTunnelCdnNginx } from "../vpn/mgmtTunnelNginxApply";
 import {
   applyMgmtTunnelPortal,
@@ -328,7 +327,7 @@ export async function repointMgmtTunnels(opts: {
 
   if (hasCdn && cdnLocalExec) {
     const cdnRow = enabled.find((t) => t.mode === "cdn-ws");
-    const cdnPath = normalizeCdnPath(cdnRow?.cdn_path ?? DEFAULT_MGMT_CDN_PATH);
+    const cdnPath = resolvePanelCdnPathForOps(opts.db);
     const originPort = cdnRow?.cdn_origin_port ?? panel.cdnOriginPort;
     const nginxRes = await applyMgmtTunnelCdnNginx({
       cdnPath,
