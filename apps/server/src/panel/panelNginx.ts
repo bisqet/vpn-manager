@@ -1,5 +1,4 @@
 import { isIP } from "node:net";
-import { webBasePathPrefix } from "../security/webBasePath";
 import {
   MGMT_TUNNEL_NGINX_BEGIN,
   MGMT_TUNNEL_NGINX_END,

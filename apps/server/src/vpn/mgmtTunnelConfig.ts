@@ -472,7 +472,7 @@ function shellSingleQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-/** Detached job: restart bridge, verify MainPID changed, restore backup on failure. Reads OLD_PID from env. */
+/** Detached job: restart bridge, verify MainPID changed, restore backup on failure. Reads OLD_PID, PANEL_DIAL_* from env. */
 export function renderMgmtBridgeRepointDetachedJobScript(repointId: string): string {
   const safeId = repointId.replace(/[^a-zA-Z0-9_-]/g, "") || "repoint";
   const statusFile = `/etc/vpn-manager-mgmt/repoint-${safeId}.status`;
@@ -485,6 +485,23 @@ STATUS_FILE=${shellSingleQuote(statusFile)}
 BACKUP=${shellSingleQuote(backupFile)}
 JOB_PATH=${shellSingleQuote(jobPath)}
 OLD_PID="\${OLD_PID:-0}"
+PANEL_DIAL_HOST="\${PANEL_DIAL_HOST:-}"
+PANEL_DIAL_PORT="\${PANEL_DIAL_PORT:-0}"
+
+panel_connection_established() {
+  local host="$1" port="$2"
+  [ -n "$host" ] && [ "$port" != "0" ] || return 0
+  for _ in $(seq 1 30); do
+    if ss -H -tn state established 2>/dev/null | grep -qE ":\${port}([[:space:]]|$)"; then
+      return 0
+    fi
+    if ss -H -tn state established 2>/dev/null | grep -qF "\${host}:\${port}"; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
 
 restore_and_fail() {
   local reason="$1"
@@ -514,6 +531,9 @@ done
 if [ -n "$XRAY_BIN" ] && ! "$XRAY_BIN" run -test -c ${MGMT_BRIDGE_CONFIG_PATH} >/dev/null 2>&1; then
   restore_and_fail xray_test
 fi
+if ! panel_connection_established "$PANEL_DIAL_HOST" "$PANEL_DIAL_PORT"; then
+  restore_and_fail panel_unreachable
+fi
 printf 'BRIDGE_REPOINT_OK\\n' > "$STATUS_FILE"
 chmod 600 "$STATUS_FILE"
 rm -f "$BACKUP" "$JOB_PATH"
@@ -526,9 +546,13 @@ rm -f "$BACKUP" "$JOB_PATH"
 export function renderMgmtBridgeRepointScheduleScript(args: {
   bridgeConfigJson: string;
   repointId: string;
+  panelDialHost: string;
+  panelDialPort: number;
 }): string {
   const safeId = args.repointId.replace(/[^a-zA-Z0-9_-]/g, "") || "repoint";
-  const newCfg = `/etc/vpn-manager-mgmt/bridge.json.repoint-new-${safeId}`;
+  const newCfg = `/etc/vpn-manager-mgmt/bridge.repoint-new-${safeId}.json`;
+  const dialHost = args.panelDialHost.replace(/'/g, `'\\''`);
+  const dialPort = Math.max(1, Math.min(65535, Math.floor(args.panelDialPort)));
   const backupFile = `/etc/vpn-manager-mgmt/bridge.json.repoint-bak-${safeId}`;
   const jobPath = `/etc/vpn-manager-mgmt/repoint-${safeId}.sh`;
   const detachedBody = renderMgmtBridgeRepointDetachedJobScript(safeId);
@@ -564,9 +588,17 @@ cat > "$JOB_PATH" <<'VPN_MANAGER_BRIDGE_REPOINT_JOB_EOF'
 ${detachedBody}
 VPN_MANAGER_BRIDGE_REPOINT_JOB_EOF
 chmod 700 "$JOB_PATH"
-systemd-run --on-active=2s --collect --timer-property=AccuracySec=1s \\
+if ! systemd-run --on-active=2s --collect --timer-property=AccuracySec=1s \\
   --setenv=OLD_PID="$OLD_PID" \\
-  /bin/bash "$JOB_PATH" </dev/null >/dev/null 2>&1 &
+  --setenv=PANEL_DIAL_HOST='${dialHost}' \\
+  --setenv=PANEL_DIAL_PORT='${dialPort}' \\
+  /bin/bash "$JOB_PATH" </dev/null >/dev/null 2>&1; then
+  if [ -f "$BACKUP" ]; then
+    cp -a "$BACKUP" ${MGMT_BRIDGE_CONFIG_PATH}
+  fi
+  rm -f "$JOB_PATH"
+  exit 1
+fi
 echo BRIDGE_REPOINT_SCHEDULED repoint_id=${safeId} old_pid=$OLD_PID
 `;
 }
@@ -578,8 +610,18 @@ export function renderMgmtBridgeRepointStatusCleanupScript(repointId: string): s
   const jobPath = `/etc/vpn-manager-mgmt/repoint-${safeId}.sh`;
   return `set -euo pipefail
 STATUS=${shellSingleQuote(statusFile)}
-if [ -f "$STATUS" ]; then cat "$STATUS"; fi
-rm -f "$STATUS" ${shellSingleQuote(backupFile)} ${shellSingleQuote(jobPath)}
+BACKUP=${shellSingleQuote(backupFile)}
+JOB_PATH=${shellSingleQuote(jobPath)}
+for i in $(seq 1 15); do
+  if [ -f "$STATUS" ]; then break; fi
+  sleep 1
+done
+if [ ! -f "$STATUS" ]; then
+  echo BRIDGE_REPOINT_STATUS_PENDING
+  exit 1
+fi
+cat "$STATUS"
+rm -f "$STATUS" "$BACKUP" "$JOB_PATH"
 `;
 }
 

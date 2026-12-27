@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -14,11 +14,34 @@ describe("mgmt bridge repoint renderers", () => {
     const script = renderMgmtBridgeRepointScheduleScript({
       repointId: "p99-test",
       bridgeConfigJson: '{"log":{}}',
+      panelDialHost: "panel.example.test",
+      panelDialPort: 24443,
     });
     expect(script).toContain("BRIDGE_REPOINT_SKIP=not_installed");
     expect(script).toContain("run -test");
+    expect(script).toContain("bridge.repoint-new-p99-test.json");
     expect(script).toContain("BRIDGE_REPOINT_SCHEDULED repoint_id=p99-test");
-    expect(script).not.toContain("for i in $(seq 1 45)");
+    expect(script).not.toMatch(/systemd-run[^\n]*&\s*$/m);
+  });
+
+  test("schedule temp config path ends with .json (xray format check)", () => {
+    const script = renderMgmtBridgeRepointScheduleScript({
+      repointId: "fmt-test",
+      bridgeConfigJson: '{"log":{"loglevel":"warning"},"inbounds":[],"outbounds":[],"routing":{"domainStrategy":"AsIs","rules":[]}}',
+      panelDialHost: "panel.example.test",
+      panelDialPort: 24443,
+    });
+    expect(script).toMatch(/bridge\.repoint-new-fmt-test\.json/);
+    const xrayPath = [join(process.cwd(), "tools/xray/xray"), "/usr/local/bin/xray", "/usr/bin/xray"].find(
+      (p) => existsSync(p),
+    );
+    if (!xrayPath) return;
+    const dir = mkdtempSync(join(tmpdir(), "repoint-xray-"));
+    const cfgPath = join(dir, "bridge.repoint-test.json");
+    const minimal = '{"log":{"loglevel":"warning"},"inbounds":[],"outbounds":[{"tag":"tunnel","protocol":"blackhole"}],"routing":{"domainStrategy":"AsIs","rules":[]}}';
+    writeFileSync(cfgPath, minimal);
+    const res = spawnSync(xrayPath, ["run", "-test", "-c", cfgPath]);
+    expect(res.status).toBe(0);
   });
 
   test("detached job writes status on success path", () => {
@@ -26,6 +49,8 @@ describe("mgmt bridge repoint renderers", () => {
     expect(job).toContain("BRIDGE_REPOINT_OK");
     expect(job).toContain("OLD_PID");
     expect(job).toContain("pid_unchanged");
+    expect(job).toContain("panel_connection_established");
+    expect(job).toContain("panel_unreachable");
   });
 });
 
@@ -51,6 +76,8 @@ describe("renderMgmtBridgeRepointScheduleScript (fake root)", () => {
     const script = renderMgmtBridgeRepointScheduleScript({
       repointId: "unit-missing",
       bridgeConfigJson: "{}",
+      panelDialHost: "panel.example.test",
+      panelDialPort: 24443,
     });
     const dir = mkdtempSync(join(tmpdir(), "repoint-sched-"));
     const path = join(dir, "run.sh");

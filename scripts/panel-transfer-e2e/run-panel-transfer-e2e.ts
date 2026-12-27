@@ -120,7 +120,10 @@ async function dumpFailureDiagnostics(docker: string) {
       const journal = await composeExec(
         docker,
         service,
-        `journalctl -u ${unit} -n 80 --no-pager 2>&1 || true`,
+        `set +e
+journalctl -u ${unit} -n 80 --no-pager 2>&1
+systemctl status ${unit} --no-pager -l -n 40 2>&1
+if [ -f /var/log/syslog ]; then grep -E '${unit.replace(/'/g, `'\\''`)}|vpn-manager-mgmt|xray' /var/log/syslog | tail -40 || true; fi`,
         60_000,
       );
       log(`--- ${service} ${unit} ---\n${(journal.stdout || journal.stderr).slice(-4000)}`);
@@ -131,7 +134,7 @@ async function dumpFailureDiagnostics(docker: string) {
   await dumpComposeLogs(docker).catch(() => undefined);
 }
 
-function renderSshBannerProbeScript(localPort: number, attempts = 20): string {
+function renderSshBannerProbeScript(localPort: number, attempts = 25): string {
   return `set -euo pipefail
 PORT=${localPort}
 for i in $(seq 1 ${attempts}); do
@@ -139,13 +142,49 @@ for i in $(seq 1 ${attempts}); do
   if command -v nc >/dev/null 2>&1; then
     head=$(nc -w 2 127.0.0.1 "$PORT" </dev/null 2>/dev/null | head -c 12 || true)
   else
-    head=$(bash -c "exec 3<>/dev/tcp/127.0.0.1/$PORT && head -c 12 <&3" 2>/dev/null || true)
+    if { exec 3<>/dev/tcp/127.0.0.1/$PORT; } 2>/dev/null; then
+      IFS= read -r -t 2 -n 12 head <&3 || head=""
+      exec 3<&-
+    fi
   fi
   case "$head" in SSH-*) echo BANNER_OK; exit 0 ;; esac
   sleep 1
 done
 exit 1
 `;
+}
+
+const MGMT_REALITY_PORT = 24443;
+
+async function assertMgmtBridgeReadyForTunnel(
+  docker: string,
+  panelHost: string,
+): Promise<void> {
+  const escHost = panelHost.replace(/'/g, "'\\''");
+  const res = await composeExec(
+    docker,
+    "standby-target",
+    `set -euo pipefail
+getent hosts '${escHost}'
+test -f /etc/vpn-manager-mgmt/bridge.json
+xray run -test -c /etc/vpn-manager-mgmt/bridge.json
+if command -v nc >/dev/null 2>&1; then
+  nc -z -w 3 '${escHost}' ${MGMT_REALITY_PORT}
+else
+  { exec 3<>/dev/tcp/${escHost}/${MGMT_REALITY_PORT}; } 2>/dev/null || { echo "REALITY_TCP_CLOSED"; exit 1; }
+  exec 3<&-
+fi
+systemctl is-active vpn-manager-mgmt-bridge.service
+ss -H -tn state established 2>/dev/null | grep -E ':${MGMT_REALITY_PORT}|:22' || true
+echo BRIDGE_PREFLIGHT_OK`,
+    90_000,
+  );
+  if (res.exitCode !== 0 || !res.stdout.includes("BRIDGE_PREFLIGHT_OK")) {
+    fail(
+      `standby mgmt bridge cannot reach ${panelHost}:${MGMT_REALITY_PORT}: ${(res.stderr || res.stdout).slice(0, 1200)}`,
+    );
+  }
+  log(`standby mgmt bridge preflight OK (panel ${panelHost}:${MGMT_REALITY_PORT})`);
 }
 
 async function probeSshBannerInContainer(
@@ -156,8 +195,8 @@ async function probeSshBannerInContainer(
   const res = await composeExec(
     docker,
     composeService,
-    renderSshBannerProbeScript(localPort, 3),
-    30_000,
+    renderSshBannerProbeScript(localPort, 25),
+    60_000,
   );
   return res.exitCode === 0 && res.stdout.includes("BANNER_OK");
 }
@@ -493,6 +532,7 @@ async function runSuite(docker: string, runIndex: number) {
         fail(`standby mgmt bridge inactive: ${r.stderr || r.stdout}`);
       }
     });
+    await assertMgmtBridgeReadyForTunnel(docker, SOURCE.panelHost);
     await waitForMgmtTunnelBanner(
       docker,
       "source-panel",

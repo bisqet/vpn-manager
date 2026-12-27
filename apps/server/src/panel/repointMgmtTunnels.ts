@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import {
   DEFAULT_MGMT_CDN_PATH,
+  DEFAULT_MGMT_REALITY_PORT,
   ensureMgmtTunnelPanelSettings,
   getProfileMgmtTunnel,
   listEnabledMgmtTunnelsWithSshPort,
@@ -95,12 +96,14 @@ export async function waitForLocalSshBanner(
   return false;
 }
 
-function renderRemoteSshBannerWaitScript(localPort: number, attempts = 45): string {
+function renderRemoteSshBannerWaitScript(localPort: number, attempts = 25): string {
   return `set -euo pipefail
 PORT=${localPort}
+line=""
 for i in $(seq 1 ${attempts}); do
-  if exec 3<>/dev/tcp/127.0.0.1/$PORT 2>/dev/null; then
-    IFS= read -r -t 2 -n 12 line <&3 || true
+  line=""
+  if { exec 3<>/dev/tcp/127.0.0.1/$PORT; } 2>/dev/null; then
+    IFS= read -r -t 2 -n 12 line <&3 || line=""
     exec 3<&-
     case "$line" in SSH-*) echo BANNER_OK; exit 0 ;; esac
   fi
@@ -136,23 +139,6 @@ function parseRepointSchedule(stdout: string): {
   const m = stdout.match(/BRIDGE_REPOINT_SCHEDULED repoint_id=([^\s]+)/);
   if (m) return { scheduled: true, repointId: m[1] };
   return { scheduled: false };
-}
-
-async function execOnDirect(
-  deps: PanelTransferDeps,
-  conn: ProfileSshTarget,
-  remoteScript: string,
-  timeoutMs: number,
-) {
-  return deps.sshExec({
-    host: conn.direct.host,
-    port: conn.direct.port,
-    user: conn.user,
-    password: conn.password,
-    knownHostsFile: conn.knownHostsFile,
-    remoteScript,
-    timeoutMs,
-  });
 }
 
 export async function repointMgmtTunnels(opts: {
@@ -287,11 +273,19 @@ export async function repointMgmtTunnels(opts: {
         panel,
       });
       const repointId = `p${t.profile_id}-${Date.now().toString(36)}`;
+      const dialHost = (tunnelRow.panel_host || panel.panelHost || "").trim();
+      const dialPort =
+        tunnelRow.reality_port ?? panel.realityPort ?? DEFAULT_MGMT_REALITY_PORT;
       const scheduleScript = renderMgmtBridgeRepointScheduleScript({
         bridgeConfigJson: JSON.stringify(bridgeConfig, null, 2),
         repointId,
+        panelDialHost: dialHost,
+        panelDialPort: dialPort,
       });
-      const scheduleRes = await execOnDirect(opts.deps, conn, scheduleScript, 120_000);
+      const scheduleRes = await execSshWithMgmtTunnelFallback(opts.deps.sshExec, conn, {
+        remoteScript: scheduleScript,
+        timeoutMs: 120_000,
+      });
       const parsed = parseRepointSchedule(scheduleRes.stdout);
       if (parsed.skipped) {
         warnings.push(`${label}: ${parsed.skipped}`);
@@ -334,7 +328,7 @@ export async function repointMgmtTunnels(opts: {
       );
       const statusRes = await execSshWithMgmtTunnelFallback(opts.deps.sshExec, conn, {
         remoteScript: cleanupScript,
-        timeoutMs: 30_000,
+        timeoutMs: 90_000,
       });
       const statusOk =
         statusRes.code === 0 && statusRes.stdout.includes("BRIDGE_REPOINT_OK");
