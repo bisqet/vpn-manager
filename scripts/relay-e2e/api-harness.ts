@@ -6,7 +6,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { migrate } from "../../apps/server/src/db/migrate";
+import { openE2eDatabase } from "./e2eDb";
 import { loadEnv } from "../../apps/server/src/env";
 import { createApp } from "../../apps/server/src/index";
 import { hashPassword } from "../../apps/server/src/auth/password";
@@ -46,14 +46,11 @@ async function main() {
   const dbPath = join(ROOT, "scripts/relay-e2e/.tmp/e2e-api.db");
   process.env.DATABASE_PATH = dbPath;
   mkdirSync(join(ROOT, "scripts/relay-e2e/.tmp"), { recursive: true });
-  const db = new Database(dbPath);
-  db.exec("PRAGMA foreign_keys = ON;");
-  migrate(db);
+  const env = loadEnv();
+  const db = openE2eDatabase(dbPath, env.masterKey);
   db.query("DELETE FROM users").run();
   const adminHash = await hashPassword("e2e-admin");
   db.query("INSERT INTO users (username, password_hash) VALUES (?, ?)").run("admin", adminHash);
-
-  const env = loadEnv();
   const app = createApp(db, env, { relay: { sshExec } });
   const server = Bun.serve({ port: 3099, fetch: app.fetch, idleTimeout: 255 });
   await Bun.sleep(300);
