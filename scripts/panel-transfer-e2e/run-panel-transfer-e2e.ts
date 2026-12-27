@@ -107,16 +107,21 @@ async function dumpComposeLogs(docker: string) {
 }
 
 async function waitForPanelLogin(client: PanelApiClient, label: string, attempts = 60) {
+  let lastErr = "unknown";
   for (let i = 1; i <= attempts; i++) {
     try {
       await client.login(E2E_ADMIN_USER, E2E_ADMIN_PASS);
       log(`${label} panel login OK (attempt ${i})`);
       return;
-    } catch {
+    } catch (e) {
+      lastErr = e instanceof Error ? e.message : String(e);
+      if (i % 10 === 0) {
+        log(`${label} panel not ready (attempt ${i}): ${lastErr}`);
+      }
       await Bun.sleep(3_000);
     }
   }
-  fail(`${label} panel did not become ready`);
+  fail(`${label} panel did not become ready: ${lastErr}`);
 }
 
 async function assertRole(client: PanelApiClient, role: string, label: string) {

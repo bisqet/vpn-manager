@@ -3,7 +3,8 @@
 FROM ubuntu:24.04
 
 ARG E2E_ROOT_PASSWORD=panel-e2e-test
-ARG E2E_MASTER_KEY_B64="" # pragma: allowlist secret
+# Test-only master key (32 zero bytes, base64) — not a production secret.
+ARG E2E_MASTER_KEY_B64="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" # pragma: allowlist secret
 
 ENV DEBIAN_FRONTEND=noninteractive \
     container=docker \

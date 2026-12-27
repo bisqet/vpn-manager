@@ -14,6 +14,8 @@ x-e2e-common: &e2e-common
   build:
     context: ../..
     dockerfile: scripts/panel-transfer-e2e/docker/Dockerfile
+    args:
+      E2E_MASTER_KEY_B64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" # pragma: allowlist secret
   privileged: true
   cgroup: host
   tmpfs:
