@@ -114,13 +114,14 @@ export function createTunnelExec(opts: {
     return (script, timeoutMs) =>
       execSshOnTunnelLocalPort(opts.sshExec, opts.tunnelLocalPort, opts.creds, script, timeoutMs);
   }
-  if (!opts.primarySsh) {
+  const primarySsh = opts.primarySsh;
+  if (!primarySsh) {
     throw new Error("primarySsh required when portal is not local");
   }
   return (script, timeoutMs) =>
     execSshOnTunnelViaPrimaryHost(
       opts.sshExec,
-      opts.primarySsh!,
+      primarySsh,
       opts.tunnelLocalPort,
       opts.creds,
       script,
