@@ -46,7 +46,9 @@ RUN export PATH="/root/.bun/bin:/usr/local/bin:$PATH" \
 COPY . .
 RUN export PATH="/root/.bun/bin:/usr/local/bin:$PATH" \
   && bun install --frozen-lockfile < /dev/null \
-  && bun --cwd apps/web build
+  && bun --cwd apps/web build \
+  && bun run download-xray \
+  && install -m 755 tools/xray/xray /usr/local/bin/xray
 
 COPY scripts/panel-transfer-e2e/docker/bootstrap-e2e.sh /usr/local/sbin/panel-e2e-bootstrap.sh
 COPY scripts/panel-transfer-e2e/docker/panel-e2e-bootstrap.service /etc/systemd/system/panel-e2e-bootstrap.service

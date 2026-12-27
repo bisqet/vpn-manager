@@ -190,8 +190,7 @@ async function requireMgmtTunnelForRepoint(
   profileId: number,
 ): Promise<void> {
   const mgmt = await client.postMgmtTunnel(profileId, {
-    mode: "cdn-ws",
-    cdnDomain: "cdn-mgmt.example.test",
+    mode: "vless-reality",
     panelHost: SOURCE.panelHost,
   });
   if (mgmt.status !== 200) {
@@ -204,18 +203,14 @@ async function requireMgmtTunnelForRepoint(
   if (tunnel.profileId !== profileId) {
     fail(`mgmt tunnel profileId mismatch: expected ${profileId}, got ${tunnel.profileId}`);
   }
-  if (tunnel.mode !== "cdn-ws") {
-    fail(`mgmt tunnel expected cdn-ws, got ${tunnel.mode}`);
+  if (tunnel.mode !== "vless-reality") {
+    fail(`mgmt tunnel expected vless-reality, got ${tunnel.mode}`);
   }
-  const nginxConfigured = (mgmt.json as { nginxConfigured?: boolean })?.nginxConfigured;
-  const nginxError = (mgmt.json as { nginxError?: string })?.nginxError;
-  if (nginxConfigured === false && nginxError) {
-    log(`mgmt tunnel nginx apply partial (${nginxError}) — repoint step must still run`);
-  } else if (nginxConfigured !== true && nginxError) {
-    fail(`mgmt tunnel nginx failed without tunnel row: ${nginxError}`);
-  } else {
-    log("mgmt tunnel POST OK");
+  const portalApplied = (mgmt.json as { portalApply?: { applied?: boolean } })?.portalApply?.applied;
+  if (portalApplied !== true) {
+    fail(`mgmt tunnel portal not applied: ${mgmt.text.slice(0, 400)}`);
   }
+  log("mgmt tunnel POST OK (vless-reality)");
 }
 
 async function runSuite(docker: string, runIndex: number) {

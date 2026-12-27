@@ -273,7 +273,9 @@ export async function repointMgmtTunnels(opts: {
       opts.steps,
       "repoint_mgmt_tunnels",
       failed.length === 0 ? "ok" : "fail",
-      `${perTunnel.length - failed.length}/${perTunnel.length} tunnels; ${failed.map((f) => f.label).join(", ") || "all ok"}`,
+      failed.length === 0
+        ? `${perTunnel.length}/${perTunnel.length} tunnels ok`
+        : `${perTunnel.length - failed.length}/${perTunnel.length} tunnels; ${failed.map((f) => `${f.label}: ${f.detail}`).join("; ")}`,
       t0,
       opts.onStepRecorded,
     );
