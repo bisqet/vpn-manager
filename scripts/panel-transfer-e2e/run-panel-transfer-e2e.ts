@@ -186,39 +186,21 @@ async function waitForBridgeRealityEstablished(docker: string, maxWaitMs = 90_00
   fail(`standby mgmt bridge never established outbound Reality tunnel within ${maxWaitMs}ms`);
 }
 
-async function resyncMgmtTunnelAfterStandbyMirror(
+async function fetchMgmtTunnelLocalPort(
   client: PanelApiClient,
   profileId: number,
-  docker: string,
-  localPort: number,
-): Promise<void> {
-  log("re-applying mgmt portal + re-bootstrapping bridge after standby mirror configure/sync");
-  const mgmt = await client.postMgmtTunnel(profileId, {
-    mode: "vless-reality",
-    panelHost: SOURCE.panelHost,
-  });
-  if (mgmt.status !== 200) {
-    fail(`mgmt tunnel resync: HTTP ${mgmt.status} ${mgmt.text.slice(0, 400)}`);
+): Promise<number> {
+  const r = await client.request(`/profiles/${profileId}/mgmt-tunnel`);
+  if (r.status !== 200) {
+    fail(`GET mgmt tunnel: HTTP ${r.status} ${r.text.slice(0, 400)}`);
   }
-  const portalApplied = (mgmt.json as { portalApply?: { applied?: boolean } })?.portalApply?.applied;
-  if (portalApplied !== true) {
-    fail(`mgmt tunnel portal not applied after resync: ${mgmt.text.slice(0, 400)}`);
-  }
-  const inlineScript = (mgmt.json as { inlineScript?: string }).inlineScript;
-  if (!inlineScript?.includes("vpn-manager-mgmt-bridge.service")) {
-    fail("mgmt tunnel resync missing inline bridge bootstrap script");
-  }
-  await bootstrapMgmtBridgeOnTarget(inlineScript, STANDBY_TARGET);
-  await waitForBridgeRealityEstablished(docker, 90_000);
-  const listen = await composeExec(
-    docker,
-    "source-panel",
-    `ss -ltn sport = :${localPort} | grep -q LISTEN`,
-    15_000,
+  const localPort = Number(
+    (r.json as { tunnel?: { localPort?: number } } | null)?.tunnel?.localPort,
   );
-  if (listen.exitCode !== 0) {
-    fail(`source portal not listening on mgmt local port :${localPort} after resync`);
+  if (!Number.isFinite(localPort) || localPort < 1) {
+    fail(`GET mgmt tunnel missing localPort: ${r.text.slice(0, 400)}`);
   }
+  return localPort;
 }
 
 async function probeSshBannerInContainer(
@@ -505,6 +487,7 @@ async function runSuite(docker: string, runIndex: number) {
     const transferProfileId = Number((transferProfile.json as { id?: number })?.id);
 
     const mgmtTunnel = await requireMgmtTunnelForRepoint(source, standbyProfileId);
+    let tunnelLocalPort = mgmtTunnel.localPort;
 
     const pfStandby = await source.postPreflight({
       targetProfileId: standbyProfileId,
@@ -575,16 +558,12 @@ async function runSuite(docker: string, runIndex: number) {
       }
     });
     await assertMgmtBridgeReadyForTunnel(docker, SOURCE.panelHost);
-    await resyncMgmtTunnelAfterStandbyMirror(
-      source,
-      standbyProfileId,
-      docker,
-      mgmtTunnel.localPort,
-    );
+    tunnelLocalPort = await fetchMgmtTunnelLocalPort(source, standbyProfileId);
+    await waitForBridgeRealityEstablished(docker, 90_000);
     await waitForMgmtTunnelBanner(
       docker,
       "source-panel",
-      mgmtTunnel.localPort,
+      tunnelLocalPort,
       "before transfer (source portal)",
     );
 
@@ -618,7 +597,7 @@ async function runSuite(docker: string, runIndex: number) {
     await waitForMgmtTunnelBanner(
       docker,
       "transfer-target",
-      mgmtTunnel.localPort,
+      tunnelLocalPort,
       "after transfer (target portal)",
     );
     await assertBridgePanelHostOnNode(
@@ -683,7 +662,7 @@ async function runSuite(docker: string, runIndex: number) {
     await waitForMgmtTunnelBanner(
       docker,
       "source-panel",
-      mgmtTunnel.localPort,
+      tunnelLocalPort,
       "after promote (source portal)",
     );
     await assertBridgePanelHostOnNode(
