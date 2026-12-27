@@ -467,54 +467,37 @@ function shellSingleQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-/** Bash function: true when an outbound TCP connection to host:port is established (for bridge repoint dial check). */
-export function renderPanelConnectionEstablishedBashFunction(
-  establishRetries = 30,
-): string {
-  const retries = Math.max(1, Math.floor(establishRetries));
-  return `panel_connection_established() {
-  local host="$1" port="$2"
-  [ -n "$host" ] && [ "$port" != "0" ] || return 0
-  local ip
-  local ips=()
-  while IFS= read -r ip; do
-    [ -n "$ip" ] && ips+=("$ip")
-  done < <(getent ahosts "$host" 2>/dev/null | awk '{print $1}' | sort -u || true)
-  if [ "\${#ips[@]}" -eq 0 ]; then
-    ips=("$host")
-  fi
-  for _ in $(seq 1 ${retries}); do
-    for ip in "\${ips[@]}"; do
-      if ss -H -tn state established dst "$ip" dport = ":$port" 2>/dev/null | grep -q .; then
-        return 0
-      fi
-    done
-    if ss -H -tn state established 2>/dev/null | grep -qE ":\${port}([[:space:]]|\$)"; then
-      return 0
-    fi
-    sleep 1
-  done
-  return 1
-}`;
+export function repointAckPath(repointId: string): string {
+  const safeId = repointId.replace(/[^a-zA-Z0-9_-]/g, "") || "repoint";
+  return `/etc/vpn-manager-mgmt/repoint-${safeId}.ack`;
 }
 
-/** Detached job: restart bridge, verify MainPID changed, restore backup on failure. Reads OLD_PID, PANEL_DIAL_* from env. */
+export function renderWriteRepointAckScript(repointId: string): string {
+  const ackFile = repointAckPath(repointId);
+  return `set -euo pipefail
+install -d -m 700 /etc/vpn-manager-mgmt
+printf '1\\n' > ${shellSingleQuote(ackFile)}
+chmod 600 ${shellSingleQuote(ackFile)}
+echo REPOINT_ACK_OK`;
+}
+
+/** Detached job: restart bridge, wait for caller ack proving the tunnel works. */
 export function renderMgmtBridgeRepointDetachedJobScript(repointId: string): string {
   const safeId = repointId.replace(/[^a-zA-Z0-9_-]/g, "") || "repoint";
   const statusFile = `/etc/vpn-manager-mgmt/repoint-${safeId}.status`;
+  const ackFile = repointAckPath(safeId);
   const backupFile = `/etc/vpn-manager-mgmt/bridge.json.repoint-bak-${safeId}`;
   const jobPath = `/etc/vpn-manager-mgmt/repoint-${safeId}.sh`;
   return `#!/usr/bin/env bash
 set -euo pipefail
 SERVICE=${MGMT_BRIDGE_SERVICE_NAME}
 STATUS_FILE=${shellSingleQuote(statusFile)}
+ACK_FILE=${shellSingleQuote(ackFile)}
 BACKUP=${shellSingleQuote(backupFile)}
 JOB_PATH=${shellSingleQuote(jobPath)}
 OLD_PID="\${OLD_PID:-0}"
 PANEL_DIAL_HOST="\${PANEL_DIAL_HOST:-}"
 PANEL_DIAL_PORT="\${PANEL_DIAL_PORT:-0}"
-
-${renderPanelConnectionEstablishedBashFunction(45)}
 
 restore_and_fail() {
   local reason="$1"
@@ -522,13 +505,13 @@ restore_and_fail() {
     cp -a "$BACKUP" ${MGMT_BRIDGE_CONFIG_PATH}
     systemctl restart "$SERVICE" 2>/dev/null || true
   fi
-  printf 'BRIDGE_REPOINT_FAIL=%s\\n' "$reason" > "$STATUS_FILE"
+  printf 'BRIDGE_REPOINT_FAIL=%s host=%s port=%s\\n' "$reason" "$PANEL_DIAL_HOST" "$PANEL_DIAL_PORT" > "$STATUS_FILE"
   chmod 600 "$STATUS_FILE"
+  rm -f "$ACK_FILE"
   exit 1
 }
 
 systemctl restart "$SERVICE" || restore_and_fail restart_failed
-sleep 10
 if ! systemctl is-active --quiet "$SERVICE" 2>/dev/null; then
   systemctl status "$SERVICE" --no-pager -n 8 >&2 || true
   restore_and_fail service_inactive
@@ -544,15 +527,16 @@ done
 if [ -n "$XRAY_BIN" ] && ! "$XRAY_BIN" run -test -c ${MGMT_BRIDGE_CONFIG_PATH} >/dev/null 2>&1; then
   restore_and_fail xray_test
 fi
-if ! panel_connection_established "$PANEL_DIAL_HOST" "$PANEL_DIAL_PORT"; then
-  sleep 15
-  if ! panel_connection_established "$PANEL_DIAL_HOST" "$PANEL_DIAL_PORT"; then
-    restore_and_fail panel_unreachable
+for _ in $(seq 1 90); do
+  if [ -f "$ACK_FILE" ]; then
+    printf 'BRIDGE_REPOINT_OK\\n' > "$STATUS_FILE"
+    chmod 600 "$STATUS_FILE"
+    rm -f "$BACKUP" "$JOB_PATH" "$ACK_FILE"
+    exit 0
   fi
-fi
-printf 'BRIDGE_REPOINT_OK\\n' > "$STATUS_FILE"
-chmod 600 "$STATUS_FILE"
-rm -f "$BACKUP" "$JOB_PATH"
+  sleep 1
+done
+restore_and_fail ack_timeout
 `;
 }
 
@@ -589,6 +573,7 @@ if [ -z "$XRAY_BIN" ]; then
 fi
 install -d -m 700 /etc/vpn-manager-mgmt
 rm -f /etc/vpn-manager-mgmt/repoint-*.status 2>/dev/null || true
+rm -f /etc/vpn-manager-mgmt/repoint-*.ack 2>/dev/null || true
 rm -f /etc/vpn-manager-mgmt/repoint-*.sh 2>/dev/null || true
 rm -f /etc/vpn-manager-mgmt/bridge.json.repoint-bak-* 2>/dev/null || true
 NEW_CFG=${shellSingleQuote(newCfg)}

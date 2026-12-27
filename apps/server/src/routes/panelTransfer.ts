@@ -363,6 +363,12 @@ export function panelTransferRoutes(db: Database, opts: PanelTransferRouteOption
     if (!opts.sshExec) {
       return c.json({ error: "SSH is not enabled for this panel" }, 400);
     }
+    if (panelTransferJobBusy()) {
+      return c.json({ code: "PANEL_TRANSFER_BUSY", error: "Another panel transfer job is running" }, 409);
+    }
+    if (isPrimaryPanel(db)) {
+      return c.json({ code: "ALREADY_PRIMARY", error: "Panel is already primary" }, 409);
+    }
     let body: { instanceId?: string } = {};
     try {
       const text = await c.req.text();
@@ -370,19 +376,28 @@ export function panelTransferRoutes(db: Database, opts: PanelTransferRouteOption
     } catch {
       return c.json({ error: "Invalid JSON" }, 400);
     }
+    const jobId = beginPanelTransferJob("promote");
     const deps = defaultPanelTransferDeps({
       sshExec: opts.sshExec,
       databasePath: opts.databasePath,
       masterKey: opts.masterKey,
       copyFileToRemote: buildCopyFileToRemoteViaSsh(opts.sshExec),
     });
-    const promoted = await promoteStandbyPanel(db, deps, { instanceId: body.instanceId });
-    return c.json({
-      ...statusDto(db),
-      stampResults: promoted.stampResults,
-      repoint: promoted.repoint,
-      previousEpoch: promoted.before.epoch,
-    });
+    void (async () => {
+      try {
+        const promoted = await promoteStandbyPanel(db, deps, { instanceId: body.instanceId });
+        finishPanelTransferJob(jobId, {
+          ...statusDto(db),
+          stampResults: promoted.stampResults,
+          repoint: promoted.repoint,
+          previousEpoch: promoted.before.epoch,
+        }, true);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        failPanelTransferJob(jobId, msg);
+      }
+    })();
+    return c.json({ jobId, status: "running" }, 202);
   });
 
   return app;

@@ -46,7 +46,7 @@ mv -f "$tmp" ${OWNER_JSON_PATH}
 cat ${OWNER_JSON_PATH}
 `;
 
-function parseOwnerJson(stdout: string): OwnerStamp | null {
+export function parseOwnerJson(stdout: string): OwnerStamp | null {
   const trimmed = stdout.trim();
   if (!trimmed || trimmed === "{}") {
     return null;

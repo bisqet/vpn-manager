@@ -7,9 +7,9 @@ import { migrate } from "../db/migrate";
 import { patchAppSettings } from "../db/appSettings";
 import { encryptVpnPassword } from "../crypto/vpnSecret";
 import { renderPanelNginxRollbackScript } from "./panelNginx";
+import { buildRecommendedPanelUrl } from "./panelPublicUrl";
 import {
   buildMgmtTunnelPanelHostPatchSql,
-  buildRecommendedPanelUrl,
   defaultPanelTransferDeps,
   executePanelTransfer,
   runPanelTransferPreflight,
@@ -38,7 +38,17 @@ async function attachSourceConfigDir(deps: PanelTransferDeps): Promise<string> {
   await writeFile(join(configDir, "env"), "PORT=3000\n", "utf8");
   await writeFile(join(configDir, "start.ts"), "// start\n", "utf8");
   await writeFile(join(configDir, "vpn-manager.service"), "[Service]\nExecStart=/usr/local/bin/bun\n", "utf8");
+  const identityPath = join(configDir, "panel-identity.json");
+  await writeFile(
+    identityPath,
+    JSON.stringify({
+      panelUrl: "https://198-51-100-44.sslip.io:2053/e2epanel/",
+      profileId: 1,
+    }),
+    "utf8",
+  );
   deps.sourceConfigDir = configDir;
+  deps.panelIdentityPath = identityPath;
   return tmpDir;
 }
 
@@ -123,6 +133,9 @@ function happySshExec(): SshExecFn {
     }
     if (remoteScript.includes("git clone")) {
       return { code: 0, stdout: "STAGE_CODE_OK\n", stderr: "" };
+    }
+    if (remoteScript.includes("PANEL_IDENTITY_OK")) {
+      return { code: 0, stdout: "PANEL_IDENTITY_OK\n", stderr: "" };
     }
     if (remoteScript.includes("systemctl")) {
       return { code: 0, stdout: "ok", stderr: "" };
@@ -417,6 +430,6 @@ describe("standby middleware", () => {
       headers: { Cookie: cookie, "Content-Type": "application/json" },
       body: "{}",
     });
-    expect(promote.status).toBe(200);
+    expect(promote.status).toBe(202);
   });
 });

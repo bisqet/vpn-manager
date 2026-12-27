@@ -143,6 +143,36 @@ export function setStandbyTargetProfile(db: Database, profileId: number | null):
   ).run(profileId);
 }
 
+export function setStandbySourceProfileId(db: Database, profileId: number | null): void {
+  getPanelControlPlane(db);
+  db.query(
+    `UPDATE panel_control_plane SET standby_source_profile_id = ?, updated_at = datetime('now') WHERE id = 1`,
+  ).run(profileId);
+}
+
+export function promotePanelControlPlane(
+  db: Database,
+  opts: { instanceId: string; epoch: number },
+): PanelControlPlaneRow {
+  getPanelControlPlane(db);
+  db.query(
+    `UPDATE panel_control_plane SET
+      instance_id = ?,
+      role = 'primary',
+      epoch = ?,
+      standby_source_url = NULL,
+      standby_target_profile_id = NULL,
+      standby_panel_url = NULL,
+      standby_panel_host = NULL,
+      standby_panel_port = NULL,
+      standby_source_profile_id = NULL,
+      last_fenced_reason = NULL,
+      updated_at = datetime('now')
+     WHERE id = 1`,
+  ).run(opts.instanceId, opts.epoch);
+  return getPanelControlPlane(db);
+}
+
 export function setStandbyMirrorConfig(db: Database, config: StandbyMirrorConfig): PanelControlPlaneRow {
   getPanelControlPlane(db);
   const interval = config.syncIntervalMin ?? 15;

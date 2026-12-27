@@ -4,7 +4,7 @@ export type PanelTransferJobStatus = "running" | "ok" | "fail";
 
 export type PanelTransferJob = {
   id: string;
-  kind: "transfer" | "standby_configure" | "switch_primary";
+  kind: "transfer" | "standby_configure" | "switch_primary" | "promote";
   status: PanelTransferJobStatus;
   steps: TransferStepLog[];
   result?: unknown;

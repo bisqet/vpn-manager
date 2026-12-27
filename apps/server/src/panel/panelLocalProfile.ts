@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { getPersistedPrimaryPublicPanelUrl } from "./panelPublicUrl";
+import { readPanelIdentityFile, PANEL_IDENTITY_PATH } from "./panelIdentity";
 import { resolveProfileSshConnection } from "./profileSshConn";
 import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
 import type { SshExecFn } from "../vpn/sshExec";
@@ -13,6 +13,7 @@ export type LocalProfileLookupDeps = {
   }) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
   /** SSH probe timeout per profile when matching machine-id (default 8s). */
   machineIdProbeTimeoutMs?: number;
+  panelIdentityPath?: string;
 };
 
 async function remoteMachineId(
@@ -45,6 +46,9 @@ export async function findLocalPanelProfileId(
   db: Database,
   deps: LocalProfileLookupDeps,
 ): Promise<number | null> {
+  const identity = await readPanelIdentityFile(deps.panelIdentityPath ?? PANEL_IDENTITY_PATH);
+  if (identity?.profileId != null) return identity.profileId;
+
   const localIdRes = await deps.localExec({ cmd: ["cat", "/etc/machine-id"], timeoutMs: 5_000 });
   const localMachine = localIdRes.stdout.trim();
   const localIps = new Set<string>(["127.0.0.1"]);
@@ -78,16 +82,6 @@ export async function findLocalPanelProfileId(
     }
   }
 
-  const persisted = getPersistedPrimaryPublicPanelUrl(db);
-  if (persisted) {
-    try {
-      const host = new URL(persisted).hostname;
-      const byUrl = profileIdForPanelHost(db, host);
-      if (byUrl != null) return byUrl;
-    } catch {
-      /* ignore bad URL */
-    }
-  }
   return null;
 }
 

@@ -76,6 +76,9 @@ function happySshExec(): SshExecFn {
     ) {
       return { code: 0, stdout: "REMOTE_ROLE=standby\nREMOTE_SVC=active\n401", stderr: "" };
     }
+    if (remoteScript.includes("PANEL_IDENTITY_OK")) {
+      return { code: 0, stdout: "PANEL_IDENTITY_OK\n", stderr: "" };
+    }
     if (remoteScript.includes("curl")) {
       return { code: 0, stdout: "200", stderr: "" };
     }
@@ -109,6 +112,14 @@ describe("standbySync", () => {
     await Bun.write(join(configDir, "env"), "PORT=3000\n");
     await Bun.write(join(configDir, "start.ts"), "// start\n");
     await Bun.write(join(configDir, "vpn-manager.service"), "[Service]\n");
+    const identityPath = join(configDir, "panel-identity.json");
+    await Bun.write(
+      identityPath,
+      JSON.stringify({
+        panelUrl: "https://panel.example.test/",
+        profileId: 1,
+      }),
+    );
     dbPath = join("/tmp", `standby-sync-${Date.now()}-${Math.random()}.sqlite`);
     db = new Database(dbPath);
     db.exec("PRAGMA foreign_keys = ON;");
@@ -129,6 +140,7 @@ describe("standbySync", () => {
       localAppPort: 3000,
       repoRoot: process.cwd(),
       sourceConfigDir: configDir,
+      panelIdentityPath: identityPath,
       localExec: async ({ cmd }) => {
         const joined = cmd.join(" ");
         if (joined.includes("git rev-parse")) {

@@ -58,7 +58,9 @@ if (!vpnUser) {
 
 const webSlug = (process.env.WEB_BASE_PATH ?? process.env.PANEL_E2E_WEB_SLUG ?? "e2epanel").replace(/^\/+|\/+$/g, "");
 const panelHost = process.env.PANEL_E2E_PANEL_HOST ?? "panel-source.example.test";
-const primaryPublicUrl = `https://${panelHost}/${webSlug}/`;
+const panelPort = Number(process.env.PANEL_E2E_PANEL_PORT ?? 2053);
+const portSegment = panelPort === 443 ? "" : `:${panelPort}`;
+const primaryPublicUrl = `https://${panelHost}${portSegment}/${webSlug}/`;
 
 const plane = db.query<{ role: string }, []>(`SELECT role FROM panel_control_plane WHERE id = 1`).get();
 if (plane && plane.role !== "primary") {
@@ -70,6 +72,17 @@ if (plane && plane.role !== "primary") {
     `UPDATE panel_control_plane SET primary_public_panel_url = ?, updated_at = datetime('now') WHERE id = 1`,
   ).run(primaryPublicUrl);
 }
+
+const { writePanelIdentityFile } = await import(
+  "../../../apps/server/src/panel/panelIdentity.ts"
+);
+const sourceProfile = db
+  .query<{ id: number }, []>(`SELECT id FROM vpn_profiles ORDER BY id LIMIT 1`)
+  .get();
+await writePanelIdentityFile({
+  panelUrl: primaryPublicUrl,
+  profileId: sourceProfile?.id ?? null,
+});
 
 db.close();
 

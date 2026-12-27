@@ -1,10 +1,24 @@
 import type { Database } from "bun:sqlite";
 import { getPanelControlPlane, type PanelControlPlaneRow } from "./controlPlaneDb";
-import { buildRecommendedPanelUrl } from "./panelTransfer";
-import { normalizeWebBasePathSlug } from "../security/webBasePath";
+import { normalizeWebBasePathSlug, webBasePathPrefix } from "../security/webBasePath";
+import { readPanelIdentityFile, PANEL_IDENTITY_PATH } from "./panelIdentity";
 import { getAppSettings } from "../db/appSettings";
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
+
+export function buildRecommendedPanelUrl(opts: {
+  panelHost: string;
+  panelPort: number;
+  webBasePathSlug: string;
+}): string {
+  const prefix = webBasePathPrefix(opts.webBasePathSlug);
+  const portSegment = opts.panelPort === 443 ? "" : `:${opts.panelPort}`;
+  const path =
+    prefix === "/"
+      ? "/"
+      : `${prefix.endsWith("/") ? prefix : `${prefix}/`}`;
+  return `https://${opts.panelHost}${portSegment}${path === "/" ? "/" : path}`;
+}
 
 export function isLoopbackPanelUrl(url: string): boolean {
   try {
@@ -52,26 +66,21 @@ export function setPrimaryPublicPanelUrl(db: Database, url: string): PanelContro
 }
 
 /** Public URL for standby source / sync — persisted origin, env panel host, never subscription domain. */
-export function buildLocalPrimaryPanelUrl(
+export async function buildLocalPrimaryPanelUrl(
   db: Database,
   opts?: { localAppPort?: number; requestHeaders?: Headers },
-): string {
+): Promise<string> {
   const settings = getAppSettings(db);
   const slug = normalizeWebBasePathSlug(settings.webBasePath);
+  const identity = await readPanelIdentityFile(PANEL_IDENTITY_PATH).catch(() => null);
+  if (identity?.panelUrl && !isLoopbackPanelUrl(identity.panelUrl)) {
+    return identity.panelUrl;
+  }
   const persisted = getPersistedPrimaryPublicPanelUrl(db);
   if (persisted) return persisted;
   if (opts?.requestHeaders) {
     const fromReq = publicPanelUrlFromRequest(opts.requestHeaders, slug);
     if (fromReq) return fromReq;
-  }
-  const envHost = process.env.VPN_MANAGER_PANEL_HOST?.trim();
-  if (envHost && !LOOPBACK_HOSTS.has(envHost)) {
-    const envPort = Number(process.env.VPN_MANAGER_PANEL_PORT ?? 2053);
-    return buildRecommendedPanelUrl({
-      panelHost: envHost,
-      panelPort: envPort,
-      webBasePathSlug: slug,
-    });
   }
   const appPort = opts?.localAppPort ?? 3000;
   const loopback = `http://127.0.0.1:${appPort}${slug ? `/${slug}/` : "/"}`;
@@ -79,11 +88,11 @@ export function buildLocalPrimaryPanelUrl(
 }
 
 /** Standby sync / mirror must not use loopback as standby source URL. */
-export function requirePublicPrimaryPanelUrl(
+export async function requirePublicPrimaryPanelUrl(
   db: Database,
   opts?: { localAppPort?: number; requestHeaders?: Headers },
-): string {
-  const url = buildLocalPrimaryPanelUrl(db, opts);
+): Promise<string> {
+  const url = await buildLocalPrimaryPanelUrl(db, opts);
   if (isLoopbackPanelUrl(url)) {
     throw new Error(
       "No public panel URL is configured. Open the panel via its public HTTPS URL (or set a persisted primary URL) before configuring standby.",

@@ -68,7 +68,7 @@ export type TransferStep = {
 
 export type PanelTransferJob = {
   id: string;
-  kind: "transfer" | "standby_configure" | "switch_primary";
+  kind: "transfer" | "standby_configure" | "switch_primary" | "promote";
   status: "running" | "ok" | "fail";
   steps: TransferStep[];
   result?: unknown;
@@ -146,13 +146,10 @@ export async function pollPanelTransferJobUntilDone(
 }
 
 export function postPanelTransferPromote(body?: { instanceId?: string }) {
-  return apiFetch<PanelTransferStatus & { stampResults: unknown[]; previousEpoch: number }>(
-    "/api/panel-transfer/promote",
-    {
-      method: "POST",
-      body: body ?? {},
-    },
-  );
+  return apiFetch<{ jobId: string; status: "running" }>("/api/panel-transfer/promote", {
+    method: "POST",
+    body: body ?? {},
+  });
 }
 
 export function postStandbyMirrorConfigure(body: {

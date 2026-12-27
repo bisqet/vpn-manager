@@ -709,10 +709,15 @@ async function runSuite(docker: string, runIndex: number) {
     await assertRole(source, "standby", "source after transfer");
     await assertStandbyFence(source, "source after transfer");
 
-    const promote = await source.postPromote({});
-    if (promote.status !== 200) {
-      fail(`promote failed: ${promote.status} ${promote.text}`);
+    const promoteStart = await source.postPromote({});
+    if (promoteStart.status !== 202 || !promoteStart.json?.jobId) {
+      fail(`promote failed: ${promoteStart.status} ${promoteStart.text}`);
     }
+    const promoteJob = await pollPanelJob(source, String(promoteStart.json.jobId));
+    if (promoteJob.status !== "ok") {
+      fail(`promote job failed: ${promoteJob.errorDetail ?? JSON.stringify(promoteJob)}`);
+    }
+    const promote = { json: promoteJob.result as Record<string, unknown> };
     const epochAfterPromote = Number(promote.json?.epoch ?? 0);
     if (epochAfterPromote <= epochAfterXfer) {
       fail(`promote should bump epoch (${epochAfterXfer} -> ${epochAfterPromote})`);
@@ -764,10 +769,15 @@ async function runSuite(docker: string, runIndex: number) {
     }
     log("re-transfer to standby target OK");
 
-    const promote2 = await source.postPromote({});
-    if (promote2.status !== 200) {
-      fail(`second promote failed: ${promote2.status}`);
+    const promote2Start = await source.postPromote({});
+    if (promote2Start.status !== 202 || !promote2Start.json?.jobId) {
+      fail(`second promote failed: ${promote2Start.status}`);
     }
+    const promote2Job = await pollPanelJob(source, String(promote2Start.json.jobId));
+    if (promote2Job.status !== "ok") {
+      fail(`second promote job failed: ${promote2Job.errorDetail ?? JSON.stringify(promote2Job)}`);
+    }
+    const promote2 = { json: promote2Job.result as Record<string, unknown> };
     const epochAfterPromote2 = Number(promote2.json?.epoch ?? 0);
   if (epochAfterPromote2 <= epochAfterPromote) {
       fail(`second promote should bump epoch (${epochAfterPromote} -> ${epochAfterPromote2})`);

@@ -12,18 +12,27 @@ import { execSshWithMgmtTunnelFallback } from "../vpn/mgmtTunnelTransport";
 import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
 import type { SshExecFn } from "../vpn/sshExec";
 import {
-  bumpPanelEpoch,
   clearStandbyMirrorConfig,
   getPanelControlPlane,
   isPrimaryPanel,
+  promotePanelControlPlane,
   recordLastTransfer,
   setPanelRole,
   setStandbyMirrorConfig,
+  setStandbySourceProfileId,
   setStandbyTargetProfile,
 } from "./controlPlaneDb";
 import { stampOwnerOnReachableProfiles } from "./ownerFence";
 import { readLocalLetsEncryptPems, installCopiedSubscriptionTlsOnTarget } from "./panelTlsCopy";
-import { repointMgmtTunnels } from "./repointMgmtTunnels";
+import { repointFullySucceeded, repointMgmtTunnels } from "./repointMgmtTunnels";
+import {
+  highestOwnerEpochOnReachableProfiles,
+  resolveLocalPanelIdentity,
+  writePanelIdentityFile,
+  PANEL_IDENTITY_PATH,
+  writePanelIdentityOnRemote,
+  type PanelIdentityFile,
+} from "./panelIdentity";
 import {
   DEFAULT_MGMT_CDN_PATH,
   listEnabledMgmtTunnelsWithSshPort,
@@ -45,9 +54,8 @@ import { isValidPanelHostOverride } from "./panelHostOverride";
 import {
   findLocalPanelProfileId,
   panelHostPortFromUrl,
-  profileIdForPanelHost,
 } from "./panelLocalProfile";
-import { buildLocalPrimaryPanelUrl, setPrimaryPublicPanelUrl } from "./panelPublicUrl";
+import { buildRecommendedPanelUrl, setPrimaryPublicPanelUrl } from "./panelPublicUrl";
 import {
   MGMT_CDN_DEDICATED_VHOST_PATH,
   MGMT_TUNNEL_NGINX_SNIPPET_PATH,
@@ -132,6 +140,7 @@ export type PanelTransferDeps = {
   repoRoot?: string;
   /** Override for tests/dev when /etc/vpn-manager is not populated. */
   sourceConfigDir?: string;
+  panelIdentityPath?: string;
   onStepRecorded?: (step: TransferStepLog) => void;
 };
 
@@ -185,19 +194,6 @@ function resolveTargetPanelHost(
   return ipToSslipIo(profileHost);
 }
 
-export function buildRecommendedPanelUrl(opts: {
-  panelHost: string;
-  panelPort: number;
-  webBasePathSlug: string;
-}): string {
-  const prefix = webBasePathPrefix(opts.webBasePathSlug);
-  const portSegment = opts.panelPort === 443 ? "" : `:${opts.panelPort}`;
-  const path =
-    prefix === "/"
-      ? "/"
-      : `${prefix.endsWith("/") ? prefix : `${prefix}/`}`;
-  return `https://${opts.panelHost}${portSegment}${path === "/" ? "/" : path}`;
-}
 
 async function remoteExec(
   sshExec: SshExecFn,
@@ -621,7 +617,6 @@ command -v systemctl >/dev/null 2>&1 && echo SYSTEMD=1 || echo SYSTEMD=0`;
   };
 }
 
-export { buildLocalPrimaryPanelUrl } from "./panelPublicUrl";
 
 export function buildMgmtTunnelPanelHostPatchSql(panelHost: string): string {
   const esc = panelHost.replace(/'/g, "''");
@@ -1041,6 +1036,26 @@ export async function executePanelTransfer(
   const newPanelUrl = preflight.recommendedPanelUrl;
   const localPlane = getPanelControlPlane(db);
   const targetInstanceId = preflight.existingPanel.remoteInstanceId ?? randomUUID();
+  const localIdentity = await resolveLocalPanelIdentity(db, {
+    masterKey: deps.masterKey,
+    sshExec: deps.sshExec,
+    localExec: (args) => deps.localExec({ ...args, cmd: args.cmd }),
+    panelIdentityPath: deps.panelIdentityPath,
+  });
+  const sourceProfileId =
+    localIdentity.profileId ??
+    (await findLocalPanelProfileId(db, {
+      masterKey: deps.masterKey,
+      sshExec: deps.sshExec,
+      localExec: (args) => deps.localExec({ ...args, cmd: args.cmd }),
+    }));
+  await writePanelIdentityFile(
+    {
+      panelUrl: localIdentity.panelUrl,
+      profileId: sourceProfileId,
+    },
+    deps.panelIdentityPath ?? PANEL_IDENTITY_PATH,
+  );
 
   let t = Date.now();
   if (preflight.existingPanel.detected && opts.conflictStrategy === "backup_and_replace") {
@@ -1169,6 +1184,24 @@ echo BACKUP_OK`;
   recordStep(steps, "configure_nginx", "ok", "nginx reloaded", t);
 
   t = Date.now();
+  try {
+    await writePanelIdentityOnRemote(deps, ssh, {
+      panelUrl: newPanelUrl,
+      profileId: opts.targetProfileId,
+    });
+    recordStep(steps, "write_panel_identity", "ok", "target panel-identity.json", t);
+  } catch (e) {
+    recordStep(
+      steps,
+      "write_panel_identity",
+      "fail",
+      e instanceof Error ? e.message : String(e),
+      t,
+    );
+    return { ok: false, code: "STEP_FAILED", steps, preflight, detail: "write_panel_identity failed" };
+  }
+
+  t = Date.now();
   const standbySnap = `/tmp/vpn-manager-standby-${Date.now()}.sqlite`;
   try {
     await vacuumIntoSnapshot(
@@ -1197,15 +1230,18 @@ echo BACKUP_OK`;
   setStandbyTargetProfile(db, opts.targetProfileId);
 
   const cutoverSnap = `/tmp/vpn-manager-cutover-${Date.now()}.sqlite`;
+  const escapedTargetUrl = newPanelUrl.replace(/'/g, "''");
   const patch = `UPDATE panel_control_plane SET
     role = 'primary',
     epoch = ${nextEpoch},
     instance_id = '${targetInstanceId.replace(/'/g, "''")}',
+    primary_public_panel_url = '${escapedTargetUrl}',
     standby_source_url = NULL,
     standby_target_profile_id = NULL,
     standby_panel_url = NULL,
     standby_panel_host = NULL,
     standby_panel_port = NULL,
+    standby_source_profile_id = NULL,
     updated_at = datetime('now')
   WHERE id = 1;
   ${buildMgmtTunnelPanelHostPatchSql(preflight.targetHost)}`;
@@ -1267,9 +1303,12 @@ echo BACKUP_OK`;
   });
 
   try {
-    setPrimaryPublicPanelUrl(db, newPanelUrl);
+    setPrimaryPublicPanelUrl(db, localIdentity.panelUrl);
   } catch {
     /* ignore when URL not persistable */
+  }
+  if (sourceProfileId != null) {
+    setStandbySourceProfileId(db, opts.targetProfileId);
   }
 
   recordLastTransfer(db, {
@@ -1281,17 +1320,6 @@ echo BACKUP_OK`;
     newEpoch: nextEpoch,
     targetInstanceId,
   });
-
-  await deps
-    .localExec({
-      cmd: [
-        "bash",
-        "-c",
-        `systemctl stop ${MGMT_PORTAL_SERVICE_NAME} 2>/dev/null || true`,
-      ],
-      timeoutMs: 15_000,
-    })
-    .catch(() => undefined);
 
   t = Date.now();
   const stampResults = await stampOwnerOnReachableProfiles({
@@ -1340,6 +1368,20 @@ echo BACKUP_OK`;
         detail: repoint.detail,
       };
     }
+    if (!repointFullySucceeded(repoint)) {
+      nginxWarnings.push(`Management tunnel repoint incomplete: ${repoint.detail}`);
+    } else {
+      await deps
+        .localExec({
+          cmd: [
+            "bash",
+            "-c",
+            `systemctl disable --now ${MGMT_PORTAL_SERVICE_NAME} 2>/dev/null || true`,
+          ],
+          timeoutMs: 15_000,
+        })
+        .catch(() => undefined);
+    }
   } else {
     recordStep(steps, "repoint_mgmt_tunnels", "skipped", "disabled by request", t);
   }
@@ -1379,108 +1421,86 @@ echo BACKUP_OK`;
   };
 }
 
+export class PanelPromoteConflictError extends Error {
+  readonly code: "ALREADY_PRIMARY" | "PANEL_TRANSFER_BUSY";
+  constructor(code: "ALREADY_PRIMARY" | "PANEL_TRANSFER_BUSY", message: string) {
+    super(message);
+    this.code = code;
+    this.name = "PanelPromoteConflictError";
+  }
+}
+
 export async function promoteStandbyPanel(
   db: DatabaseType,
   deps: PanelTransferDeps,
   opts?: { instanceId?: string },
 ) {
+  if (isPrimaryPanel(db)) {
+    throw new PanelPromoteConflictError("ALREADY_PRIMARY", "Panel is already primary");
+  }
   const before = getPanelControlPlane(db);
-
-  const localProfileId = await findLocalPanelProfileId(db, {
+  const identity = await resolveLocalPanelIdentity(db, {
     masterKey: deps.masterKey,
     sshExec: deps.sshExec,
     localExec: (args) => deps.localExec({ ...args, cmd: args.cmd }),
+    panelIdentityPath: deps.panelIdentityPath,
   });
-
-  let panelHost = "";
-  const envHost = process.env.VPN_MANAGER_PANEL_HOST?.trim();
-  if (envHost && envHost !== "127.0.0.1" && envHost !== "localhost") {
-    panelHost = envHost;
+  const localProfileId =
+    identity.profileId ??
+    (await findLocalPanelProfileId(db, {
+      masterKey: deps.masterKey,
+      sshExec: deps.sshExec,
+      localExec: (args) => deps.localExec({ ...args, cmd: args.cmd }),
+    }));
+  if (localProfileId == null) {
+    throw new Error("Cannot promote: local vpn_profiles row is unknown");
   }
-  if (!panelHost && localProfileId != null) {
-    const prof = db
-      .query<{ panel_hostname: string; host: string }, [number]>(
-        `SELECT panel_hostname, host FROM vpn_profiles WHERE id = ?`,
-      )
-      .get(localProfileId);
-    panelHost = prof?.panel_hostname?.trim() || prof?.host?.trim() || "";
-  }
+  const panelHost = identity.panelHost;
+  const formerPrimaryProfileId = before.standby_source_profile_id;
 
-  if (!panelHost) {
-    panelHost = before.standby_panel_host?.trim() ?? "";
-    if (!panelHost && before.standby_source_url) {
-      try {
-        panelHost = new URL(before.standby_source_url).hostname;
-      } catch {
-        panelHost = "";
-      }
-    }
-    if (!panelHost) {
-      try {
-        panelHost = new URL(
-          buildLocalPrimaryPanelUrl(db, { localAppPort: deps.localAppPort }),
-        ).hostname;
-      } catch {
-        panelHost = "";
-      }
-    }
-  }
-  if (!panelHost || panelHost === "127.0.0.1" || panelHost === "localhost") {
-    throw new Error(
-      "Cannot promote: no public panel hostname is configured (standby_panel_host or standby_source_url)",
-    );
-  }
-
-  const row = bumpPanelEpoch(db, { instanceId: opts?.instanceId });
-  updateEnabledMgmtTunnelPanelHosts(db, panelHost);
-
-  let formerPrimaryProfileId: number | null = null;
-  if (before.standby_source_url) {
-    try {
-      const formerHost = new URL(before.standby_source_url).hostname;
-      const match = db
-        .query<{ id: number }, [string, string]>(
-          `SELECT id FROM vpn_profiles WHERE host = ? OR panel_hostname = ? LIMIT 1`,
-        )
-        .get(formerHost, formerHost);
-      formerPrimaryProfileId = match?.id ?? null;
-    } catch {
-      formerPrimaryProfileId = null;
-    }
-  }
-
-  if (formerPrimaryProfileId != null) {
-    if (localProfileId != null && formerPrimaryProfileId === localProfileId) {
-      clearStandbyMirrorConfig(db);
-    } else if (before.standby_source_url) {
-      const { host, port } = panelHostPortFromUrl(before.standby_source_url);
+  const mirror = getPanelControlPlane(db);
+  if (
+    mirror.standby_target_profile_id != null &&
+    (mirror.standby_target_profile_id === localProfileId ||
+      mirror.standby_panel_host === panelHost)
+  ) {
+    clearStandbyMirrorConfig(db);
+  } else if (formerPrimaryProfileId != null && formerPrimaryProfileId !== localProfileId) {
+    const former = db
+      .query<{ host: string }, [number]>(`SELECT host FROM vpn_profiles WHERE id = ?`)
+      .get(formerPrimaryProfileId);
+    if (former?.host) {
+      const formerUrl = buildRecommendedPanelUrl({
+        panelHost: former.host,
+        panelPort: DEFAULT_PANEL_PORT,
+        webBasePathSlug: normalizeWebBasePathSlug(getAppSettings(db).webBasePath),
+      });
+      const { host, port } = panelHostPortFromUrl(formerUrl);
       setStandbyMirrorConfig(db, {
         targetProfileId: formerPrimaryProfileId,
-        panelUrl: before.standby_source_url,
+        panelUrl: formerUrl,
         panelHost: host,
         panelPort: port,
       });
     }
-  } else if (before.standby_target_profile_id != null) {
+  } else {
     clearStandbyMirrorConfig(db);
   }
 
-  const repointPrimaryProfileId = profileIdForPanelHost(db, panelHost) ?? undefined;
-
-  if (
-    formerPrimaryProfileId != null &&
-    (localProfileId == null || formerPrimaryProfileId !== localProfileId)
-  ) {
-    try {
-      const formerSsh = await resolveProfileSshConnection(db, deps.masterKey, formerPrimaryProfileId);
-      await execSshWithMgmtTunnelFallback(deps.sshExec, formerSsh, {
-        remoteScript: `systemctl stop ${MGMT_PORTAL_SERVICE_NAME} 2>/dev/null || true`,
-        timeoutMs: 30_000,
-      });
-    } catch {
-      /* best-effort: former primary portal may already be down */
-    }
-  }
+  const highestEpoch = await highestOwnerEpochOnReachableProfiles({
+    db,
+    masterKey: deps.masterKey,
+    sshExec: deps.sshExec,
+  });
+  const nextEpoch = highestEpoch + 1;
+  const instanceId = opts?.instanceId ?? randomUUID();
+  const row = promotePanelControlPlane(db, { instanceId, epoch: nextEpoch });
+  updateEnabledMgmtTunnelPanelHosts(db, panelHost);
+  setPrimaryPublicPanelUrl(db, identity.panelUrl);
+  await writePanelIdentityFile(
+    { panelUrl: identity.panelUrl, profileId: localProfileId },
+    deps.panelIdentityPath ?? PANEL_IDENTITY_PATH,
+  );
 
   const repoint = await repointMgmtTunnels({
     db,
@@ -1488,7 +1508,8 @@ export async function promoteStandbyPanel(
     masterKey: deps.masterKey,
     newPanelHost: panelHost,
     runPortalLocally: true,
-    primaryProfileId: repointPrimaryProfileId,
+    primaryProfileId: localProfileId,
+    localProfileId,
   });
 
   const stampResults = await stampOwnerOnReachableProfiles({
@@ -1498,5 +1519,22 @@ export async function promoteStandbyPanel(
     instanceId: row.instance_id,
     epoch: row.epoch,
   });
+
+  if (
+    repointFullySucceeded(repoint) &&
+    formerPrimaryProfileId != null &&
+    formerPrimaryProfileId !== localProfileId
+  ) {
+    try {
+      const formerSsh = await resolveProfileSshConnection(db, deps.masterKey, formerPrimaryProfileId);
+      await execSshWithMgmtTunnelFallback(deps.sshExec, formerSsh, {
+        remoteScript: `systemctl disable --now ${MGMT_PORTAL_SERVICE_NAME} 2>/dev/null || true`,
+        timeoutMs: 30_000,
+      });
+    } catch {
+      /* best-effort */
+    }
+  }
+
   return { before, after: row, stampResults, repoint };
 }

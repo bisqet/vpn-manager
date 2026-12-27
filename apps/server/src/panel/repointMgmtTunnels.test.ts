@@ -7,10 +7,10 @@ import { tmpdir } from "node:os";
 import {
   renderMgmtBridgeRepointDetachedJobScript,
   renderMgmtBridgeRepointScheduleScript,
-  renderPanelConnectionEstablishedBashFunction,
+  renderWriteRepointAckScript,
 } from "../vpn/mgmtTunnelConfig";
 import {
-  renderRemoteBridgeRepointStatusWaitScript,
+  renderReadRepointStatusScript,
   renderRemoteSshBannerWaitScript,
   waitForLocalSshBanner,
 } from "./repointMgmtTunnels";
@@ -33,13 +33,15 @@ describe("mgmt bridge repoint renderers", () => {
     expect(script).not.toMatch(/systemd-run[^\n]*&\s*$/m);
   });
 
-  test("renderRemoteBridgeRepointStatusWaitScript polls status file", () => {
-    const script = renderRemoteBridgeRepointStatusWaitScript("p1-abc", 12);
+  test("renderReadRepointStatusScript reads status file when present", () => {
+    const script = renderReadRepointStatusScript("p1-abc");
     expect(script).toContain("repoint-p1-abc.status");
-    expect(script).toContain("BRIDGE_REPOINT_OK");
-    expect(script).toContain("BRIDGE_REPOINT_FAIL=");
-    expect(script).toContain("seq 1 12");
-    expect(renderRemoteBridgeRepointStatusWaitScript("p1", 150)).toContain("seq 1 150");
+  });
+
+  test("renderWriteRepointAckScript creates ack marker", () => {
+    const script = renderWriteRepointAckScript("p1-abc");
+    expect(script).toContain("repoint-p1-abc.ack");
+    expect(script).toContain("REPOINT_ACK_OK");
   });
 
   test("renderRemoteSshBannerWaitScript uses wall-clock deadline", () => {
@@ -69,65 +71,14 @@ describe("mgmt bridge repoint renderers", () => {
     expect(res.status).toBe(0);
   });
 
-  test("detached job writes status on success path", () => {
+  test("detached job waits for ack then writes status", () => {
     const job = renderMgmtBridgeRepointDetachedJobScript("p99-test");
     expect(job).toContain("BRIDGE_REPOINT_OK");
-    expect(job).toContain("OLD_PID");
-    expect(job).toContain("pid_unchanged");
-    expect(job).toContain("panel_connection_established");
-    expect(job).toContain("panel_unreachable");
-    expect(job).toContain("getent ahosts");
-    expect(job).toContain('dport = ":$port"');
+    expect(job).toContain("ACK_FILE");
+    expect(job).toContain("ack_timeout");
+    expect(job).toContain("host=");
+    expect(job).not.toContain("panel_connection_established");
   });
-
-  test(
-    "panel_connection_established detects real established TCP to dst:port",
-    async () => {
-    const hasSs = spawnSync("bash", ["-c", "command -v ss >/dev/null"]);
-    if (hasSs.status !== 0) return;
-
-    const server = createServer((socket) => {
-      socket.on("data", () => undefined);
-    });
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", () => resolve());
-    });
-    const port = (server.address() as AddressInfo).port;
-    const client = connect(port, "127.0.0.1");
-    await new Promise<void>((resolve, reject) => {
-      client.once("error", reject);
-      client.once("connect", () => resolve());
-    });
-
-    const fn = renderPanelConnectionEstablishedBashFunction(5);
-    const okRes = spawnSync("bash", [
-      "-c",
-      `set -euo pipefail
-${fn}
-panel_connection_established 127.0.0.1 ${port}
-echo OK`,
-    ]);
-    expect(okRes.status).toBe(0);
-    expect(okRes.stdout.toString()).toContain("OK");
-
-    const badPort = port < 65535 ? port + 1 : port - 1;
-    const fnFast = renderPanelConnectionEstablishedBashFunction(1);
-    const failRes = spawnSync("bash", [
-      "-c",
-      `set -euo pipefail
-${fnFast}
-if panel_connection_established 127.0.0.1 ${badPort}; then exit 2; fi
-echo FAIL_OK`,
-    ]);
-    expect(failRes.status).toBe(0);
-    expect(failRes.stdout.toString()).toContain("FAIL_OK");
-
-    client.destroy();
-    server.close();
-    },
-    15_000,
-  );
 });
 
 describe("waitForLocalSshBanner", () => {
