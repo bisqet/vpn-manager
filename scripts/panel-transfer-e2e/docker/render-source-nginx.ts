@@ -34,7 +34,7 @@ const panelConf = renderPanelNginxVhost({
   webBasePathSlug: webSlug,
   sslCertPath: panelCert,
   sslKeyPath: panelKey,
-});
+}).replace(/ ssl http2/g, " ssl");
 
 mkdirSync("/etc/nginx/sites-available", { recursive: true });
 mkdirSync("/etc/nginx/sites-enabled", { recursive: true });
@@ -51,6 +51,6 @@ if (shouldProvisionSubscriptionNginxVhost({ subHost, panelHost, panelPort })) {
     sslCertPath: subCert,
     sslKeyPath: subKey,
     subscriptionBaseUrl: subBase,
-  });
+  }).replace(/ ssl http2/g, " ssl");
   writeFileSync(SUBSCRIPTION_NGINX_VHOST_PATH, subConf, "utf8");
 }
