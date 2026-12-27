@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { getPanelControlPlane, type PanelControlPlaneRow } from "./controlPlaneDb";
 import { normalizeWebBasePathSlug, webBasePathPrefix } from "../security/webBasePath";
-import { panelIdentityPathFromDeps, readPanelIdentityFile, PANEL_IDENTITY_PATH } from "./panelIdentity";
+import { panelIdentityPathFromDeps, readPanelIdentityFile } from "./panelIdentity";
 import { getAppSettings } from "../db/appSettings";
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
