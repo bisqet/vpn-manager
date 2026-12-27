@@ -1367,21 +1367,45 @@ export async function promoteStandbyPanel(
   opts?: { instanceId?: string },
 ) {
   const before = getPanelControlPlane(db);
-  let panelHost = before.standby_panel_host?.trim() ?? "";
-  if (!panelHost && before.standby_source_url) {
-    try {
-      panelHost = new URL(before.standby_source_url).hostname;
-    } catch {
-      panelHost = "";
+
+  const localProfileId = await findLocalPanelProfileId(db, {
+    masterKey: deps.masterKey,
+    sshExec: deps.sshExec,
+    localExec: (args) => deps.localExec({ ...args, cmd: args.cmd }),
+  });
+
+  let panelHost = "";
+  if (localProfileId != null) {
+    const envHost = process.env.VPN_MANAGER_PANEL_HOST?.trim();
+    if (envHost && envHost !== "127.0.0.1" && envHost !== "localhost") {
+      panelHost = envHost;
+    } else {
+      const prof = db
+        .query<{ panel_hostname: string; host: string }, [number]>(
+          `SELECT panel_hostname, host FROM vpn_profiles WHERE id = ?`,
+        )
+        .get(localProfileId);
+      panelHost = prof?.panel_hostname?.trim() || prof?.host?.trim() || "";
     }
   }
+
   if (!panelHost) {
-    try {
-      panelHost = new URL(
-        buildLocalPrimaryPanelUrl(db, { localAppPort: deps.localAppPort }),
-      ).hostname;
-    } catch {
-      panelHost = "";
+    panelHost = before.standby_panel_host?.trim() ?? "";
+    if (!panelHost && before.standby_source_url) {
+      try {
+        panelHost = new URL(before.standby_source_url).hostname;
+      } catch {
+        panelHost = "";
+      }
+    }
+    if (!panelHost) {
+      try {
+        panelHost = new URL(
+          buildLocalPrimaryPanelUrl(db, { localAppPort: deps.localAppPort }),
+        ).hostname;
+      } catch {
+        panelHost = "";
+      }
     }
   }
   if (!panelHost || panelHost === "127.0.0.1" || panelHost === "localhost") {
@@ -1407,12 +1431,6 @@ export async function promoteStandbyPanel(
       formerPrimaryProfileId = null;
     }
   }
-
-  const localProfileId = await findLocalPanelProfileId(db, {
-    masterKey: deps.masterKey,
-    sshExec: deps.sshExec,
-    localExec: (args) => deps.localExec({ ...args, cmd: args.cmd }),
-  });
 
   if (formerPrimaryProfileId != null) {
     if (localProfileId != null && formerPrimaryProfileId === localProfileId) {

@@ -45,17 +45,6 @@ export async function findLocalPanelProfileId(
   db: Database,
   deps: LocalProfileLookupDeps,
 ): Promise<number | null> {
-  const persisted = getPersistedPrimaryPublicPanelUrl(db);
-  if (persisted) {
-    try {
-      const host = new URL(persisted).hostname;
-      const byUrl = profileMatchesHost(db, host);
-      if (byUrl != null) return byUrl;
-    } catch {
-      /* ignore bad URL */
-    }
-  }
-
   const localIdRes = await deps.localExec({ cmd: ["cat", "/etc/machine-id"], timeoutMs: 5_000 });
   const localMachine = localIdRes.stdout.trim();
   const localIps = new Set<string>(["127.0.0.1"]);
@@ -86,6 +75,17 @@ export async function findLocalPanelProfileId(
       if (remote === localMachine) return p.id;
     } catch {
       continue;
+    }
+  }
+
+  const persisted = getPersistedPrimaryPublicPanelUrl(db);
+  if (persisted) {
+    try {
+      const host = new URL(persisted).hostname;
+      const byUrl = profileMatchesHost(db, host);
+      if (byUrl != null) return byUrl;
+    } catch {
+      /* ignore bad URL */
     }
   }
   return null;
