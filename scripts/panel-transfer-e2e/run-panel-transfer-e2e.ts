@@ -24,6 +24,7 @@ import {
   type PanelApiClient,
 } from "./panelApiClient";
 import { buildSshExecUsingSshpass } from "./sshpassExec";
+import { renderRemoteSshBannerWaitScript } from "../../apps/server/src/panel/repointMgmtTunnels";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
 const COMPOSE_FILE = join(import.meta.dir, "docker-compose.yml");
@@ -134,26 +135,6 @@ if [ -f /var/log/syslog ]; then grep -E '${unit.replace(/'/g, `'\\''`)}|vpn-mana
   await dumpComposeLogs(docker).catch(() => undefined);
 }
 
-function renderSshBannerProbeScript(localPort: number, attempts = 6): string {
-  return `set -euo pipefail
-PORT=${localPort}
-for i in $(seq 1 ${attempts}); do
-  head=""
-  if command -v nc >/dev/null 2>&1; then
-    head=$(nc -w 2 127.0.0.1 "$PORT" </dev/null 2>/dev/null | head -c 12 || true)
-  else
-    if { exec 3<>/dev/tcp/127.0.0.1/$PORT; } 2>/dev/null; then
-      IFS= read -r -t 2 -n 12 head <&3 || head=""
-      exec 3<&-
-    fi
-  fi
-  case "$head" in SSH-*) echo BANNER_OK; exit 0 ;; esac
-  sleep 1
-done
-exit 1
-`;
-}
-
 const MGMT_REALITY_PORT = 24443;
 
 async function assertMgmtBridgeReadyForTunnel(
@@ -205,40 +186,39 @@ async function waitForBridgeRealityEstablished(docker: string, maxWaitMs = 90_00
   fail(`standby mgmt bridge never established outbound Reality tunnel within ${maxWaitMs}ms`);
 }
 
-async function ensureSourceMgmtPortalListening(
-  docker: string,
+async function resyncMgmtTunnelAfterStandbyMirror(
   client: PanelApiClient,
   profileId: number,
+  docker: string,
   localPort: number,
 ): Promise<void> {
+  log("re-applying mgmt portal + re-bootstrapping bridge after standby mirror configure/sync");
+  const mgmt = await client.postMgmtTunnel(profileId, {
+    mode: "vless-reality",
+    panelHost: SOURCE.panelHost,
+  });
+  if (mgmt.status !== 200) {
+    fail(`mgmt tunnel resync: HTTP ${mgmt.status} ${mgmt.text.slice(0, 400)}`);
+  }
+  const portalApplied = (mgmt.json as { portalApply?: { applied?: boolean } })?.portalApply?.applied;
+  if (portalApplied !== true) {
+    fail(`mgmt tunnel portal not applied after resync: ${mgmt.text.slice(0, 400)}`);
+  }
+  const inlineScript = (mgmt.json as { inlineScript?: string }).inlineScript;
+  if (!inlineScript?.includes("vpn-manager-mgmt-bridge.service")) {
+    fail("mgmt tunnel resync missing inline bridge bootstrap script");
+  }
+  await bootstrapMgmtBridgeOnTarget(inlineScript, STANDBY_TARGET);
+  await waitForBridgeRealityEstablished(docker, 90_000);
   const listen = await composeExec(
     docker,
     "source-panel",
     `ss -ltn sport = :${localPort} | grep -q LISTEN`,
     15_000,
   );
-  if (listen.exitCode === 0) {
-    return;
+  if (listen.exitCode !== 0) {
+    fail(`source portal not listening on mgmt local port :${localPort} after resync`);
   }
-  log(`source mgmt portal not listening on :${localPort}; re-applying portal config`);
-  const mgmt = await client.postMgmtTunnel(profileId, {
-    mode: "vless-reality",
-    panelHost: SOURCE.panelHost,
-  });
-  if (mgmt.status !== 200) {
-    fail(`re-apply mgmt portal: HTTP ${mgmt.status} ${mgmt.text.slice(0, 400)}`);
-  }
-  const portalApplied = (mgmt.json as { portalApply?: { applied?: boolean } })?.portalApply?.applied;
-  if (portalApplied !== true) {
-    fail(`re-apply mgmt portal not applied: ${mgmt.text.slice(0, 400)}`);
-  }
-  await composeExec(
-    docker,
-    "standby-target",
-    "systemctl restart vpn-manager-mgmt-bridge.service",
-    60_000,
-  );
-  await waitForBridgeRealityEstablished(docker, 60_000);
 }
 
 async function probeSshBannerInContainer(
@@ -249,8 +229,8 @@ async function probeSshBannerInContainer(
   const res = await composeExec(
     docker,
     composeService,
-    renderSshBannerProbeScript(localPort, 6),
-    18_000,
+    renderRemoteSshBannerWaitScript(localPort, 25),
+    90_000,
   );
   return res.exitCode === 0 && res.stdout.includes("BANNER_OK");
 }
@@ -595,11 +575,10 @@ async function runSuite(docker: string, runIndex: number) {
       }
     });
     await assertMgmtBridgeReadyForTunnel(docker, SOURCE.panelHost);
-    await waitForBridgeRealityEstablished(docker, 90_000);
-    await ensureSourceMgmtPortalListening(
-      docker,
+    await resyncMgmtTunnelAfterStandbyMirror(
       source,
       standbyProfileId,
+      docker,
       mgmtTunnel.localPort,
     );
     await waitForMgmtTunnelBanner(

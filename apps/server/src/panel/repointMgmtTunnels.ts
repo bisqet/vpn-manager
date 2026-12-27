@@ -96,7 +96,7 @@ export async function waitForLocalSshBanner(
   return false;
 }
 
-function renderRemoteSshBannerWaitScript(localPort: number, attempts = 25): string {
+export function renderRemoteSshBannerWaitScript(localPort: number, attempts = 25): string {
   return `set -euo pipefail
 PORT=${localPort}
 line=""
