@@ -313,8 +313,15 @@ async function runSuite(docker: string, runIndex: number) {
     log("standby configure OK");
 
     const sync = await source.postStandbySyncNow();
-    if (!sync.json?.ok && sync.status !== 200) {
+    if (sync.status !== 202 || !sync.json?.jobId) {
       fail(`standby sync-now: ${sync.status} ${sync.text}`);
+    }
+    const syncJob = await pollPanelJob(source, String(sync.json.jobId));
+    if (syncJob.status !== "ok") {
+      const detail = (syncJob as { errorDetail?: string }).errorDetail;
+      fail(
+        `standby sync-now job failed: ${detail ? `${detail} — ` : ""}${JSON.stringify(syncJob)}`,
+      );
     }
     log("standby sync-now OK");
 
