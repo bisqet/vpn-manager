@@ -1,0 +1,40 @@
+# Panel transfer SSH lab — RFC 5737 TEST-NET-3 (203.0.113.0/24) only.
+# Root SSH password is test-only: panel-e2e-test (see README).
+name: panel-transfer-e2e
+
+services:
+  standby-target:
+    build:
+      context: ../..
+      dockerfile: scripts/panel-transfer-e2e/docker/Dockerfile
+    hostname: panel-standby-target
+    volumes:
+      - ${PANEL_E2E_REPO_MOUNT_STANDBY:?set PANEL_E2E_REPO_MOUNT_STANDBY}:/opt/vpn-manager
+    networks:
+      panel_e2e:
+        ipv4_address: 203.0.113.11
+    ports:
+      - "127.0.0.1:22211:22"
+      - "127.0.0.1:12053:2053"
+
+  transfer-target:
+    build:
+      context: ../..
+      dockerfile: scripts/panel-transfer-e2e/docker/Dockerfile
+    hostname: panel-transfer-target
+    volumes:
+      - ${PANEL_E2E_REPO_MOUNT_TRANSFER:?set PANEL_E2E_REPO_MOUNT_TRANSFER}:/opt/vpn-manager
+    networks:
+      panel_e2e:
+        ipv4_address: 203.0.113.12
+    ports:
+      - "127.0.0.1:22212:22"
+      - "127.0.0.1:12054:2053"
+
+networks:
+  panel_e2e:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 203.0.113.0/24
+          gateway: 203.0.113.1

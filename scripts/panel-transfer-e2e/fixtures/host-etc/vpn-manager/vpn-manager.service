@@ -1,0 +1,13 @@
+[Unit]
+Description=VPN Manager panel
+After=network.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/vpn-manager/env
+ExecStart=/root/.bun/bin/bun /etc/vpn-manager/start.ts
+WorkingDirectory=/opt/vpn-manager
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
