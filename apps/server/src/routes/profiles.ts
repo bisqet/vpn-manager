@@ -22,6 +22,8 @@ import {
   type ServerReachabilityStatus,
   type SshReachabilityCheckFn,
 } from "../vpn/serverReachabilityProbe";
+import { mapPanelFenceError } from "../panel/panelFenceHttp";
+import { assertCanMutateProfile } from "../panel/panelRemoteFence";
 import { buildSshExecUsingSpawn, type SshExecFn } from "../vpn/sshExec";
 import {
   getProfileMgmtTunnel,
@@ -169,6 +171,15 @@ function listAllProfiles(db: Database): VpnProfileRow[] {
       ORDER BY id ASC`,
     )
     .all();
+}
+
+/** SSH exec for mgmt-tunnel fence checks when VPN SSH is enabled at request wiring time. */
+export function resolveMgmtTunnelSshExec(
+  db: Database,
+  options: ProfilesRoutesOptions,
+): SshExecFn | undefined {
+  if (!getAppSettings(db).vpnSshEnabled) return options.sshExec;
+  return options.sshExec ?? buildSshExecUsingSpawn();
 }
 
 export function profilesRoutes(db: Database, env: ProfilesEnv, options: ProfilesRoutesOptions = {}) {
@@ -372,29 +383,36 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
       host: existing.host,
       port: existing.ssh_port,
     });
-    const result = await runHostTeardown({
-      profile: {
-        id: existing.id,
-        label: existing.label,
-        host: clearEndpoint.host,
-        sshPort: clearEndpoint.port,
-        sshUser: existing.ssh_user,
-      },
-      password,
-      script,
-      sshExec,
-      knownHostsFile,
-    });
+    try {
+      await assertCanMutateProfile(db, env.masterKey, sshExec, existing.id);
+      const result = await runHostTeardown({
+        profile: {
+          id: existing.id,
+          label: existing.label,
+          host: clearEndpoint.host,
+          sshPort: clearEndpoint.port,
+          sshUser: existing.ssh_user,
+        },
+        password,
+        script,
+        sshExec,
+        knownHostsFile,
+      });
 
-    return c.json(
-      {
-        ok: result.ok,
-        dryRun: false,
-        plan,
-        result,
-      },
-      result.ok ? 200 : 502,
-    );
+      return c.json(
+        {
+          ok: result.ok,
+          dryRun: false,
+          plan,
+          result,
+        },
+        result.ok ? 200 : 502,
+      );
+    } catch (e) {
+      const fenced = mapPanelFenceError(c, e);
+      if (fenced) return fenced;
+      throw e;
+    }
   });
 
   app.patch("/:id", async (c) => {
@@ -615,7 +633,14 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
     }),
   );
 
-  app.route("/", profileMgmtTunnelRoutes(db, { masterKey: env.masterKey, localExec: options.mgmtTunnelLocalExec }));
+  app.route(
+    "/",
+    profileMgmtTunnelRoutes(db, {
+      masterKey: env.masterKey,
+      localExec: options.mgmtTunnelLocalExec,
+      sshExec: resolveMgmtTunnelSshExec(db, options),
+    }),
+  );
 
   return app;
 }

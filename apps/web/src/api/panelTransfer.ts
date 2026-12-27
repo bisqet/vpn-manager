@@ -61,9 +61,22 @@ export type PanelTransferPreflight = {
 
 export type TransferStep = {
   step: string;
-  status: "ok" | "skipped" | "fail";
+  status: "ok" | "skipped" | "fail" | "warning";
   detail: string;
   durationMs: number;
+};
+
+export type PanelTransferJob = {
+  id: string;
+  kind: "transfer" | "standby_configure" | "switch_primary" | "promote";
+  status: "running" | "ok" | "fail";
+  steps: TransferStep[];
+  result?: unknown;
+  errorDetail?: string;
+  startedAt: string;
+  finishedAt?: string;
+  pendingRetireSource?: boolean;
+  retireAcknowledged?: boolean;
 };
 
 export function fetchPanelTransferStatus() {
@@ -89,26 +102,54 @@ export function postPanelTransferExecute(body: {
   retireSource?: boolean;
   updateMgmtTunnels?: boolean;
 }) {
-  return apiFetch<{
-    ok: true;
-    newPanelUrl: string;
-    dnsReminders: string[];
-    steps: TransferStep[];
-    preflight: PanelTransferPreflight;
-  }>("/api/panel-transfer/execute", {
+  return apiFetch<{ jobId: string; status: "running" }>("/api/panel-transfer/execute", {
     method: "POST",
     body,
   });
 }
 
-export function postPanelTransferPromote(body?: { instanceId?: string }) {
-  return apiFetch<PanelTransferStatus & { stampResults: unknown[]; previousEpoch: number }>(
-    "/api/panel-transfer/promote",
-    {
-      method: "POST",
-      body: body ?? {},
-    },
+export function fetchPanelTransferJob(jobId: string) {
+  return apiFetch<PanelTransferJob>(`/api/panel-transfer/jobs/${encodeURIComponent(jobId)}`);
+}
+
+export function postPanelTransferAcknowledgeRetire(jobId: string) {
+  return apiFetch<{ ok: true; job: PanelTransferJob }>(
+    `/api/panel-transfer/jobs/${encodeURIComponent(jobId)}/acknowledge-retire`,
+    { method: "POST", body: {} },
   );
+}
+
+export async function pollPanelTransferJobUntilDone(
+  jobId: string,
+  opts?: { intervalMs?: number; timeoutMs?: number },
+): Promise<PanelTransferJob> {
+  const intervalMs = opts?.intervalMs ?? 1500;
+  const maxWaitMs = opts?.timeoutMs ?? 3_600_000;
+  const stallMs = 180_000;
+  const started = Date.now();
+  let lastStepCount = 0;
+  let lastProgressAt = Date.now();
+  for (;;) {
+    const job = await fetchPanelTransferJob(jobId);
+    if (job.status !== "running") return job;
+    if (job.steps.length > lastStepCount) {
+      lastStepCount = job.steps.length;
+      lastProgressAt = Date.now();
+    }
+    const elapsed = Date.now() - started;
+    const stalledFor = Date.now() - lastProgressAt;
+    if (elapsed > maxWaitMs && stalledFor > stallMs) {
+      throw new Error("Panel transfer job timed out (no step progress)");
+    }
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+}
+
+export function postPanelTransferPromote(body?: { instanceId?: string }) {
+  return apiFetch<{ jobId: string; status: "running" }>("/api/panel-transfer/promote", {
+    method: "POST",
+    body: body ?? {},
+  });
 }
 
 export function postStandbyMirrorConfigure(body: {
@@ -118,13 +159,7 @@ export function postStandbyMirrorConfigure(body: {
   conflictStrategy?: "abort" | "backup_and_replace";
   syncIntervalMin?: number;
 }) {
-  return apiFetch<{
-    ok: true;
-    standbyPanelUrl: string;
-    steps: TransferStep[];
-    warnings: string[];
-    dnsReminders: string[];
-  }>("/api/panel-transfer/standby/configure", {
+  return apiFetch<{ jobId: string; status: "running" }>("/api/panel-transfer/standby/configure", {
     method: "POST",
     body,
   });
@@ -137,20 +172,14 @@ export function deleteStandbyMirror() {
 }
 
 export function postStandbySyncNow() {
-  return apiFetch<{ ok: boolean; error?: string }>("/api/panel-transfer/standby/sync-now", {
+  return apiFetch<{ jobId?: string; status?: "running" }>("/api/panel-transfer/standby/sync-now", {
     method: "POST",
     body: {},
   });
 }
 
 export function postSwitchPrimaryToStandby() {
-  return apiFetch<{
-    ok: true;
-    newPanelUrl: string;
-    epoch: number;
-    steps: TransferStep[];
-    dnsReminders: string[];
-  }>("/api/panel-transfer/standby/switch-primary", {
+  return apiFetch<{ jobId: string; status: "running" }>("/api/panel-transfer/standby/switch-primary", {
     method: "POST",
     body: {},
   });

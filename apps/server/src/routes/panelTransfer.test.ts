@@ -38,30 +38,30 @@ describe("panelTransfer routes", () => {
 
     sshExec = async ({ remoteScript }) => {
       if (remoteScript.includes("uname -sr")) {
-        return { exitCode: 0, stdout: "Linux\nroot\n", stderr: "" };
+        return { code: 0, stdout: "Linux\nroot\n", stderr: "" };
       }
       if (remoteScript.includes("df -Pm")) {
         return {
-          exitCode: 0,
+          code: 0,
           stdout: "fs 10000 1000 8000 12 /\n/dev/sda1 10000 1000 8000 12% /\n",
           stderr: "",
         };
       }
       if (remoteScript.includes("command -v bun")) {
         return {
-          exitCode: 0,
+          code: 0,
           stdout: "BUN=1\nNGINX=1\nSQLITE3=1\nGIT=1\nSYSTEMD=1\n",
           stderr: "",
         };
       }
       if (remoteScript.includes("HAS_UNIT=")) {
         return {
-          exitCode: 0,
+          code: 0,
           stdout: "HAS_UNIT=0\nHAS_SQLITE=0\nHAS_OPT=0\nSVC=\nREMOTE_INSTANCE=\nREMOTE_ROLE=\nREMOTE_EPOCH=\n",
           stderr: "",
         };
       }
-      return { exitCode: 0, stdout: "", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
     };
   });
 
@@ -75,8 +75,7 @@ describe("panelTransfer routes", () => {
     expect(body.role).toBe("primary");
     expect(body.epoch).toBe(1);
     expect(body.instanceId.length).toBeGreaterThan(5);
-    const withMirror = body as { standbyMirror: unknown };
-    expect(withMirror.standbyMirror).toBeNull();
+    expect((body as unknown as { standbyMirror: unknown }).standbyMirror).toBeNull();
   });
 
   test("POST preflight validates targetProfileId", async () => {
@@ -102,12 +101,12 @@ describe("panelTransfer routes", () => {
     sshExec = async ({ remoteScript }) => {
       if (remoteScript.includes("HAS_UNIT=")) {
         return {
-          exitCode: 0,
+          code: 0,
           stdout: "HAS_UNIT=1\nHAS_SQLITE=1\nHAS_OPT=0\nSVC=active\nREMOTE_INSTANCE=x\nREMOTE_ROLE=primary\nREMOTE_EPOCH=9\n",
           stderr: "",
         };
       }
-      return { exitCode: 0, stdout: "Linux\nroot\n", stderr: "" };
+      return { code: 0, stdout: "Linux\nroot\n", stderr: "" };
     };
     const app = createApp(db, { masterKey, databasePath: ":memory:" }, { panelTransfer: { sshExec } });
     const res = await app.request("/api/panel-transfer/execute", {

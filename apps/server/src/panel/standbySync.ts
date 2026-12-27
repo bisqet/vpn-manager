@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
-import { getAppSettings } from "../db/appSettings";
+import { getAppSettings, resolveEffectiveSubscriptionBaseUrl } from "../db/appSettings";
 import { normalizeWebBasePathSlug } from "../security/webBasePath";
 import {
   clearStandbyMirrorConfig,
@@ -9,10 +9,31 @@ import {
   recordStandbySyncResult,
   setPanelRole,
   setStandbyMirrorConfig,
+  setStandbySourceProfileId,
 } from "./controlPlaneDb";
+import {
+  captureSourcePanelState,
+  parseTargetControlPlaneRow,
+  renderReadTargetControlPlaneScript,
+  rollbackCutoverPreferSinglePrimary,
+} from "./panelCutoverRollback";
+import { panelHostPortFromUrl } from "./panelLocalProfile";
+import { panelPublicHealthCheckPath } from "./panelNginx";
+import {
+  panelIdentityPathFromDeps,
+  tryResolveLocalPanelIdentity,
+  writePanelIdentityFile,
+  writePanelIdentityOnRemote,
+} from "./panelIdentity";
+import { getPersistedPrimaryPublicPanelUrl } from "./panelPublicUrl";
+import { requirePublicPrimaryPanelUrl } from "./panelPublicUrl";
+import { repointFullySucceeded, repointMgmtTunnels } from "./repointMgmtTunnels";
+import { MGMT_PORTAL_SERVICE_NAME } from "../vpn/mgmtTunnelConfig";
 import { stampOwnerOnReachableProfiles } from "./ownerFence";
 import {
-  buildLocalPrimaryPanelUrl,
+  buildMgmtTunnelPanelHostPatchSql,
+  configurePanelNginxOnTarget,
+  createStagedCommitArchive,
   pushDbSnapshotToTarget,
   recordTransferStep,
   runPanelTransferPreflight,
@@ -21,14 +42,23 @@ import {
   type TransferStepLog,
   vacuumIntoSnapshot,
   verifyPanelHealthOnTarget,
-  configurePanelNginxOnTarget,
 } from "./panelTransfer";
-import { renderBootstrapDepsScript, renderStageCodeScript } from "./panelTransferScripts";
+import { renderBootstrapDepsScript, renderStageCodeFromArchiveScript } from "./panelTransferScripts";
 import { resolveProfileSshConnection } from "./profileSshConn";
 import { execSshWithMgmtTunnelFallback } from "../vpn/mgmtTunnelTransport";
 import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
+import { panelTransferJobBusy } from "./panelTransferJobs";
 
 const DEFAULT_APP_PORT = 3000;
+
+export function buildStandbyTargetSnapshotSql(
+  primaryUrl: string,
+  sourceProfileId: number | null,
+): string {
+  const escapedUrl = primaryUrl.replace(/'/g, "''");
+  const sourceProfSql = sourceProfileId != null ? String(sourceProfileId) : "NULL";
+  return `UPDATE panel_control_plane SET role = 'standby', standby_source_url = '${escapedUrl}', standby_source_profile_id = ${sourceProfSql}, standby_target_profile_id = NULL, standby_panel_url = NULL, standby_panel_host = NULL, standby_panel_port = NULL, updated_at = datetime('now') WHERE id = 1;`;
+}
 
 async function remoteExec(
   deps: PanelTransferDeps,
@@ -36,7 +66,8 @@ async function remoteExec(
   remoteScript: string,
   timeoutMs = 120_000,
 ) {
-  return execSshWithMgmtTunnelFallback(deps.sshExec, ssh, { remoteScript, timeoutMs });
+  const res = await execSshWithMgmtTunnelFallback(deps.sshExec, ssh, { remoteScript, timeoutMs });
+  return { exitCode: res.code, stdout: res.stdout, stderr: res.stderr };
 }
 
 export type StandbySyncDeps = PanelTransferDeps;
@@ -55,6 +86,17 @@ export type ConfigureStandbyMirrorResult =
       steps: TransferStepLog[];
       detail?: string;
     };
+
+function recordStep(
+  deps: StandbySyncDeps,
+  steps: TransferStepLog[],
+  step: string,
+  status: TransferStepLog["status"],
+  detail: string,
+  started: number,
+) {
+  recordTransferStep(steps, step, status, detail, started, deps.onStepRecorded);
+}
 
 export async function configureStandbyMirror(
   db: Database,
@@ -94,16 +136,66 @@ export async function configureStandbyMirror(
     };
   }
   if (!preflight.ok || preflight.checks.some((c) => c.status === "fail" && c.id !== "existing_panel")) {
-    return { ok: false, code: "PREFLIGHT_FAILED", steps };
+    const failedChecks = preflight.checks.filter(
+      (c) => c.status === "fail" && c.id !== "existing_panel",
+    );
+    const detail =
+      failedChecks.length > 0
+        ? failedChecks.map((c) => `${c.id}: ${c.detail}`).join("; ")
+        : "Preflight checks failed";
+    return { ok: false, code: "PREFLIGHT_FAILED", steps, detail };
   }
 
   const ssh = await resolveProfileSshConnection(db, deps.masterKey, opts.targetProfileId);
   const settings = getAppSettings(db);
   const slug = normalizeWebBasePathSlug(settings.webBasePath);
   const appPort = deps.localAppPort ?? DEFAULT_APP_PORT;
-  const primaryUrl = opts.primaryPanelUrl?.trim() || buildLocalPrimaryPanelUrl(db, { localAppPort: appPort });
+  const identityPath = panelIdentityPathFromDeps(deps);
+  let primaryUrl = opts.primaryPanelUrl?.trim() ?? "";
+  if (!primaryUrl) {
+    try {
+      primaryUrl = await requirePublicPrimaryPanelUrl(db, {
+        localAppPort: appPort,
+        panelIdentityPath: identityPath,
+        sourceConfigDir: deps.sourceConfigDir,
+      });
+    } catch (e) {
+      return {
+        ok: false,
+        code: "PREFLIGHT_FAILED",
+        steps,
+        detail: e instanceof Error ? e.message : String(e),
+      };
+    }
+  } else if (primaryUrl.includes("127.0.0.1") || primaryUrl.includes("localhost")) {
+    return {
+      ok: false,
+      code: "PREFLIGHT_FAILED",
+      steps,
+      detail: "primaryPanelUrl must be a public HTTPS URL, not loopback",
+    };
+  }
   const warnings = [...preflight.warnings];
   const dnsReminders = [...preflight.dnsReminders];
+
+  const lookupDeps = {
+    masterKey: deps.masterKey,
+    sshExec: deps.sshExec,
+    localExec: (args: { cmd: string[]; timeoutMs?: number }) =>
+      deps.localExec({ ...args, cmd: args.cmd }),
+    panelIdentityPath: identityPath,
+  };
+  const localIdentity = await tryResolveLocalPanelIdentity(db, lookupDeps);
+  const persistedUrl = getPersistedPrimaryPublicPanelUrl(db);
+  const sourceProfileId = localIdentity?.profileId ?? null;
+  if (localIdentity) {
+    await writePanelIdentityFile(
+      { panelUrl: localIdentity.panelUrl, profileId: sourceProfileId },
+      identityPath,
+    );
+  } else if (persistedUrl) {
+    await writePanelIdentityFile({ panelUrl: persistedUrl, profileId: sourceProfileId }, identityPath);
+  }
 
   let t = Date.now();
   if (preflight.existingPanel.detected && opts.conflictStrategy === "backup_and_replace") {
@@ -112,21 +204,27 @@ export async function configureStandbyMirror(
 systemctl stop vpn-manager.service 2>/dev/null || true
 if [ -f /var/lib/vpn-manager/vpn-manager.sqlite ]; then
   mv /var/lib/vpn-manager/vpn-manager.sqlite /var/lib/vpn-manager/vpn-manager.sqlite.pre-standby-${ts}.bak
+  for ext in -wal -shm -journal; do
+    if [ -f /var/lib/vpn-manager/vpn-manager.sqlite"\$ext" ]; then
+      mv -f /var/lib/vpn-manager/vpn-manager.sqlite"\$ext" /var/lib/vpn-manager/vpn-manager.sqlite.pre-standby-${ts}.bak"\$ext"
+    fi
+  done
 fi
 echo BACKUP_OK`;
     const res = await remoteExec(deps, ssh, script, 120_000);
-    recordTransferStep(steps, "backup_existing_target", res.exitCode === 0 ? "ok" : "fail", res.stdout.trim(), t);
+    recordStep(deps, steps, "backup_existing_target", res.exitCode === 0 ? "ok" : "fail", res.stdout.trim(), t);
     if (res.exitCode !== 0) {
       return { ok: false, code: "STEP_FAILED", steps, detail: "backup_existing_target failed" };
     }
   } else {
-    recordTransferStep(steps, "backup_existing_target", "skipped", "n/a", t);
+    recordStep(deps, steps, "backup_existing_target", "skipped", "n/a", t);
   }
 
   t = Date.now();
   if (preflight.missingTools.length > 0 && bootstrapMissingDeps) {
     const bootstrapRes = await remoteExec(deps, ssh, renderBootstrapDepsScript(preflight.missingTools), 600_000);
-    recordTransferStep(
+    recordStep(
+      deps,
       steps,
       "bootstrap_deps",
       bootstrapRes.exitCode === 0 ? "ok" : "fail",
@@ -137,66 +235,108 @@ echo BACKUP_OK`;
       return { ok: false, code: "STEP_FAILED", steps, detail: "bootstrap_deps failed" };
     }
   } else {
-    recordTransferStep(steps, "bootstrap_deps", "skipped", "skipped", t);
+    recordStep(deps, steps, "bootstrap_deps", "skipped", "skipped", t);
   }
 
   t = Date.now();
   const repoRoot = deps.repoRoot ?? process.cwd();
-  const bundleLocal = `/tmp/vpn-manager-standby-${Date.now()}.bundle`;
-  const bundleRes = await deps.localExec({
-    cmd: ["git", "bundle", "create", bundleLocal, "HEAD"],
-    cwd: repoRoot,
-    timeoutMs: 180_000,
-  });
-  if (bundleRes.exitCode !== 0) {
-    recordTransferStep(steps, "stage_code", "fail", bundleRes.stderr, t);
-    return { ok: false, code: "STEP_FAILED", steps, detail: "git bundle failed" };
-  }
-  const remoteBundle = "/tmp/vpn-manager-standby.bundle";
-  await deps.copyFileToRemote({ ssh, localPath: bundleLocal, remotePath: remoteBundle, mode: 0o600 });
-  const stageRes = await remoteExec(deps, ssh, renderStageCodeScript(remoteBundle), 600_000);
-  recordTransferStep(steps, "stage_code", stageRes.exitCode === 0 ? "ok" : "fail", stageRes.stdout.trim(), t);
-  if (stageRes.exitCode !== 0) {
+  let archiveLocal = "";
+  let remoteArchive = "";
+  try {
+    const staged = await createStagedCommitArchive(deps, repoRoot);
+    archiveLocal = staged.localPath;
+    remoteArchive = `/tmp/vpn-manager-standby-code-${Date.now()}.tar.gz`;
+    await deps.copyFileToRemote({
+      ssh,
+      localPath: archiveLocal,
+      remotePath: remoteArchive,
+      mode: 0o600,
+    });
+    const stageRes = await remoteExec(
+      deps,
+      ssh,
+      renderStageCodeFromArchiveScript(remoteArchive, staged.commitSha),
+      600_000,
+    );
+    recordStep(deps, steps, "stage_code", stageRes.exitCode === 0 ? "ok" : "fail", stageRes.stdout.trim(), t);
+    if (stageRes.exitCode !== 0) {
+      return { ok: false, code: "STEP_FAILED", steps, detail: "stage_code failed" };
+    }
+  } catch (e) {
+    recordStep(deps, steps, "stage_code", "fail", e instanceof Error ? e.message : String(e), t);
     return { ok: false, code: "STEP_FAILED", steps, detail: "stage_code failed" };
+  } finally {
+    await deps.localExec({ cmd: ["rm", "-f", archiveLocal], timeoutMs: 10_000 }).catch(() => {});
+    if (remoteArchive) {
+      await remoteExec(
+        deps,
+        ssh,
+        `rm -f '${remoteArchive.replace(/'/g, "'\\''")}' 2>/dev/null || true`,
+        30_000,
+      ).catch(() => {});
+    }
   }
 
   t = Date.now();
   const sync = await syncEnvAndServiceToTarget(deps, ssh);
-  recordTransferStep(steps, "sync_env_and_service", sync.ok ? "ok" : "fail", sync.detail, t);
+  recordStep(deps, steps, "sync_env_and_service", sync.ok ? "ok" : "fail", sync.detail, t);
   if (!sync.ok) {
     return { ok: false, code: "STEP_FAILED", steps, detail: "sync_env_and_service failed" };
   }
 
   t = Date.now();
   const nginx = await configurePanelNginxOnTarget(deps, ssh, {
+    db,
     panelHost: preflight.targetHost,
     panelPort: preflight.targetPanelPort,
     appPort,
     webBasePathSlug: slug,
+    subscriptionBaseUrl: resolveEffectiveSubscriptionBaseUrl(db).effectiveSubscriptionBaseUrl,
   });
   if (!nginx.ok) {
-    recordTransferStep(steps, "configure_nginx", "fail", nginx.detail, t);
+    recordStep(deps, steps, "configure_nginx", "fail", nginx.detail, t);
     return { ok: false, code: "STEP_FAILED", steps, detail: nginx.detail };
   }
   warnings.push(...nginx.warnings);
-  dnsReminders.push(...nginx.warnings);
-  recordTransferStep(steps, "configure_nginx", "ok", "nginx reloaded", t);
+  dnsReminders.push(...nginx.dnsReminders);
+  recordStep(deps, steps, "configure_nginx", "ok", "nginx reloaded", t);
 
   t = Date.now();
-  const escapedUrl = primaryUrl.replace(/'/g, "''");
+  try {
+    await writePanelIdentityOnRemote(deps, ssh, {
+      panelUrl: preflight.recommendedPanelUrl,
+      profileId: opts.targetProfileId,
+    });
+    recordStep(deps, steps, "write_panel_identity", "ok", "target panel-identity.json", t);
+  } catch (e) {
+    recordStep(
+      deps,
+      steps,
+      "write_panel_identity",
+      "fail",
+      e instanceof Error ? e.message : String(e),
+      t,
+    );
+    return { ok: false, code: "STEP_FAILED", steps, detail: "write_panel_identity failed" };
+  }
+
+  t = Date.now();
   const standbySnap = `/tmp/vpn-manager-standby-init-${Date.now()}.sqlite`;
   await vacuumIntoSnapshot(
     db,
     deps.databasePath,
     standbySnap,
-    `UPDATE panel_control_plane SET role = 'standby', standby_source_url = '${escapedUrl}', updated_at = datetime('now') WHERE id = 1;`,
+    buildStandbyTargetSnapshotSql(primaryUrl, sourceProfileId),
   );
-  await pushDbSnapshotToTarget(deps, ssh, standbySnap);
-  const healthOk = await verifyPanelHealthOnTarget(deps, ssh, appPort, settings.webBasePath);
-  recordTransferStep(steps, "stage_db_and_verify", healthOk ? "ok" : "fail", `health=${healthOk}`, t);
-  if (!healthOk) {
+  try {
+    await pushDbSnapshotToTarget(deps, ssh, standbySnap, { appPort, webBasePathSlug: slug });
+  } catch (e) {
+    recordStep(deps, steps, "stage_db_and_verify", "fail", e instanceof Error ? e.message : String(e), t);
     return { ok: false, code: "STEP_FAILED", steps, detail: "health check failed" };
+  } finally {
+    await deps.localExec({ cmd: ["rm", "-f", standbySnap], timeoutMs: 10_000 }).catch(() => {});
   }
+  recordStep(deps, steps, "stage_db_and_verify", "ok", "health ok", t);
 
   setStandbyMirrorConfig(db, {
     targetProfileId: opts.targetProfileId,
@@ -228,26 +368,99 @@ export async function syncStandbySnapshotOnce(
     return { ok: false, error: "standby mirror not configured" };
   }
 
-  const primaryUrl = buildLocalPrimaryPanelUrl(db, { localAppPort: deps.localAppPort });
-  const escapedUrl = primaryUrl.replace(/'/g, "''");
+  const primaryUrl = await requirePublicPrimaryPanelUrl(db, {
+    localAppPort: deps.localAppPort,
+    panelIdentityPath: deps.panelIdentityPath,
+    sourceConfigDir: deps.sourceConfigDir,
+  });
+  const identityPath = panelIdentityPathFromDeps(deps);
+  const lookupDeps = {
+    masterKey: deps.masterKey,
+    sshExec: deps.sshExec,
+    localExec: (args: { cmd: string[]; timeoutMs?: number }) =>
+      deps.localExec({ ...args, cmd: args.cmd }),
+    panelIdentityPath: identityPath,
+    sourceConfigDir: deps.sourceConfigDir,
+  };
+  const localIdentity = await tryResolveLocalPanelIdentity(db, lookupDeps);
+  const sourceProfileId = localIdentity?.profileId ?? null;
   const standbySnap = `/tmp/vpn-manager-standby-sync-${Date.now()}.sqlite`;
+  const settings = getAppSettings(db);
+  const slug = normalizeWebBasePathSlug(settings.webBasePath);
+  const appPort = deps.localAppPort ?? DEFAULT_APP_PORT;
 
   try {
+    const ssh = await resolveProfileSshConnection(db, deps.masterKey, row.standby_target_profile_id);
+    const localMachine = await remoteExec(deps, ssh, `cat /etc/machine-id 2>/dev/null || echo`, 15_000);
+    const localIdRes = await deps.localExec({ cmd: ["cat", "/etc/machine-id"], timeoutMs: 5_000 });
+    if (
+      localMachine.stdout.trim() &&
+      localIdRes.stdout.trim() &&
+      localMachine.stdout.trim() === localIdRes.stdout.trim()
+    ) {
+      throw new Error("refusing to sync standby onto local machine");
+    }
+    const remoteRow = await remoteExec(deps, ssh, renderReadTargetControlPlaneScript(), 60_000);
+    const targetPlane = parseTargetControlPlaneRow(remoteRow.stdout);
+    const localPlane = getPanelControlPlane(db);
+    if (targetPlane?.role === "primary" && targetPlane.epoch > localPlane.epoch) {
+      setPanelRole(db, {
+        role: "standby",
+        lastFencedReason: `Standby target has primary epoch ${targetPlane.epoch} > local ${localPlane.epoch}`,
+      });
+      throw new Error("local panel fenced: standby target has newer primary epoch");
+    }
+    const repoRoot = deps.repoRoot ?? process.cwd();
+    const localShaRes = await deps.localExec({
+      cmd: ["git", "rev-parse", "HEAD"],
+      cwd: repoRoot,
+      timeoutMs: 60_000,
+    });
+    const remoteShaRes = await remoteExec(
+      deps,
+      ssh,
+      "cat /opt/vpn-manager/.vpn-manager-staged-commit 2>/dev/null || true",
+      30_000,
+    );
+    const localSha = localShaRes.stdout.trim();
+    const remoteSha = remoteShaRes.stdout.trim();
+    if (localSha && remoteSha !== localSha) {
+      const staged = await createStagedCommitArchive(deps, repoRoot);
+      const remoteArchive = `/tmp/vpn-manager-standby-sync-code-${Date.now()}.tar.gz`;
+      try {
+        await deps.copyFileToRemote({
+          ssh,
+          localPath: staged.localPath,
+          remotePath: remoteArchive,
+          mode: 0o600,
+        });
+        const restageRes = await remoteExec(
+          deps,
+          ssh,
+          renderStageCodeFromArchiveScript(remoteArchive, staged.commitSha),
+          600_000,
+        );
+        if (restageRes.exitCode !== 0) {
+          throw new Error(restageRes.stderr || restageRes.stdout || "restage failed");
+        }
+      } finally {
+        await deps.localExec({ cmd: ["rm", "-f", staged.localPath], timeoutMs: 10_000 }).catch(() => {});
+        await remoteExec(
+          deps,
+          ssh,
+          `rm -f '${remoteArchive.replace(/'/g, "'\\''")}' 2>/dev/null || true`,
+          30_000,
+        ).catch(() => {});
+      }
+    }
     await vacuumIntoSnapshot(
       db,
       deps.databasePath,
       standbySnap,
-      `UPDATE panel_control_plane SET role = 'standby', standby_source_url = '${escapedUrl}', updated_at = datetime('now') WHERE id = 1;`,
+      buildStandbyTargetSnapshotSql(primaryUrl, sourceProfileId),
     );
-    const ssh = await resolveProfileSshConnection(db, deps.masterKey, row.standby_target_profile_id);
-    await pushDbSnapshotToTarget(deps, ssh, standbySnap, { incomingSwap: true });
-    const settings = getAppSettings(db);
-    const healthOk = await verifyPanelHealthOnTarget(
-      deps,
-      ssh,
-      deps.localAppPort ?? DEFAULT_APP_PORT,
-      settings.webBasePath,
-    );
+    await pushDbSnapshotToTarget(deps, ssh, standbySnap, { appPort, webBasePathSlug: slug });
+    const healthOk = await verifyPanelHealthOnTarget(deps, ssh, appPort, settings.webBasePath);
     if (!healthOk) {
       throw new Error("standby health check failed after sync");
     }
@@ -257,6 +470,8 @@ export async function syncStandbySnapshotOnce(
     const message = e instanceof Error ? e.message : String(e);
     recordStandbySyncResult(db, { status: "error", error: message });
     return { ok: false, error: message };
+  } finally {
+    await deps.localExec({ cmd: ["rm", "-f", standbySnap], timeoutMs: 10_000 }).catch(() => {});
   }
 }
 
@@ -267,8 +482,10 @@ export type SwitchPrimaryResult =
       epoch: number;
       steps: TransferStepLog[];
       dnsReminders: string[];
+      cutoverSucceeded: true;
+      postCutoverWarnings?: string[];
     }
-  | { ok: false; code: string; detail?: string; steps: TransferStepLog[] };
+  | { ok: false; code: string; detail?: string; steps: TransferStepLog[]; cutoverSucceeded?: boolean };
 
 export async function switchPrimaryToStandby(
   db: Database,
@@ -292,43 +509,151 @@ export async function switchPrimaryToStandby(
   const appPort = deps.localAppPort ?? DEFAULT_APP_PORT;
   const dnsReminders: string[] = [];
 
+  const capturedSource = captureSourcePanelState(db);
   let t = Date.now();
   setPanelRole(db, {
     role: "standby",
     standbySourceUrl: standbyUrl,
     lastFencedReason: "switched primary to hot-standby",
   });
-  recordTransferStep(steps, "freeze_primary", "ok", "local role=standby", t);
+  recordStep(deps, steps, "freeze_primary", "ok", "local role=standby", t);
 
   t = Date.now();
   const cutoverSnap = `/tmp/vpn-manager-switch-primary-${Date.now()}.sqlite`;
+  let sshTarget: ProfileSshTarget | null = null;
+  const newPrimaryHost = row.standby_panel_host ?? new URL(standbyUrl).hostname;
+  let formerPrimaryUrl = "";
+  const identityPath = panelIdentityPathFromDeps(deps);
+  const switchLookupDeps = {
+    masterKey: deps.masterKey,
+    sshExec: deps.sshExec,
+    localExec: (args: { cmd: string[]; timeoutMs?: number }) =>
+      deps.localExec({ ...args, cmd: args.cmd }),
+    panelIdentityPath: identityPath,
+    sourceConfigDir: deps.sourceConfigDir,
+  };
+  try {
+    formerPrimaryUrl = await requirePublicPrimaryPanelUrl(db, {
+      localAppPort: appPort,
+      panelIdentityPath: identityPath,
+      sourceConfigDir: deps.sourceConfigDir,
+    });
+  } catch {
+    formerPrimaryUrl = "";
+  }
+  const escapedStandbyUrl = standbyUrl.replace(/'/g, "''");
   const patch = `UPDATE panel_control_plane SET
     role = 'primary',
     epoch = ${nextEpoch},
     instance_id = '${targetInstanceId.replace(/'/g, "''")}',
+    primary_public_panel_url = '${escapedStandbyUrl}',
     standby_source_url = NULL,
     standby_target_profile_id = NULL,
     standby_panel_url = NULL,
     standby_panel_host = NULL,
     standby_panel_port = NULL,
+    standby_source_profile_id = NULL,
     updated_at = datetime('now')
-  WHERE id = 1;`;
+  WHERE id = 1;
+  ${buildMgmtTunnelPanelHostPatchSql(newPrimaryHost)}`;
   try {
     await vacuumIntoSnapshot(db, deps.databasePath, cutoverSnap, patch);
-    const ssh = await resolveProfileSshConnection(db, deps.masterKey, row.standby_target_profile_id);
-    await pushDbSnapshotToTarget(deps, ssh, cutoverSnap, { incomingSwap: true });
-    const healthOk = await verifyPanelHealthOnTarget(deps, ssh, appPort, settings.webBasePath);
+    sshTarget = await resolveProfileSshConnection(db, deps.masterKey, row.standby_target_profile_id);
+    await pushDbSnapshotToTarget(deps, sshTarget, cutoverSnap, {
+      appPort,
+      webBasePathSlug: slug,
+    });
+    const healthOk = await verifyPanelHealthOnTarget(deps, sshTarget, appPort, settings.webBasePath);
     if (!healthOk) {
       throw new Error("new primary health check failed");
     }
-    recordTransferStep(steps, "promote_standby", "ok", `epoch=${nextEpoch}`, t);
+    const rowRes = await remoteExec(deps, sshTarget, renderReadTargetControlPlaneScript(), 60_000);
+    const promotedRow = parseTargetControlPlaneRow(rowRes.stdout);
+    if (
+      !promotedRow ||
+      promotedRow.role !== "primary" ||
+      promotedRow.epoch !== nextEpoch ||
+      promotedRow.instanceId !== targetInstanceId
+    ) {
+      throw new Error("new primary DB control plane row verification failed");
+    }
+    recordStep(deps, steps, "promote_standby", "ok", `epoch=${nextEpoch}`, t);
   } catch (e) {
     const detail = e instanceof Error ? e.message : String(e);
-    recordTransferStep(steps, "promote_standby", "fail", detail, t);
+    recordStep(deps, steps, "promote_standby", "fail", detail, t);
+    if (sshTarget) {
+      await rollbackCutoverPreferSinglePrimary({
+        db,
+        deps,
+        ssh: sshTarget,
+        steps,
+        captured: capturedSource,
+        attemptedEpoch: nextEpoch,
+        appPort,
+        healthPath: panelPublicHealthCheckPath(slug),
+        stepName: "rollback_primary",
+        neutralizeTarget: true,
+        onStepRecorded: deps.onStepRecorded,
+      });
+    } else {
+      setPanelRole(db, {
+        role: "primary",
+        epoch: nextEpoch + 1,
+        standbySourceUrl: capturedSource.standbySourceUrl,
+        lastFencedReason: null,
+        standbyTargetProfileId: capturedSource.standbyTargetProfileId,
+      });
+      recordStep(deps, steps, "rollback_primary", "ok", "restored local primary (no ssh)", Date.now());
+    }
     return { ok: false, code: "STEP_FAILED", steps, detail };
+  } finally {
+    await deps.localExec({ cmd: ["rm", "-f", cutoverSnap], timeoutMs: 10_000 }).catch(() => {});
   }
 
+  setPanelRole(db, {
+    role: "standby",
+    epoch: nextEpoch,
+    standbySourceUrl: standbyUrl,
+    lastFencedReason: "switched primary to hot-standby",
+  });
+  if (row.standby_target_profile_id != null) {
+    setStandbySourceProfileId(db, row.standby_target_profile_id);
+  }
+
+  const postCutoverWarnings: string[] = [];
+  const localBeforeSwitch = await tryResolveLocalPanelIdentity(db, switchLookupDeps);
+  const oldPrimaryProfileId = localBeforeSwitch?.profileId ?? null;
   clearStandbyMirrorConfig(db);
+
+  if (oldPrimaryProfileId != null && sshTarget && formerPrimaryUrl) {
+    try {
+      const { host: formerHost, port: formerPort } = panelHostPortFromUrl(formerPrimaryUrl);
+      const syncInterval = row.standby_sync_interval_min ?? 60;
+      const escUrl = formerPrimaryUrl.replace(/'/g, "''");
+      const escHost = formerHost.replace(/'/g, "''");
+      const relinkScript = `set -e
+sqlite3 /var/lib/vpn-manager/vpn-manager.sqlite "UPDATE panel_control_plane SET standby_target_profile_id = ${oldPrimaryProfileId}, standby_panel_url = '${escUrl}', standby_panel_host = '${escHost}', standby_panel_port = ${formerPort}, standby_sync_interval_min = ${syncInterval}, updated_at = datetime('now') WHERE id = 1;"
+echo RELINK_OK`;
+      const relinkRes = await remoteExec(deps, sshTarget, relinkScript, 60_000);
+      if (relinkRes.exitCode === 0 && relinkRes.stdout.includes("RELINK_OK")) {
+        dnsReminders.push(
+          `Relinked standby mirror on new primary to former primary profile #${oldPrimaryProfileId}.`,
+        );
+      } else {
+        postCutoverWarnings.push(
+          "Cutover succeeded but failed to write standby mirror config on the new primary.",
+        );
+      }
+    } catch (e) {
+      postCutoverWarnings.push(
+        `Cutover succeeded but standby relink failed: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+  } else {
+    postCutoverWarnings.push(
+      "Cutover succeeded; could not identify former primary profile — configure standby on the new primary manually.",
+    );
+  }
 
   t = Date.now();
   const stampResults = await stampOwnerOnReachableProfiles({
@@ -338,15 +663,51 @@ export async function switchPrimaryToStandby(
     instanceId: targetInstanceId,
     epoch: nextEpoch,
   });
-  recordTransferStep(
+  const stamped = stampResults.filter((r) => r.ok).length;
+  if (stamped < stampResults.length) {
+    postCutoverWarnings.push(`Owner stamp partial: ${stamped}/${stampResults.length} nodes updated`);
+  }
+  recordStep(
+    deps,
     steps,
     "stamp_managed_nodes",
-    "ok",
-    `${stampResults.filter((r) => r.ok).length}/${stampResults.length} stamped`,
+    stamped === stampResults.length ? "ok" : stamped > 0 ? "warning" : "fail",
+    `${stamped}/${stampResults.length} stamped${stamped < stampResults.length ? " (partial)" : ""}`,
     t,
   );
 
-  if (settings.subscriptionBaseUrl.trim()) {
+  t = Date.now();
+  const repoint = await repointMgmtTunnels({
+    db,
+    deps,
+    masterKey: deps.masterKey,
+    newPanelHost: newPrimaryHost,
+    primarySsh: sshTarget!,
+    primaryProfileId: row.standby_target_profile_id ?? undefined,
+    steps,
+    onStepRecorded: deps.onStepRecorded,
+    cutoverAlreadySucceeded: true,
+  });
+  if (!repoint.ok) {
+    postCutoverWarnings.push(`Management tunnel portal apply failed: ${repoint.detail}`);
+  } else {
+    postCutoverWarnings.push(...repoint.warnings);
+    if (repointFullySucceeded(repoint)) {
+      await deps
+        .localExec({
+          cmd: [
+            "bash",
+            "-c",
+            `systemctl disable --now ${MGMT_PORTAL_SERVICE_NAME} 2>/dev/null || true`,
+          ],
+          timeoutMs: 15_000,
+        })
+        .catch(() => undefined);
+    }
+  }
+
+  const { effectiveSubscriptionBaseUrl } = resolveEffectiveSubscriptionBaseUrl(db);
+  if (effectiveSubscriptionBaseUrl.trim()) {
     dnsReminders.push(
       `Point subscription and panel DNS to the new primary host (${row.standby_panel_host ?? "standby target"}).`,
     );
@@ -358,6 +719,8 @@ export async function switchPrimaryToStandby(
     epoch: nextEpoch,
     steps,
     dnsReminders,
+    cutoverSucceeded: true,
+    postCutoverWarnings: postCutoverWarnings.length ? postCutoverWarnings : undefined,
   };
 }
 
@@ -375,6 +738,7 @@ export function startStandbySyncScheduler(db: Database, deps: StandbySyncDeps): 
   stopStandbySyncScheduler();
   const tick = async () => {
     if (schedulerRunning) return;
+    if (panelTransferJobBusy()) return;
     if (!isPrimaryPanel(db)) return;
     const row = getPanelControlPlane(db);
     if (row.standby_target_profile_id == null) return;
@@ -388,6 +752,8 @@ export function startStandbySyncScheduler(db: Database, deps: StandbySyncDeps): 
     schedulerRunning = true;
     try {
       await syncStandbySnapshotOnce(db, deps);
+    } catch (e) {
+      console.error("standby sync scheduler tick failed", e);
     } finally {
       schedulerRunning = false;
     }

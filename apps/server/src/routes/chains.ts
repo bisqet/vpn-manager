@@ -26,6 +26,8 @@ import {
 import { getAppSettings } from "../db/appSettings";
 import { buildExportV2, ExportNotFoundError } from "../export/buildExport";
 import { buildPanelHttpsUrl } from "../net/panelAddress";
+import { assertCanMutateProfile } from "../panel/panelRemoteFence";
+import { mapPanelFenceError } from "../panel/panelFenceHttp";
 import { buildSshExecUsingSpawn } from "../vpn/sshExec";
 import { compensateCreatedInbounds } from "../xui/compensateChainProvision";
 import { dialHostForVpnProfile } from "../xui/dialHostForVpnProfile";
@@ -898,6 +900,20 @@ export function chainsRoutes(
     }
 
     const knownHostsFile = getAppSettings(db).sshKnownHostsFile ?? undefined;
+
+    const fenceHop = async (hop: (typeof hopProfiles)[number]) => {
+      await assertCanMutateProfile(db, env.masterKey, sshExec, hop.id);
+    };
+
+    try {
+      if (entryHop) await fenceHop(entryHop);
+      if (exitHop && exitHop.id !== entryHop?.id) await fenceHop(exitHop);
+    } catch (e) {
+      const fenced = mapPanelFenceError(c, e);
+      if (fenced) return fenced;
+      throw e;
+    }
+
     const tasks: Array<Promise<TeardownHostResult>> = [];
 
     const teardownScope =

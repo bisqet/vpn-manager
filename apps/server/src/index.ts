@@ -33,6 +33,7 @@ import { panelTransferRoutes } from "./routes/panelTransfer";
 import { isPrimaryPanel } from "./panel/controlPlaneDb";
 import { defaultPanelTransferDeps } from "./panel/panelTransfer";
 import { buildCopyFileToRemoteViaSsh } from "./panel/panelTransferCopy";
+import { startPanelFenceScheduler } from "./panel/panelFenceScheduler";
 import { startStandbySyncScheduler } from "./panel/standbySync";
 import { buildSshExecUsingSpawn } from "./vpn/sshExec";
 import type { SshExecFn } from "./vpn/sshExec";
@@ -240,7 +241,7 @@ function getServerState() {
     }
     startChainSegmentCollector({ db });
   }
-  if (relaySshExec && isPrimaryPanel(db)) {
+  if (relaySshExec) {
     startStandbySyncScheduler(
       db,
       defaultPanelTransferDeps({
@@ -250,6 +251,7 @@ function getServerState() {
         copyFileToRemote: buildCopyFileToRemoteViaSsh(relaySshExec),
       }),
     );
+    startPanelFenceScheduler(db, relaySshExec, env.masterKey);
   }
   return serverState;
 }

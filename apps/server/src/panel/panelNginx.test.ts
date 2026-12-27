@@ -1,0 +1,82 @@
+import { describe, expect, test } from "bun:test";
+import {
+  parseSubscriptionNginxHostname,
+  renderPanelNginxVhost,
+  renderSubscriptionNginxVhost,
+  shouldProvisionSubscriptionNginxVhost,
+  subscriptionNginxVhostPath,
+  panelPublicHealthCheckUrl,
+} from "./panelNginx";
+
+describe("panelNginx", () => {
+  test("parseSubscriptionNginxHostname accepts domain origins and rejects IPs", () => {
+    expect(parseSubscriptionNginxHostname("https://sub.example.test/")).toBe("sub.example.test");
+    expect(parseSubscriptionNginxHostname("https://sub.example.test:8443")).toBe("sub.example.test");
+    expect(parseSubscriptionNginxHostname("")).toBeNull();
+    expect(parseSubscriptionNginxHostname("https://203.0.113.10/")).toBeNull();
+    expect(parseSubscriptionNginxHostname("not-a-url")).toBeNull();
+  });
+
+  test("shouldProvisionSubscriptionNginxVhost when host differs or panel not on 443", () => {
+    expect(
+      shouldProvisionSubscriptionNginxVhost({
+        subHost: "sub.example.test",
+        panelHost: "panel.example.test",
+        panelPort: 443,
+      }),
+    ).toBe(true);
+    expect(
+      shouldProvisionSubscriptionNginxVhost({
+        subHost: "panel.example.test",
+        panelHost: "panel.example.test",
+        panelPort: 2053,
+      }),
+    ).toBe(true);
+    expect(
+      shouldProvisionSubscriptionNginxVhost({
+        subHost: "panel.example.test",
+        panelHost: "panel.example.test",
+        panelPort: 443,
+      }),
+    ).toBe(false);
+  });
+
+  test("renderSubscriptionNginxVhost proxies /sub/ and root on 443", () => {
+    const vhost = renderSubscriptionNginxVhost({
+      subHost: "sub.example.test",
+      appPort: 3000,
+      sslCertPath: "/etc/letsencrypt/live/sub.example.test/fullchain.pem",
+      sslKeyPath: "/etc/letsencrypt/live/sub.example.test/privkey.pem",
+      subscriptionBaseUrl: "https://sub.example.test",
+    });
+    expect(vhost).toContain("server_name sub.example.test");
+    expect(vhost).toContain("listen 443 ssl http2");
+    expect(vhost).toContain("location ^~ /sub/");
+    expect(vhost).toContain("location / {");
+    expect(vhost).toContain("proxy_pass http://127.0.0.1:3000/sub/");
+    expect(vhost).toContain('proxy_set_header X-Forwarded-Proto https');
+    expect(subscriptionNginxVhostPath("sub.example.test")).toBe(
+      "/etc/nginx/conf.d/vpn-manager-sub-domain.conf",
+    );
+  });
+
+  test("panelPublicHealthCheckUrl does not duplicate WEB_BASE_PATH slug", () => {
+    expect(
+      panelPublicHealthCheckUrl("https://panel-transfer.example.test/e2epanel/", "e2epanel"),
+    ).toBe("https://panel-transfer.example.test/e2epanel/api/auth/me");
+  });
+
+  test("renderPanelNginxVhost includes websocket proxy headers", () => {
+    const vhost = renderPanelNginxVhost({
+      panelHost: "panel.example.test",
+      panelPort: 2053,
+      appPort: 3000,
+      webBasePathSlug: "",
+      sslCertPath: "/etc/vpn-manager/tls/panel.example.test.crt",
+      sslKeyPath: "/etc/vpn-manager/tls/panel.example.test.key",
+    });
+    expect(vhost).toContain('proxy_set_header Upgrade $http_upgrade;');
+    expect(vhost).toContain("proxy_set_header Connection $connection_upgrade;");
+    expect(vhost).toContain("proxy_read_timeout 3600s");
+  });
+});

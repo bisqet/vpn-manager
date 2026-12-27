@@ -6,16 +6,25 @@ import {
   deleteStandbyMirror,
   fetchPanelTransferStatus,
   panelTransferStatusQueryKey,
+  pollPanelTransferJobUntilDone,
+  postPanelTransferAcknowledgeRetire,
   postPanelTransferExecute,
   postPanelTransferPreflight,
   postStandbyMirrorConfigure,
   postStandbySyncNow,
   postSwitchPrimaryToStandby,
+  type PanelTransferJob,
   type PanelTransferPreflight,
   type TransferStep,
 } from "../api/panelTransfer";
 import { ApiError } from "../api/client";
-import { canExecutePanelTransfer } from "./panelTransferUi";
+import {
+  canExecutePanelTransfer,
+  getStandbySetupDisabledReason,
+  getTransferDisabledReason,
+  panelTransferExecuteButtonLabel,
+  panelTransferPreflightButtonLabel,
+} from "./panelTransferUi";
 
 const profilesQueryKey = ["profiles", "panel-transfer"] as const;
 
@@ -49,6 +58,7 @@ export default function PanelTransferSection() {
   const [preflight, setPreflight] = useState<PanelTransferPreflight | null>(null);
   const [conflictAck, setConflictAck] = useState(false);
   const [transferSteps, setTransferSteps] = useState<TransferStep[] | null>(null);
+  const [transferWarnings, setTransferWarnings] = useState<string[] | null>(null);
   const [newPanelUrl, setNewPanelUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [standbyProfileId, setStandbyProfileId] = useState<number | "">("");
@@ -71,6 +81,7 @@ export default function PanelTransferSection() {
       setConflictAck(false);
       setError(null);
       setTransferSteps(null);
+      setTransferWarnings(null);
       setNewPanelUrl(null);
     },
     onError: (e) => {
@@ -79,19 +90,36 @@ export default function PanelTransferSection() {
   });
 
   const executeMutation = useMutation({
-    mutationFn: () =>
-      postPanelTransferExecute({
+    mutationFn: async () => {
+      const started = await postPanelTransferExecute({
         targetProfileId: Number(targetProfileId),
         targetPanelHost: targetPanelHost.trim() || undefined,
         targetPanelPort: Number(targetPanelPort) || undefined,
         conflictStrategy: preflight?.existingPanel.detected ? "backup_and_replace" : undefined,
         retireSource,
         updateMgmtTunnels,
-      }),
-    onSuccess: (data) => {
-      setTransferSteps(data.steps);
-      setNewPanelUrl(data.newPanelUrl);
-      setError(null);
+      });
+      return pollPanelTransferJobUntilDone(started.jobId);
+    },
+    onSuccess: (job: PanelTransferJob) => {
+      setTransferSteps(job.steps);
+      const result = job.result as {
+        ok?: boolean;
+        newPanelUrl?: string;
+        detail?: string;
+        preflight?: { warnings?: string[] };
+      } | undefined;
+      const warnList = result?.preflight?.warnings?.filter(Boolean) ?? [];
+      setTransferWarnings(warnList.length > 0 ? warnList : null);
+      if (job.status === "ok" && result?.newPanelUrl) {
+        setNewPanelUrl(result.newPanelUrl);
+        setError(null);
+        if (job.pendingRetireSource && !job.retireAcknowledged) {
+          void postPanelTransferAcknowledgeRetire(job.id).catch(() => undefined);
+        }
+      } else {
+        setError(job.errorDetail ?? result?.detail ?? "Transfer failed");
+      }
       void queryClient.invalidateQueries({ queryKey: panelTransferStatusQueryKey });
     },
     onError: (e) => {
@@ -125,14 +153,20 @@ export default function PanelTransferSection() {
   });
 
   const configureStandbyMutation = useMutation({
-    mutationFn: () =>
-      postStandbyMirrorConfigure({
+    mutationFn: async () => {
+      const started = await postStandbyMirrorConfigure({
         targetProfileId: Number(standbyProfileId),
         targetPanelHost: standbyPanelHost.trim() || undefined,
         targetPanelPort: Number(standbyPanelPort) || undefined,
         conflictStrategy: standbyPreflight?.existingPanel.detected ? "backup_and_replace" : undefined,
-      }),
-    onSuccess: () => {
+      });
+      return pollPanelTransferJobUntilDone(started.jobId);
+    },
+    onSuccess: (job) => {
+      if (job.status !== "ok") {
+        setStandbyError(job.errorDetail ?? "Setup failed");
+        return;
+      }
       setStandbyError(null);
       void queryClient.invalidateQueries({ queryKey: panelTransferStatusQueryKey });
     },
@@ -146,8 +180,15 @@ export default function PanelTransferSection() {
   });
 
   const syncNowMutation = useMutation({
-    mutationFn: postStandbySyncNow,
+    mutationFn: async () => {
+      const started = await postStandbySyncNow();
+      if (started.jobId) {
+        return pollPanelTransferJobUntilDone(started.jobId);
+      }
+      return started;
+    },
     onSuccess: () => {
+      setStandbyError(null);
       void queryClient.invalidateQueries({ queryKey: panelTransferStatusQueryKey });
     },
     onError: (e) => {
@@ -156,12 +197,20 @@ export default function PanelTransferSection() {
   });
 
   const switchPrimaryMutation = useMutation({
-    mutationFn: postSwitchPrimaryToStandby,
-    onSuccess: (data) => {
+    mutationFn: async () => {
+      const started = await postSwitchPrimaryToStandby();
+      return pollPanelTransferJobUntilDone(started.jobId);
+    },
+    onSuccess: (job) => {
+      const result = job.result as { ok?: boolean; newPanelUrl?: string } | undefined;
+      if (job.status !== "ok" || !result?.newPanelUrl) {
+        setStandbyError(job.errorDetail ?? "Switch failed");
+        return;
+      }
       setSwitchConfirm(false);
       setStandbyError(null);
       void queryClient.invalidateQueries({ queryKey: panelTransferStatusQueryKey });
-      window.location.href = data.newPanelUrl;
+      window.location.href = result.newPanelUrl;
     },
     onError: (e) => {
       setStandbyError(e instanceof ApiError ? e.message : "Switch failed");
@@ -193,9 +242,34 @@ export default function PanelTransferSection() {
     isStandby: status?.role === "standby",
   });
 
+  const transferDisabledReason = getTransferDisabledReason({
+    preflight,
+    conflictAck,
+    targetProfileId,
+    isStandby: status?.role === "standby",
+  });
+
+  const transferFormBusy = preflightMutation.isPending || executeMutation.isPending;
+  const standbySetupBusy =
+    standbyPreflightMutation.isPending || configureStandbyMutation.isPending;
+  const standbyMirrorBusy =
+    syncNowMutation.isPending || switchPrimaryMutation.isPending || unlinkMutation.isPending;
+
+  const standbySetupDisabledReason = getStandbySetupDisabledReason({
+    standbyProfileId,
+    standbyPreflight,
+    standbyConflictAck,
+    hasMirror: Boolean(status?.standbyMirror),
+    isPrimary: status?.role === "primary",
+  });
+
+  const canSetupStandby =
+    canConfigureStandby && !standbySetupBusy && standbySetupDisabledReason === null;
+
   function onPreflightSubmit(e: FormEvent) {
     e.preventDefault();
     if (targetProfileId === "") return;
+    setError(null);
     preflightMutation.mutate();
   }
 
@@ -230,9 +304,13 @@ export default function PanelTransferSection() {
           Target server
           <select
             value={targetProfileId}
-            onChange={(e) => setTargetProfileId(e.target.value ? Number(e.target.value) : "")}
+            onChange={(e) => {
+              setTargetProfileId(e.target.value ? Number(e.target.value) : "");
+              setPreflight(null);
+              setError(null);
+            }}
             style={inputStyle}
-            required
+            disabled={transferFormBusy}
           >
             <option value="">Select profile…</option>
             {(profilesQuery.data ?? []).map((p) => (
@@ -282,21 +360,36 @@ export default function PanelTransferSection() {
         </label>
 
         <div style={actionsStyle}>
-          <button type="submit" style={primaryBtn} disabled={preflightMutation.isPending}>
-            Run preflight check
+          <button
+            type="submit"
+            style={actionBtnStyle(
+              transferFormBusy || targetProfileId === "",
+              "primary",
+            )}
+            disabled={transferFormBusy || targetProfileId === ""}
+          >
+            {panelTransferPreflightButtonLabel(preflightMutation.isPending)}
           </button>
           <button
             type="button"
-            style={primaryBtn}
-            disabled={!canTransfer || executeMutation.isPending || status?.role === "standby"}
-            onClick={() => executeMutation.mutate()}
+            style={actionBtnStyle(!canTransfer || transferFormBusy, "primary")}
+            disabled={!canTransfer || transferFormBusy}
+            onClick={() => {
+              setError(null);
+              executeMutation.mutate();
+            }}
           >
-            Transfer panel
+            {panelTransferExecuteButtonLabel(executeMutation.isPending)}
           </button>
         </div>
+        {targetProfileId === "" ? (
+          <p style={hintStyle}>Select a server first.</p>
+        ) : transferDisabledReason && !canTransfer ? (
+          <p style={hintStyle}>{transferDisabledReason}</p>
+        ) : null}
       </form>
 
-      {error ? <p style={errorStyle}>{error}</p> : null}
+      {error ? <p style={errorStyle} role="alert">{error}</p> : null}
 
       {preflight ? (
         <div style={checklistStyle}>
@@ -353,6 +446,16 @@ export default function PanelTransferSection() {
               </li>
             ))}
           </ul>
+          {transferWarnings ? (
+            <div style={warnBoxStyle}>
+              <strong>Warnings</strong>
+              <ul style={listStyle}>
+                {transferWarnings.map((w) => (
+                  <li key={w}>{w}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
           {newPanelUrl ? (
             <p>
               <a href={newPanelUrl} target="_blank" rel="noreferrer">
@@ -369,7 +472,7 @@ export default function PanelTransferSection() {
           Provision a standby server that receives periodic database snapshots for fast planned
           failover.
         </p>
-        {standbyError ? <p style={errorStyle}>{standbyError}</p> : null}
+        {standbyError ? <p style={errorStyle} role="alert">{standbyError}</p> : null}
 
         {status?.standbyMirror ? (
           <div style={formStyle}>
@@ -396,27 +499,42 @@ export default function PanelTransferSection() {
             <div style={actionsStyle}>
               <button
                 type="button"
-                style={primaryBtn}
-                disabled={syncNowMutation.isPending || status.role !== "primary"}
-                onClick={() => syncNowMutation.mutate()}
+                style={actionBtnStyle(
+                  standbyMirrorBusy || status.role !== "primary",
+                  "primary",
+                )}
+                disabled={standbyMirrorBusy || status.role !== "primary"}
+                onClick={() => {
+                  setStandbyError(null);
+                  syncNowMutation.mutate();
+                }}
               >
-                Sync Now
+                {syncNowMutation.isPending ? "Syncing…" : "Sync Now"}
               </button>
               <button
                 type="button"
-                style={primaryBtn}
-                disabled={switchPrimaryMutation.isPending || status.role !== "primary"}
+                style={actionBtnStyle(
+                  standbyMirrorBusy || status.role !== "primary",
+                  "primary",
+                )}
+                disabled={standbyMirrorBusy || status.role !== "primary"}
                 onClick={() => setSwitchConfirm(true)}
               >
                 Switch Primary → Standby
               </button>
               <button
                 type="button"
-                style={secondaryBtn}
-                disabled={unlinkMutation.isPending || status.role !== "primary"}
-                onClick={() => unlinkMutation.mutate()}
+                style={actionBtnStyle(
+                  standbyMirrorBusy || status.role !== "primary",
+                  "secondary",
+                )}
+                disabled={standbyMirrorBusy || status.role !== "primary"}
+                onClick={() => {
+                  setStandbyError(null);
+                  unlinkMutation.mutate();
+                }}
               >
-                Unlink Mirror
+                {unlinkMutation.isPending ? "Unlinking…" : "Unlink Mirror"}
               </button>
             </div>
             {switchConfirm ? (
@@ -426,9 +544,14 @@ export default function PanelTransferSection() {
                 </p>
                 <ConfirmActions
                   onCancel={() => setSwitchConfirm(false)}
-                  onConfirm={() => switchPrimaryMutation.mutate()}
+                  onConfirm={() => {
+                    setStandbyError(null);
+                    switchPrimaryMutation.mutate();
+                  }}
                   confirmLabel="Confirm switch"
+                  pendingLabel="Switching primary…"
                   pending={switchPrimaryMutation.isPending}
+                  disabled={standbyMirrorBusy}
                 />
               </div>
             ) : null}
@@ -439,10 +562,13 @@ export default function PanelTransferSection() {
               Standby server
               <select
                 value={standbyProfileId}
-                onChange={(e) =>
-                  setStandbyProfileId(e.target.value ? Number(e.target.value) : "")
-                }
+                onChange={(e) => {
+                  setStandbyProfileId(e.target.value ? Number(e.target.value) : "");
+                  setStandbyPreflight(null);
+                  setStandbyError(null);
+                }}
                 style={inputStyle}
+                disabled={standbySetupBusy}
               >
                 <option value="">Select profile…</option>
                 {(profilesQuery.data ?? []).map((p) => (
@@ -472,12 +598,23 @@ export default function PanelTransferSection() {
             </label>
             <button
               type="button"
-              style={primaryBtn}
-              disabled={standbyPreflightMutation.isPending || standbyProfileId === ""}
-              onClick={() => standbyPreflightMutation.mutate()}
+              style={actionBtnStyle(
+                standbySetupBusy || standbyProfileId === "",
+                "primary",
+              )}
+              disabled={standbySetupBusy || standbyProfileId === ""}
+              onClick={() => {
+                setStandbyError(null);
+                standbyPreflightMutation.mutate();
+              }}
             >
-              Run standby preflight
+              {standbyPreflightMutation.isPending
+                ? "Running standby preflight…"
+                : "Run standby preflight"}
             </button>
+            {standbyProfileId === "" ? (
+              <p style={hintStyle}>Select a server first.</p>
+            ) : null}
             {standbyPreflight ? (
               <>
                 <ul style={listStyle}>
@@ -504,12 +641,20 @@ export default function PanelTransferSection() {
                 ) : null}
                 <button
                   type="button"
-                  style={primaryBtn}
-                  disabled={!canConfigureStandby || configureStandbyMutation.isPending}
-                  onClick={() => configureStandbyMutation.mutate()}
+                  style={actionBtnStyle(!canSetupStandby, "primary")}
+                  disabled={!canSetupStandby}
+                  onClick={() => {
+                    setStandbyError(null);
+                    configureStandbyMutation.mutate();
+                  }}
                 >
-                  Setup Standby Mirror
+                  {configureStandbyMutation.isPending
+                    ? "Setting up standby…"
+                    : "Setup Standby Mirror"}
                 </button>
+                {standbySetupDisabledReason && !canSetupStandby && standbyProfileId !== "" ? (
+                  <p style={hintStyle}>{standbySetupDisabledReason}</p>
+                ) : null}
               </>
             ) : null}
           </div>
@@ -525,23 +670,32 @@ function ConfirmActions(props: {
   onConfirm: () => void;
   onCancel: () => void;
   confirmLabel: string;
+  pendingLabel?: string;
   pending?: boolean;
+  disabled?: boolean;
 }) {
+  const confirmBlocked = Boolean(props.pending || props.disabled);
   return (
     <div style={actionsStyle}>
-      <button type="button" style={secondaryBtn} onClick={props.onCancel}>
+      <button type="button" style={actionBtnStyle(false, "secondary")} onClick={props.onCancel}>
         Cancel
       </button>
       <button
         type="button"
-        style={primaryBtn}
-        disabled={props.pending}
+        style={actionBtnStyle(confirmBlocked, "primary")}
+        disabled={confirmBlocked}
         onClick={props.onConfirm}
       >
-        {props.confirmLabel}
+        {props.pending ? (props.pendingLabel ?? `${props.confirmLabel}…`) : props.confirmLabel}
       </button>
     </div>
   );
+}
+
+function actionBtnStyle(disabled: boolean, variant: "primary" | "secondary"): CSSProperties {
+  const base = variant === "primary" ? primaryBtn : secondaryBtn;
+  if (!disabled) return base;
+  return { ...base, opacity: 0.45, cursor: "not-allowed" };
 }
 
 const cardStyle: CSSProperties = {
@@ -590,6 +744,7 @@ const secondaryBtn: CSSProperties = {
   color: "#111827",
 };
 const errorStyle: CSSProperties = { color: "#b91c1c", margin: 0 };
+const hintStyle: CSSProperties = { margin: 0, color: "#6b7280", fontSize: "0.85rem" };
 const checklistStyle: CSSProperties = {
   borderTop: "1px solid #e5e7eb",
   paddingTop: "16px",

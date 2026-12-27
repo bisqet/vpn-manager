@@ -16,6 +16,8 @@ import {
 import { toCdnEndpointDto } from "../cdnEndpoints/dto";
 import { persistCdnEndpointTest, runCdnEndpointTest } from "../cdnEndpoints/testEndpoint";
 import { resolveProfileSshEndpoint } from "../vpn/mgmtTunnelTransport";
+import { assertCanMutateProfile } from "../panel/panelRemoteFence";
+import { mapPanelFenceError } from "../panel/panelFenceHttp";
 import type { SshExecFn } from "../vpn/sshExec";
 
 export type CdnEndpointsRoutesOptions = {
@@ -124,6 +126,13 @@ export function cdnEndpointsRoutes(db: Database, opts: CdnEndpointsRoutesOptions
       host: profile.host,
       port: profile.ssh_port,
     });
+    try {
+      await assertCanMutateProfile(db, opts.masterKey, opts.sshExec, row.origin_profile_id);
+    } catch (e) {
+      const fenced = mapPanelFenceError(c, e);
+      if (fenced) return fenced;
+      throw e;
+    }
     const sshResult = await opts.sshExec({
       host: endpoint.host,
       port: endpoint.port,

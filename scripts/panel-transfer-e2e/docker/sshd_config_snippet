@@ -1,0 +1,9 @@
+# Test-only: permit root password login for panel-transfer e2e.
+PermitRootLogin yes
+PasswordAuthentication yes
+KbdInteractiveAuthentication no
+UsePAM yes
+MaxStartups 30:50:100
+MaxSessions 30
+ClientAliveInterval 30
+ClientAliveCountMax 10

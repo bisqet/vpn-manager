@@ -26,6 +26,9 @@ describe("applyRelayPair idempotent", () => {
   ): SshExecFn => {
     return async ({ host, remoteScript }) => {
       phaseScripts.push(remoteScript);
+      if (remoteScript.includes("owner.json")) {
+        return { code: 0, stdout: "{}", stderr: "" };
+      }
       if (remoteScript.includes("sha256sum")) {
         uploadCount += 1;
         return { code: 0, stdout: "", stderr: "" };
@@ -72,6 +75,9 @@ describe("applyRelayPair idempotent", () => {
       "/etc/vpn-relay/rathole-server.toml": "# stale-on-host\n",
     };
     const failExec: SshExecFn = async ({ remoteScript, host }) => {
+      if (remoteScript.includes("owner.json")) {
+        return { code: 0, stdout: "{}", stderr: "" };
+      }
       if (host === "exit.test" && remoteScript.includes("command -v rathole")) {
         return { code: 1, stdout: "", stderr: "simulated exit preflight failure" };
       }

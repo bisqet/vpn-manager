@@ -19,6 +19,7 @@ import { migrateCdnEndpointsIfNeeded } from "./migrateCdnEndpoints";
 import { migrateVpnProfileNetworkEnvironmentIfNeeded } from "./migrateVpnProfileNetworkEnvironment";
 import { migratePanelControlPlaneIfNeeded } from "./migratePanelControlPlane";
 import { migratePanelStandbySyncIfNeeded } from "./migratePanelStandbySync";
+import { migratePanelHardeningIfNeeded } from "./migratePanelHardening";
 import schema from "./schema.sql" with { type: "text" };
 
 export function migrate(db: Database): void {
@@ -43,4 +44,5 @@ export function migrate(db: Database): void {
   migrateVpnProfileNetworkEnvironmentIfNeeded(db);
   migratePanelControlPlaneIfNeeded(db);
   migratePanelStandbySyncIfNeeded(db);
+  migratePanelHardeningIfNeeded(db);
 }

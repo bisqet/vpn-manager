@@ -384,6 +384,9 @@ describe("Clear server & Chain teardown API routes", () => {
     const sshCalls: SshExecArgs[] = [];
     const sshExec: SshExecFn = async (args) => {
       sshCalls.push(args);
+      if (args.remoteScript.includes("/etc/vpn-manager/owner.json")) {
+        return { code: 0, stdout: "{}", stderr: "" };
+      }
       return {
         code: 0,
         stdout: [
@@ -411,9 +414,12 @@ describe("Clear server & Chain teardown API routes", () => {
       body: JSON.stringify({}),
     });
     expect(res.status).toBe(200);
-    expect(sshCalls).toHaveLength(1);
-    expect(sshCalls[0]!.host).toBe("198.51.100.10");
-    expect(sshCalls[0]!.remoteScript).toContain("# vpn-manager clear-server teardown");
+    expect(sshCalls.length).toBeGreaterThanOrEqual(1);
+    const teardownCall = sshCalls.find((c) =>
+      c.remoteScript.includes("# vpn-manager clear-server teardown"),
+    );
+    expect(teardownCall).toBeDefined();
+    expect(teardownCall!.host).toBe("198.51.100.10");
 
     const body = (await res.json()) as {
       ok: boolean;
@@ -431,6 +437,9 @@ describe("Clear server & Chain teardown API routes", () => {
     const sshCalls: SshExecArgs[] = [];
     const sshExec: SshExecFn = async (args) => {
       sshCalls.push(args);
+      if (args.remoteScript.includes("owner.json")) {
+        return { code: 0, stdout: "{}", stderr: "" };
+      }
       if (args.host === "198.51.100.20") {
         throw new Error("Connection refused");
       }
@@ -501,7 +510,7 @@ describe("Clear server & Chain teardown API routes", () => {
     expect(body.ok).toBe(true);
     expect(body.teardown.attempted).toBe(true);
     expect(body.teardown.hosts).toHaveLength(2);
-    expect(sshCalls).toHaveLength(2);
+    expect(sshCalls.length).toBeGreaterThanOrEqual(2);
 
     const entryHost = body.teardown.hosts.find((h) => h.side === "entry")!;
     const exitHost = body.teardown.hosts.find((h) => h.side === "exit")!;
@@ -510,7 +519,9 @@ describe("Clear server & Chain teardown API routes", () => {
     expect(exitHost.error).toContain("Connection refused");
 
     // Exit script must include the pair's slugged CDN service
-    const exitCall = sshCalls.find((c) => c.host === "198.51.100.20")!;
+    const exitCall = sshCalls.find(
+      (c) => c.host === "198.51.100.20" && c.remoteScript.includes("xray-cdn-pair1"),
+    )!;
     expect(exitCall.remoteScript).toContain("'xray-cdn-pair1.service'");
 
     // DB records are still deleted even though exit was unreachable

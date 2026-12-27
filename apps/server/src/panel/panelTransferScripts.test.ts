@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { renderPanelNginxVhost } from "./panelNginx";
 import {
   missingToolIdsFromChecks,
   renderBootstrapDepsScript,
   renderResolvePanelTlsScript,
+  renderStageCodeFromArchiveScript,
   renderStageCodeScript,
 } from "./panelTransferScripts";
 
@@ -26,9 +26,23 @@ describe("panelTransferScripts", () => {
     expect(script).toContain("/usr/local/bin/bun");
   });
 
-  test("renderStageCodeScript runs bun install before web build", () => {
+  test("renderStageCodeScript updates existing git repo and always rebuilds dist", () => {
     const script = renderStageCodeScript("/tmp/vpn-manager.bundle");
+    expect(script).toContain("if [ -d .git ]; then");
+    expect(script).toContain("git fetch '/tmp/vpn-manager.bundle' HEAD");
+    expect(script).toContain("git checkout -f FETCH_HEAD");
+    expect(script).toContain("find /opt/vpn-manager -mindepth 1 -maxdepth 1 -exec rm -rf {} +");
     expect(script).toContain("bun install --frozen-lockfile");
+    expect(script).toContain("rm -rf apps/web/dist");
+    expect(script).toContain("bun --cwd apps/web build");
+    expect(script).not.toContain("DIST_PRESENT");
+  });
+
+  test("renderStageCodeFromArchiveScript unpacks archive and records commit", () => {
+    const script = renderStageCodeFromArchiveScript("/tmp/code.tar.gz", "abc123");
+    expect(script).toContain("tar -xzf '/tmp/code.tar.gz'");
+    expect(script).toContain(".vpn-manager-staged-commit");
+    expect(script).toContain("abc123");
     expect(script).toContain("bun --cwd apps/web build");
   });
 
@@ -39,17 +53,4 @@ describe("panelTransferScripts", () => {
     expect(script).toContain("subjectAltName=DNS:panel.example.test");
   });
 
-  test("renderPanelNginxVhost includes websocket proxy headers", () => {
-    const vhost = renderPanelNginxVhost({
-      panelHost: "panel.example.test",
-      panelPort: 2053,
-      appPort: 3000,
-      webBasePathSlug: "",
-      sslCertPath: "/etc/vpn-manager/tls/panel.example.test.crt",
-      sslKeyPath: "/etc/vpn-manager/tls/panel.example.test.key",
-    });
-    expect(vhost).toContain('proxy_set_header Upgrade $http_upgrade;');
-    expect(vhost).toContain('proxy_set_header Connection "upgrade";');
-    expect(vhost).toContain("proxy_read_timeout 3600s");
-  });
 });

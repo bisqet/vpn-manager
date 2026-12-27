@@ -1,7 +1,10 @@
-import { panelNginxVhostPath, renderPanelNginxVhost } from "./panelNginx";
+import {
+  PANEL_NGINX_VHOST_PATH,
+  renderPanelNginxVhost,
+} from "./panelNginx";
 
 export const BOOTSTRAP_APT_PACKAGES =
-  "nginx sqlite3 git curl unzip openssl ca-certificates";
+  "nginx sqlite3 git curl unzip openssl ca-certificates certbot python3-certbot-nginx";
 
 export function safeTlsFileHost(panelHost: string): string {
   return panelHost.replace(/[^a-zA-Z0-9.-]/g, "_");
@@ -28,22 +31,24 @@ export function renderBootstrapDepsScript(missingTools: string[]): string {
   if (needsApt) {
     parts.push(
       `export DEBIAN_FRONTEND=noninteractive
-apt-get update
-apt-get install -y ${BOOTSTRAP_APT_PACKAGES}`,
+apt-get update -y < /dev/null
+DEBIAN_FRONTEND=noninteractive apt-get install -y ${BOOTSTRAP_APT_PACKAGES} < /dev/null`,
     );
   }
   if (needsBun) {
     parts.push(`if ! command -v bun >/dev/null 2>&1; then
-  curl -fsSL https://bun.sh/install | bash
+  curl -fsSL https://bun.sh/install < /dev/null | bash
 fi
-if [ -x /root/.bun/bin/bun ] && [ ! -e /usr/local/bin/bun ]; then
-  ln -sf /root/.bun/bin/bun /usr/local/bin/bun
-elif [ -x /root/.bun/bin/bun ]; then
-  ln -sf /root/.bun/bin/bun /usr/local/bin/bun
+BUN_SRC=$(command -v bun 2>/dev/null || true)
+if [ -z "$BUN_SRC" ] && [ -x /root/.bun/bin/bun ]; then BUN_SRC=/root/.bun/bin/bun; fi
+if [ -n "$BUN_SRC" ] && [ ! -e /usr/local/bin/bun ]; then
+  ln -sf "$BUN_SRC" /usr/local/bin/bun
 fi`);
   } else {
-    parts.push(`if [ -x /root/.bun/bin/bun ] && [ ! -e /usr/local/bin/bun ]; then
-  ln -sf /root/.bun/bin/bun /usr/local/bin/bun
+    parts.push(`BUN_SRC=$(command -v bun 2>/dev/null || true)
+if [ -z "$BUN_SRC" ] && [ -x /root/.bun/bin/bun ]; then BUN_SRC=/root/.bun/bin/bun; fi
+if [ -n "$BUN_SRC" ] && [ ! -e /usr/local/bin/bun ]; then
+  ln -sf "$BUN_SRC" /usr/local/bin/bun
 fi`);
   }
   parts.push('echo "BOOTSTRAP_DEPS_OK"');
@@ -53,16 +58,53 @@ fi`);
 export function renderStageCodeScript(remoteBundle: string): string {
   const escapedBundle = remoteBundle.replace(/'/g, "'\\''");
   return `set -e
-install -d -m 755 /opt/vpn-manager
+if [ ! -d /opt/vpn-manager ]; then install -d -m 755 /opt/vpn-manager; else mkdir -p /opt/vpn-manager; fi
 cd /opt/vpn-manager
-git clone '${escapedBundle}' . 2>/dev/null || (rm -rf /opt/vpn-manager/* && git clone '${escapedBundle}' .)
-git checkout -f HEAD
-export PATH="/root/.bun/bin:/usr/local/bin:$PATH"
-if bun install --frozen-lockfile 2>/dev/null; then echo BUN_INSTALL_MODE=frozen; else bun install; fi
-if [ -d apps/web/dist ]; then echo DIST_PRESENT=1; else
-  bun --cwd apps/web build
+if [ -d .git ]; then
+  git fetch '${escapedBundle}' HEAD < /dev/null
+  git checkout -f FETCH_HEAD
+elif git clone '${escapedBundle}' . 2>/dev/null < /dev/null; then
+  git checkout -f HEAD
+else
+  find /opt/vpn-manager -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+  git clone '${escapedBundle}' . < /dev/null
+  git checkout -f HEAD
 fi
+export PATH="/root/.bun/bin:/usr/local/bin:$PATH"
+if bun install --frozen-lockfile < /dev/null 2>/dev/null; then echo BUN_INSTALL_MODE=frozen; else bun install < /dev/null; fi
+rm -rf apps/web/dist
+bun --cwd apps/web build < /dev/null
 echo STAGE_CODE_OK`;
+}
+
+export function renderStageCodeFromArchiveScript(remoteArchive: string, commitSha: string): string {
+  const escapedArchive = remoteArchive.replace(/'/g, "'\\''");
+  const escapedSha = commitSha.replace(/'/g, "'\\''");
+  return `set -euo pipefail
+mkdir -p /opt/vpn-manager
+find /opt/vpn-manager -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+tar -xzf '${escapedArchive}' -C /opt/vpn-manager
+echo '${escapedSha}' > /opt/vpn-manager/.vpn-manager-staged-commit
+export PATH="/root/.bun/bin:/usr/local/bin:$PATH"
+BUN_SRC=$(command -v bun 2>/dev/null || true)
+if [ -z "$BUN_SRC" ] && [ -x /root/.bun/bin/bun ]; then BUN_SRC=/root/.bun/bin/bun; fi
+if [ -n "$BUN_SRC" ] && [ ! -e /usr/local/bin/bun ]; then ln -sf "$BUN_SRC" /usr/local/bin/bun; fi
+cd /opt/vpn-manager
+if bun install --frozen-lockfile < /dev/null 2>/dev/null; then echo BUN_INSTALL_MODE=frozen; else bun install < /dev/null; fi
+rm -rf apps/web/dist
+bun --cwd apps/web build < /dev/null
+echo STAGE_CODE_OK`;
+}
+
+export function renderOpenFirewallPortsScript(ports: number[]): string {
+  const uniq = [...new Set(ports.filter((p) => p > 0))];
+  const allow = uniq.map((p) => `ufw allow ${p}/tcp || true`).join("\n");
+  return `set -e
+if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi active; then
+${allow}
+fi
+echo UFW_OK
+`;
 }
 
 export function renderResolvePanelTlsScript(panelHost: string): string {
@@ -72,25 +114,99 @@ export function renderResolvePanelTlsScript(panelHost: string): string {
   const selfCert = `/etc/vpn-manager/tls/${safe}.crt`;
   const selfKey = `/etc/vpn-manager/tls/${safe}.key`;
   const hostEsc = panelHost.replace(/'/g, "'\\''");
+  const disableAcme = process.env.VPN_MANAGER_PANEL_TRANSFER_DISABLE_ACME === "1";
+  const acmeBlock = disableAcme
+    ? ""
+    : `
+if ! openssl x509 -checkend 86400 -noout -in "$LE_CERT" 2>/dev/null; then
+  if command -v certbot >/dev/null 2>&1; then
+    certbot certonly --nginx --non-interactive --agree-tos --register-unsafely-without-email -d '${hostEsc}' < /dev/null 2>/dev/null || \\
+    certbot certonly --standalone --non-interactive --agree-tos --register-unsafely-without-email -d '${hostEsc}' < /dev/null 2>/dev/null || true
+  fi
+fi`;
   return `set -euo pipefail
 LE_CERT='${leCert.replace(/'/g, "'\\''")}'
 LE_KEY='${leKey.replace(/'/g, "'\\''")}'
+SELF_CERT='${selfCert.replace(/'/g, "'\\''")}'
+SELF_KEY='${selfKey.replace(/'/g, "'\\''")}'
+if [ -f "$LE_CERT" ] && [ -f "$LE_KEY" ] && openssl x509 -checkend 86400 -noout -in "$LE_CERT" 2>/dev/null; then
+  echo SSL_CERT=$LE_CERT
+  echo SSL_KEY=$LE_KEY
+  echo SSL_SELF_SIGNED=0
+  exit 0
+fi
+${acmeBlock}
 if [ -f "$LE_CERT" ] && [ -f "$LE_KEY" ]; then
   echo SSL_CERT=$LE_CERT
   echo SSL_KEY=$LE_KEY
   echo SSL_SELF_SIGNED=0
-else
-  install -d -m 700 /etc/vpn-manager/tls
-  openssl req -x509 -newkey rsa:2048 -nodes -days 365 \\
-    -subj "/CN=${hostEsc}" \\
-    -addext "subjectAltName=DNS:${hostEsc}" \\
-    -keyout '${selfKey.replace(/'/g, "'\\''")}' \\
-    -out '${selfCert.replace(/'/g, "'\\''")}'
-  chmod 600 '${selfKey.replace(/'/g, "'\\''")}'
-  echo SSL_CERT=${selfCert}
-  echo SSL_KEY=${selfKey}
+  exit 0
+fi
+if [ ! -d /etc/vpn-manager/tls ]; then install -d -m 700 /etc/vpn-manager/tls; else mkdir -p /etc/vpn-manager/tls; fi
+if [ -f "$SELF_CERT" ] && [ -f "$SELF_KEY" ] && openssl x509 -checkend 86400 -noout -in "$SELF_CERT" 2>/dev/null; then
+  echo SSL_CERT=$SELF_CERT
+  echo SSL_KEY=$SELF_KEY
   echo SSL_SELF_SIGNED=1
-fi`;
+  exit 0
+fi
+openssl req -x509 -newkey rsa:2048 -nodes -days 365 \\
+  -subj "/CN=${hostEsc}" \\
+  -addext "subjectAltName=DNS:${hostEsc}" \\
+  -keyout "$SELF_KEY" \\
+  -out "$SELF_CERT" < /dev/null
+chmod 600 "$SELF_KEY"
+echo SSL_CERT=$SELF_CERT
+echo SSL_KEY=$SELF_KEY
+echo SSL_SELF_SIGNED=1
+if command -v certbot >/dev/null 2>&1; then
+  systemctl enable certbot.timer 2>/dev/null || true
+fi
+`;
+}
+
+/** Copy a local Let's Encrypt tree for hostname to target paths (remote script runs on target). */
+export function renderInstallCopiedTlsScript(opts: {
+  hostname: string;
+  certBodyB64: string;
+  keyBodyB64: string;
+  renewalTreeTarB64?: string;
+}): string {
+  const safe = safeTlsFileHost(opts.hostname);
+  const dir = `/etc/vpn-manager/tls/imported-${safe}`;
+  const dirEsc = dir.replace(/'/g, "'\\''");
+  const safeHost = opts.hostname.replace(/'/g, "'\\''");
+  const renewalBlock = opts.renewalTreeTarB64
+    ? `
+if command -v tar >/dev/null 2>&1; then
+  mkdir -p /etc/letsencrypt
+  echo '${opts.renewalTreeTarB64}' | base64 -d | tar -xzf - -C /etc/letsencrypt
+  find /etc/letsencrypt -type f \\( -name 'privkey*.pem' -o -path '*/accounts/*/*' \\) -exec chmod 600 {} + 2>/dev/null || true
+  echo RENEWAL_TREE=restored
+else
+  echo RENEWAL_TREE=skipped_no_tar
+fi`
+    : "\necho RENEWAL_TREE=not_copied";
+  return `set -euo pipefail
+install -d -m 755 '${dirEsc}'
+echo '${opts.certBodyB64}' | base64 -d > '${dirEsc}/fullchain.pem'
+echo '${opts.keyBodyB64}' | base64 -d > '${dirEsc}/privkey.pem'
+chmod 644 '${dirEsc}/fullchain.pem'
+chmod 600 '${dirEsc}/privkey.pem'
+${renewalBlock}
+LE_LIVE=/etc/letsencrypt/live/'${safeHost}'
+if [ -f "$LE_LIVE/fullchain.pem" ] && [ -f "$LE_LIVE/privkey.pem" ]; then
+  chmod 600 "$LE_LIVE/privkey.pem" 2>/dev/null || true
+  echo SSL_CERT=$LE_LIVE/fullchain.pem
+  echo SSL_KEY=$LE_LIVE/privkey.pem
+else
+  echo SSL_CERT=${dir}/fullchain.pem
+  echo SSL_KEY=${dir}/privkey.pem
+fi
+if command -v certbot >/dev/null 2>&1; then
+  systemctl enable --now certbot.timer 2>/dev/null || echo CERTBOT_TIMER_WARN=1
+fi
+echo SSL_SELF_SIGNED=0
+`;
 }
 
 export function renderPanelNginxWithTls(input: {
@@ -101,7 +217,7 @@ export function renderPanelNginxWithTls(input: {
   sslCertPath: string;
   sslKeyPath: string;
 }): { vhostPath: string; vhost: string } {
-  const vhostPath = panelNginxVhostPath(input.panelHost);
+  const vhostPath = PANEL_NGINX_VHOST_PATH;
   const vhost = renderPanelNginxVhost({
     panelHost: input.panelHost,
     panelPort: input.panelPort,

@@ -22,6 +22,22 @@ jobs:
         run: bun test scripts/legacy-relay
       - name: Web typecheck
         run: cd apps/web && bunx tsc -b
+      - name: Web unit tests
+        run: bun run test:web
+      - name: Server panel transfer typecheck
+        run: |
+          set -o pipefail
+          cd apps/server
+          tsc_status=0
+          bunx tsc --noEmit -p tsconfig.json 2>&1 | tee /tmp/server-tsc.log || tsc_status=$?
+          if [ ! -s /tmp/server-tsc.log ] && [ "$tsc_status" -ne 0 ]; then
+            echo "tsc failed (exit $tsc_status) without output"
+            exit 1
+          fi
+          if grep -E 'src/(panel/|routes/panelTransfer)' /tmp/server-tsc.log; then
+            echo "Typecheck errors in panel transfer paths"
+            exit 1
+          fi
 
   relay-docker-e2e:
     runs-on: ubuntu-latest

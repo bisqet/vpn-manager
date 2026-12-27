@@ -1,0 +1,5 @@
+.env.local
+*.bundle
+*.sqlite
+host-etc-staging/
+panel-transfer-e2e-compose.log

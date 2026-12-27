@@ -1,3 +1,4 @@
+import { freedomLoopbackRedirect } from "../relay/xrayTieredBackbone/renderBackboneXray";
 import {
   DEFAULT_MGMT_CDN_ORIGIN_PORT,
   DEFAULT_MGMT_CDN_PATH,
@@ -303,13 +304,7 @@ export function renderMgmtBridgeXrayConfig(args: {
     inbounds: [],
     outbounds: [
       tunnelOutbound,
-      {
-        tag: "local-ssh",
-        protocol: "freedom",
-        settings: {
-          redirect: `127.0.0.1:${sshPort}`,
-        },
-      },
+      freedomLoopbackRedirect("local-ssh", "127.0.0.1", sshPort) as Record<string, unknown>,
     ],
     routing: {
       domainStrategy: "AsIs",
@@ -465,6 +460,150 @@ systemctl restart ${MGMT_BRIDGE_SERVICE_NAME}
 
 echo "[vpn-manager] Reverse SSH tunnel bridge (${modeLabel}) is active!"
 echo "[vpn-manager] Return to vpn-manager and click 'Test connection'."
+`;
+}
+
+function shellSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+export function repointAckPath(repointId: string): string {
+  const safeId = repointId.replace(/[^a-zA-Z0-9_-]/g, "") || "repoint";
+  return `/etc/vpn-manager-mgmt/repoint-${safeId}.ack`;
+}
+
+export function renderWriteRepointAckScript(repointId: string): string {
+  const ackFile = repointAckPath(repointId);
+  return `set -euo pipefail
+install -d -m 700 /etc/vpn-manager-mgmt
+printf '1\\n' > ${shellSingleQuote(ackFile)}
+chmod 600 ${shellSingleQuote(ackFile)}
+echo REPOINT_ACK_OK`;
+}
+
+/** Detached job: restart bridge, wait for caller ack proving the tunnel works. */
+export function renderMgmtBridgeRepointDetachedJobScript(repointId: string): string {
+  const safeId = repointId.replace(/[^a-zA-Z0-9_-]/g, "") || "repoint";
+  const statusFile = `/etc/vpn-manager-mgmt/repoint-${safeId}.status`;
+  const ackFile = repointAckPath(safeId);
+  const backupFile = `/etc/vpn-manager-mgmt/bridge.json.repoint-bak-${safeId}`;
+  const jobPath = `/etc/vpn-manager-mgmt/repoint-${safeId}.sh`;
+  return `#!/usr/bin/env bash
+set -euo pipefail
+SERVICE=${MGMT_BRIDGE_SERVICE_NAME}
+STATUS_FILE=${shellSingleQuote(statusFile)}
+ACK_FILE=${shellSingleQuote(ackFile)}
+BACKUP=${shellSingleQuote(backupFile)}
+JOB_PATH=${shellSingleQuote(jobPath)}
+OLD_PID="\${OLD_PID:-0}"
+PANEL_DIAL_HOST="\${PANEL_DIAL_HOST:-}"
+PANEL_DIAL_PORT="\${PANEL_DIAL_PORT:-0}"
+
+restore_and_fail() {
+  local reason="$1"
+  if [ -f "$BACKUP" ]; then
+    cp -a "$BACKUP" ${MGMT_BRIDGE_CONFIG_PATH}
+    systemctl restart "$SERVICE" 2>/dev/null || true
+  fi
+  printf 'BRIDGE_REPOINT_FAIL=%s host=%s port=%s\\n' "$reason" "$PANEL_DIAL_HOST" "$PANEL_DIAL_PORT" > "$STATUS_FILE"
+  chmod 600 "$STATUS_FILE"
+  rm -f "$ACK_FILE" "$BACKUP" "$JOB_PATH"
+  exit 1
+}
+
+systemctl restart "$SERVICE" || restore_and_fail restart_failed
+if ! systemctl is-active --quiet "$SERVICE" 2>/dev/null; then
+  systemctl status "$SERVICE" --no-pager -n 8 >&2 || true
+  restore_and_fail service_inactive
+fi
+NEW_PID=$(systemctl show -p MainPID --value "$SERVICE" 2>/dev/null || echo 0)
+if [ "$OLD_PID" != "0" ] && [ "$NEW_PID" = "$OLD_PID" ]; then
+  restore_and_fail pid_unchanged
+fi
+XRAY_BIN=""
+for candidate in /usr/local/bin/xray /usr/bin/xray; do
+  if [ -x "$candidate" ]; then XRAY_BIN="$candidate"; break; fi
+done
+if [ -n "$XRAY_BIN" ] && ! "$XRAY_BIN" run -test -c ${MGMT_BRIDGE_CONFIG_PATH} >/dev/null 2>&1; then
+  restore_and_fail xray_test
+fi
+for _ in $(seq 1 120); do
+  if [ -f "$ACK_FILE" ]; then
+    printf 'BRIDGE_REPOINT_OK\\n' > "$STATUS_FILE"
+    chmod 600 "$STATUS_FILE"
+    rm -f "$BACKUP" "$JOB_PATH" "$ACK_FILE"
+    exit 0
+  fi
+  sleep 1
+done
+restore_and_fail ack_timeout
+`;
+}
+
+/**
+ * Phase 1: validate new config, swap live bridge.json, schedule detached restart (returns immediately).
+ */
+export function renderMgmtBridgeRepointScheduleScript(args: {
+  bridgeConfigJson: string;
+  repointId: string;
+  panelDialHost: string;
+  panelDialPort: number;
+}): string {
+  const safeId = args.repointId.replace(/[^a-zA-Z0-9_-]/g, "") || "repoint";
+  const newCfg = `/etc/vpn-manager-mgmt/bridge.repoint-new-${safeId}.json`;
+  const dialHost = args.panelDialHost.replace(/'/g, `'\\''`);
+  const dialPort = Math.max(1, Math.min(65535, Math.floor(args.panelDialPort)));
+  const backupFile = `/etc/vpn-manager-mgmt/bridge.json.repoint-bak-${safeId}`;
+  const jobPath = `/etc/vpn-manager-mgmt/repoint-${safeId}.sh`;
+  const detachedBody = renderMgmtBridgeRepointDetachedJobScript(safeId);
+  return `set -euo pipefail
+SERVICE=${MGMT_BRIDGE_SERVICE_NAME}
+if ! systemctl cat "$SERVICE" >/dev/null 2>&1; then
+  echo BRIDGE_REPOINT_SKIP=not_installed
+  exit 0
+fi
+OLD_PID=$(systemctl show -p MainPID --value "$SERVICE" 2>/dev/null || echo 0)
+XRAY_BIN=""
+for candidate in /usr/local/bin/xray /usr/bin/xray; do
+  if [ -x "$candidate" ]; then XRAY_BIN="$candidate"; break; fi
+done
+if [ -z "$XRAY_BIN" ]; then
+  echo BRIDGE_REPOINT_SKIP=no_xray >&2
+  exit 1
+fi
+install -d -m 700 /etc/vpn-manager-mgmt
+rm -f /etc/vpn-manager-mgmt/repoint-*.status 2>/dev/null || true
+rm -f /etc/vpn-manager-mgmt/repoint-*.ack 2>/dev/null || true
+rm -f /etc/vpn-manager-mgmt/repoint-*.sh 2>/dev/null || true
+rm -f /etc/vpn-manager-mgmt/bridge.json.repoint-bak-* 2>/dev/null || true
+NEW_CFG=${shellSingleQuote(newCfg)}
+BACKUP=${shellSingleQuote(backupFile)}
+JOB_PATH=${shellSingleQuote(jobPath)}
+cat > "$NEW_CFG" <<'VPN_MANAGER_BRIDGE_REPOINT_EOF'
+${args.bridgeConfigJson}
+VPN_MANAGER_BRIDGE_REPOINT_EOF
+chmod 600 "$NEW_CFG"
+"$XRAY_BIN" run -test -c "$NEW_CFG"
+if [ -f ${MGMT_BRIDGE_CONFIG_PATH} ]; then
+  cp -a ${MGMT_BRIDGE_CONFIG_PATH} "$BACKUP"
+fi
+mv -f "$NEW_CFG" ${MGMT_BRIDGE_CONFIG_PATH}
+cat > "$JOB_PATH" <<'VPN_MANAGER_BRIDGE_REPOINT_JOB_EOF'
+${detachedBody}
+VPN_MANAGER_BRIDGE_REPOINT_JOB_EOF
+chmod 700 "$JOB_PATH"
+if ! systemd-run --on-active=2s --collect --timer-property=AccuracySec=1s \\
+  --setenv=OLD_PID="$OLD_PID" \\
+  --setenv=PANEL_DIAL_HOST='${dialHost}' \\
+  --setenv=PANEL_DIAL_PORT='${dialPort}' \\
+  /bin/bash "$JOB_PATH" </dev/null >/dev/null 2>&1; then
+  if [ -f "$BACKUP" ]; then
+    cp -a "$BACKUP" ${MGMT_BRIDGE_CONFIG_PATH}
+  fi
+  rm -f "$JOB_PATH"
+  exit 1
+fi
+echo BRIDGE_REPOINT_SCHEDULED repoint_id=${safeId} old_pid=$OLD_PID
 `;
 }
 

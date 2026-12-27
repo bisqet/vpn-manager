@@ -137,6 +137,9 @@ ExecStart=/usr/local/bin/hysteria server -c /root/test-hy2/config.yaml
 
     sshExec = async ({ host, remoteScript }) => {
       phaseScripts.push(remoteScript);
+      if (remoteScript.includes("owner.json")) {
+        return { code: 0, stdout: "{}", stderr: "" };
+      }
       if (remoteScript.includes("sha256sum")) {
         uploadCount += 1;
         return { code: 0, stdout: "", stderr: "" };
