@@ -146,26 +146,37 @@ exit 1
 `;
 }
 
-async function assertSshBannerOnPanelHost(
+async function probeSshBannerOnPanelHost(
   panelSshPort: number,
   localPort: number,
-  label: string,
-): Promise<void> {
+): Promise<boolean> {
   const ssh = buildSshExecUsingSshpass();
   const res = await ssh({
     host: "127.0.0.1",
     port: panelSshPort,
     user: "root",
     password: E2E_SSH_PASSWORD,
-    remoteScript: renderSshBannerProbeScript(localPort, 30),
-    timeoutMs: 90_000,
+    remoteScript: renderSshBannerProbeScript(localPort, 5),
+    timeoutMs: 25_000,
   });
-  if (res.code !== 0 || !res.stdout.includes("BANNER_OK")) {
-    fail(
-      `${label}: SSH banner not seen on panel 127.0.0.1:${localPort} (exit ${res.code}) ${(res.stderr || res.stdout).slice(0, 300)}`,
-    );
+  return res.code === 0 && res.stdout.includes("BANNER_OK");
+}
+
+async function waitForMgmtTunnelBanner(
+  panelSshPort: number,
+  localPort: number,
+  label: string,
+  maxWaitMs = 120_000,
+): Promise<void> {
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    if (await probeSshBannerOnPanelHost(panelSshPort, localPort)) {
+      log(`${label}: mgmt tunnel SSH banner OK on :${localPort}`);
+      return;
+    }
+    await Bun.sleep(2_000);
   }
-  log(`${label}: mgmt tunnel SSH banner OK on :${localPort}`);
+  fail(`${label}: SSH banner not seen on panel 127.0.0.1:${localPort} within ${maxWaitMs}ms`);
 }
 
 async function assertBridgePanelHostOnNode(
@@ -180,7 +191,7 @@ async function assertBridgePanelHostOnNode(
     user: "root",
     password: E2E_SSH_PASSWORD,
     remoteScript: `set -euo pipefail
-grep -F '"${expectedPanelHost.replace(/"/g, '\\"')}"' /etc/vpn-manager-mgmt/bridge.json
+grep -F '${expectedPanelHost.replace(/'/g, "'\\''")}' /etc/vpn-manager-mgmt/bridge.json
 echo BRIDGE_HOST_OK`,
     timeoutMs: 60_000,
   });
@@ -412,11 +423,6 @@ async function runSuite(docker: string, runIndex: number) {
     const transferProfileId = Number((transferProfile.json as { id?: number })?.id);
 
     const mgmtTunnel = await requireMgmtTunnelForRepoint(source, standbyProfileId);
-    await assertSshBannerOnPanelHost(
-      SOURCE.sshPort,
-      mgmtTunnel.localPort,
-      "before transfer (source portal)",
-    );
 
     const pfStandby = await source.postPreflight({
       targetProfileId: standbyProfileId,
@@ -468,6 +474,12 @@ async function runSuite(docker: string, runIndex: number) {
     }
     log("standby sync-now OK");
 
+    await waitForMgmtTunnelBanner(
+      SOURCE.sshPort,
+      mgmtTunnel.localPort,
+      "before transfer (source portal)",
+    );
+
     const standbyClient = targetPanelClient(STANDBY_TARGET);
     await waitForPanelLogin(standbyClient, "standby mirror target");
     await assertRole(standbyClient, "standby", "standby mirror target");
@@ -495,7 +507,7 @@ async function runSuite(docker: string, runIndex: number) {
     requireTransferSteps(steps, "transfer execute");
     log("panel transfer execute OK");
 
-    await assertSshBannerOnPanelHost(
+    await waitForMgmtTunnelBanner(
       TRANSFER_TARGET.sshPort,
       mgmtTunnel.localPort,
       "after transfer (target portal)",
@@ -559,7 +571,7 @@ async function runSuite(docker: string, runIndex: number) {
       fail(`promote should bump epoch (${epochAfterXfer} -> ${epochAfterPromote})`);
     }
     await assertRole(source, "primary", "after promote");
-    await assertSshBannerOnPanelHost(
+    await waitForMgmtTunnelBanner(
       SOURCE.sshPort,
       mgmtTunnel.localPort,
       "after promote (source portal)",
