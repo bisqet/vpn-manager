@@ -13,6 +13,7 @@ import {
 } from "../vpn/mgmtTunnelDb";
 import {
   normalizeCdnPath,
+  renderMgmtBridgeBootstrapScript,
   renderMgmtBridgeRepointScheduleScript,
   renderMgmtBridgeRepointStatusCleanupScript,
   renderMgmtBridgeXrayConfig,
@@ -139,6 +140,38 @@ function parseRepointSchedule(stdout: string): {
   const m = stdout.match(/BRIDGE_REPOINT_SCHEDULED repoint_id=([^\s]+)/);
   if (m) return { scheduled: true, repointId: m[1] };
   return { scheduled: false };
+}
+
+/** After a local portal xray restart, nodes must re-dial so reverse SSH inbounds bind again. */
+export async function reapplyMgmtTunnelBridgesAfterPortalRestart(opts: {
+  db: Database;
+  deps: PanelTransferDeps;
+  masterKey: Uint8Array;
+}): Promise<void> {
+  const enabled = listEnabledMgmtTunnelsWithSshPort(opts.db);
+  if (enabled.length === 0) return;
+
+  const panel = await ensureMgmtTunnelPanelSettings(opts.db, opts.masterKey);
+  for (const t of enabled) {
+    const tunnelRow = getProfileMgmtTunnel(opts.db, t.profile_id);
+    if (!tunnelRow || tunnelRow.enabled !== 1 || tunnelRow.mode === "none") continue;
+
+    const conn = await resolveProfileSshConnection(opts.db, opts.masterKey, t.profile_id);
+    const script = renderMgmtBridgeBootstrapScript({
+      tunnel: tunnelRow as ProfileMgmtTunnelRow,
+      sshPort: t.ssh_port,
+      panel,
+    });
+    const res = await execSshWithMgmtTunnelFallback(opts.deps.sshExec, conn, {
+      remoteScript: script,
+      timeoutMs: 600_000,
+    });
+    if (res.code !== 0) {
+      throw new Error(
+        `mgmt bridge re-apply failed for profile #${t.profile_id}: ${res.stderr.trim() || res.stdout.trim() || `exit ${res.code}`}`,
+      );
+    }
+  }
 }
 
 export async function repointMgmtTunnels(opts: {

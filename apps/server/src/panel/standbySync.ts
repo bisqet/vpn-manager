@@ -19,7 +19,7 @@ import {
 import { findLocalPanelProfileId } from "./panelLocalProfile";
 import { panelPublicHealthCheckPath } from "./panelNginx";
 import { requirePublicPrimaryPanelUrl } from "./panelPublicUrl";
-import { repointMgmtTunnels } from "./repointMgmtTunnels";
+import { reapplyMgmtTunnelBridgesAfterPortalRestart, repointMgmtTunnels } from "./repointMgmtTunnels";
 import { stampOwnerOnReachableProfiles } from "./ownerFence";
 import {
   buildMgmtTunnelPanelHostPatchSql,
@@ -76,6 +76,7 @@ async function refreshPrimaryMgmtPortalIfNeeded(
   if (!portal.applied) {
     throw new Error(portal.error ?? "mgmt portal refresh failed after standby mirror job");
   }
+  await reapplyMgmtTunnelBridgesAfterPortalRestart({ db, deps, masterKey: deps.masterKey });
 }
 
 export type StandbySyncDeps = PanelTransferDeps;
