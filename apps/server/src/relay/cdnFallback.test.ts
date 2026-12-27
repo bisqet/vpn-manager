@@ -53,11 +53,17 @@ async function writeTempTlsCerts(dir: string): Promise<{ cert: string; key: stri
   return { cert, key };
 }
 
-function nginxConfForSyntaxTest(nginxOrigin: string, domain: string, cert: string, key: string): string {
+function nginxConfForSyntaxTest(
+  nginxOrigin: string,
+  domain: string,
+  cert: string,
+  key: string,
+  pidPath: string,
+): string {
   const substituted = nginxOrigin
     .replace(`/etc/letsencrypt/live/${domain}/fullchain.pem`, cert)
     .replace(`/etc/letsencrypt/live/${domain}/privkey.pem`, key);
-  return `events {}\nhttp {\n${substituted}\n}\n`;
+  return `pid ${pidPath};\nevents {}\nhttp {\n${substituted}\n}\n`;
 }
 
 const baseConfig = () =>
@@ -143,7 +149,8 @@ describe("cdn fallback render", () => {
       const certDir = `/tmp/vpn-mgr-cdn-nginx-certs-${stamp}`;
       const { cert, key } = await writeTempTlsCerts(certDir);
       const tmp = `/tmp/vpn-mgr-cdn-nginx-test-${stamp}.conf`;
-      await Bun.write(tmp, nginxConfForSyntaxTest(nginx, "cdn.example.com", cert, key));
+      const pidPath = `/tmp/vpn-mgr-cdn-nginx-pid-${stamp}.pid`;
+      await Bun.write(tmp, nginxConfForSyntaxTest(nginx, "cdn.example.com", cert, key, pidPath));
       const proc = Bun.spawn(["nginx", "-t", "-c", tmp], { stdout: "pipe", stderr: "pipe" });
       const code = await proc.exited;
       if (code !== 0) {
