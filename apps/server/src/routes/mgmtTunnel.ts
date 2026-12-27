@@ -25,10 +25,11 @@ import {
 } from "../vpn/mgmtTunnelDb";
 import { buildMgmtTunnelCdnWarningPayload } from "../vpn/mgmtTunnelCdnOrigin";
 import {
-  CDN_PATH_ROOT_REJECTED,
   ensurePanelCdnPathPersisted,
+  MGMT_CDN_WS_PATH_CONFLICT_CODE,
   normalizeCdnPath,
   resolveCdnWsTunnelPath,
+  validateMgmtCdnPathStructure,
 } from "../vpn/mgmtTunnelCdnPath";
 import { applyMgmtTunnelCdnNginx } from "../vpn/mgmtTunnelNginxApply";
 import {
@@ -59,12 +60,12 @@ const cdnPathSchema = z
   .trim()
   .min(1)
   .max(128)
-  .refine((v) => {
+  .superRefine((v, ctx) => {
     const path = v.startsWith("/") ? v : `/${v}`;
-    return path !== "/";
-  }, { message: CDN_PATH_ROOT_REJECTED })
-  .refine((v) => /^\/[a-zA-Z0-9._~/-]*$/.test(v.startsWith("/") ? v : `/${v}`), {
-    message: "Path may only contain URL-safe characters",
+    const err = validateMgmtCdnPathStructure(path);
+    if (err) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: err });
+    }
   });
 
 const upsertMgmtTunnelSchema = z.discriminatedUnion("mode", [
@@ -292,8 +293,8 @@ export function profileMgmtTunnelRoutes(db: Database, opts: MgmtTunnelRoutesOpti
         requestedPath: data.cdnPath,
       });
       if (!resolved.ok) {
-        const status = resolved.error.includes("Disable the other") ? 409 : 400;
-        return c.json({ error: resolved.error }, status);
+        const status = resolved.code === MGMT_CDN_WS_PATH_CONFLICT_CODE ? 409 : 400;
+        return c.json({ error: resolved.error, code: resolved.code }, status);
       }
       const cdnPath = resolved.path;
       const cdnOriginPort = data.cdnOriginPort ?? panel.cdnOriginPort ?? DEFAULT_MGMT_CDN_ORIGIN_PORT;

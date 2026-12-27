@@ -18,10 +18,12 @@ import {
   ensurePanelCdnPath,
   ensurePanelCdnPathPersisted,
   generateMgmtCdnPath,
+  MGMT_CDN_WS_PATH_CONFLICT_CODE,
   normalizeCdnPath,
   resolveCdnWsTunnelPath,
   setPanelCdnPath,
   validateCdnPathForWrite,
+  validateMgmtCdnPathStructure,
 } from "./mgmtTunnelCdnPath";
 
 const TEST_MASTER_KEY = new Uint8Array(32).fill(9);
@@ -137,6 +139,9 @@ describe("mgmtTunnelCdnPath", () => {
       requestedPath: "/other-path",
     });
     expect(resolved.ok).toBe(false);
+    if (!resolved.ok) {
+      expect(resolved.code).toBe(MGMT_CDN_WS_PATH_CONFLICT_CODE);
+    }
   });
 
   test("ensurePanelCdnPath generates and persists when unset", async () => {
@@ -157,6 +162,13 @@ describe("mgmtTunnelCdnPath", () => {
     expect(validateCdnPathForWrite("/").ok).toBe(false);
     expect(validateCdnPathForWrite("").ok).toBe(false);
     expect(validateCdnPathForWrite("/custom-segment").ok).toBe(true);
+  });
+
+  test("validateMgmtCdnPathStructure rejects slashes-only, //, and ..", () => {
+    expect(validateMgmtCdnPathStructure("//")).toBeTruthy();
+    expect(validateMgmtCdnPathStructure("/a//b")).toBeTruthy();
+    expect(validateMgmtCdnPathStructure("/../secret")).toBeTruthy();
+    expect(validateMgmtCdnPathStructure("/ws/ok")).toBe(null);
   });
 
   test("ensurePanelCdnPathPersisted is stable when panel settings row was missing", async () => {
@@ -234,6 +246,7 @@ describe("mgmtTunnelCdnOrigin", () => {
     ).run(enc.ciphertext, enc.nonce);
 
     const id = await resolvePanelProfileIdForMgmtTunnel(db, {
+      panelIdentityPath: "/nonexistent/panel-identity-ip-only.json",
       localExec: async () => ({
         exitCode: 0,
         stdout: "10.88.99.1 192.168.1.1",
@@ -241,6 +254,123 @@ describe("mgmtTunnelCdnOrigin", () => {
       }),
     });
     expect(id).toBe(1);
+  });
+
+  test("resolvePanelProfileIdForMgmtTunnel prefers local IP over nginx server_name", async () => {
+    const db = openMgmtDb();
+    const enc = await encryptVpnPassword(TEST_MASTER_KEY, "pw");
+    db.query(
+      `INSERT INTO vpn_profiles (id, label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+       VALUES (1, 'Nginx name', 'panel.example.test', 22, 'root', ?, ?)`,
+    ).run(enc.ciphertext, enc.nonce);
+    db.query(
+      `INSERT INTO vpn_profiles (id, label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+       VALUES (2, 'Local machine', '10.0.0.8', 22, 'root', ?, ?)`,
+    ).run(enc.ciphertext, enc.nonce);
+
+    const id = await resolvePanelProfileIdForMgmtTunnel(db, {
+      panelIdentityPath: "/nonexistent/panel-identity-prefer-ip.json",
+      localExec: async ({ cmd }) => {
+        const joined = cmd.join(" ");
+        if (joined.includes("vpn-manager") && cmd[0] === "cat") {
+          return {
+            exitCode: 0,
+            stdout: "server_name panel.example.test;\nlisten 443 ssl;\n",
+            stderr: "",
+          };
+        }
+        if (joined.includes("hostname -I")) {
+          return { exitCode: 0, stdout: "10.0.0.8", stderr: "" };
+        }
+        if (cmd.includes("/etc/machine-id")) {
+          return { exitCode: 0, stdout: "local-machine-id", stderr: "" };
+        }
+        return { exitCode: 1, stdout: "", stderr: "" };
+      },
+    });
+    expect(id).toBe(2);
+  });
+
+  test("resolvePanelProfileIdForMgmtTunnel ignores stale identity profileId", async () => {
+    const db = openMgmtDb();
+    const enc = await encryptVpnPassword(TEST_MASTER_KEY, "pw");
+    db.query(
+      `INSERT INTO vpn_profiles (id, label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+       VALUES (7, 'Current panel', '10.9.9.9', 22, 'root', ?, ?)`,
+    ).run(enc.ciphertext, enc.nonce);
+    const identityPath = `${Bun.env.TMPDIR ?? "/tmp"}/panel-identity-stale-${Bun.randomUUIDv7()}.json`;
+    await Bun.write(
+      identityPath,
+      JSON.stringify({
+        profileId: 404,
+        panelUrl: "https://gone.example.test/vm",
+      }),
+    );
+
+    const id = await resolvePanelProfileIdForMgmtTunnel(db, {
+      panelIdentityPath: identityPath,
+      localExec: async ({ cmd }) => {
+        if (cmd.join(" ").includes("hostname -I")) {
+          return { exitCode: 0, stdout: "10.9.9.9", stderr: "" };
+        }
+        return { exitCode: 1, stdout: "", stderr: "" };
+      },
+    });
+    expect(id).toBe(7);
+    await Bun.write(identityPath, "").catch(() => {});
+  });
+
+  test("listMgmtTunnelCdnEndpointHints uses null originIsPanel when panel profile unknown", async () => {
+    const db = openMgmtDb();
+    const enc = await encryptVpnPassword(TEST_MASTER_KEY, "pw");
+    db.query(
+      `INSERT INTO vpn_profiles (id, label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+       VALUES (2, 'Relay exit', 'relay', 22, 'root', ?, ?)`,
+    ).run(enc.ciphertext, enc.nonce);
+    db.query(
+      `INSERT INTO cdn_endpoints (
+        id, label, provider, origin_profile_id, delivery_domain, xhttp_path,
+        vlessenc_enabled, vlessenc_server_decryption, vlessenc_client_encryption,
+        origin_lockdown, quota_guard_enabled, monthly_quota_gb, listen_port, service_name,
+        nginx_conf_name, edge_token_hex, roles_json
+      ) VALUES (
+        1, 'cdn', 'yandex-cdn', 2, 'cdn-unknown-panel.example.test', '/x',
+        0, '', '', 'prep', 0, 10, 28001, 'svc', 'conf', 'aa', '[]'
+      )`,
+    ).run();
+
+    const hints = listMgmtTunnelCdnEndpointHints(db, null);
+    expect(hints[0]?.originIsPanel).toBe(null);
+  });
+
+  test("buildMgmtTunnelCdnWarningPayload returns no warning when panel profile unknown", async () => {
+    const db = openMgmtDb();
+    const enc = await encryptVpnPassword(TEST_MASTER_KEY, "pw");
+    db.query(
+      `INSERT INTO vpn_profiles (id, label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+       VALUES (2, 'Relay exit', 'relay', 22, 'root', ?, ?)`,
+    ).run(enc.ciphertext, enc.nonce);
+    db.query(
+      `INSERT INTO cdn_endpoints (
+        id, label, provider, origin_profile_id, delivery_domain, xhttp_path,
+        vlessenc_enabled, vlessenc_server_decryption, vlessenc_client_encryption,
+        origin_lockdown, quota_guard_enabled, monthly_quota_gb, listen_port, service_name,
+        nginx_conf_name, edge_token_hex, roles_json
+      ) VALUES (
+        1, 'cdn', 'yandex-cdn', 2, 'cdn-unknown-panel.example.test', '/x',
+        0, '', '', 'prep', 0, 10, 28001, 'svc', 'conf', 'aa', '[]'
+      )`,
+    ).run();
+
+    const payload = await buildMgmtTunnelCdnWarningPayload(db, {
+      cdnDomain: "cdn-unknown-panel.example.test",
+      localDeps: {
+        localExec: async () => ({ exitCode: 1, stdout: "", stderr: "" }),
+        panelIdentityPath: "/nonexistent/panel-identity.json",
+      },
+    });
+    expect(payload.cdnOriginWarning).toBe(null);
+    expect(payload.cdnEndpoints[0]?.originIsPanel).toBe(null);
   });
 
   test("buildMgmtTunnelCdnWarningPayload skips when no cdn_endpoints rows", async () => {

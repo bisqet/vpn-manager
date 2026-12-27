@@ -9,7 +9,8 @@ import { findLocalProfileIdByHostIpOnly, profileIdForPanelHost } from "../panel/
 export type MgmtTunnelCdnEndpointHint = {
   deliveryDomain: string;
   originServerLabel: string;
-  originIsPanel: boolean;
+  /** `null` when the panel profile could not be identified locally. */
+  originIsPanel: boolean | null;
 };
 
 export type MgmtTunnelLocalResolveDeps = {
@@ -31,6 +32,12 @@ function profileOriginLabel(
   );
 }
 
+export function vpnProfileExists(db: Database, profileId: number): boolean {
+  return Boolean(
+    db.query<{ ok: number }, [number]>(`SELECT 1 AS ok FROM vpn_profiles WHERE id = ?`).get(profileId),
+  );
+}
+
 export function hasAnyCdnEndpoints(db: Database): boolean {
   const row = db.query<{ c: number }, []>(`SELECT COUNT(*) AS c FROM cdn_endpoints`).get();
   return (row?.c ?? 0) > 0;
@@ -49,15 +56,20 @@ export function listMgmtTunnelCdnEndpointHints(
   return rows.map((row) => {
     const profile = profileOriginLabel(db, row.origin_profile_id);
     const label = profile?.label ?? `Profile #${row.origin_profile_id}`;
+    const originIsPanel: boolean | null =
+      panelProfileId == null ? null : row.origin_profile_id === panelProfileId;
     return {
       deliveryDomain: row.delivery_domain,
       originServerLabel: label,
-      originIsPanel: panelProfileId != null && row.origin_profile_id === panelProfileId,
+      originIsPanel,
     };
   });
 }
 
-/** Local-only panel profile resolution (identity file → nginx host → local IPs). No remote SSH. */
+/**
+ * Local-only panel profile resolution: identity file (if row exists) → local IPs →
+ * nginx `server_name` only when IP match finds nothing. No remote SSH.
+ */
 export async function resolvePanelProfileIdForMgmtTunnel(
   db: Database,
   deps?: MgmtTunnelLocalResolveDeps,
@@ -76,24 +88,21 @@ export async function resolvePanelProfileIdForMgmtTunnel(
 
   const identityPath = deps?.panelIdentityPath ?? PANEL_IDENTITY_PATH;
   const identity = await readPanelIdentityFile(identityPath);
-  if (identity?.profileId != null) {
+  if (identity?.profileId != null && vpnProfileExists(db, identity.profileId)) {
     return identity.profileId;
   }
 
-  if (identity) {
-    const fromIp = await findLocalProfileIdByHostIpOnly(db, localExec);
-    if (fromIp != null) return fromIp;
+  const fromIp = await findLocalProfileIdByHostIpOnly(db, localExec);
+  if (fromIp != null) {
+    return fromIp;
   }
 
   const nginx = await readNginxPanelHostPort(localExec);
   if (nginx) {
-    const fromNginxHost = profileIdForPanelHost(db, nginx.host);
-    if (fromNginxHost != null) return fromNginxHost;
-    const fromIp = await findLocalProfileIdByHostIpOnly(db, localExec);
-    if (fromIp != null) return fromIp;
+    return profileIdForPanelHost(db, nginx.host);
   }
 
-  return findLocalProfileIdByHostIpOnly(db, localExec);
+  return null;
 }
 
 export function buildMgmtTunnelCdnOriginWarning(

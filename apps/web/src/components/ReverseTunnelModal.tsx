@@ -4,6 +4,7 @@ import {
   buildDisplayedCdnOriginWarning,
   cdnPathDiffersFromPrefill,
   resolveCdnPathForDisplay,
+  validateMgmtCdnWebSocketPath,
   type MgmtTunnelCdnEndpointHint,
 } from "./reverseTunnelCdnUi";
 import { YandexCdnVisualGuide } from "./YandexCdnVisualGuide";
@@ -417,10 +418,14 @@ export function ReverseTunnelModal({
         setActionError("Panel origin port must be between 1024 and 65535.");
         return;
       }
-      const pathForValidate = resolveCdnPathForDisplay(cdnPath, panelDefaultCdnPath);
-      if (pathForValidate === "/") {
-        setActionError("WebSocket path must not be / (use a path under the site root).");
-        return;
+      if (cdnPathDiffersFromPrefill(cdnPath, panelDefaultCdnPath)) {
+        const pathError = validateMgmtCdnWebSocketPath(
+          resolveCdnPathForDisplay(cdnPath, panelDefaultCdnPath),
+        );
+        if (pathError) {
+          setActionError(pathError);
+          return;
+        }
       }
     }
 

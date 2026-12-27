@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { buildDisplayedCdnOriginWarning } from "./reverseTunnelCdnUi";
+import {
+  buildDisplayedCdnOriginWarning,
+  liveCdnOriginWarning,
+  validateMgmtCdnWebSocketPath,
+} from "./reverseTunnelCdnUi";
 
 describe("reverseTunnelCdnUi", () => {
   const endpoints = [
@@ -34,5 +38,22 @@ describe("reverseTunnelCdnUi", () => {
       endpoints,
     });
     expect(warning).toBe("Saved warning for old domain");
+  });
+
+  test("liveCdnOriginWarning is silent when originIsPanel is unknown", () => {
+    const warning = liveCdnOriginWarning("cdn-a.example.test", [
+      {
+        deliveryDomain: "cdn-a.example.test",
+        originServerLabel: "Relay exit",
+        originIsPanel: null,
+      },
+    ]);
+    expect(warning).toBe(null);
+  });
+
+  test("validateMgmtCdnWebSocketPath rejects // and ..", () => {
+    expect(validateMgmtCdnWebSocketPath("//")).toBeTruthy();
+    expect(validateMgmtCdnWebSocketPath("/x/../y")).toBeTruthy();
+    expect(validateMgmtCdnWebSocketPath("/safe-path")).toBe(null);
   });
 });

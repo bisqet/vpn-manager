@@ -13,14 +13,44 @@ export function generateMgmtCdnPath(): string {
   return `/${randomBytes(16).toString("hex")}`;
 }
 
-export const CDN_PATH_ROOT_REJECTED = "WebSocket path must not be / (nginx would match the site root)";
+export const CDN_PATH_ROOT_REJECTED =
+  "WebSocket path must not be / (nginx would match the site root)";
 
-export function formatCdnPathInput(raw: string | null | undefined): string | null {
-  const trimmed = (raw ?? "").trim();
-  if (!trimmed) return null;
-  const path = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
-  if (path === "/") return null;
-  return path;
+export const MGMT_CDN_WS_PATH_INVALID_CODE = "invalid" as const;
+export const MGMT_CDN_WS_PATH_CONFLICT_CODE = "shared_path_conflict" as const;
+
+export type MgmtCdnWsPathErrorCode =
+  | typeof MGMT_CDN_WS_PATH_INVALID_CODE
+  | typeof MGMT_CDN_WS_PATH_CONFLICT_CODE;
+
+export class MgmtCdnWsSharedPathConflictError extends Error {
+  readonly code = MGMT_CDN_WS_PATH_CONFLICT_CODE;
+
+  constructor(
+    message: string,
+    readonly panelPath: string,
+  ) {
+    super(message);
+    this.name = "MgmtCdnWsSharedPathConflictError";
+  }
+}
+
+/** Returns an error message when the normalized path is not allowed for writes. */
+export function validateMgmtCdnPathStructure(normalizedPath: string): string | null {
+  if (normalizedPath === "/" || /^\/+$/.test(normalizedPath)) {
+    return CDN_PATH_ROOT_REJECTED;
+  }
+  if (normalizedPath.includes("//")) {
+    return "Path must not contain empty segments (//)";
+  }
+  const segments = normalizedPath.split("/");
+  if (segments.some((seg) => seg === "..")) {
+    return "Path must not contain .. segments";
+  }
+  if (!/^\/[a-zA-Z0-9._~/-]*$/.test(normalizedPath)) {
+    return "Path may only contain URL-safe characters";
+  }
+  return null;
 }
 
 export function validateCdnPathForWrite(
@@ -31,8 +61,9 @@ export function validateCdnPathForWrite(
     return { ok: false, error: "Path is required" };
   }
   const path = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
-  if (path === "/") {
-    return { ok: false, error: CDN_PATH_ROOT_REJECTED };
+  const structureError = validateMgmtCdnPathStructure(path);
+  if (structureError) {
+    return { ok: false, error: structureError };
   }
   return { ok: true, path };
 }
@@ -103,7 +134,7 @@ export function listOtherEnabledCdnWsTunnels(db: Database, excludeProfileId: num
 
 export type ResolveCdnWsPathResult =
   | { ok: true; path: string }
-  | { ok: false; error: string };
+  | { ok: false; error: string; code: MgmtCdnWsPathErrorCode };
 
 export function resolveCdnWsTunnelPath(
   db: Database,
@@ -117,15 +148,17 @@ export function resolveCdnWsTunnelPath(
 
   const validated = validateCdnPathForWrite(input.requestedPath);
   if (!validated.ok) {
-    return { ok: false, error: validated.error };
+    return { ok: false, error: validated.error, code: MGMT_CDN_WS_PATH_INVALID_CODE };
   }
   const formatted = validated.path;
 
   const others = listOtherEnabledCdnWsTunnels(db, input.profileId);
   if (others.length > 0 && formatted !== panelPath) {
+    const message = `All enabled CDN WebSocket management tunnels on this panel share one path (currently ${panelPath}). Disable the other enabled CDN tunnel(s) before changing the shared path.`;
     return {
       ok: false,
-      error: `All enabled CDN WebSocket management tunnels on this panel share one path (currently ${panelPath}). Disable the other enabled CDN tunnel(s) before changing the shared path.`,
+      error: message,
+      code: MGMT_CDN_WS_PATH_CONFLICT_CODE,
     };
   }
 

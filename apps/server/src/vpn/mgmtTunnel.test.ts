@@ -527,7 +527,8 @@ describe("mgmtTunnel HTTP routes", () => {
       }),
     });
     expect(conflict.status).toBe(409);
-    const conflictBody = (await conflict.json()) as { error: string };
+    const conflictBody = (await conflict.json()) as { error: string; code: string };
+    expect(conflictBody.code).toBe("shared_path_conflict");
     expect(conflictBody.error).toContain("Disable the other enabled CDN tunnel");
   });
 });
