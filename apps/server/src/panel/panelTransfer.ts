@@ -1467,17 +1467,7 @@ export async function promoteStandbyPanel(
 
   const repointPrimaryProfileId = profileIdForPanelHost(db, panelHost) ?? undefined;
 
-  const repoint = await repointMgmtTunnels({
-    db,
-    deps,
-    masterKey: deps.masterKey,
-    newPanelHost: panelHost,
-    runPortalLocally: true,
-    primaryProfileId: repointPrimaryProfileId,
-  });
-
   if (
-    repoint.ok &&
     formerPrimaryProfileId != null &&
     (localProfileId == null || formerPrimaryProfileId !== localProfileId)
   ) {
@@ -1491,6 +1481,15 @@ export async function promoteStandbyPanel(
       /* best-effort: former primary portal may already be down */
     }
   }
+
+  const repoint = await repointMgmtTunnels({
+    db,
+    deps,
+    masterKey: deps.masterKey,
+    newPanelHost: panelHost,
+    runPortalLocally: true,
+    primaryProfileId: repointPrimaryProfileId,
+  });
 
   const stampResults = await stampOwnerOnReachableProfiles({
     db,
