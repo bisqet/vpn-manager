@@ -4,6 +4,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
 import { join } from "node:path";
 import { migrate } from "../db/migrate";
+import { prepareDatabaseForRuntime } from "../db/client";
 import { patchAppSettings } from "../db/appSettings";
 import { encryptVpnPassword } from "../crypto/vpnSecret";
 import { renderPanelNginxRollbackScript } from "./panelNginx";
@@ -175,6 +176,7 @@ describe("panelTransfer", () => {
     db = new Database(dbPath);
     db.exec("PRAGMA foreign_keys = ON;");
     migrate(db);
+    prepareDatabaseForRuntime(db, masterKey);
     await seedProfile(db);
     deps = defaultPanelTransferDeps({
       sshExec: happySshExec(),
@@ -473,7 +475,9 @@ describe("panelTransfer", () => {
 describe("standby middleware", () => {
   test("blocks mutating routes but allows GET and promote", async () => {
     const db = new Database(":memory:");
+    db.exec("PRAGMA foreign_keys = ON;");
     migrate(db);
+    prepareDatabaseForRuntime(db, masterKey);
     db.query("INSERT INTO users (username, password_hash) VALUES (?, ?)").run("admin", "h");
     seedTestSession(db, { token: "sess", userId: 1, expiresAt: Date.now() + 60_000 });
     setPanelRole(db, { role: "standby", standbySourceUrl: "https://active.example.test/" });

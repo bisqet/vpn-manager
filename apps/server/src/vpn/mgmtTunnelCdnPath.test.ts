@@ -65,9 +65,13 @@ describe("mgmtTunnelCdnPath", () => {
          VALUES ('a', 'h', 22, 'root', ?, ?)`,
       )
       .run(enc.ciphertext, enc.nonce);
+    upsertProfileMgmtTunnel(db, {
+      profileId: Number(p.lastInsertRowid),
+      mode: "cdn-ws",
+      cdnPath: "/legacy-custom-path",
+    });
     db.query(
-      `INSERT INTO vpn_profile_mgmt_tunnels (profile_id, mode, enabled, local_port, client_uuid, reverse_domain, cdn_path)
-       VALUES (?, 'cdn-ws', 1, 22100, 'uuid', 'rev', '/legacy-custom-path')`,
+      `UPDATE vpn_profile_mgmt_tunnels SET enabled = 1, local_port = 22100, reverse_domain = 'rev' WHERE profile_id = ?`,
     ).run(Number(p.lastInsertRowid));
 
     migrateMgmtTunnelPanelCdnPathIfNeeded(db);
@@ -87,9 +91,9 @@ describe("mgmtTunnelCdnPath", () => {
       `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
        VALUES ('a', 'h', 22, 'root', ?, ?)`,
     ).run(enc.ciphertext, enc.nonce);
+    upsertProfileMgmtTunnel(db, { profileId: 1, mode: "cdn-ws" });
     db.query(
-      `INSERT INTO vpn_profile_mgmt_tunnels (profile_id, mode, enabled, local_port, client_uuid, reverse_domain, cdn_path)
-       VALUES (1, 'cdn-ws', 1, 22100, 'uuid', 'rev', NULL)`,
+      `UPDATE vpn_profile_mgmt_tunnels SET enabled = 1, local_port = 22100, reverse_domain = 'rev' WHERE profile_id = 1`,
     ).run();
 
     migrateMgmtTunnelPanelCdnPathIfNeeded(db);
