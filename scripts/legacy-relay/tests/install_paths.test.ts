@@ -113,6 +113,10 @@ describe("install path: CDN origin passthrough", () => {
     expect(r.status).not.toBe(0);
     expect(existsSync(join(root, "etc/systemd/system/vpn-cdn-origin-passthrough.socket"))).toBe(false);
     expect(existsSync(join(root, "etc/systemd/system/vpn-cdn-origin-passthrough.service"))).toBe(false);
+    const rollbackDir = join(root, "var/backups/vpn-manager-legacy-relay");
+    if (existsSync(rollbackDir)) {
+      expect(readdirSync(rollbackDir).some((n) => n.includes(".bak"))).toBe(false);
+    }
   });
 });
 
@@ -227,6 +231,33 @@ describe("install path: nginx subs-alt", () => {
     expect(after).toContain("127.0.0.1:8800");
     expect(readFileSync(reloadLog, "utf8").split("\n").filter(Boolean).length).toBeGreaterThan(0);
   });
+
+  test("fresh install rolls back when systemctl enable fails", () => {
+    const root = mkRoot();
+    const shared = join(root, "etc/nginx/snippets/shared.conf");
+    writeFileSync(shared, "server { listen 80; }\n");
+    writeStub(root, "nginx-test", "#!/bin/sh\nexit 0\n");
+    writeStub(root, "nginx-reload", "#!/bin/sh\nexit 0\n");
+    writeStub(
+      root,
+      "systemctl",
+      '#!/bin/sh\nif echo "$@" | grep -q enable && echo "$@" | grep -q vpn-subs-alt; then exit 1; fi\nexit 0\n',
+    );
+
+    const r = spawnSync("bash", [NGINX_INSTALL, shared, "subs.example.test"], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        LEGACY_RELAY_ROOT: root,
+        SYSTEMCTL_CMD: join(root, "bin/systemctl"),
+        NGINX_TEST_CMD: join(root, "bin/nginx-test"),
+        NGINX_RELOAD_CMD: join(root, "bin/nginx-reload"),
+      },
+    });
+    expect(r.status).not.toBe(0);
+    expect(existsSync(join(root, "etc/nginx/snippets/vpn-subs-alt-location.conf"))).toBe(false);
+    expect(readFileSync(shared, "utf8")).toBe("server { listen 80; }\n");
+  });
 });
 
 describe("install path: CDN xray profile patch", () => {
@@ -240,11 +271,11 @@ describe("install path: CDN xray profile patch", () => {
     expect(readFileSync(join(dir, "build.py")).equals(before)).toBe(true);
   });
 
-  test("patches indented build.py and uninstall restores bytes", () => {
+  test("patches indented build.py and uninstall unpatches in place", () => {
     const dir = mkdtempSync(join(tmpdir(), "legacy-relay-xray-indent-"));
     tempDirs.push(dir);
     cpSync(FIXTURE_INDENTED, join(dir, "build.py"));
-    const original = readFileSync(join(dir, "build.py"));
+    writeFileSync(join(dir, "build.py"), `# keep-me\n${readFileSync(join(dir, "build.py"), "utf8")}`);
 
     const install = spawnSync("bash", [XRAY_INSTALL, dir], { encoding: "utf8" });
     expect(install.status).toBe(0);
@@ -254,7 +285,9 @@ describe("install path: CDN xray profile patch", () => {
 
     const uninstall = spawnSync("bash", [XRAY_INSTALL, "--uninstall", dir], { encoding: "utf8" });
     expect(uninstall.status).toBe(0);
-    expect(readFileSync(join(dir, "build.py")).equals(original)).toBe(true);
+    const finalText = readFileSync(join(dir, "build.py"), "utf8");
+    expect(finalText.startsWith("# keep-me\n")).toBe(true);
+    expect(finalText).toContain('json.dumps([px],ensure_ascii=False)');
     expect(existsSync(join(dir, "cdn_xray_profile.py"))).toBe(false);
   });
 

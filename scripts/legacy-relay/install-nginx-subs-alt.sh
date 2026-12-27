@@ -367,11 +367,35 @@ cmd_install() {
   local watch_dir
   watch_dir="$(dirname "$shared_snippet")"
 
-  local alt_backup=""
-  [[ -f "$ALT_SNIPPET_PATH" ]] && alt_backup="$(legacy_relay_backup_file "$ALT_SNIPPET_PATH")"
+  local had_alt=0 had_path=0 had_service=0 had_timer=0
+  [[ -f "$ALT_SNIPPET_PATH" ]] && had_alt=1
+  [[ -f "${SYSTEMD_UNIT_DIR}/${PATH_UNIT}" ]] && had_path=1
+  [[ -f "${SYSTEMD_UNIT_DIR}/${SERVICE_UNIT}" ]] && had_service=1
+  [[ -f "${SYSTEMD_UNIT_DIR}/${TIMER_UNIT}" ]] && had_timer=1
+
+  local alt_backup="" path_backup="" service_backup="" timer_backup=""
+  ((had_alt)) && alt_backup="$(legacy_relay_stage_backup "$ALT_SNIPPET_PATH")"
+  ((had_path)) && path_backup="$(legacy_relay_stage_backup "${SYSTEMD_UNIT_DIR}/${PATH_UNIT}")"
+  ((had_service)) && service_backup="$(legacy_relay_stage_backup "${SYSTEMD_UNIT_DIR}/${SERVICE_UNIT}")"
+  ((had_timer)) && timer_backup="$(legacy_relay_stage_backup "${SYSTEMD_UNIT_DIR}/${TIMER_UNIT}")"
 
   rollback() {
-    legacy_relay_restore_backup "$ALT_SNIPPET_PATH" "$alt_backup"
+    [[ -n "$alt_backup" ]] && legacy_relay_restore_backup "$ALT_SNIPPET_PATH" "$alt_backup"
+    [[ -n "$path_backup" ]] && legacy_relay_restore_backup "${SYSTEMD_UNIT_DIR}/${PATH_UNIT}" "$path_backup"
+    [[ -n "$service_backup" ]] && legacy_relay_restore_backup "${SYSTEMD_UNIT_DIR}/${SERVICE_UNIT}" "$service_backup"
+    [[ -n "$timer_backup" ]] && legacy_relay_restore_backup "${SYSTEMD_UNIT_DIR}/${TIMER_UNIT}" "$timer_backup"
+    legacy_relay_remove_backup "$alt_backup"
+    legacy_relay_remove_backup "$path_backup"
+    legacy_relay_remove_backup "$service_backup"
+    legacy_relay_remove_backup "$timer_backup"
+    if ((had_path == 0)); then
+      rm -f "${SYSTEMD_UNIT_DIR}/${PATH_UNIT}" "${SYSTEMD_UNIT_DIR}/${SERVICE_UNIT}" "${SYSTEMD_UNIT_DIR}/${TIMER_UNIT}"
+    fi
+    if ((had_alt == 0)); then
+      rm -f "$ALT_SNIPPET_PATH"
+    fi
+    rm -f "$ENSURE_SCRIPT" "$ENV_FILE" "$INSTALL_CONF"
+    "${SYSTEMCTL}" daemon-reload 2>/dev/null || true
   }
   trap rollback ERR
 
@@ -382,23 +406,26 @@ cmd_install() {
   write_ensure_env "$shared_snippet" "$include_line"
   emit_installed_ensure_script "$include_line"
 
-  VPN_SUBS_ALT_FORCE_RELOAD=1 SHARED_SNIPPET_PATH="$shared_snippet" ALT_SNIPPET_PATH="$ALT_SNIPPET_PATH" \
-    INCLUDE_LINE="$include_line" VPN_SUBS_ALT_BACKUP_DIR="$BACKUP_DIR" \
-    NGINX_TEST_CMD="$NGINX_TEST_CMD" NGINX_RELOAD_CMD="$NGINX_RELOAD_CMD" \
-    bash "${SCRIPT_DIR}/ensure-vpn-subs-alt-include.sh"
-
   render_path_unit "$watch_dir" | legacy_relay_write_atomic "${SYSTEMD_UNIT_DIR}/${PATH_UNIT}"
   render_service_unit | legacy_relay_write_atomic "${SYSTEMD_UNIT_DIR}/${SERVICE_UNIT}"
   render_timer_unit | legacy_relay_write_atomic "${SYSTEMD_UNIT_DIR}/${TIMER_UNIT}"
 
   "${SYSTEMCTL}" daemon-reload
-  "${SYSTEMCTL}" enable --now "${PATH_UNIT}" "${TIMER_UNIT}"
+  if ! "${SYSTEMCTL}" enable --now "${PATH_UNIT}" "${TIMER_UNIT}"; then
+    echo "error: failed to enable vpn-subs-alt systemd units" >&2
+    rollback
+    exit 1
+  fi
 
   VPN_SUBS_ALT_FORCE_RELOAD=1 SHARED_SNIPPET_PATH="$shared_snippet" ALT_SNIPPET_PATH="$ALT_SNIPPET_PATH" \
     INCLUDE_LINE="$include_line" VPN_SUBS_ALT_BACKUP_DIR="$BACKUP_DIR" \
     NGINX_TEST_CMD="$NGINX_TEST_CMD" NGINX_RELOAD_CMD="$NGINX_RELOAD_CMD" \
     bash "${SCRIPT_DIR}/ensure-vpn-subs-alt-include.sh"
 
+  legacy_relay_remove_backup "$alt_backup"
+  legacy_relay_remove_backup "$path_backup"
+  legacy_relay_remove_backup "$service_backup"
+  legacy_relay_remove_backup "$timer_backup"
   trap - ERR
   echo "Installed nginx subs-alt for host ${allowed_host} -> ${upstream}"
 }

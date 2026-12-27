@@ -197,21 +197,23 @@ cmd_install() {
 
   local socket_backup="" service_backup=""
   if ((had_socket)); then
-    socket_backup="$(legacy_relay_backup_file "$socket_path")"
+    socket_backup="$(legacy_relay_stage_backup "$socket_path")"
   fi
   if ((had_service)); then
-    service_backup="$(legacy_relay_backup_file "$service_path")"
+    service_backup="$(legacy_relay_stage_backup "$service_path")"
   fi
 
   rollback() {
     if [[ -n "$socket_backup" ]]; then
       legacy_relay_restore_backup "$socket_path" "$socket_backup"
-    elif [[ ! -f "$socket_backup" && $had_socket -eq 0 ]]; then
+      legacy_relay_remove_backup "$socket_backup"
+    elif ((had_socket == 0)); then
       rm -f "$socket_path"
     fi
     if [[ -n "$service_backup" ]]; then
       legacy_relay_restore_backup "$service_path" "$service_backup"
-    elif [[ ! -f "$service_backup" && $had_service -eq 0 ]]; then
+      legacy_relay_remove_backup "$service_backup"
+    elif ((had_service == 0)); then
       rm -f "$service_path"
     fi
     "${SYSTEMCTL}" daemon-reload 2>/dev/null || true
@@ -223,10 +225,16 @@ cmd_install() {
   render_service_unit "$unit_name" "$upstream_host" "$upstream_port" "$proxyd" | legacy_relay_write_atomic "$service_path"
 
   "${SYSTEMCTL}" daemon-reload
-  "${SYSTEMCTL}" enable "${unit_name}.socket"
+  if ! "${SYSTEMCTL}" enable "${unit_name}.socket"; then
+    echo "error: failed to enable ${unit_name}.socket" >&2
+    rollback
+    exit 1
+  fi
   "${SYSTEMCTL}" restart "${unit_name}.socket"
   "${SYSTEMCTL}" restart "${unit_name}.service" 2>/dev/null || true
 
+  legacy_relay_remove_backup "$socket_backup"
+  legacy_relay_remove_backup "$service_backup"
   trap - ERR
   echo "Installed ${unit_name} listening on 0.0.0.0:${listen_port} -> ${upstream_host}:${upstream_port}"
 }

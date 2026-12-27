@@ -31,24 +31,28 @@ cmd_install() {
     exit 1
   fi
 
-  local module_backup=""
-  [[ -f "$module_dst" ]] && module_backup="$(legacy_relay_backup_file "$module_dst")"
+  local had_module=0 module_backup=""
+  if [[ -f "$module_dst" ]]; then
+    had_module=1
+    module_backup="$(legacy_relay_stage_backup "$module_dst")"
+  fi
 
-  rollback() {
-    if [[ -f "$backup_path" ]]; then
-      cp -a "$backup_path" "$build_py"
+  cleanup_failed_fresh_install() {
+    if ((had_module == 0)); then
+      rm -f "$module_dst"
+    else
+      legacy_relay_restore_backup "$module_dst" "$module_backup"
+      legacy_relay_remove_backup "$module_backup"
     fi
-    legacy_relay_restore_backup "$module_dst" "$module_backup"
+    rm -f "$backup_path"
   }
-  trap rollback ERR
 
   cp -a "${SCRIPT_DIR}/cdn_xray_profile.py" "$module_dst"
   if ! python3 "$PATCH_PY" "$build_py" --backup "$backup_path"; then
     echo "error: failed to patch build.py" >&2
-    rollback
+    cleanup_failed_fresh_install
     exit 1
   fi
-  trap - ERR
   echo "patched; installed cdn_xray_profile.py -> ${module_dst}"
 }
 
@@ -75,7 +79,7 @@ cmd_uninstall() {
     echo "error: failed to restore build.py; leaving ${module_dst}" >&2
     exit 1
   fi
-  rm -f "$module_dst" "$backup_path"
+  rm -f "$module_dst"
   echo "Removed CDN xray profile hook from ${target_dir}"
 }
 

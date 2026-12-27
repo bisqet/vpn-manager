@@ -13,6 +13,24 @@ legacy_relay_backup_file() {
   printf '%s' "$backup"
 }
 
+legacy_relay_rollback_dir() {
+  if [[ -n "${LEGACY_RELAY_ROLLBACK_DIR:-}" ]]; then
+    printf '%s' "${LEGACY_RELAY_ROLLBACK_DIR}"
+  elif [[ -n "${LEGACY_RELAY_ROOT:-}" ]]; then
+    printf '%s' "${LEGACY_RELAY_ROOT}/var/backups/vpn-manager-legacy-relay"
+  else
+    printf '%s' "/var/backups/vpn-manager-legacy-relay"
+  fi
+}
+
+legacy_relay_stage_backup() {
+  local target="$1"
+  local dir
+  dir="$(legacy_relay_rollback_dir)"
+  mkdir -p "$dir"
+  legacy_relay_backup_file_outside "$target" "$dir"
+}
+
 legacy_relay_backup_file_outside() {
   # One rolling backup under backup_dir (not beside the live file).
   local target="$1"
@@ -71,22 +89,4 @@ legacy_relay_write_atomic() {
   fi
   chmod "$mode" "$tmp"
   mv -f "$tmp" "$target"
-}
-
-legacy_relay_replace_file_atomic() {
-  local source="$1"
-  local target="$2"
-  local mode owner
-  if [[ -e "$target" ]]; then
-    mode="$(stat -c '%a' "$target")"
-    owner="$(stat -c '%u:%g' "$target")"
-  else
-    mode="$(stat -c '%a' "$source")"
-    owner="$(stat -c '%u:%g' "$source")"
-  fi
-  cp -a "$source" "$target"
-  chmod "$mode" "$target"
-  if [[ -n "$owner" ]]; then
-    chown "$owner" "$target" 2>/dev/null || true
-  fi
 }

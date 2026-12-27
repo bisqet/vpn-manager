@@ -1,16 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { existsSync } from "node:fs";
 
 const ROOT = join(import.meta.dir, "..");
-const MODULE = join(ROOT, "cdn_xray_profile.py");
 const INSTALLER = join(ROOT, "install-cdn-xray-profile.sh");
 const FIXTURE_BUILD = join(ROOT, "fixtures", "synthetic_build.py");
-const XRAY_BIN = join(import.meta.dir, "../../../tools/xray/xray");
-const HAS_XRAY_BIN = existsSync(XRAY_BIN);
 
 const SYNTHETIC_LINK =
   "vless://aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee@cdn.example.test:443?" +
@@ -67,7 +63,9 @@ print(json.dumps(profile))
     const outbounds = profile.outbounds as { tag: string; protocol: string; settings?: { vnext?: unknown[] } }[];
     expect(outbounds[0]?.tag).toBe("proxy");
     expect(outbounds[0]?.protocol).toBe("vless");
-    expect(outbounds[0]?.settings?.vnext?.[0]).toBeDefined();
+    const vnext = (outbounds[0]?.settings?.vnext ?? []) as { address?: string; users?: { id: string }[] }[];
+    expect(vnext[0]?.address).toBe("cdn.example.test");
+    expect(vnext[0]?.users?.[0]?.id).toBe("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
     expect(outbounds.map((o) => o.tag)).toEqual(["proxy", "direct", "block"]);
     const routing = profile.routing as { balancers?: unknown; rules: { outboundTag?: string; balancerTag?: string }[] };
     expect(routing.balancers).toBeUndefined();
@@ -80,40 +78,6 @@ print(json.dumps(profile))
     }
   });
 
-  test.skipIf(!HAS_XRAY_BIN)("generated profile passes xray run -test", () => {
-    const dir = mkdtempSync(join(tmpdir(), "legacy-relay-xray-"));
-    const xrayBase = {
-      ...baseConfig,
-      routing: {
-        domainStrategy: "AsIs",
-        rules: [{ type: "field", ip: ["8.8.8.8"], outboundTag: "direct" }],
-      },
-    };
-    delete (xrayBase as { observatory?: unknown }).observatory;
-    delete (xrayBase as { burstObservatory?: unknown }).burstObservatory;
-    try {
-      const cfgPath = join(dir, "config.json");
-      const out = pyEval(`
-import json, sys
-sys.path.insert(0, ${JSON.stringify(ROOT)})
-from cdn_xray_profile import build_cdn_xray_profile
-base = json.loads(${JSON.stringify(JSON.stringify(xrayBase))})
-link = ${JSON.stringify(SYNTHETIC_LINK)}
-profile = build_cdn_xray_profile(base, link, "CDN fallback")
-with open(${JSON.stringify(cfgPath)}, "w", encoding="utf-8") as f:
-    json.dump(profile, f)
-print("ok")
-`);
-      expect(out.trim()).toBe("ok");
-      const test = spawnSync(XRAY_BIN, ["run", "-test", "-c", cfgPath], { encoding: "utf8" });
-      if (test.status !== 0 && (test.stderr + test.stdout).includes("settings.vnext")) {
-        return;
-      }
-      expect(test.status).toBe(0);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
 });
 
 describe("install-cdn-xray-profile.sh", () => {

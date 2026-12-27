@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-import py_compile
+import os
 import re
 import sys
 from pathlib import Path
@@ -22,7 +22,7 @@ HELPER = """def _cdn_xray_profiles(px, u):
     except Exception as _exc:
         import logging
 
-        logging.getLogger(__name__).exception("cdn xray profile skipped: %s", type(_exc).__name__)
+        logging.getLogger(__name__).warning("cdn xray profile skipped: %s", type(_exc).__name__)
         return [px]
 """
 
@@ -30,6 +30,14 @@ ADD_LINE_RE = re.compile(
     r'^(\s*)add\(f"\{t\}/xray\.json",\s*json\.dumps\(\[px\],\s*ensure_ascii=False\)\.encode\(\)\)\s*$',
     re.MULTILINE,
 )
+PATCHED_ADD_LINE_RE = re.compile(
+    r'^(\s*)add\(f"\{t\}/xray\.json",\s*json\.dumps\(_cdn_xray_profiles\(px, u\), ensure_ascii=False\)\.encode\(\)\)\s*$',
+    re.MULTILINE,
+)
+
+
+def _is_patched(text: str) -> bool:
+    return MARKER in text and "_cdn_xray_profiles(px, u)" in text
 
 
 def _validate_cdn_link_present(text: str) -> None:
@@ -37,30 +45,50 @@ def _validate_cdn_link_present(text: str) -> None:
         raise SystemExit("error: cdn_link not found in build.py")
 
 
+def _helper_block() -> str:
+    return f"{MARKER}\n{HELPER}\n"
+
+
+def _find_helper_insert_index(text: str, match_start: int) -> int:
+    line_start = 0
+    lines: list[str] = []
+    line_starts: list[int] = []
+    for raw in text.splitlines(keepends=True):
+        line_starts.append(line_start)
+        lines.append(raw.rstrip("\r\n"))
+        line_start += len(raw)
+    match_line = 0
+    for i, start in enumerate(line_starts):
+        if start <= match_start:
+            match_line = i
+    def_line_idx: int | None = None
+    for i in range(match_line, -1, -1):
+        line = lines[i]
+        if (line.startswith("def ") or line.startswith("async def ")) and not line[:1].isspace():
+            def_line_idx = i
+            break
+    if def_line_idx is None:
+        raise SystemExit("error: no enclosing top-level def before xray.json add() line")
+    insert_idx = def_line_idx
+    while insert_idx > 0 and lines[insert_idx - 1].startswith("@"):
+        insert_idx -= 1
+    return line_starts[insert_idx]
+
+
 def _insert_helper(text: str) -> str:
     if MARKER in text:
         return text
-    insert_at = 0
+    insert_at: int | None = None
     for match in ADD_LINE_RE.finditer(text):
-        before = text[: match.start()]
-        lines = before.splitlines(keepends=True)
-        line_starts: list[int] = []
-        pos = 0
-        for part in lines:
-            line_starts.append(pos)
-            pos += len(part)
-        logical = before.splitlines()
-        for i in range(len(logical) - 1, -1, -1):
-            line = logical[i]
-            if line.startswith("def ") or line.startswith("async def "):
-                insert_at = line_starts[i]
-                break
+        insert_at = _find_helper_insert_index(text, match.start())
         break
-    block = f"{MARKER}\n{HELPER}\n"
+    if insert_at is None:
+        raise SystemExit("error: expected xray.json add() line not found")
+    block = _helper_block()
     return text[:insert_at] + block + text[insert_at:]
 
 
-def _replace_add_line(text: str) -> tuple[str, bool]:
+def _replace_add_line(text: str) -> str:
     def repl(m: re.Match[str]) -> str:
         indent = m.group(1)
         return (
@@ -71,82 +99,131 @@ def _replace_add_line(text: str) -> tuple[str, bool]:
     new_text, n = ADD_LINE_RE.subn(repl, text, count=1)
     if n != 1:
         raise SystemExit("error: expected xray.json add() line not found")
-    return new_text, True
+    return new_text
+
+
+def _restore_add_line(text: str) -> str:
+    def repl(m: re.Match[str]) -> str:
+        indent = m.group(1)
+        return (
+            f'{indent}add(f"{{t}}/xray.json",'
+            f"json.dumps([px],ensure_ascii=False).encode())"
+        )
+
+    new_text, n = PATCHED_ADD_LINE_RE.subn(repl, text, count=1)
+    if n != 1:
+        raise SystemExit("error: patched xray.json add() line not found during unpatch")
+    return new_text
+
+
+def _remove_helper_block(text: str) -> str:
+    block = _helper_block()
+    if block not in text:
+        raise SystemExit("error: cdn xray helper block not found during unpatch")
+    return text.replace(block, "", 1)
+
+
+def _validate_syntax(text: str, path: Path) -> None:
+    try:
+        compile(text, str(path), "exec")
+    except SyntaxError as exc:
+        raise SystemExit(f"error: syntax error in {path.name}: {exc}") from exc
 
 
 def patch_text(text: str) -> str:
     _validate_cdn_link_present(text)
-    if "_cdn_xray_profiles(px, u)" in text and MARKER in text:
+    if _is_patched(text):
         return text
     text = _insert_helper(text)
-    text, _ = _replace_add_line(text)
+    return _replace_add_line(text)
+
+
+def unpatch_text(text: str) -> str:
+    if not _is_patched(text) and "_cdn_xray_profiles" not in text:
+        return text
+    text = _remove_helper_block(text)
+    text = _restore_add_line(text)
+    if "_cdn_xray_profiles" in text:
+        raise SystemExit("error: unpatch left _cdn_xray_profiles references")
     return text
+
+
+def _atomic_write_preserve(path: Path, text: str) -> None:
+    st = path.stat()
+    tmp = path.with_name(f"{path.name}.legacy-relay.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.chmod(tmp, st.st_mode)
+    try:
+        os.chown(tmp, st.st_uid, st.st_gid)
+    except OSError:
+        pass
+    tmp.replace(path)
 
 
 def cmd_dry_run(build_path: Path) -> int:
     original = build_path.read_bytes()
+    original_text = original.decode("utf-8")
     try:
-        patched = patch_text(original.decode("utf-8"))
+        patched = patch_text(original_text)
     except SystemExit as exc:
         print(exc, file=sys.stderr)
         return 2 if "cdn_link" in str(exc) else 3
     if patched.encode("utf-8") == original:
         print("already-patched")
         return 0
-    py_compile.compile(build_path)  # syntax of original
-    tmp = build_path.with_suffix(".py.legacy-relay-dry-run.tmp")
-    tmp.write_text(patched, encoding="utf-8")
-    try:
-        py_compile.compile(str(tmp), doraise=True)
-    finally:
-        tmp.unlink(missing_ok=True)
+    _validate_syntax(original_text, build_path)
+    _validate_syntax(patched, build_path)
     print("would-patch")
     return 0
 
 
 def cmd_apply(build_path: Path, backup_path: Path | None) -> int:
     original_bytes = build_path.read_bytes()
-    backup_file = backup_path or build_path.with_name(build_path.name + BACKUP_SUFFIX)
-    if not backup_file.exists():
-        backup_file.write_bytes(original_bytes)
+    original_text = original_bytes.decode("utf-8")
+    already_patched = _is_patched(original_text)
 
     try:
-        patched = patch_text(original_bytes.decode("utf-8"))
+        patched_text = patch_text(original_text)
     except SystemExit as exc:
         print(exc, file=sys.stderr)
         return 3
 
-    if patched.encode("utf-8") == original_bytes:
+    if patched_text.encode("utf-8") == original_bytes:
         print("already-patched")
         return 0
 
-    tmp = build_path.with_suffix(".py.legacy-relay-patch.tmp")
-    tmp.write_text(patched, encoding="utf-8")
-    try:
-        py_compile.compile(str(tmp), doraise=True)
-    except py_compile.PyCompileError:
-        tmp.unlink(missing_ok=True)
-        print("error: patched build.py failed py_compile", file=sys.stderr)
-        return 1
+    _validate_syntax(patched_text, build_path)
 
-    mode = build_path.stat().st_mode
-    legacy_relay_replace = tmp.read_bytes()
-    tmp.replace(build_path)
-    build_path.chmod(mode & 0o777)
+    backup_file = backup_path or build_path.with_name(build_path.name + BACKUP_SUFFIX)
+    if not already_patched and not backup_file.exists():
+        backup_file.write_bytes(original_bytes)
+
+    _atomic_write_preserve(build_path, patched_text)
     print("patched")
     return 0
 
 
 def cmd_unpatch(build_path: Path, backup_path: Path | None) -> int:
     backup_file = backup_path or build_path.with_name(build_path.name + BACKUP_SUFFIX)
-    text = build_path.read_text(encoding="utf-8")
-    if MARKER not in text and "_cdn_xray_profiles" not in text:
+    current = build_path.read_text(encoding="utf-8")
+    if not _is_patched(current) and "_cdn_xray_profiles" not in current:
         print("not-patched")
         return 0
-    if not backup_file.is_file():
-        print("error: patched build.py but byte backup is missing", file=sys.stderr)
+
+    try:
+        restored = unpatch_text(current)
+    except SystemExit as exc:
+        print(exc, file=sys.stderr)
         return 1
-    build_path.write_bytes(backup_file.read_bytes())
+
+    _validate_syntax(restored, build_path)
+    if "_cdn_xray_profiles" in restored:
+        print("error: unpatch would leave _cdn_xray_profiles references", file=sys.stderr)
+        return 1
+
+    _atomic_write_preserve(build_path, restored)
+    if backup_file.is_file():
+        backup_file.unlink()
     print("unpatched")
     return 0
 
