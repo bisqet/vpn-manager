@@ -414,3 +414,8 @@ export function panelPublicHealthCheckPath(slug: string): string {
   if (slug === "") return "/api/auth/me";
   return `/${slug}/api/auth/me`;
 }
+
+/** Public HTTPS probe URL; `panelPublicUrl` may already include WEB_BASE_PATH. */
+export function panelPublicHealthCheckUrl(panelPublicUrl: string, slug: string): string {
+  return `${new URL(panelPublicUrl).origin}${panelPublicHealthCheckPath(slug)}`;
+}

@@ -5,6 +5,7 @@ import {
   renderSubscriptionNginxVhost,
   shouldProvisionSubscriptionNginxVhost,
   subscriptionNginxVhostPath,
+  panelPublicHealthCheckUrl,
 } from "./panelNginx";
 
 describe("panelNginx", () => {
@@ -57,6 +58,12 @@ describe("panelNginx", () => {
     expect(subscriptionNginxVhostPath("sub.example.test")).toBe(
       "/etc/nginx/conf.d/vpn-manager-sub-domain.conf",
     );
+  });
+
+  test("panelPublicHealthCheckUrl does not duplicate WEB_BASE_PATH slug", () => {
+    expect(
+      panelPublicHealthCheckUrl("https://panel-transfer.example.test/e2epanel/", "e2epanel"),
+    ).toBe("https://panel-transfer.example.test/e2epanel/api/auth/me");
   });
 
   test("renderPanelNginxVhost includes websocket proxy headers", () => {

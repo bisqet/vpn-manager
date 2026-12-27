@@ -46,6 +46,7 @@ import {
   MGMT_TUNNEL_NGINX_SNIPPET_PATH,
   SUBSCRIPTION_NGINX_VHOST_PATH,
   panelPublicHealthCheckPath,
+  panelPublicHealthCheckUrl,
   parseSubscriptionNginxHostname,
   renderMgmtCdnDedicatedNginxVhost,
   renderSubscriptionNginxVhost,
@@ -1207,9 +1208,8 @@ echo BACKUP_OK`;
     await pushDbSnapshotToTarget(deps, ssh, cutoverSnap, { appPort, webBasePathSlug: slug });
     const rowRes = await remoteExec(deps.sshExec, ssh, renderReadTargetControlPlaneScript(), 60_000);
     const row = parseTargetControlPlaneRow(rowRes.stdout);
-  const publicPath = panelPublicHealthCheckPath(slug);
     const origin = new URL(newPanelUrl).origin;
-    const publicUrl = `${newPanelUrl.replace(/\/$/, "")}${publicPath}`;
+    const publicUrl = panelPublicHealthCheckUrl(newPanelUrl, slug);
     const publicCheck = await deps.localExec({
       cmd: [
         "bash",
