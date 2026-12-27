@@ -14,7 +14,6 @@ export async function panelFenceSchedulerTick(
   masterKey: Uint8Array,
 ): Promise<void> {
   if (!isPrimaryPanel(db)) {
-    stopPanelFenceScheduler();
     return;
   }
   if (panelTransferJobBusy()) return;
@@ -37,7 +36,6 @@ export async function tryPanelFenceSchedulerRun(
   masterKey: Uint8Array,
 ): Promise<boolean> {
   if (!isPrimaryPanel(db)) {
-    stopPanelFenceScheduler();
     return false;
   }
   if (panelTransferJobBusy()) return false;

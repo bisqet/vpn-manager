@@ -7,6 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import App from "./App";
 import { authQueryKey } from "./api/client";
+import { panelTransferStatusQueryKey } from "./api/panelTransfer";
 
 describe("mobile responsive layout & navigation", () => {
   let root: Root | null = null;
@@ -75,6 +76,75 @@ describe("mobile responsive layout & navigation", () => {
     expect(drawer?.textContent).toContain("Routing");
   });
 
+  it("renders standby banner outside vm-shell grid", async () => {
+    globalThis.fetch = (async (url) => {
+      const path = String(url);
+      if (path.includes("/panel-transfer/status")) {
+        return new Response(
+          JSON.stringify({
+            instanceId: "i1",
+            role: "standby",
+            epoch: 3,
+            standbySourceUrl: null,
+            lastFencedAt: null,
+            lastFencedReason: null,
+            lastTransfer: null,
+            lastPromote: null,
+            activeJob: null,
+            standbyMirror: null,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    queryClient.setQueryData(authQueryKey, { user: { id: 1, username: "admin" } });
+    queryClient.setQueryData(["profiles"], []);
+    queryClient.setQueryData(panelTransferStatusQueryKey, {
+      instanceId: "i1",
+      role: "standby",
+      epoch: 3,
+      standbySourceUrl: null,
+      lastFencedAt: null,
+      lastFencedReason: null,
+      lastTransfer: null,
+      lastPromote: null,
+      activeJob: null,
+      standbyMirror: null,
+    });
+
+    await act(async () => {
+      root!.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={["/vpns"]}>
+            <App />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+
+    const banner = container.querySelector(".vm-standby-banner");
+    const shell = container.querySelector(".vm-shell");
+    expect(banner).not.toBeNull();
+    expect(shell).not.toBeNull();
+    expect(shell?.contains(banner)).toBe(false);
+  });
+
   it("responsive.css enforces safe-area padding, 44px touch targets, and 16px mobile inputs", () => {
     const css = readFileSync(join(import.meta.dir, "styles", "responsive.css"), "utf8");
     expect(css).toContain("env(safe-area-inset-bottom");
@@ -82,5 +152,7 @@ describe("mobile responsive layout & navigation", () => {
     expect(css).toContain("font-size: 16px !important");
     expect(css).toContain(".vm-vpn-cards-mobile");
     expect(css).toContain(".vm-modal-dialog");
+    expect(css).toContain(".vm-standby-banner");
+    expect(css).toContain("flex-direction: column");
   });
 });

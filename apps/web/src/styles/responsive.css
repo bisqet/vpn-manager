@@ -18,12 +18,122 @@ pre {
   word-break: break-word;
 }
 
+/* App Shell — banner stacks above grid (full viewport, single scroll) */
+.vm-app-shell {
+  min-height: 100dvh;
+  max-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: #e5e7eb;
+}
+
+.vm-standby-banner {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 16px;
+  background: #fef3c7;
+  border-bottom: 1px solid #f59e0b;
+  color: #92400e;
+  font-size: 0.9rem;
+}
+
+.vm-standby-banner-muted {
+  opacity: 0.9;
+}
+
+.vm-standby-banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+
+.vm-standby-banner-link {
+  color: #b45309;
+  font-weight: 600;
+}
+
+.vm-standby-banner-btn {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: none;
+  background: #b45309;
+  color: #fff;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.vm-standby-banner-btn-secondary {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid #d97706;
+  background: transparent;
+  color: #92400e;
+  cursor: pointer;
+}
+
+.vm-standby-banner-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.vm-standby-banner-error {
+  color: #b91c1c;
+}
+
+.vm-standby-banner-steps {
+  margin: 0;
+  padding-left: 1.25rem;
+  max-height: 220px;
+  overflow-y: auto;
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+.vm-standby-banner-step {
+  margin-bottom: 4px;
+}
+
+.vm-standby-banner-step-meta {
+  display: block;
+  opacity: 0.75;
+  font-size: 0.78rem;
+}
+
+.vm-standby-banner-warnings {
+  margin: 0;
+  padding-left: 1.25rem;
+  font-size: 0.85rem;
+}
+
+@media (min-width: 900px) {
+  .vm-standby-banner {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .vm-standby-banner-steps,
+  .vm-standby-banner-warnings,
+  .vm-standby-banner-error {
+    flex-basis: 100%;
+    width: 100%;
+  }
+}
+
 /* App Shell — Desktop (>= 900px) */
 .vm-shell {
-  min-height: 100dvh;
+  flex: 1;
+  min-height: 0;
   display: grid;
   grid-template-columns: 240px minmax(0, 1fr);
   background: #e5e7eb;
+  overflow: auto;
 }
 
 .vm-sidebar {
@@ -35,7 +145,8 @@ pre {
   border-right: 1px solid #d1d5db;
   position: sticky;
   top: 0;
-  height: 100dvh;
+  align-self: start;
+  max-height: 100%;
   overflow-y: auto;
 }
 
@@ -75,10 +186,22 @@ pre {
 
 /* Tablet & Mobile (< 900px) */
 @media (max-width: 899px) {
+  .vm-app-shell {
+    max-height: 100dvh;
+    min-height: 100dvh;
+    overflow: hidden;
+  }
+
+  .vm-standby-banner-steps {
+    max-height: min(120px, 22dvh);
+  }
+
   .vm-shell {
     display: flex;
     flex-direction: column;
-    min-height: 100dvh;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
     background: #e5e7eb;
   }
 

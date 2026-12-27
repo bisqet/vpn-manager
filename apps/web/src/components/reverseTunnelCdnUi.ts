@@ -27,11 +27,14 @@ export function validateMgmtCdnWebSocketPath(raw: string): string | null {
   if (path === "/" || /^\/+$/.test(path)) {
     return "WebSocket path must not be / (use a path under the site root).";
   }
+  if (path.length > 1 && path.endsWith("/")) {
+    return "Path must not end with a trailing slash.";
+  }
   if (path.includes("//")) {
     return "Path must not contain empty segments (//).";
   }
-  if (path.split("/").some((seg) => seg === "..")) {
-    return "Path must not contain .. segments.";
+  if (path.split("/").some((seg) => seg === ".." || seg === ".")) {
+    return "Path must not contain . or .. segments.";
   }
   if (!/^\/[a-zA-Z0-9._~/-]*$/.test(path)) {
     return "Path may only contain URL-safe characters.";
