@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
+const REPO_ROOT = join(ROOT, "..", "..");
+const XRAY_BIN = join(REPO_ROOT, "tools/xray/xray");
+const HAS_XRAY_BIN = existsSync(XRAY_BIN);
 const INSTALLER = join(ROOT, "install-cdn-xray-profile.sh");
 const FIXTURE_BUILD = join(ROOT, "fixtures", "synthetic_build.py");
 
@@ -36,6 +39,32 @@ const baseConfig = {
   },
 };
 
+type Outbound = {
+  tag: string;
+  protocol: string;
+  settings?: { vnext?: { address?: string; port?: number; users?: { id: string }[] }[] };
+};
+
+function assertProxyVnextShape(profile: Record<string, unknown>): Outbound["settings"] {
+  const outbounds = profile.outbounds as Outbound[] | undefined;
+  if (!Array.isArray(outbounds) || outbounds.length === 0) {
+    throw new Error("profile.outbounds missing or empty");
+  }
+  const proxy = outbounds[0];
+  if (proxy?.protocol !== "vless" || proxy.tag !== "proxy") {
+    throw new Error("first outbound must be vless proxy");
+  }
+  const vnext = proxy.settings?.vnext;
+  if (!Array.isArray(vnext) || vnext.length === 0) {
+    throw new Error("expected settings.vnext on proxy outbound");
+  }
+  const hop = vnext[0];
+  if (!hop?.address || hop.port == null || !hop.users?.[0]?.id) {
+    throw new Error("settings.vnext[0] must include address, port, and user id");
+  }
+  return proxy.settings;
+}
+
 function pyEval(script: string) {
   const r = spawnSync("python3", ["-c", script], { encoding: "utf8" });
   if (r.status !== 0) {
@@ -60,10 +89,11 @@ print(json.dumps(profile))
     expect(profile.observatory).toBeUndefined();
     expect(profile.burstObservatory).toBeUndefined();
     expect(profile.inbounds).toEqual(baseConfig.inbounds);
-    const outbounds = profile.outbounds as { tag: string; protocol: string; settings?: { vnext?: unknown[] } }[];
+    assertProxyVnextShape(profile);
+    const outbounds = profile.outbounds as Outbound[];
     expect(outbounds[0]?.tag).toBe("proxy");
     expect(outbounds[0]?.protocol).toBe("vless");
-    const vnext = (outbounds[0]?.settings?.vnext ?? []) as { address?: string; users?: { id: string }[] }[];
+    const vnext = outbounds[0]?.settings?.vnext ?? [];
     expect(vnext[0]?.address).toBe("cdn.example.test");
     expect(vnext[0]?.users?.[0]?.id).toBe("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
     expect(outbounds.map((o) => o.tag)).toEqual(["proxy", "direct", "block"]);
@@ -78,6 +108,62 @@ print(json.dumps(profile))
     }
   });
 
+  test.skipIf(!HAS_XRAY_BIN)("generated CDN profile passes xray run -test", () => {
+    const xrayValidationBase = {
+      ...baseConfig,
+      observatory: undefined,
+      burstObservatory: undefined,
+      routing: {
+        domainStrategy: "IPIfNonMatch",
+        rules: [
+          { type: "field", ip: ["10.0.0.0/8"], outboundTag: "direct" },
+          { type: "field", domain: ["cdn.example.test"], outboundTag: "proxy" },
+        ],
+      },
+    };
+    const out = pyEval(`
+import copy, json, sys, tempfile, os, subprocess
+sys.path.insert(0, ${JSON.stringify(ROOT)})
+from cdn_xray_profile import build_cdn_xray_profile
+base = json.loads(${JSON.stringify(JSON.stringify(xrayValidationBase))})
+link = ${JSON.stringify(SYNTHETIC_LINK)}
+profile = build_cdn_xray_profile(base, link, "CDN fallback")
+outbounds = profile.get("outbounds") or []
+vnext = (outbounds[0].get("settings") or {}).get("vnext") if outbounds else None
+if not vnext:
+    raise SystemExit("expected settings.vnext on proxy outbound")
+
+def for_xray_test(cfg):
+    cfg = copy.deepcopy(cfg)
+    for ob in cfg.get("outbounds") or []:
+        if ob.get("protocol") != "vless":
+            continue
+        st = ob.get("settings") or {}
+        hop_list = st.get("vnext")
+        if not hop_list:
+            continue
+        hop = hop_list[0]
+        user = (hop.get("users") or [{}])[0]
+        ob["settings"] = {
+            "address": hop["address"],
+            "port": hop["port"],
+            "id": user.get("id"),
+            "encryption": user.get("encryption", "none"),
+        }
+    return cfg
+
+path = tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False)
+path.write(json.dumps(for_xray_test(profile)))
+path.close()
+bin = ${JSON.stringify(XRAY_BIN)}
+proc = subprocess.run([bin, "run", "-test", "-c", path.name], capture_output=True, text=True)
+os.unlink(path.name)
+if proc.returncode != 0:
+    raise SystemExit(proc.stderr or proc.stdout or "xray -test failed")
+print("ok")
+`);
+    expect(out.trim()).toBe("ok");
+  });
 });
 
 describe("install-cdn-xray-profile.sh", () => {

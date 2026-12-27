@@ -32,10 +32,12 @@ cmd_install() {
   fi
 
   local had_module=0 module_backup=""
+  local had_build_backup=0
   if [[ -f "$module_dst" ]]; then
     had_module=1
     module_backup="$(legacy_relay_stage_backup "$module_dst")"
   fi
+  [[ -f "$backup_path" ]] && had_build_backup=1
 
   cleanup_failed_fresh_install() {
     if ((had_module == 0)); then
@@ -44,14 +46,19 @@ cmd_install() {
       legacy_relay_restore_backup "$module_dst" "$module_backup"
       legacy_relay_remove_backup "$module_backup"
     fi
-    rm -f "$backup_path"
+    if ((had_build_backup == 0)); then
+      rm -f "$backup_path"
+    fi
   }
 
-  cp -a "${SCRIPT_DIR}/cdn_xray_profile.py" "$module_dst"
+  legacy_relay_copy_preserving_ref "${SCRIPT_DIR}/cdn_xray_profile.py" "$module_dst" "$build_py"
   if ! python3 "$PATCH_PY" "$build_py" --backup "$backup_path"; then
     echo "error: failed to patch build.py" >&2
     cleanup_failed_fresh_install
     exit 1
+  fi
+  if [[ -n "$module_backup" ]]; then
+    legacy_relay_remove_backup "$module_backup"
   fi
   echo "patched; installed cdn_xray_profile.py -> ${module_dst}"
 }
