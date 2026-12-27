@@ -12,7 +12,10 @@ import {
   findVpnUserIdBySubscriptionToken,
   insertVpnUserWithToken,
 } from "../../../apps/server/src/db/vpnUserTokens";
-import { finalizeDatabaseSecrets } from "../../../apps/server/src/db/migrateSecretFields";
+import {
+  ensureHashColumns,
+  finalizeDatabaseSecrets,
+} from "../../../apps/server/src/db/migrateSecretFields";
 
 const E2E_ADMIN_USER = "panel-e2e-admin";
 const E2E_ADMIN_PASS = "panel-e2e-admin-pass";
@@ -40,6 +43,7 @@ const db = new Database(dbPath);
 db.exec("PRAGMA foreign_keys = ON;");
 migrate(db);
 attachFieldCodec(db, masterKey);
+ensureHashColumns(db);
 
 db.query(`UPDATE app_settings SET vpn_ssh_enabled = 1 WHERE id = 1`).run();
 

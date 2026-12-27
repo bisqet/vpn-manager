@@ -50,7 +50,7 @@ function migrationAlreadyApplied(db: Database): boolean {
   return Boolean(row);
 }
 
-function ensureHashColumns(db: Database): void {
+export function ensureHashColumns(db: Database): void {
   const vpnCols = new Set(
     db.query<{ name: string }, []>("PRAGMA table_info(vpn_users)").all().map((r) => r.name),
   );
