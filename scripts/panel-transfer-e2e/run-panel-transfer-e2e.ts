@@ -197,19 +197,34 @@ async function prepareRepoMount(dest: string): Promise<string> {
   return dest;
 }
 
-async function stageHostPanelFiles() {
+async function renderHostEtcDir(destDir: string): Promise<string> {
+  await mkdir(destDir, { recursive: true });
+  const envTemplate = await readFile(join(FIXTURES_HOST_ETC, "vpn-manager/env"), "utf8");
+  await writeFile(
+    join(destDir, "env"),
+    envTemplate.replaceAll("__E2E_MASTER_KEY_HEX__", MASTER_KEY_HEX),
+  );
+  await cp(join(FIXTURES_HOST_ETC, "vpn-manager/start.ts"), join(destDir, "start.ts"));
+  await cp(
+    join(FIXTURES_HOST_ETC, "vpn-manager/vpn-manager.service"),
+    join(destDir, "vpn-manager.service"),
+  );
+  return destDir;
+}
+
+async function stageHostPanelFiles(renderedDir: string) {
   log("Staging /etc/vpn-manager fixtures (sudo)…");
   await runCmd(["sudo", "mkdir", "-p", "/etc/vpn-manager", "/etc/systemd/system"]);
   await runCmd([
     "sudo",
     "cp",
-    join(FIXTURES_HOST_ETC, "vpn-manager/env"),
+    join(renderedDir, "env"),
     "/etc/vpn-manager/env",
   ]);
   await runCmd([
     "sudo",
     "cp",
-    join(FIXTURES_HOST_ETC, "vpn-manager/start.ts"),
+    join(renderedDir, "start.ts"),
     "/etc/vpn-manager/start.ts",
   ]);
   await runCmd([
@@ -227,7 +242,7 @@ async function stageHostPanelFiles() {
   await runCmd([
     "sudo",
     "cp",
-    join(FIXTURES_HOST_ETC, "systemd/vpn-manager.service"),
+    join(renderedDir, "vpn-manager.service"),
     "/etc/systemd/system/vpn-manager.service",
   ]);
 }
@@ -265,7 +280,11 @@ async function upsertTargetProfile(
   return row.id;
 }
 
-function buildDeps(dbPath: string, sshExec: SshExecFn): PanelTransferDeps {
+function buildDeps(
+  dbPath: string,
+  sshExec: SshExecFn,
+  sourceConfigDir: string,
+): PanelTransferDeps {
   const patched = withExitCodeAlias(sshExec);
   const baseCopy = buildCopyFileToRemoteViaSsh(patched);
   const copyFileToRemote: PanelTransferDeps["copyFileToRemote"] = async (args) => {
@@ -304,7 +323,7 @@ function buildDeps(dbPath: string, sshExec: SshExecFn): PanelTransferDeps {
     copyFileToRemote,
     repoRoot: REPO_ROOT,
     localAppPort: 3000,
-    sourceConfigDir: join(FIXTURES_HOST_ETC, "vpn-manager"),
+    sourceConfigDir,
   });
 }
 
@@ -350,6 +369,7 @@ async function main() {
 
   const workDir = join("/tmp", `panel-transfer-e2e-${Date.now()}`);
   await mkdir(workDir, { recursive: true });
+  const hostEtcDir = await renderHostEtcDir(join(workDir, "host-etc"));
   const standbyMount = await prepareRepoMount(join(workDir, "standby-tree"));
   const transferMount = await prepareRepoMount(join(workDir, "transfer-tree"));
   const composeEnvFile = join(workDir, "compose.env");
@@ -384,7 +404,7 @@ async function main() {
     await waitForSsh(patched, TARGETS.standby.sshHost, TARGETS.standby.sshPort);
     await waitForSsh(patched, TARGETS.transfer.sshHost, TARGETS.transfer.sshPort);
 
-    await stageHostPanelFiles();
+    await stageHostPanelFiles(hostEtcDir);
     await createLabDatabase(standbyDb);
     const standbyProfileId = await upsertTargetProfile(
       standbyDb,
@@ -394,7 +414,7 @@ async function main() {
     );
 
     const standbyDbHandle = new Database(standbyDb);
-    const standbyDeps = buildDeps(standbyDb, sshExec);
+    const standbyDeps = buildDeps(standbyDb, sshExec, hostEtcDir);
 
     log("Running configureStandbyMirror (real SSH)…");
     const mirror = await configureStandbyMirror(standbyDbHandle, standbyDeps, {
@@ -414,7 +434,7 @@ async function main() {
     log(`configureStandbyMirror OK → ${mirror.standbyPanelUrl}`);
 
     const syncDb = new Database(standbyDb);
-    const syncDeps = buildDeps(standbyDb, sshExec);
+    const syncDeps = buildDeps(standbyDb, sshExec, hostEtcDir);
     log("Running syncStandbySnapshotOnce (pushDbSnapshot + WAL-safe swap)…");
     const sync = await syncStandbySnapshotOnce(syncDb, syncDeps);
     syncDb.close();
@@ -437,7 +457,7 @@ async function main() {
     );
 
     const transferDbHandle = new Database(transferDb);
-    const transferDeps = buildDeps(transferDb, sshExec);
+    const transferDeps = buildDeps(transferDb, sshExec, hostEtcDir);
 
     log("Running executePanelTransfer (real SSH, retireSource=false)…");
     const xfer = await executePanelTransfer(transferDbHandle, transferDeps, {
