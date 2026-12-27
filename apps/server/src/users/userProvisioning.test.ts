@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { SESSION_COOKIE } from "../auth/cookie";
-import { migrate } from "../db/migrate";
+import { migrateTestDatabase } from "../db/testDatabase";
 import type { Env } from "../env";
 import { createApp } from "../index";
 import * as relaySubscriberApply from "../relay/relaySubscriberApply";
 import { grantUserChainAccess, scheduleBackgroundChainSync } from "./userProvisioning";
+import { seedVpnUser } from "../testHelpers/protectedSeed";
+import { seedTestSession } from "../testHelpers/session";
 
 const env: Env = {
   port: 3000,
@@ -19,13 +21,9 @@ describe("userProvisioning background relay sync", () => {
   beforeEach(() => {
     db = new Database(":memory:");
     db.exec("PRAGMA foreign_keys = ON;");
-    migrate(db);
+    migrateTestDatabase(db, env.masterKey);
     db.query("INSERT INTO users (username, password_hash) VALUES (?, ?)").run("alice", "hash");
-    db.query("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)").run(
-      "session-token",
-      1,
-      Date.now() + 60_000,
-    );
+    seedTestSession(db, { token: "session-token", userId: 1, expiresAt: Date.now() + 60_000 });
   });
 
   function seedProfile(label: string, host: string) {
@@ -83,10 +81,7 @@ describe("userProvisioning background relay sync", () => {
 
     const userId = crypto.randomUUID();
     const token = crypto.randomUUID();
-    db.query(
-      `INSERT INTO vpn_users (id, name, subscription_token, enabled, traffic_limit_bytes, expire_at)
-       VALUES (?, ?, ?, 1, 0, 0)`,
-    ).run(userId, "Bob", token);
+    seedVpnUser(db, { id: userId, name: "Bob", subscriptionToken: token });
 
     const applySpy = spyOn(relaySubscriberApply, "applyRelayPairAfterSubscriberChange").mockImplementation(
       async () => {
@@ -140,10 +135,7 @@ describe("userProvisioning background relay sync", () => {
 
     const userId = crypto.randomUUID();
     const token = crypto.randomUUID();
-    db.query(
-      `INSERT INTO vpn_users (id, name, subscription_token, enabled, traffic_limit_bytes, expire_at)
-       VALUES (?, ?, ?, 1, 0, 0)`,
-    ).run(userId, "Carol", token);
+    seedVpnUser(db, { id: userId, name: "Carol", subscriptionToken: token });
 
     const pending = await grantUserChainAccess({
       db,

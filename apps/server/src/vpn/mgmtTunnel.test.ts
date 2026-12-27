@@ -110,7 +110,7 @@ describe("mgmtTunnelConfig & DB", () => {
     expect(realityIn?.listen).toBe("0.0.0.0");
     expect(realityIn?.port).toBe(24443);
     expect((realityIn?.settings as { clients: Array<{ id: string; reverse: { tag: string } }> }).clients).toEqual([
-      { id: t1.client_uuid, reverse: { tag: `portal-${p1}` } },
+      { id: t1.clientUuid, reverse: { tag: `portal-${p1}` } },
     ]);
 
     const cdnIn = portal.inbounds.find((i) => i.tag === "mgmt-cdn-in-24444");
@@ -121,7 +121,7 @@ describe("mgmtTunnelConfig & DB", () => {
 
     // Bridge configs
     const cdnClients = (cdnIn?.settings as { clients: Array<{ id: string; reverse: { tag: string } }> }).clients;
-    expect(cdnClients).toEqual([{ id: t2.client_uuid, reverse: { tag: `portal-${p2}` } }]);
+    expect(cdnClients).toEqual([{ id: t2.clientUuid, reverse: { tag: `portal-${p2}` } }]);
 
     const b1 = renderMgmtBridgeXrayConfig({ tunnel: t1, sshPort: 22, panel });
     expect(b1.reverse).toBeUndefined();
@@ -156,7 +156,7 @@ describe("mgmtTunnelConfig & DB", () => {
     // Bootstrap script never contains SSH password
     const script = renderMgmtBridgeBootstrapScript({ tunnel: t1, sshPort: 22, panel });
     expect(script).toContain("vpn-manager-mgmt-bridge.service");
-    expect(script).toContain(t1.client_uuid);
+    expect(script).toContain(t1.clientUuid);
     expect(script).not.toContain("test-secret-pw");
 
     const inline = renderMgmtBootstrapInlineCommand(script);

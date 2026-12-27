@@ -124,7 +124,7 @@ export function renderMgmtPortalXrayConfig(
     });
 
     if (t.mode === "vless-reality") {
-      realityClients.push({ id: t.client_uuid, reverse: { tag: portalTag } });
+      realityClients.push({ id: t.clientUuid, reverse: { tag: portalTag } });
       realityTunnels.push(t);
     } else if (t.mode === "cdn-ws") {
       const originPort = t.cdn_origin_port ?? panel.cdnOriginPort ?? DEFAULT_MGMT_CDN_ORIGIN_PORT;
@@ -141,7 +141,7 @@ export function renderMgmtPortalXrayConfig(
         };
         cdnGroups.set(key, group);
       }
-      group.clients.push({ id: t.client_uuid, reverse: { tag: portalTag } });
+      group.clients.push({ id: t.clientUuid, reverse: { tag: portalTag } });
       group.tunnels.push(t);
     }
   }
@@ -252,7 +252,7 @@ export function renderMgmtBridgeXrayConfig(args: {
       tag: "tunnel",
       address: panelHost,
       port: realityPort,
-      id: tunnel.client_uuid,
+      id: tunnel.clientUuid,
       reverse: { tag: bridgeTag },
       streamSettings: withMgmtReverseTunnelTcpSockopt({
         network: "tcp",
@@ -277,7 +277,7 @@ export function renderMgmtBridgeXrayConfig(args: {
       tag: "tunnel",
       address: cdnDomain,
       port: 443,
-      id: tunnel.client_uuid,
+      id: tunnel.clientUuid,
       reverse: { tag: bridgeTag },
       streamSettings: withMgmtReverseTunnelTcpSockopt({
         network: "ws",

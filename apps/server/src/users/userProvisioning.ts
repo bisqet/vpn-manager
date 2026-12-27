@@ -1,4 +1,12 @@
 import type { Database } from "bun:sqlite";
+import {
+  findRelaySubscriberIdByToken,
+  getRelaySubscriberRowById,
+  insertRelaySubscriber,
+  listVpnUsersWithSubscriptionTokens,
+  updateRelaySubscriberArtifacts,
+  updateRelaySubscriberToken,
+} from "../db/relaySubscriberSecrets";
 import { ensureVisionRealityMaterial } from "../relay/keys";
 import { buildRelaySubscriberArtifacts } from "../relay/relayExitSubscriptionBuild";
 import { decryptRelaySecrets, encryptRelaySecrets } from "../relay/relaySecretsCrypto";
@@ -14,6 +22,7 @@ import {
 import { enrichRelaySubscriberArtifacts } from "../relay/relaySubscriberRealityEnrich";
 import { relayPairConfigSchema, type RelayPairConfig } from "../relay/types";
 import type { SshExecFn } from "../vpn/sshExec";
+import { mapVpnUserRowWithToken } from "../db/vpnUserTokens";
 
 export type ChainSyncResult = {
   chainId: number;
@@ -77,10 +86,8 @@ export function findRelayPairForChain(db: Database, chainId: number): PairForCha
 }
 
 function pickAvailableSubscriberToken(db: Database, preferredToken: string): string {
-  const existing = db
-    .query<{ id: number }, [string]>("SELECT id FROM relay_subscribers WHERE token = ?")
-    .get(preferredToken);
-  if (!existing) {
+  const existing = findRelaySubscriberIdByToken(db, preferredToken);
+  if (existing === null) {
     return preferredToken;
   }
   return crypto.randomUUID();
@@ -320,24 +327,16 @@ export async function grantUserChainAccess(input: {
   if (subId === null) {
     const subToken = pickAvailableSubscriberToken(db, userSubscriptionToken);
     const artifacts = await buildArtifactsForPair(db, masterKey, pair, userName, subToken);
-    const inserted = db
-      .query<{ id: number }, [number, string, string, string, string, string, string | null, number]>(
-        `INSERT INTO relay_subscribers
-          (relay_pair_id, display_name, token, links_b64_lines, xray_json, singbox_json, clash_json, disabled)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         RETURNING id`,
-      )
-      .get(
-        pair.pair_id,
-        userName,
-        subToken,
-        artifacts.linksB64Lines,
-        artifacts.xrayJson,
-        artifacts.singboxJson,
-        artifacts.clashJson,
-        userEnabled ? 0 : 1,
-      );
-    subId = inserted!.id;
+    subId = insertRelaySubscriber(db, {
+      relayPairId: pair.pair_id,
+      displayName: userName,
+      token: subToken,
+      linksB64Lines: artifacts.linksB64Lines,
+      xrayJson: artifacts.xrayJson,
+      singboxJson: artifacts.singboxJson,
+      clashJson: artifacts.clashJson,
+      disabled: userEnabled ? 0 : 1,
+    });
     db.query(
       `INSERT INTO vpn_user_chains (user_id, chain_id, relay_subscriber_id)
        VALUES (?, ?, ?)
@@ -386,6 +385,21 @@ export async function provisionPendingRelaySubscribersForChain(input: {
   const results: ChainSyncResult[] = [];
   for (const row of pending) {
     try {
+      const withToken = mapVpnUserRowWithToken(input.db, {
+        id: row.user_id,
+        name: row.name,
+        subscription_token: row.subscription_token,
+        enabled: row.enabled,
+        upload_bytes: 0,
+        download_bytes: 0,
+        traffic_limit_bytes: 0,
+        expire_at: 0,
+        last_seen_at: null,
+        online_connections: 0,
+        stats_updated_at: null,
+        created_at: "",
+        updated_at: "",
+      });
       results.push(
         await grantUserChainAccess({
           db: input.db,
@@ -393,7 +407,7 @@ export async function provisionPendingRelaySubscribersForChain(input: {
           sshExec: input.sshExec,
           userId: row.user_id,
           userName: row.name,
-          userSubscriptionToken: row.subscription_token,
+          userSubscriptionToken: withToken.subscription_token,
           userEnabled: row.enabled === 1,
           chainId: input.chainId,
           deferRelayApply: input.deferRelayApply,
@@ -447,13 +461,9 @@ export async function revokeUserChainAccess(input: {
     };
   }
 
-  const subRow = db
-    .query<{ id: number; relay_pair_id: number; token: string; display_name: string }, [number]>(
-      "SELECT id, relay_pair_id, token, display_name FROM relay_subscribers WHERE id = ?",
-    )
-    .get(link.relay_subscriber_id);
+  const subRow = getRelaySubscriberRowById(db, link.relay_subscriber_id);
 
-  if (!subRow) {
+  if (!subRow?.id || !subRow.relay_pair_id) {
     return {
       chainId,
       chainName,
@@ -463,13 +473,13 @@ export async function revokeUserChainAccess(input: {
   }
 
   const pair = findRelayPairForChain(db, chainId);
-  db.query("DELETE FROM relay_subscribers WHERE id = ?").run(subRow.id);
+  db.query("DELETE FROM relay_subscribers WHERE id = ?").run(subRow.id!);
 
   if (!pair) {
     return {
       chainId,
       chainName,
-      relayPairId: subRow.relay_pair_id,
+      relayPairId: subRow.relay_pair_id!,
       status: "no_relay",
     };
   }
@@ -481,7 +491,7 @@ export async function revokeUserChainAccess(input: {
     pair,
     mutation: {
       kind: "remove",
-      subId: subRow.id,
+      subId: subRow.id!,
       token: subRow.token,
       displayName: subRow.display_name,
     },
@@ -547,12 +557,8 @@ export async function rotateUserTokensOnChains(input: {
   for (let i = 0; i < links.length; i++) {
     const link = links[i]!;
     if (!link.relay_subscriber_id) continue;
-    const subRow = db
-      .query<{ id: number; token: string }, [number]>(
-        "SELECT id, token FROM relay_subscribers WHERE id = ?",
-      )
-      .get(link.relay_subscriber_id);
-    if (!subRow) continue;
+    const subRow = getRelaySubscriberRowById(db, link.relay_subscriber_id);
+    if (!subRow?.id) continue;
     const pair = findRelayPairForChain(db, link.chain_id);
     if (!pair) continue;
 
@@ -560,19 +566,16 @@ export async function rotateUserTokensOnChains(input: {
     const nextToken =
       i === 0 ? pickAvailableSubscriberToken(db, newSubscriptionToken) : crypto.randomUUID();
     const artifacts = await buildArtifactsForPair(db, masterKey, pair, userName, nextToken);
+    updateRelaySubscriberToken(db, subRow.id, nextToken);
     db.query(
-      `UPDATE relay_subscribers
-       SET token = ?, display_name = ?, links_b64_lines = ?, xray_json = ?, singbox_json = ?, clash_json = ?, updated_at = datetime('now')
-       WHERE id = ?`,
-    ).run(
-      nextToken,
-      userName,
-      artifacts.linksB64Lines,
-      artifacts.xrayJson,
-      artifacts.singboxJson,
-      artifacts.clashJson,
-      subRow.id,
-    );
+      `UPDATE relay_subscribers SET display_name = ?, updated_at = datetime('now') WHERE id = ?`,
+    ).run(userName, subRow.id);
+    updateRelaySubscriberArtifacts(db, subRow.id, {
+      linksB64Lines: artifacts.linksB64Lines,
+      xrayJson: artifacts.xrayJson,
+      singboxJson: artifacts.singboxJson,
+      clashJson: artifacts.clashJson,
+    });
 
     results.push(
       await syncRelayPairMutation({

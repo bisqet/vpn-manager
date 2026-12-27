@@ -19,6 +19,7 @@ import { getPanelControlPlane, setPanelRole } from "./controlPlaneDb";
 import type { SshExecFn } from "../vpn/sshExec";
 import { createApp } from "../index";
 import { SESSION_COOKIE } from "../auth/cookie";
+import { seedTestSession } from "../testHelpers/session";
 
 const masterKey = new Uint8Array(32).fill(9);
 
@@ -397,11 +398,7 @@ describe("standby middleware", () => {
     const db = new Database(":memory:");
     migrate(db);
     db.query("INSERT INTO users (username, password_hash) VALUES (?, ?)").run("admin", "h");
-    db.query("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)").run(
-      "sess",
-      1,
-      Date.now() + 60_000,
-    );
+    seedTestSession(db, { token: "sess", userId: 1, expiresAt: Date.now() + 60_000 });
     setPanelRole(db, { role: "standby", standbySourceUrl: "https://active.example.test/" });
     const fakeSsh: SshExecFn = async () => ({ code: 0, stdout: "{}", stderr: "" });
     const app = createApp(

@@ -12,6 +12,7 @@ import { DEFAULT_TEST_SECURITY } from "./config";
 import { totpCode, verifyTotpCode } from "./totp";
 import { ipMatchesAllowlist } from "./ipAllowlist";
 import { checkLoginRateLimit, recordLoginAudit } from "./loginProtection";
+import { seedTestSession } from "../testHelpers/session";
 
 const masterKey = new Uint8Array(32).fill(7);
 
@@ -184,11 +185,7 @@ describe("security hardening", () => {
       // Authenticated session can access home and deep SPA routes
       await seedUser(db, "spauser", "password123");
       const userRow = db.query<{ id: number }, [string]>("SELECT id FROM users WHERE username = ?").get("spauser")!;
-      db.query("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)").run(
-        "spa-session-token",
-        userRow.id,
-        Date.now() + 60_000,
-      );
+      seedTestSession(db, { token: "spa-session-token", userId: userRow.id, expiresAt: Date.now() + 60_000 });
       const authHeaders = { Cookie: `${SESSION_COOKIE}=spa-session-token` };
 
       const home = await app.request(`http://127.0.0.1/${slug}/`, { headers: authHeaders });
@@ -304,10 +301,7 @@ describe("login audit via settings API", () => {
     migrate(db);
     putTestAppSettings(db, { acmeEmail: "", vpnSshEnabled: false, sshKnownHostsFile: null });
     await seedUser(db, "admin", "pass");
-    db.run("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, 1, ?)", [
-      "tok",
-      Date.now() + 60_000,
-    ]);
+    seedTestSession(db, { token: "tok", userId: 1, expiresAt: Date.now() + 60_000, });
     recordLoginAudit(db, {
       ip: "203.0.113.1",
       username: "admin",
@@ -349,14 +343,8 @@ describe("POST /api/auth/credentials", () => {
     migrate(db);
     putTestAppSettings(db, { acmeEmail: "", vpnSshEnabled: false, sshKnownHostsFile: null });
     await seedUser(db, "admin", "old-pass-12");
-    db.run("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, 1, ?)", [
-      "session-old",
-      Date.now() + 60_000,
-    ]);
-    db.run("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, 1, ?)", [
-      "session-other",
-      Date.now() + 60_000,
-    ]);
+    seedTestSession(db, { token: "session-old", userId: 1, expiresAt: Date.now() + 60_000, });
+    seedTestSession(db, { token: "session-other", userId: 1, expiresAt: Date.now() + 60_000, });
   });
 
   test("returns 401 when not authenticated", async () => {

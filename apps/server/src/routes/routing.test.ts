@@ -4,6 +4,7 @@ import { SESSION_COOKIE } from "../auth/cookie";
 import type { Env } from "../env";
 import { createApp } from "../index";
 import { migrate } from "../db/migrate";
+import { seedTestSession } from "../testHelpers/session";
 
 const env: Env = {
   port: 3000,
@@ -19,11 +20,7 @@ describe("routingRoutes", () => {
     db.exec("PRAGMA foreign_keys = ON;");
     migrate(db);
     db.query("INSERT INTO users (username, password_hash) VALUES (?, ?)").run("alice", "hash");
-    db.query("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)").run(
-      "session-token",
-      1,
-      Date.now() + 60_000,
-    );
+    seedTestSession(db, { token: "session-token", userId: 1, expiresAt: Date.now() + 60_000 });
   });
 
   function authHeaders(contentType = false) {

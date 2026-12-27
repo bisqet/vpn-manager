@@ -1,4 +1,7 @@
 import type { Database } from "bun:sqlite";
+import { getFieldCodec } from "./fieldCodec";
+import { decodeRelaySubscriberToken } from "./relaySubscriberSecrets";
+import { findVpnUserIdBySubscriptionToken, insertVpnUserWithToken } from "./vpnUserTokens";
 
 type SubBackfillRow = {
   id: number;
@@ -36,6 +39,9 @@ function findChainIdForHopPair(
  * preserving each subscriber's existing token as their unified subscription_token when unused.
  */
 export function backfillVpnUsersFromRelaySubscribers(db: Database): void {
+  if (!getFieldCodec(db)) {
+    return;
+  }
   const hasRelaySubs = db
     .query<{ name: string }, []>(
       "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'relay_subscribers'",
@@ -64,23 +70,21 @@ export function backfillVpnUsersFromRelaySubscribers(db: Database): void {
       continue;
     }
 
-    const existingByToken = db
-      .query<{ id: string }, [string]>(
-        "SELECT id FROM vpn_users WHERE subscription_token = ?",
-      )
-      .get(sub.token);
+    const plainToken = decodeRelaySubscriberToken(db, sub.token);
+    const existingId = findVpnUserIdBySubscriptionToken(db, plainToken);
 
     let userId: string;
-    if (existingByToken) {
-      userId = existingByToken.id;
+    if (existingId) {
+      userId = existingId;
     } else {
       userId = crypto.randomUUID();
-      db.query(
-        `INSERT INTO vpn_users (id, name, subscription_token, enabled)
-         VALUES (?, ?, ?, ?)`,
-      ).run(userId, sub.display_name, sub.token, sub.disabled ? 0 : 1);
+      insertVpnUserWithToken(db, {
+        id: userId,
+        name: sub.display_name,
+        subscriptionToken: plainToken,
+        enabled: sub.disabled === 0,
+      });
     }
-
     db.query(
       `INSERT INTO vpn_user_chains (user_id, chain_id, relay_subscriber_id)
        VALUES (?, ?, ?)
@@ -109,5 +113,4 @@ CREATE TABLE IF NOT EXISTS vpn_user_chains (
   PRIMARY KEY (user_id, chain_id)
 );
 `);
-  backfillVpnUsersFromRelaySubscribers(db);
 }

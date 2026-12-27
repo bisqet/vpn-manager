@@ -2,6 +2,11 @@ import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { decryptVpnPassword, encryptVpnPassword } from "../crypto/vpnSecret";
 import { generateRealityClientMaterial } from "../xui/realityKeyMaterial";
+import {
+  decodeMgmtTunnelClientUuid,
+  encodeMgmtTunnelClientUuid,
+  MGMT_TUNNEL_CLIENT_UUID_COL,
+} from "./mgmtTunnelClientUuid";
 
 export type MgmtTunnelMode = "none" | "vless-reality" | "cdn-ws";
 
@@ -36,13 +41,12 @@ type PanelSettingsRow = {
   updated_at: string;
 };
 
-export type ProfileMgmtTunnelRow = {
+type ProfileMgmtTunnelStoredRow = {
   id: number;
   profile_id: number;
   mode: MgmtTunnelMode;
   enabled: number;
   local_port: number;
-  client_uuid: string;
   reverse_domain: string;
   panel_host: string | null;
   reality_port: number | null;
@@ -53,6 +57,22 @@ export type ProfileMgmtTunnelRow = {
   created_at: string;
   updated_at: string;
 };
+
+export type ProfileMgmtTunnelRow = ProfileMgmtTunnelStoredRow & {
+  clientUuid: string;
+};
+
+function mapProfileMgmtTunnelRow(
+  db: Database,
+  row: ProfileMgmtTunnelStoredRow & Record<string, string>,
+): ProfileMgmtTunnelRow {
+  const storedUuid = row[MGMT_TUNNEL_CLIENT_UUID_COL]!;
+  const { [MGMT_TUNNEL_CLIENT_UUID_COL]: _drop, ...rest } = row;
+  return {
+    ...(rest as ProfileMgmtTunnelStoredRow),
+    clientUuid: decodeMgmtTunnelClientUuid(db, storedUuid),
+  };
+}
 
 export type ProfileMgmtTunnelDto = {
   profileId: number;
@@ -217,20 +237,13 @@ export function updateEnabledMgmtTunnelPanelHosts(db: Database, panelHost: strin
   ).run(panelHost);
 }
 
-export function getProfileMgmtTunnel(
-  db: Database,
-  profileId: number,
-): ProfileMgmtTunnelRow | null {
-  return (
-    db
-      .query<ProfileMgmtTunnelRow, [number]>(
-        `SELECT
+const MGMT_TUNNEL_SELECT = `
           id,
           profile_id,
           mode,
           enabled,
           local_port,
-          client_uuid,
+          ${MGMT_TUNNEL_CLIENT_UUID_COL},
           reverse_domain,
           panel_host,
           reality_port,
@@ -239,37 +252,31 @@ export function getProfileMgmtTunnel(
           cdn_path,
           cdn_origin_port,
           created_at,
-          updated_at
+          updated_at`;
+
+export function getProfileMgmtTunnel(
+  db: Database,
+  profileId: number,
+): ProfileMgmtTunnelRow | null {
+  const raw = db
+    .query<ProfileMgmtTunnelStoredRow & Record<string, string>, [number]>(
+      `SELECT ${MGMT_TUNNEL_SELECT}
          FROM vpn_profile_mgmt_tunnels
          WHERE profile_id = ?`,
-      )
-      .get(profileId) ?? null
-  );
+    )
+    .get(profileId);
+  return raw ? mapProfileMgmtTunnelRow(db, raw) : null;
 }
 
 export function listAllProfileMgmtTunnels(db: Database): ProfileMgmtTunnelRow[] {
   return db
-    .query<ProfileMgmtTunnelRow, []>(
-      `SELECT
-        id,
-        profile_id,
-        mode,
-        enabled,
-        local_port,
-        client_uuid,
-        reverse_domain,
-        panel_host,
-        reality_port,
-        reality_sni,
-        cdn_domain,
-        cdn_path,
-        cdn_origin_port,
-        created_at,
-        updated_at
+    .query<ProfileMgmtTunnelStoredRow & Record<string, string>, []>(
+      `SELECT ${MGMT_TUNNEL_SELECT}
        FROM vpn_profile_mgmt_tunnels
        ORDER BY profile_id ASC`,
     )
-    .all();
+    .all()
+    .map((row) => mapProfileMgmtTunnelRow(db, row));
 }
 
 export type EnabledTunnelWithSshPort = ProfileMgmtTunnelRow & {
@@ -278,14 +285,17 @@ export type EnabledTunnelWithSshPort = ProfileMgmtTunnelRow & {
 
 export function listEnabledMgmtTunnelsWithSshPort(db: Database): EnabledTunnelWithSshPort[] {
   return db
-    .query<EnabledTunnelWithSshPort, []>(
+    .query<
+      ProfileMgmtTunnelStoredRow & Record<string, string> & { ssh_port: number },
+      []
+    >(
       `SELECT
         t.id,
         t.profile_id,
         t.mode,
         t.enabled,
         t.local_port,
-        t.client_uuid,
+        t.${MGMT_TUNNEL_CLIENT_UUID_COL},
         t.reverse_domain,
         t.panel_host,
         t.reality_port,
@@ -301,7 +311,11 @@ export function listEnabledMgmtTunnelsWithSshPort(db: Database): EnabledTunnelWi
        WHERE t.enabled = 1 AND t.mode != 'none'
        ORDER BY t.profile_id ASC`,
     )
-    .all();
+    .all()
+    .map((row) => {
+      const { ssh_port, ...tunnel } = row;
+      return { ...mapProfileMgmtTunnelRow(db, tunnel), ssh_port };
+    });
 }
 
 export function allocateMgmtTunnelLocalPort(db: Database): number {
@@ -361,7 +375,8 @@ export function upsertProfileMgmtTunnel(
   }
 
   const localPort = allocateMgmtTunnelLocalPort(db);
-  const clientUuid = crypto.randomUUID();
+  const clientUuidPlain = crypto.randomUUID();
+  const clientUuidStored = encodeMgmtTunnelClientUuid(db, clientUuidPlain);
   const reverseDomain = `srv-${input.profileId}.mgmt.internal`;
 
   db.query(
@@ -370,7 +385,7 @@ export function upsertProfileMgmtTunnel(
       mode,
       enabled,
       local_port,
-      client_uuid,
+      ${MGMT_TUNNEL_CLIENT_UUID_COL},
       reverse_domain,
       panel_host,
       reality_port,
@@ -383,7 +398,7 @@ export function upsertProfileMgmtTunnel(
     input.profileId,
     input.mode,
     localPort,
-    clientUuid,
+    clientUuidStored,
     reverseDomain,
     input.panelHost ?? null,
     input.realityPort ?? null,
