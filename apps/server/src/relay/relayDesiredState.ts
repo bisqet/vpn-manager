@@ -16,6 +16,7 @@ import {
   buildProvisionSubscriberExitFiles,
   type RelaySubscriberMutation,
 } from "./relaySubscriberDesired";
+import type { AppendCdnFallbackOpts } from "./cdnFallback/render";
 
 const e2eXrayPath = "/usr/local/etc/xray/e2e-config.json";
 
@@ -64,6 +65,7 @@ export async function buildRelayDesiredState(opts: {
   exitTarget?: ProfileSshTarget;
   /** When set, apply subscriber-specific file patches (never for import/diff noop). */
   subscriberApply?: { mutation?: RelaySubscriberMutation };
+  cdnAppend?: AppendCdnFallbackOpts;
 }): Promise<RelayDesiredState> {
   const dockerE2e = process.env.RELAY_E2E_LOCAL_XRAY === "1";
   const skipExitSubsPipeline = opts.config.adoption?.skipExitSubsPipeline === true;
@@ -164,7 +166,7 @@ export async function buildRelayDesiredState(opts: {
       effectiveBackboneMode,
     ).files,
   };
-  let exitDesired = {
+    let exitDesired = {
     ...renderExitRelayFiles(
       opts.config,
       secrets,
@@ -172,6 +174,7 @@ export async function buildRelayDesiredState(opts: {
       renderCtx,
       pairIds,
       effectiveBackboneMode,
+      opts.cdnAppend,
     ).files,
   };
   if (e2eXrayJson) exitDesired[e2eXrayPath] = e2eXrayJson;

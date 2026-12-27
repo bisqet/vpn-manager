@@ -17,8 +17,19 @@ export function backboneSs2022PasswordFromSyncKey(syncKey: string): string {
  * VLESS id for tier6-cdn outbound on entry — must match the dedicated client on exit xray-cdn inbound.
  * Uses the configured CDN edge token when present (stable across re-renders); never a one-off random uuid.
  */
-export function backboneTier6CdnVlessUuid(secrets: RelayPairSecrets): string {
+export function backboneTier6CdnVlessUuid(
+  secrets: RelayPairSecrets,
+  opts?: { relayPairId?: number; edgeTokenOwnerPairId?: number },
+): string {
   const edge = secrets.cdnEdgeTokenHex?.trim();
+  if (
+    edge &&
+    opts?.relayPairId != null &&
+    opts.edgeTokenOwnerPairId != null &&
+    opts.edgeTokenOwnerPairId !== opts.relayPairId
+  ) {
+    return backboneVlessUuidFromSyncKey(`${edge}:cdn-tier6-sharer:${opts.relayPairId}`);
+  }
   if (edge) {
     return normalizeVlessUuid(edge);
   }

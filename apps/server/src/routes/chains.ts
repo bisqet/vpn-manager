@@ -4,8 +4,14 @@ import { Hono } from "hono";
 import { decryptVpnPassword } from "../crypto/vpnSecret";
 import { resolveProfileSshEndpoint } from "../vpn/mgmtTunnelTransport";
 import { decryptXuiSecretsJson } from "../crypto/xuiSecrets";
-import { encryptRelaySecrets } from "../relay/relaySecretsCrypto";
-import { cdnFallbackEndpointSchema } from "../relay/cdnFallback/schema";
+import { decryptRelaySecrets, encryptRelaySecrets } from "../relay/relaySecretsCrypto";
+import { cdnFallbackEndpointSchema, type CdnFallbackEndpoint } from "../relay/cdnFallback/schema";
+import {
+  CdnDomainConflictError,
+  persistRelayPairCdnUpdate,
+  writeRelayPairConfigAndSecrets,
+  writeRelayPairConfigOnly,
+} from "../relay/cdnFallback/routePersist";
 import { getCdnEndpointRow } from "../cdnEndpoints/db";
 import {
   buildChainRelaySummary,
@@ -629,19 +635,18 @@ export function chainsRoutes(
     }
 
     const body = await readJson(c);
-    let parsedCdnFallback: ReturnType<typeof cdnFallbackEndpointSchema.parse> | undefined;
+    let parsedCdnFallbackPatch: Partial<CdnFallbackEndpoint> | null | undefined;
     if (isRecord(body) && "cdnFallback" in body && body.cdnFallback !== undefined) {
       if (body.cdnFallback === null) {
-        parsedCdnFallback = cdnFallbackEndpointSchema.parse({ enabled: false });
-      } else {
-        const res = cdnFallbackEndpointSchema.safeParse(body.cdnFallback);
-        if (!res.success) {
-          return c.json({ error: "Invalid cdnFallback configuration" }, 400);
-        }
-        if (res.data.enabled && !res.data.deliveryDomain?.trim()) {
+        parsedCdnFallbackPatch = null;
+      } else if (isRecord(body.cdnFallback)) {
+        const raw = body.cdnFallback;
+        if (raw.enabled === true && typeof raw.deliveryDomain === "string" && !raw.deliveryDomain.trim()) {
           return c.json({ error: "Delivery domain is required when CDN bypass is enabled" }, 400);
         }
-        parsedCdnFallback = res.data;
+        parsedCdnFallbackPatch = raw as Partial<CdnFallbackEndpoint>;
+      } else {
+        return c.json({ error: "Invalid cdnFallback configuration" }, 400);
       }
     }
 
@@ -667,16 +672,51 @@ export function chainsRoutes(
       .get(entryProfileId, exitProfileId);
 
     if (existingPair) {
-      if (parsedCdnFallback !== undefined || parsedCdnEndpointId !== undefined) {
-        const existingConfig = relayPairConfigSchema.parse(JSON.parse(existingPair.config_json));
-        const nextConfig = relayPairConfigSchema.parse({
-          ...existingConfig,
-          ...(parsedCdnFallback !== undefined ? { cdnFallback: parsedCdnFallback } : {}),
-          ...(parsedCdnEndpointId !== undefined ? { cdnEndpointId: parsedCdnEndpointId } : {}),
-        });
-        db.query(
-          "UPDATE relay_pairs SET config_json = ?, updated_at = datetime('now') WHERE id = ?",
-        ).run(JSON.stringify(nextConfig), existingPair.id);
+      if (parsedCdnFallbackPatch !== undefined || parsedCdnEndpointId !== undefined) {
+        try {
+          const existingConfig = relayPairConfigSchema.parse(JSON.parse(existingPair.config_json));
+          const secretsRow = db
+            .query<{ secrets_ciphertext: Uint8Array; secrets_nonce: Uint8Array }, [number]>(
+              "SELECT secrets_ciphertext, secrets_nonce FROM relay_pairs WHERE id = ?",
+            )
+            .get(existingPair.id);
+          if (!secretsRow?.secrets_ciphertext || !secretsRow.secrets_nonce) {
+            return c.json({ error: "Relay pair secrets missing" }, 500);
+          }
+          let config = existingConfig;
+          let secrets = await decryptRelaySecrets(
+            env.masterKey,
+            secretsRow.secrets_ciphertext,
+            secretsRow.secrets_nonce,
+          );
+          if (parsedCdnEndpointId !== undefined) {
+            config = relayPairConfigSchema.parse({ ...config, cdnEndpointId: parsedCdnEndpointId });
+          }
+          if (parsedCdnFallbackPatch !== undefined) {
+            const updated = await persistRelayPairCdnUpdate(db, env.masterKey, {
+              relayPairId: existingPair.id,
+              entryProfileId,
+              exitProfileId,
+              config,
+              secrets,
+              patch: parsedCdnFallbackPatch,
+            });
+            config = updated.config;
+            secrets = updated.secrets;
+            if (updated.wroteSecrets) {
+              await writeRelayPairConfigAndSecrets(db, env.masterKey, existingPair.id, config, secrets);
+            } else {
+              await writeRelayPairConfigOnly(db, existingPair.id, config);
+            }
+          } else {
+            await writeRelayPairConfigOnly(db, existingPair.id, config);
+          }
+        } catch (e) {
+          if (e instanceof CdnDomainConflictError) {
+            return c.json({ error: e.message }, 409);
+          }
+          throw e;
+        }
       }
       await provisionPendingRelaySubscribersForChain({
         db,
@@ -708,12 +748,11 @@ export function chainsRoutes(
         wanInterface: "ens3",
         tlsName: ipToSslipIo(exitIpv4),
       },
-      ...(parsedCdnFallback ? { cdnFallback: parsedCdnFallback } : {}),
       ...(parsedCdnEndpointId !== undefined ? { cdnEndpointId: parsedCdnEndpointId } : {}),
     });
-    relayPairConfigSchema.parse(config);
+    let createConfig = relayPairConfigSchema.parse(config);
 
-    const secrets = await ensureVisionRealityMaterial(await generateRelayPairSecrets());
+    let secrets = await ensureVisionRealityMaterial(await generateRelayPairSecrets());
     const enc = await encryptRelaySecrets(env.masterKey, secrets);
 
     const inserted = db
@@ -725,10 +764,32 @@ export function chainsRoutes(
         chain.name,
         entryProfileId,
         exitProfileId,
-        JSON.stringify(config),
+        JSON.stringify(createConfig),
         enc.ciphertext,
         enc.nonce,
       ) as { id: number };
+
+    if (parsedCdnFallbackPatch !== undefined) {
+      try {
+        const updated = await persistRelayPairCdnUpdate(db, env.masterKey, {
+          relayPairId: inserted.id,
+          entryProfileId,
+          exitProfileId,
+          config: createConfig,
+          secrets,
+          patch: parsedCdnFallbackPatch,
+        });
+        createConfig = updated.config;
+        secrets = updated.secrets;
+        await writeRelayPairConfigAndSecrets(db, env.masterKey, inserted.id, createConfig, secrets);
+      } catch (e) {
+        db.query("DELETE FROM relay_pairs WHERE id = ?").run(inserted.id);
+        if (e instanceof CdnDomainConflictError) {
+          return c.json({ error: e.message }, 409);
+        }
+        throw e;
+      }
+    }
 
     await provisionPendingRelaySubscribersForChain({
       db,

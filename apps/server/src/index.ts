@@ -24,6 +24,7 @@ import { startStabilityMonitor } from "./monitoring/stabilityMonitor";
 import { startTrafficStatsCollector } from "./relay/relayTrafficCollector";
 import { relayRoutes } from "./routes/relay";
 import { cdnEndpointsRoutes } from "./routes/cdnEndpoints";
+import { cdnDomainsRoutes } from "./routes/cdnDomains";
 import { observabilityRoutes } from "./routes/observability";
 import { protocolProfilesRoutes } from "./routes/protocolProfiles";
 import { startChainSegmentCollector } from "./observability/chainSegmentCollector";
@@ -118,6 +119,7 @@ export function createApp(
       sshExec: options?.relay?.sshExec,
     }),
   );
+  authed.route("/cdn-domains", cdnDomainsRoutes(db));
   authed.route(
     "/users",
     usersRoutes(db, {

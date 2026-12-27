@@ -10,6 +10,7 @@ import {
   appendCdnFallbackExitFiles,
   CDN_NGINX_CONF_PATH,
   renderCdnNginxOrigin,
+  renderCdnNginxOriginForRoutes,
   renderXrayCdnJson,
 } from "./cdnFallback/render";
 import { buildCdnProviderInstructions } from "./cdnFallback/instructions";
@@ -71,15 +72,37 @@ describe("cdn fallback render", () => {
     const prep = renderCdnNginxOrigin(cfPrep, secrets);
     expect(prep).toContain("listen 80");
     expect(prep).toContain("location = /assets/v2/feed");
-    expect(prep).not.toContain("if ($edge_ok = 0)");
+    expect(prep).toContain("location ^~ /assets/v2/feed/");
+    expect(prep).not.toContain("if ($edge_ok_cdn_example_com = 0)");
 
     const cfEnf = parsedCdn({ ...baseConfig().cdnFallback, originLockdown: "enforced" });
     const enf = renderCdnNginxOrigin(cfEnf, secrets);
-    expect(enf).toContain("if ($edge_ok = 0) { return 404; }");
+    expect(enf).toContain("if ($edge_ok_cdn_example_com = 0) { return 404; }");
     const httpBlock = enf.split("listen 443")[0] ?? "";
     expect(httpBlock).not.toContain("proxy_pass http://127.0.0.1:20443");
     expect(enf).toContain("large_client_header_buffers 8 16k");
+    expect(enf).not.toContain("proxy_set_header Upgrade");
     expect(enf).not.toContain("access_log $http_x_edge_token");
+  });
+
+  test("merged routes use prefix locations for packet-up subpaths", async () => {
+    const nginx = renderCdnNginxOriginForRoutes("cdn.example.com", "a".repeat(32), [
+      { path: "/assets/v2/aa", upstream: "http://127.0.0.1:20443", originLockdown: "prep" },
+      { path: "/assets/v2/bb", upstream: "http://127.0.0.1:20444", originLockdown: "enforced" },
+    ]);
+    expect(nginx).toContain("location ^~ /assets/v2/aa/");
+    expect(nginx).toContain("location ^~ /assets/v2/bb/");
+    expect(nginx).not.toContain("$connection_upgrade");
+    const whichProc = Bun.spawn(["which", "nginx"], { stdout: "pipe" });
+    const whichOut = await new Response(whichProc.stdout).text();
+    await whichProc.exited;
+    if (whichOut.trim()) {
+      const tmp = `/tmp/vpn-mgr-cdn-nginx-test-${Date.now()}.conf`;
+      await Bun.write(tmp, `events {}\nhttp {\n${nginx}\n}\n`);
+      const proc = Bun.spawn(["nginx", "-t", "-c", tmp], { stdout: "pipe", stderr: "pipe" });
+      const code = await proc.exited;
+      expect(code).toBe(0);
+    }
   });
 
   test("edge token redacted in diff preview", async () => {
@@ -230,8 +253,9 @@ describe("cdn fallback provision merge", () => {
     expect(files["/etc/vpn-relay/xray-cdn-alt.json"]).toContain('"port": 20444');
     expect(files["/etc/systemd/system/xray-cdn-alt.service"]).toContain("xray-cdn-alt.json");
     expect(files["/etc/nginx/conf.d/cdn-alt.conf"]).toBeUndefined();
-    expect(files["/usr/local/lib/cdn-quota-guard/guard.py"]).toContain('IFACE = "eth0"');
-    expect(files["/usr/local/lib/cdn-quota-guard/guard.py"]).toContain('SVC = "xray-cdn-alt.service"');
-    expect(files["/usr/local/lib/cdn-quota-guard/guard.py"]).toContain("DEF_LIMIT = 500000000000");
+    expect(files["/usr/local/lib/cdn-quota-guard/guard-xray-cdn-alt.py"]).toContain('IFACE = "eth0"');
+    expect(files["/usr/local/lib/cdn-quota-guard/guard-xray-cdn-alt.py"]).toContain('SVC = "xray-cdn-alt.service"');
+    expect(files["/usr/local/lib/cdn-quota-guard/guard-xray-cdn-alt.py"]).toContain("DEF_LIMIT = 500000000000");
+    expect(files["/etc/systemd/system/cdn-quota-guard-xray-cdn-alt.service"]).toContain("guard-xray-cdn-alt.py");
   });
 });

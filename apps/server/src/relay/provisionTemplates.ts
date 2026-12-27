@@ -30,7 +30,7 @@ import {
 } from "./relaySubsExitSync";
 import { requireHy2ObfsSecrets, requireTuicTlsPaths } from "./relayRenderGuards";
 import { renderSubscriptionServerPy } from "./subscriptionServerPy";
-import { appendCdnFallbackExitFiles } from "./cdnFallback/render";
+import { appendCdnFallbackExitFiles, type AppendCdnFallbackOpts } from "./cdnFallback/render";
 import { deriveRelayStatsSecret, RELAY_STATS_PORTS } from "./relayStatsConfig";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 
@@ -245,6 +245,7 @@ export function renderExitProvisionExtras(
   subscribers: { token: string; disabled: boolean }[] = [],
   opts?: { skipVisionSidecar?: boolean },
   ctx?: RelayRenderContext,
+  cdnAppend?: AppendCdnFallbackOpts,
 ): Record<string, string> {
   const tls = config.exitAddresses.tlsName ?? "example.com";
   const obfs = requireHy2ObfsSecrets(secrets, config, "hy2");
@@ -471,7 +472,7 @@ WantedBy=multi-user.target
     );
   }
 
-  appendCdnFallbackExitFiles(files, config, secrets, subscribers);
+  appendCdnFallbackExitFiles(files, config, secrets, subscribers, cdnAppend);
 
   const out: Record<string, string> = {};
   for (const [p, c] of Object.entries(files)) {

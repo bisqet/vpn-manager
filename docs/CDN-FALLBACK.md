@@ -10,16 +10,21 @@ When enabled, apply renders and manages:
 |-----------|---------|
 | `xray-cdn` (`/etc/vpn-relay/xray-cdn.json`) | Local VLESS + XHTTP (`packet-up`, GET/header) origin with `vlessenc` server decryption |
 | `cdn-hc-delay` | Healthcheck-oriented delay helper (config + optional Python listener on `127.0.0.1:1089`) |
-| Nginx `vpn-manager-cdn-origin.conf` | HTTPS delivery domain, ACME HTTP-01 on :80, `X-Edge-Token` map (`$edge_ok` 0/1 only in logs), `prep` vs `enforced` lockdown |
-| `vpn-cdn-probe.sh` | Operator probe for HTTPS + edge token (and bare 404 checks in enforced mode) |
+| Nginx origin vhost | HTTPS delivery domain, prefix `location ^~ <path>/` for XHTTP packet-up subpaths, per-domain `$edge_ok_*` map, `prep` vs `enforced` lockdown. Multiple chains on the same exit + delivery domain share one merged vhost file |
+| `vpn-cdn-probe.sh` (or per-service `vpn-cdn-probe-<service>.sh` when several CDN pairs share an exit) | Operator probe for HTTPS + edge token |
 
 Subscribers receive an additional `vless://` profile in `sub.txt` / Xray JSON (TLS to the **CDN delivery domain**, XHTTP GET/header, `vlessenc` when enabled). Client auto-failover prefers fast entry relay paths when reachable and uses CDN when relays are blocked.
 
 ## API
 
-- `PATCH /api/relay-pairs/:id/cdn-fallback` — enable/configure; auto-generates `cdnEdgeTokenHex` and `vlessenc` material on first enable.
+- `POST /api/chains/:id/relay` and `PATCH /api/relay-pairs/:id/cdn-fallback` — merge partial `cdnFallback` updates, validate delivery domain and XHTTP path, generate secrets when enabled, and enforce shared-domain conflict rules (409 on clash).
+- `GET /api/cdn-domains?exitProfileId=&entryProfileId=` — delivery domains on the exit, suggested paths, shareability, unused `cdn_endpoints` rows, and domains on other origins (no secrets).
 - `GET /api/relay-pairs/:id/cdn-fallback/instructions?revealSecrets=1` — DNS + CDN console checklist with copy values.
 - `POST /api/relay-pairs/:id/cdn-fallback/probe` — deployment hint (full SSH probe runs on host via `vpn-cdn-probe.sh`).
+
+## Chains UI
+
+On the Chains editor, **Whitelist / CDN bypass** uses a shared provider setup guide (Yandex / VK / Other), domain reuse suggestions from `GET /api/cdn-domains`, and a unique default XHTTP path per new chain. The Profiles page lists each chain’s effective CDN delivery domain and provider next to the whitelist bypass profile.
 
 ## External setup (summary)
 

@@ -9,6 +9,10 @@ import {
   type ChainWritePayload,
 } from "../api/chains";
 import {
+  CdnBypassChainEditor,
+  newRandomCdnXhttpPath,
+} from "../components/CdnBypassChainEditor";
+import {
   ChainRelayPanel,
   statusBadgeInfo,
 } from "../components/ChainRelayPanel";
@@ -281,9 +285,11 @@ export default function ChainsPage() {
   const createHopsUserEditedRef = useRef(false);
   const kindsUserTouchedRef = useRef(false);
   const [createCdnEnabled, setCreateCdnEnabled] = useState(false);
-  const [createCdnProvider, setCreateCdnProvider] = useState<"yandex-cdn" | "vk-cdn" | "custom">("vk-cdn");
+  const [createCdnProvider, setCreateCdnProvider] = useState<"yandex-cdn" | "vk-cdn" | "custom">(
+    "yandex-cdn",
+  );
   const [createCdnDomain, setCreateCdnDomain] = useState("");
-  const [createCdnPath, setCreateCdnPath] = useState("/assets/v2/feed");
+  const [createCdnPath, setCreateCdnPath] = useState(() => newRandomCdnXhttpPath());
 
   const profiles = profilesQuery.data ?? EMPTY_VPN_PROFILES;
   const chains = chainsQuery.data ?? EMPTY_CHAINS;
@@ -291,6 +297,24 @@ export default function ChainsPage() {
     editorState.mode === "edit"
       ? chains.find((chain) => chain.id === editorState.chainId) ?? null
       : null;
+
+  const createHopProfileIds = useMemo(() => {
+    if (hopRows.length !== 2) {
+      return { entryProfileId: null as number | null, exitProfileId: null as number | null };
+    }
+    const entryId = Number(hopRows[0]?.vpnProfileId);
+    const exitId = Number(hopRows[1]?.vpnProfileId);
+    return {
+      entryProfileId: Number.isInteger(entryId) && entryId > 0 ? entryId : null,
+      exitProfileId: Number.isInteger(exitId) && exitId > 0 ? exitId : null,
+    };
+  }, [hopRows]);
+
+  const createExitHost = useMemo(() => {
+    const exitId = createHopProfileIds.exitProfileId;
+    if (exitId == null) return "";
+    return profiles.find((p) => p.id === exitId)?.host ?? "";
+  }, [createHopProfileIds.exitProfileId, profiles]);
 
   useEffect(() => {
     const targetKey = editorTargetKey(editorState);
@@ -669,7 +693,8 @@ export default function ChainsPage() {
     setChainName("");
     setCreateCdnEnabled(false);
     setCreateCdnDomain("");
-    setCreateCdnPath("/assets/v2/feed");
+    setCreateCdnProvider("yandex-cdn");
+    setCreateCdnPath(newRandomCdnXhttpPath());
     if (catalogKindIds.length > 0) {
       setDraftEnabledKinds(new Set(catalogKindIds));
     } else {
@@ -702,7 +727,8 @@ export default function ChainsPage() {
     setEditorState({ mode: "create" });
     setCreateCdnEnabled(false);
     setCreateCdnDomain("");
-    setCreateCdnPath("/assets/v2/feed");
+    setCreateCdnProvider("yandex-cdn");
+    setCreateCdnPath(newRandomCdnXhttpPath());
   }
 
   function markCreateHopsEdited() {
@@ -778,21 +804,29 @@ export default function ChainsPage() {
       const created = await createMutation.mutateAsync(savePayload);
       let nextChain = created;
       if (result.payload.vpnProfileIds.length === 2) {
-        const ensured = await ensureChainRelay(
-          created.id,
-          createCdnEnabled
-            ? {
-                cdnFallback: {
-                  enabled: true,
-                  provider: createCdnProvider,
-                  deliveryDomain: createCdnDomain.trim(),
-                  xhttpPath: createCdnPath.trim() || "/assets/v2/feed",
-                },
-              }
-            : {},
-        );
-        nextChain = ensured.chain;
-        await queryClient.invalidateQueries({ queryKey: chainsQueryKey });
+        try {
+          const ensured = await ensureChainRelay(
+            created.id,
+            createCdnEnabled
+              ? {
+                  cdnFallback: {
+                    enabled: true,
+                    provider: createCdnProvider,
+                    deliveryDomain: createCdnDomain.trim(),
+                    xhttpPath: createCdnPath.trim() || newRandomCdnXhttpPath(),
+                  },
+                }
+              : {},
+          );
+          nextChain = ensured.chain;
+          await queryClient.invalidateQueries({ queryKey: chainsQueryKey });
+        } catch (err) {
+          setFormError(getErrorMessage(err));
+          await queryClient.invalidateQueries({ queryKey: chainsQueryKey });
+          userRequestedCreateRef.current = false;
+          loadChainIntoEditor(created);
+          return;
+        }
       }
       userRequestedCreateRef.current = false;
       loadChainIntoEditor(nextChain);
@@ -1036,6 +1070,11 @@ export default function ChainsPage() {
           hopCount={selectedChain.hops.length}
           entryLabel={sortedHopsForDiagram[0]?.label ?? "Entry"}
           exitLabel={sortedHopsForDiagram[1]?.label ?? "Exit"}
+          entryProfileId={sortedHopsForDiagram[0]?.vpnProfileId ?? null}
+          exitProfileId={sortedHopsForDiagram[1]?.vpnProfileId ?? null}
+          exitHost={
+            profiles.find((p) => p.id === sortedHopsForDiagram[1]?.vpnProfileId)?.host ?? ""
+          }
           relay={selectedChain.relay}
           onChainUpdated={async () => {
             await queryClient.invalidateQueries({ queryKey: chainsQueryKey });
@@ -1197,48 +1236,18 @@ export default function ChainsPage() {
                 Whitelist / CDN bypass — optional
               </label>
               {createCdnEnabled ? (
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
-                    gap: "10px",
-                  }}
-                >
-                  <label style={labelStyle}>
-                    Delivery domain
-                    <input
-                      type="text"
-                      placeholder="cdn.example.com"
-                      value={createCdnDomain}
-                      onChange={(e) => setCreateCdnDomain(e.target.value)}
-                      style={inputStyle}
-                    />
-                  </label>
-                  <label style={labelStyle}>
-                    Provider
-                    <select
-                      value={createCdnProvider}
-                      onChange={(e) =>
-                        setCreateCdnProvider(e.target.value as "yandex-cdn" | "vk-cdn" | "custom")
-                      }
-                      style={selectStyle}
-                    >
-                      <option value="vk-cdn">VK CDN</option>
-                      <option value="yandex-cdn">Yandex CDN</option>
-                      <option value="custom">Custom CDN</option>
-                    </select>
-                  </label>
-                  <label style={labelStyle}>
-                    XHTTP path
-                    <input
-                      type="text"
-                      placeholder="/assets/v2/feed"
-                      value={createCdnPath}
-                      onChange={(e) => setCreateCdnPath(e.target.value)}
-                      style={inputStyle}
-                    />
-                  </label>
-                </div>
+                <CdnBypassChainEditor
+                  entryProfileId={createHopProfileIds.entryProfileId}
+                  exitProfileId={createHopProfileIds.exitProfileId}
+                  originHost={createExitHost}
+                  provider={createCdnProvider}
+                  onProviderChange={setCreateCdnProvider}
+                  deliveryDomain={createCdnDomain}
+                  onDeliveryDomainChange={setCreateCdnDomain}
+                  xhttpPath={createCdnPath}
+                  onXhttpPathChange={setCreateCdnPath}
+                  disabled={isSaving}
+                />
               ) : null}
             </div>
           ) : null}

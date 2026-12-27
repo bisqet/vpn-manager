@@ -37,6 +37,9 @@ import { RELAY_ETC_DIR } from "./defaults";
 import { exitActiveStackDriftPaths, filterChangedFiles, relayBackupPathsForSide } from "./relayApplyPaths";
 import { activeCdnFallback } from "./cdnFallback/schema";
 import { effectiveCdnSecrets, withEffectiveCdnConfig } from "../cdnEndpoints/effective";
+import { mergeCdnNginxIntoExitDesired } from "./cdnFallback/nginxMerge";
+import { computeCdnRenderAppend } from "./cdnFallback/renderContext";
+import { ensureCdnFallbackSecrets } from "./cdnFallback/secrets";
 import { relayPairConfigSchema } from "./types";
 import { assertRelayApplyHealthOrThrow } from "./healthProbe";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
@@ -121,6 +124,8 @@ export async function applyRelayPair(opts: {
     storedConfig,
     await decryptRelaySecrets(opts.masterKey, row.secrets_ciphertext, row.secrets_nonce),
   );
+  const ensuredCdnSecrets = ensureCdnFallbackSecrets(secrets);
+  secrets = ensuredCdnSecrets.secrets;
 
   let persistedConfig = storedConfig;
   if (!storedConfig.adoption && usesXrayTieredBackbone(storedConfig)) {
@@ -231,6 +236,7 @@ export async function applyRelayPair(opts: {
   const skipExitSubsPipeline = config.adoption?.skipExitSubsPipeline === true;
   const subscriberApply = opts.subscriberApply;
 
+  const cdnAppend = computeCdnRenderAppend(opts.db, opts.relayPairId, row.exit_profile_id, config);
   const desiredState = await buildRelayDesiredState({
     db: opts.db,
     relayPairId: opts.relayPairId,
@@ -242,10 +248,18 @@ export async function applyRelayPair(opts: {
     entryTarget,
     exitTarget,
     subscriberApply,
+    cdnAppend,
   });
   secrets = desiredState.secrets;
   const entryDesired = desiredState.entryDesired;
   const exitDesired = desiredState.exitDesired;
+  await mergeCdnNginxIntoExitDesired(
+    opts.db,
+    opts.masterKey,
+    row.exit_profile_id,
+    opts.relayPairId,
+    exitDesired,
+  );
   const entryActual = desiredState.entryActual;
   const exitActual = desiredState.exitActual;
   const backboneActive = desiredState.backboneActive;

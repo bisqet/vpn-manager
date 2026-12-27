@@ -233,11 +233,11 @@ describe("ChainRelayPanel", () => {
         checkbox!.click();
       });
       const cdnText = container.textContent ?? "";
-      expect(cdnText).toContain("HTTPS domain pointing to your CDN resource");
-      expect(cdnText).toContain("Which CDN sits in front of your exit server's nginx");
-      expect(cdnText).toContain("Must match the nginx location path");
+      expect(cdnText).toContain("HTTPS hostname clients connect through");
+      expect(cdnText).toContain("Yandex Cloud CDN, VK Cloud CDN");
+      expect(cdnText).toContain("Secret path on the exit nginx");
       expect(container.querySelector('[data-testid="cdn-setup-guide"]')).toBeTruthy();
-      expect(cdnText).toContain("Where to get these values?");
+      expect(cdnText).toContain("CDN provider setup guide");
     } finally {
       globalThis.fetch = origFetch;
       root.unmount();

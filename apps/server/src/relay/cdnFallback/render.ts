@@ -8,6 +8,7 @@ import {
   CDN_HEALTHCHECK_PROBE_DOMAINS,
   type CdnFallbackEndpoint,
 } from "./schema";
+import { cdnProbeScriptPath, cdnQuotaGuardScriptPath } from "./hostPaths";
 
 export const CDN_NGINX_CONF_PATH = "/etc/nginx/conf.d/vpn-manager-cdn-origin.conf";
 export const XRAY_CDN_CONFIG_PATH = "/etc/vpn-relay/xray-cdn.json";
@@ -20,6 +21,13 @@ export const CDN_QUOTA_GUARD_SCRIPT_PATH = "/usr/local/lib/cdn-quota-guard/guard
 const SYSTEMD = "/etc/systemd/system";
 
 export type CdnSubscriber = { token: string; disabled: boolean; displayName?: string };
+
+export type AppendCdnFallbackOpts = {
+  relayPairId?: number;
+  exitProfileId?: number;
+  edgeTokenOwnerPairId?: number;
+  multiCdnOnExit?: boolean;
+};
 
 export function xhttpExtra(cf: CdnFallbackEndpoint): Record<string, unknown> {
   return {
@@ -34,7 +42,7 @@ export function renderXrayCdnJson(
   cf: CdnFallbackEndpoint,
   secrets: RelayPairSecrets,
   subscribers: CdnSubscriber[],
-  opts?: { config?: RelayPairConfig },
+  opts?: { config?: RelayPairConfig; relayPairId?: number; edgeTokenOwnerPairId?: number },
 ): string {
   const clients = subscribers
     .filter((s) => !s.disabled)
@@ -44,7 +52,10 @@ export function renderXrayCdnJson(
       flow: "",
     }));
   if (opts?.config && usesXrayTieredBackbone(opts.config) && secrets.cdnEdgeTokenHex?.trim()) {
-    const id = backboneTier6CdnVlessUuid(secrets);
+    const id = backboneTier6CdnVlessUuid(secrets, {
+      relayPairId: opts.relayPairId,
+      edgeTokenOwnerPairId: opts.edgeTokenOwnerPairId,
+    });
     if (!clients.some((c) => c.id === id)) {
       clients.push({
         id,
@@ -192,43 +203,85 @@ if __name__ == "__main__":
 `;
 }
 
-export function renderCdnNginxOrigin(
-  cf: CdnFallbackEndpoint,
-  secrets: RelayPairSecrets,
-): string {
-  const domain = cf.deliveryDomain!;
-  const token = secrets.cdnEdgeTokenHex ?? "";
-  const upstream = `http://${cf.xrayCdnListenHost}:${cf.xrayCdnListenPort}`;
-  const pathEsc = cf.xhttpPath.replace(/'/g, "\\'");
-  const edgeLoc = cf.originLockdown === "enforced"
-    ? `
-    if ($edge_ok = 0) { return 404; }
-    proxy_pass ${upstream};
-`
-    : `
-    proxy_pass ${upstream};
-`;
-  const httpXhttpBlock =
-    cf.originLockdown === "enforced"
-      ? ""
-      : `
-  location = ${cf.xhttpPath} {
-    proxy_http_version 1.1;
-    proxy_set_header Host $host;
-    proxy_pass ${upstream};
-  }
-`;
-  return `# vpn-manager CDN origin (${cf.originLockdown})
-map $http_upgrade $connection_upgrade {
-  default upgrade;
-  '' close;
+export type CdnNginxRoute = {
+  path: string;
+  upstream: string;
+  originLockdown: "prep" | "enforced";
+};
+
+function nginxVarSuffix(domain: string): string {
+  const slug = domain.replace(/[^a-zA-Z0-9]/g, "_").slice(0, 32);
+  return slug || "cdn";
 }
 
-large_client_header_buffers 8 16k;
+function renderProxyLocationBlock(path: string, upstream: string, edgeVar: string, lockdown: "prep" | "enforced"): string {
+  const pathEsc = path.replace(/'/g, "\\'");
+  const prefix = path.endsWith("/") ? path.slice(0, -1) : path;
+  const guard =
+    lockdown === "enforced"
+      ? `
+    if ($${edgeVar} = 0) { return 404; }`
+      : "";
+  return `
+  location ^~ ${pathEsc}/ {${guard}
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_buffering off;
+    proxy_request_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 300s;
+    proxy_send_timeout 300s;
+    client_max_body_size 0;
+    proxy_pass ${upstream};
+  }
+  location = ${pathEsc} {${guard}
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_buffering off;
+    proxy_request_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 300s;
+    proxy_send_timeout 300s;
+    client_max_body_size 0;
+    proxy_pass ${upstream};
+  }`;
+}
 
-map $http_x_edge_token $edge_ok {
+export function renderCdnNginxOriginForRoutes(
+  domain: string,
+  token: string,
+  routes: CdnNginxRoute[],
+): string {
+  const suffix = nginxVarSuffix(domain);
+  const edgeVar = `edge_ok_${suffix}`;
+  const tokenEsc = token.replace(/'/g, "\\'");
+  const prepRoutes = routes.filter((r) => r.originLockdown === "prep");
+  const httpBlocks = prepRoutes
+    .map((r) => {
+      const pathEsc = r.path.replace(/'/g, "\\'");
+      return `
+  location ^~ ${pathEsc}/ {
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_pass ${r.upstream};
+  }
+  location = ${pathEsc} {
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_pass ${r.upstream};
+  }`;
+    })
+    .join("");
+  const httpsLocations = routes.map((r) => renderProxyLocationBlock(r.path, r.upstream, edgeVar, r.originLockdown)).join("");
+
+  return `# vpn-manager CDN origin (${domain})
+map $http_x_edge_token $${edgeVar} {
   default 0;
-  ${token} 1;
+  ${tokenEsc} 1;
 }
 
 server {
@@ -236,7 +289,7 @@ server {
   listen [::]:80;
   server_name ${domain};
   access_log off;
-${httpXhttpBlock}
+${httpBlocks}
   location /.well-known/acme-challenge/ {
     root /var/www/certbot;
   }
@@ -249,6 +302,7 @@ server {
   server_name ${domain};
   access_log off;
   server_tokens off;
+  large_client_header_buffers 8 16k;
   ssl_protocols TLSv1.2 TLSv1.3;
   ssl_certificate /etc/letsencrypt/live/${domain}/fullchain.pem;
   ssl_certificate_key /etc/letsencrypt/live/${domain}/privkey.pem;
@@ -257,18 +311,24 @@ server {
     default_type text/html;
     return 200 '<!DOCTYPE html><html><body>OK</body></html>';
   }
-
-  location = ${pathEsc} {${edgeLoc}
-    proxy_http_version 1.1;
-    proxy_set_header Host $host;
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection $connection_upgrade;
-    client_max_body_size 0;
-  }
+${httpsLocations}
 
   location / { return 404; }
 }
 `;
+}
+
+export function renderCdnNginxOrigin(cf: CdnFallbackEndpoint, secrets: RelayPairSecrets): string {
+  const domain = cf.deliveryDomain!;
+  const token = secrets.cdnEdgeTokenHex ?? "";
+  const upstream = `http://${cf.xrayCdnListenHost}:${cf.xrayCdnListenPort}`;
+  return renderCdnNginxOriginForRoutes(domain, token, [
+    {
+      path: cf.xhttpPath,
+      upstream,
+      originLockdown: cf.originLockdown,
+    },
+  ]);
 }
 
 function renderXrayCdnService(configPath = XRAY_CDN_CONFIG_PATH): string {
@@ -410,22 +470,23 @@ if __name__ == "__main__":
 `;
 }
 
-export function renderCdnQuotaGuardService(): string {
+export function renderCdnQuotaGuardService(scriptPath = CDN_QUOTA_GUARD_SCRIPT_PATH): string {
   return `[Unit]
 Description=CDN (xray-cdn) monthly traffic quota guard
 After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 ${CDN_QUOTA_GUARD_SCRIPT_PATH}
+ExecStart=/usr/bin/python3 ${scriptPath}
 `;
 }
 
-export function renderCdnQuotaGuardTimer(interval = "1h"): string {
+export function renderCdnQuotaGuardTimer(interval = "1h", serviceUnit = "cdn-quota-guard.service"): string {
   return `[Unit]
 Description=Run cdn-quota-guard periodically
 
 [Timer]
+Unit=${serviceUnit}
 OnBootSec=30s
 OnUnitActiveSec=${interval}
 AccuracySec=5s
@@ -495,16 +556,22 @@ export function appendCdnFallbackExitFiles(
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
   subscribers: CdnSubscriber[],
+  appendOpts?: AppendCdnFallbackOpts,
 ): void {
   const cf = activeCdnFallback(config);
   if (!cf) return;
   if (!secrets.cdnEdgeTokenHex || !secrets.cdnVlessencServerDecryption || !secrets.cdnVlessencClientEncryption) {
     throw new Error("cdn fallback: missing secrets (enable via API to generate)");
   }
+  const multiCdnOnExit = appendOpts?.multiCdnOnExit === true;
   const xrayConfigPath = xrayCdnConfigPath(cf.serviceName);
   const nginxConfPath = `/etc/nginx/conf.d/${cf.nginxConfName}`;
   if (!cf.skipXrayService) {
-    files[xrayConfigPath] = renderXrayCdnJson(cf, secrets, subscribers, { config });
+    files[xrayConfigPath] = renderXrayCdnJson(cf, secrets, subscribers, {
+      config,
+      relayPairId: appendOpts?.relayPairId,
+      edgeTokenOwnerPairId: appendOpts?.edgeTokenOwnerPairId ?? appendOpts?.relayPairId,
+    });
     files[`${SYSTEMD}/${cf.serviceName}.service`] = renderXrayCdnService(xrayConfigPath);
   }
   if (!cf.skipNginxOrigin) {
@@ -516,15 +583,22 @@ export function appendCdnFallbackExitFiles(
     files[`${SYSTEMD}/cdn-hc-delay.service`] = renderCdnHcDelayService();
     files[`${SYSTEMD}/cdn-hc-delay-xray.service`] = renderCdnHcDelayXrayService();
   }
+  const probePath = cdnProbeScriptPath(cf.serviceName, multiCdnOnExit);
+  files[probePath] = renderCdnProbeScript(cf, secrets);
   if (cf.quotaGuardEnabled) {
-    files[CDN_QUOTA_GUARD_SCRIPT_PATH] = renderCdnQuotaGuardScript({
+    const quotaScriptPath = cdnQuotaGuardScriptPath(cf.serviceName, multiCdnOnExit);
+    files[quotaScriptPath] = renderCdnQuotaGuardScript({
       wanInterface: config.exitAddresses.wanInterface ?? "ens3",
       serviceName: cf.serviceName,
       monthlyQuotaGb: cf.monthlyQuotaGb,
       port: cf.quotaGuardPort,
     });
-    files[`${SYSTEMD}/cdn-quota-guard.service`] = renderCdnQuotaGuardService();
-    files[`${SYSTEMD}/cdn-quota-guard.timer`] = renderCdnQuotaGuardTimer(cf.quotaGuardInterval);
+    const quotaUnit =
+      !multiCdnOnExit && cf.serviceName === "xray-cdn" ? "cdn-quota-guard" : `cdn-quota-guard-${cf.serviceName}`;
+    files[`${SYSTEMD}/${quotaUnit}.service`] = renderCdnQuotaGuardService(quotaScriptPath);
+    files[`${SYSTEMD}/${quotaUnit}.timer`] = renderCdnQuotaGuardTimer(
+      cf.quotaGuardInterval,
+      `${quotaUnit}.service`,
+    );
   }
-  files["/usr/local/sbin/vpn-cdn-probe.sh"] = renderCdnProbeScript(cf, secrets);
 }

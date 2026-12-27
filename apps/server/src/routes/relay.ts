@@ -23,7 +23,12 @@ import { withDefaultRelayConfig } from "../relay/defaults";
 import { redactRelayConfigForApi } from "../relay/relayDto";
 import { cdnFallbackEndpointSchema } from "../relay/cdnFallback/schema";
 import { buildCdnProviderInstructions } from "../relay/cdnFallback/instructions";
-import { ensureCdnFallbackSecrets, maskSecret } from "../relay/cdnFallback/secrets";
+import { maskSecret } from "../relay/cdnFallback/secrets";
+import {
+  CdnDomainConflictError,
+  persistRelayPairCdnUpdate,
+  writeRelayPairConfigAndSecrets,
+} from "../relay/cdnFallback/routePersist";
 import { pickSubscriptionFormat, SUBSCRIPTION_FORMAT_FILES } from "../relay/subscriptionUa";
 import { buildEntryRelayApplyPhases, buildExitRelayApplyPhases } from "../relay/applyPhases";
 import { releasePortsForPair } from "../relay/portAllocator";
@@ -1196,44 +1201,50 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     let config = parseConfig(row.config_json);
     let secrets = await decryptRelaySecrets(opts.masterKey, row.secrets_ciphertext, row.secrets_nonce);
     const patchRaw = (body as { cdnFallback?: unknown }).cdnFallback ?? body;
-    const patch = cdnFallbackEndpointSchema.partial().parse(patchRaw);
-    const merged = { ...(config.cdnFallback ?? { enabled: false }), ...patch };
-    if (merged.enabled && !merged.deliveryDomain?.trim()) {
+  try {
+    const patch =
+      patchRaw === null
+        ? null
+        : cdnFallbackEndpointSchema.partial().parse(patchRaw);
+    if (
+      patch &&
+      typeof patch === "object" &&
+      patch.enabled === true &&
+      typeof patch.deliveryDomain === "string" &&
+      !patch.deliveryDomain.trim()
+    ) {
       return c.json({ error: "deliveryDomain required when enabling CDN fallback" }, 400);
     }
-    config = { ...config, cdnFallback: cdnFallbackEndpointSchema.parse(merged) };
-    relayPairConfigSchema.parse(config);
     const rawSecrets = (body as { secrets?: Record<string, unknown> }).secrets;
-    let secretsModified = false;
     if (rawSecrets && typeof rawSecrets === "object") {
       if (typeof rawSecrets.cdnEdgeTokenHex === "string" && rawSecrets.cdnEdgeTokenHex.trim()) {
         secrets = { ...secrets, cdnEdgeTokenHex: rawSecrets.cdnEdgeTokenHex.trim() };
-        secretsModified = true;
       }
       if (typeof rawSecrets.cdnVlessencServerDecryption === "string" && rawSecrets.cdnVlessencServerDecryption.trim()) {
         secrets = { ...secrets, cdnVlessencServerDecryption: rawSecrets.cdnVlessencServerDecryption.trim() };
-        secretsModified = true;
       }
       if (typeof rawSecrets.cdnVlessencClientEncryption === "string" && rawSecrets.cdnVlessencClientEncryption.trim()) {
         secrets = { ...secrets, cdnVlessencClientEncryption: rawSecrets.cdnVlessencClientEncryption.trim() };
-        secretsModified = true;
       }
     }
-    const ensured = merged.enabled ? ensureCdnFallbackSecrets(secrets) : { secrets, generated: false };
-    secrets = ensured.secrets;
-    if (ensured.generated || secretsModified) {
-      const enc = await encryptRelaySecrets(opts.masterKey, secrets);
-      db.query(
-        `UPDATE relay_pairs SET config_json = ?, secrets_ciphertext = ?, secrets_nonce = ?, updated_at = datetime('now') WHERE id = ?`,
-      ).run(JSON.stringify(config), enc.ciphertext, enc.nonce, id);
-    } else {
-      db.query(`UPDATE relay_pairs SET config_json = ?, updated_at = datetime('now') WHERE id = ?`).run(
-        JSON.stringify(config),
-        id,
-      );
+    const updated = await persistRelayPairCdnUpdate(db, opts.masterKey, {
+      relayPairId: id,
+      entryProfileId: row.entry_profile_id,
+      exitProfileId: row.exit_profile_id,
+      config,
+      secrets,
+      patch,
+    });
+    relayPairConfigSchema.parse(updated.config);
+    await writeRelayPairConfigAndSecrets(db, opts.masterKey, id, updated.config, updated.secrets);
+    const refreshed = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id)!;
+    return c.json({ relayPair: toDto(refreshed), secretsGenerated: updated.secretsGenerated });
+  } catch (e) {
+    if (e instanceof CdnDomainConflictError) {
+      return c.json({ error: e.message }, 409);
     }
-    const updated = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id)!;
-    return c.json({ relayPair: toDto(updated), secretsGenerated: ensured.generated });
+    throw e;
+  }
   });
 
   app.post("/:id/cdn-fallback/probe", async (c) => {
