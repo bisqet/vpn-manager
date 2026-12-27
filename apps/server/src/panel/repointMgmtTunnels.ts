@@ -114,7 +114,7 @@ exit 1
 
 export function renderRemoteBridgeRepointStatusWaitScript(
   repointId: string,
-  waitSec = 90,
+  waitSec = 150,
 ): string {
   const safeId = repointId.replace(/[^a-zA-Z0-9_-]/g, "") || "repoint";
   const statusFile = `/etc/vpn-manager-mgmt/repoint-${safeId}.status`;
@@ -143,7 +143,7 @@ async function waitForRemoteBridgeRepointStatus(
   deps: PanelTransferDeps,
   conn: ProfileSshTarget,
   repointId: string,
-  timeoutMs = 90_000,
+  timeoutMs = 150_000,
 ): Promise<{ ok: boolean; detail: string }> {
   const res = await execSshWithMgmtTunnelFallback(deps.sshExec, conn, {
     remoteScript: renderRemoteBridgeRepointStatusWaitScript(

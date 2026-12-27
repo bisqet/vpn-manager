@@ -39,6 +39,7 @@ describe("mgmt bridge repoint renderers", () => {
     expect(script).toContain("BRIDGE_REPOINT_OK");
     expect(script).toContain("BRIDGE_REPOINT_FAIL=");
     expect(script).toContain("seq 1 12");
+    expect(renderRemoteBridgeRepointStatusWaitScript("p1", 150)).toContain("seq 1 150");
   });
 
   test("renderRemoteSshBannerWaitScript uses wall-clock deadline", () => {
