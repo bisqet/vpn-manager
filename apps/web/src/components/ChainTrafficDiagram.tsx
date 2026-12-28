@@ -4,15 +4,22 @@ import {
   useCallback,
   useImperativeHandle,
   useLayoutEffect,
+  useMemo,
   useRef,
+  useState,
 } from "react";
 import type { CSSProperties } from "react";
 import {
   buildChainRoutingGraph,
-  hopNodeId,
   type ChainHopInput,
   type RoutingProfileInput,
 } from "../chainTrafficGraph";
+import {
+  ENTRY_PILL,
+  HOP_BOX,
+  layoutChainTrafficGraph,
+  SINK_BOX,
+} from "../chainTrafficLayout";
 
 export type ChainTrafficDiagramHandle = {
   resetView: () => void;
@@ -39,81 +46,52 @@ const COLORS: Record<string, string> = {
   muted: "#6b7280",
 };
 
-function orderedHopIdsFromBackbone(links: { sourceId: string; targetId: string; variant: string }[]): number[] {
-  const nextFrom = new Map<string, string>();
-  for (const l of links) {
-    if (l.variant !== "backbone") {
-      continue;
-    }
-    nextFrom.set(l.sourceId, l.targetId);
-  }
-  const ids: number[] = [];
-  let cur: string | undefined = nextFrom.get("entry");
-  while (cur?.startsWith("hop:")) {
-    ids.push(Number(cur.slice(4)));
-    cur = nextFrom.get(cur);
-  }
-  return ids;
-}
-
-function layoutNodes(
-  graph: ReturnType<typeof buildChainRoutingGraph>,
-  width: number,
-): { positions: Map<string, { x: number; y: number }>; height: number } {
-  const padding = 20;
-  const hopY = 72;
-  const sinkRowY = hopY + 82;
-  const hopOrder = orderedHopIdsFromBackbone(graph.links);
-  const n = hopOrder.length;
-  const usable = Math.max(200, width - 2 * padding);
-  const colW = n > 0 ? Math.min(150, usable / Math.max(n + 2, 2)) : usable / 3;
-
-  const positions = new Map<string, { x: number; y: number }>();
-
-  positions.set("entry", { x: padding + colW * 0.5, y: hopY });
-
-  hopOrder.forEach((hid, i) => {
-    positions.set(hopNodeId(hid), { x: padding + colW * (i + 1.5), y: hopY });
-  });
-
-  for (const node of graph.nodes) {
-    if (node.kind !== "sink_direct" && node.kind !== "sink_block") {
-      continue;
-    }
-    const hid = node.chainHopId;
-    if (hid === undefined) {
-      continue;
-    }
-    const hopPos = positions.get(hopNodeId(hid));
-    if (!hopPos) {
-      continue;
-    }
-
-    const directId = `sink:${hid}:direct`;
-    const blockId = `sink:${hid}:block`;
-    const hasDirect = graph.nodes.some((x) => x.id === directId);
-    const hasBlock = graph.nodes.some((x) => x.id === blockId);
-
-    if (node.kind === "sink_direct") {
-      if (hasDirect && hasBlock) {
-        positions.set(node.id, { x: hopPos.x - 52, y: sinkRowY });
-      } else {
-        positions.set(node.id, { x: hopPos.x, y: sinkRowY });
-      }
-    } else if (hasDirect && hasBlock) {
-      positions.set(node.id, { x: hopPos.x + 52, y: sinkRowY });
-    } else {
-      positions.set(node.id, { x: hopPos.x, y: sinkRowY });
-    }
-  }
-
-  const sinkBottom = sinkRowY + 22;
-  const height = Math.max(248, sinkBottom + 52);
-  return { positions, height };
-}
-
 function strokeForVariant(v: string): string {
   return COLORS[v] ?? COLORS.backbone;
+}
+
+function appendLinkLabel(
+  parent: d3.Selection<SVGGElement, unknown, null, undefined>,
+  x: number,
+  y: number,
+  textAnchor: string,
+  text: string,
+): void {
+  parent
+    .append("text")
+    .attr("x", x)
+    .attr("y", y)
+    .attr("text-anchor", textAnchor)
+    .attr("fill", COLORS.muted)
+    .attr("font-size", 9)
+    .attr("paint-order", "stroke")
+    .attr("stroke", "#ffffff")
+    .attr("stroke-width", 4)
+    .attr("stroke-linejoin", "round")
+    .text(text.length > 36 ? `${text.slice(0, 35)}…` : text);
+}
+
+function drawEntryPill(
+  parent: d3.Selection<SVGGElement, unknown, null, undefined>,
+  cx: number,
+  cy: number,
+): void {
+  parent
+    .append("rect")
+    .attr("x", cx - ENTRY_PILL.w / 2)
+    .attr("y", cy - ENTRY_PILL.h / 2)
+    .attr("width", ENTRY_PILL.w)
+    .attr("height", ENTRY_PILL.h)
+    .attr("rx", ENTRY_PILL.h / 2)
+    .attr("fill", COLORS.backbone);
+  parent
+    .append("text")
+    .attr("x", cx)
+    .attr("y", cy + 4)
+    .attr("text-anchor", "middle")
+    .attr("fill", "#fff")
+    .attr("font-size", 10)
+    .text("Entry");
 }
 
 export const ChainTrafficDiagram = forwardRef<
@@ -136,6 +114,23 @@ export const ChainTrafficDiagram = forwardRef<
   const transformRef = useRef<d3.ZoomTransform>(d3.zoomIdentity);
   const prevDiagramKeyRef = useRef<string | null>(null);
   const zoomBehaviorRef = useRef<d3.ZoomBehavior<SVGSVGElement, unknown> | null>(null);
+  const [svgHeight, setSvgHeight] = useState(240);
+
+  const sortedHops = useMemo(() => [...hops].sort((a, b) => a.position - b.position), [hops]);
+
+  const graph = useMemo(() => {
+    if (sortedHops.length === 0) {
+      return null;
+    }
+    return buildChainRoutingGraph(sortedHops, routingByChainHopId);
+  }, [sortedHops, routingByChainHopId]);
+
+  const layout = useMemo(() => {
+    if (!graph || width <= 0) {
+      return null;
+    }
+    return layoutChainTrafficGraph(graph, width);
+  }, [graph, width]);
 
   const handleResetView = useCallback(() => {
     const svgEl = svgRef.current;
@@ -162,17 +157,12 @@ export const ChainTrafficDiagram = forwardRef<
       transformRef.current = d3.zoomIdentity;
     }
 
-    const sortedHops = [...hops].sort((a, b) => a.position - b.position);
-    const graph =
-      sortedHops.length > 0
-        ? buildChainRoutingGraph(sortedHops, routingByChainHopId)
-        : null;
-
     const svg = d3.select(svgEl);
     svg.selectAll("*").remove();
     const zoomRoot = svg.append("g").attr("class", "chain-traffic-zoom-root");
 
     if (!graph && (!draftLabels || draftLabels.length === 0)) {
+      setSvgHeight(48);
       zoomRoot
         .append("text")
         .attr("x", 12)
@@ -185,55 +175,89 @@ export const ChainTrafficDiagram = forwardRef<
       const colW = Math.min(150, (width - 2 * padding) / Math.max(draftLabels.length + 1, 1));
       const hopY = 72;
       const height = 200;
+      setSvgHeight(height);
       svg.attr("viewBox", `0 0 ${width} ${height}`);
-      zoomRoot
-        .append("circle")
-        .attr("cx", padding + colW * 0.5)
-        .attr("cy", hopY)
-        .attr("r", 10)
-        .attr("fill", COLORS.backbone);
-      zoomRoot
-        .append("text")
-        .attr("x", padding + colW * 0.5)
-        .attr("y", hopY + 4)
-        .attr("text-anchor", "middle")
-        .attr("fill", "#fff")
-        .attr("font-size", 10)
-        .text("Entry");
-      draftLabels.forEach((label, i) => {
-        const x = padding + colW * (i + 1.5);
-        zoomRoot
-          .append("rect")
-          .attr("x", x - 52)
-          .attr("y", hopY - 18)
-          .attr("width", 104)
-          .attr("height", 36)
-          .attr("rx", 8)
-          .attr("fill", "#f9fafb")
-          .attr("stroke", "#e5e7eb");
-        zoomRoot
-          .append("text")
-          .attr("x", x)
-          .attr("y", hopY + 4)
-          .attr("text-anchor", "middle")
-          .attr("fill", COLORS.text)
-          .attr("font-size", 11)
-          .text(label.length > 14 ? `${label.slice(0, 13)}…` : label);
-        const prevX = i === 0 ? padding + colW * 0.5 : padding + colW * (i + 0.5);
-        const seg = d3
-          .line<[number, number]>()
-          .x((d) => d[0])
-          .y((d) => d[1])([
-          [prevX, hopY],
-          [x, hopY],
-        ]);
-        zoomRoot
-          .append("path")
-          .attr("d", seg ?? "")
-          .attr("fill", "none")
-          .attr("stroke", COLORS.backbone)
-          .attr("stroke-width", 2);
-      });
+      const narrowDraft = width < 420;
+      if (narrowDraft) {
+        const cx = width / 2;
+        let y = padding + ENTRY_PILL.h / 2 + 8;
+        drawEntryPill(zoomRoot, cx, y);
+        draftLabels.forEach((label, i) => {
+          y += 88;
+          const x = cx;
+          zoomRoot
+            .append("rect")
+            .attr("x", x - 52)
+            .attr("y", y - 18)
+            .attr("width", 104)
+            .attr("height", 36)
+            .attr("rx", 8)
+            .attr("fill", "#f9fafb")
+            .attr("stroke", "#e5e7eb");
+          zoomRoot
+            .append("text")
+            .attr("x", x)
+            .attr("y", y + 4)
+            .attr("text-anchor", "middle")
+            .attr("fill", COLORS.text)
+            .attr("font-size", 11)
+            .text(label.length > 14 ? `${label.slice(0, 13)}…` : label);
+          const prevY = i === 0 ? padding + ENTRY_PILL.h / 2 + 8 : y - 88;
+          zoomRoot
+            .append("path")
+            .attr(
+              "d",
+              d3
+                .line<[number, number]>()
+                .x((d) => d[0])
+                .y((d) => d[1])([
+                [cx, prevY + ENTRY_PILL.h / 2],
+                [cx, y - 18],
+              ]) ?? "",
+            )
+            .attr("fill", "none")
+            .attr("stroke", COLORS.backbone)
+            .attr("stroke-width", 2);
+        });
+      } else {
+        drawEntryPill(zoomRoot, padding + colW * 0.5, hopY);
+        draftLabels.forEach((label, i) => {
+          const x = padding + colW * (i + 1.5);
+          zoomRoot
+            .append("rect")
+            .attr("x", x - 52)
+            .attr("y", hopY - 18)
+            .attr("width", 104)
+            .attr("height", 36)
+            .attr("rx", 8)
+            .attr("fill", "#f9fafb")
+            .attr("stroke", "#e5e7eb");
+          zoomRoot
+            .append("text")
+            .attr("x", x)
+            .attr("y", hopY + 4)
+            .attr("text-anchor", "middle")
+            .attr("fill", COLORS.text)
+            .attr("font-size", 11)
+            .text(label.length > 14 ? `${label.slice(0, 13)}…` : label);
+          const prevX = i === 0 ? padding + colW * 0.5 : padding + colW * (i + 0.5);
+          zoomRoot
+            .append("path")
+            .attr(
+              "d",
+              d3
+                .line<[number, number]>()
+                .x((d) => d[0])
+                .y((d) => d[1])([
+                [prevX, hopY],
+                [x, hopY],
+              ]) ?? "",
+            )
+            .attr("fill", "none")
+            .attr("stroke", COLORS.backbone)
+            .attr("stroke-width", 2);
+        });
+      }
       zoomRoot
         .append("text")
         .attr("x", 12)
@@ -241,8 +265,9 @@ export const ChainTrafficDiagram = forwardRef<
         .attr("fill", COLORS.muted)
         .attr("font-size", 12)
         .text("Save the chain to load per-hop routing on this diagram.");
-    } else if (graph) {
-      const { positions, height } = layoutNodes(graph, width);
+    } else if (graph && layout) {
+      const { positions, height, linkPaths, linkLabels } = layout;
+      setSvgHeight(height);
       svg.attr("viewBox", `0 0 ${width} ${height}`);
 
       const linkGroup = zoomRoot.append("g").attr("class", "links");
@@ -250,31 +275,15 @@ export const ChainTrafficDiagram = forwardRef<
 
       const line = d3
         .line<[number, number]>()
-        .curve(d3.curveBumpX)
+        .curve(d3.curveLinear)
         .x((d) => d[0])
         .y((d) => d[1]);
 
-      graph.links.forEach((link, linkIndex) => {
-        const s = positions.get(link.sourceId);
-        const t = positions.get(link.targetId);
-        if (!s || !t) {
-          return;
+      for (const link of graph.links) {
+        const pathData = linkPaths.get(link.id);
+        if (!pathData || pathData.length < 2) {
+          continue;
         }
-        const midY =
-          link.variant === "backbone"
-            ? s.y
-            : s.y + 18 + (linkIndex % 6) * 7;
-        const pathData: [number, number][] =
-          link.variant === "backbone"
-            ? [
-                [s.x, s.y],
-                [t.x, t.y],
-              ]
-            : [
-                [s.x, s.y],
-                [s.x + (t.x - s.x) * 0.35, midY],
-                [t.x, t.y],
-              ];
         linkGroup
           .append("path")
           .attr("d", line(pathData) ?? "")
@@ -285,16 +294,12 @@ export const ChainTrafficDiagram = forwardRef<
           .attr("opacity", 0.9);
 
         if (link.label && link.variant !== "backbone") {
-          linkGroup
-            .append("text")
-            .attr("x", (s.x + t.x) / 2)
-            .attr("y", midY - 6)
-            .attr("text-anchor", "middle")
-            .attr("fill", COLORS.muted)
-            .attr("font-size", 9)
-            .text(link.label.length > 36 ? `${link.label.slice(0, 35)}…` : link.label);
+          const placement = linkLabels.get(link.id);
+          if (placement) {
+            appendLinkLabel(linkGroup, placement.x, placement.y, placement.textAnchor, link.label);
+          }
         }
-      });
+      }
 
       for (const node of graph.nodes) {
         const p = positions.get(node.id);
@@ -302,27 +307,14 @@ export const ChainTrafficDiagram = forwardRef<
           continue;
         }
         if (node.kind === "entry") {
-          nodeGroup
-            .append("circle")
-            .attr("cx", p.x)
-            .attr("cy", p.y)
-            .attr("r", 12)
-            .attr("fill", COLORS.backbone);
-          nodeGroup
-            .append("text")
-            .attr("x", p.x)
-            .attr("y", p.y + 4)
-            .attr("text-anchor", "middle")
-            .attr("fill", "#fff")
-            .attr("font-size", 10)
-            .text("Entry");
+          drawEntryPill(nodeGroup, p.x, p.y);
         } else if (node.kind === "hop") {
           nodeGroup
             .append("rect")
-            .attr("x", p.x - 58)
-            .attr("y", p.y - 20)
-            .attr("width", 116)
-            .attr("height", 40)
+            .attr("x", p.x - HOP_BOX.w / 2)
+            .attr("y", p.y - HOP_BOX.h / 2)
+            .attr("width", HOP_BOX.w)
+            .attr("height", HOP_BOX.h)
             .attr("rx", 10)
             .attr("fill", node.chainHopId && routingFailedChainHopIds.has(node.chainHopId) ? "#fef2f2" : "#f9fafb")
             .attr("stroke", node.chainHopId && routingFailedChainHopIds.has(node.chainHopId) ? "#fecaca" : "#e5e7eb");
@@ -349,7 +341,7 @@ export const ChainTrafficDiagram = forwardRef<
             nodeGroup
               .append("text")
               .attr("x", p.x)
-              .attr("y", p.y + 34)
+              .attr("y", p.y + HOP_BOX.h / 2 + 14)
               .attr("text-anchor", "middle")
               .attr("fill", COLORS.block)
               .attr("font-size", 9)
@@ -360,12 +352,13 @@ export const ChainTrafficDiagram = forwardRef<
             node.chainHopId !== undefined
               ? graph.nodes.find((x) => x.kind === "hop" && x.chainHopId === node.chainHopId)?.label
               : undefined;
+          const sinkH = hopLabel ? SINK_BOX.hWithHop : SINK_BOX.h;
           nodeGroup
             .append("rect")
-            .attr("x", p.x - 44)
-            .attr("y", p.y - 14)
-            .attr("width", 88)
-            .attr("height", hopLabel ? 38 : 28)
+            .attr("x", p.x - SINK_BOX.w / 2)
+            .attr("y", p.y - sinkH / 2)
+            .attr("width", SINK_BOX.w)
+            .attr("height", sinkH)
             .attr("rx", 8)
             .attr("fill", node.kind === "sink_direct" ? "#ecfdf5" : "#fef2f2")
             .attr("stroke", node.kind === "sink_direct" ? "#a7f3d0" : "#fecaca");
@@ -398,27 +391,31 @@ export const ChainTrafficDiagram = forwardRef<
         ["Block", COLORS.block],
       ];
       let lx = 12;
+      const legendGroup = zoomRoot.append("g").attr("class", "legend");
       for (const [label, color] of items) {
-        zoomRoot.append("circle").attr("cx", lx).attr("cy", legendY).attr("r", 4).attr("fill", color);
-        zoomRoot
+        legendGroup.append("circle").attr("cx", lx).attr("cy", legendY).attr("r", 4).attr("fill", color);
+        legendGroup
           .append("text")
           .attr("x", lx + 10)
           .attr("y", legendY + 4)
           .attr("fill", COLORS.muted)
           .attr("font-size", 10)
           .text(label);
-        lx += 88;
+        lx += layout.narrow ? 72 : 88;
       }
 
       const truncated = graph.truncatedRuleCountByHopId;
       const hopIdsTrunc = Object.keys(truncated);
       if (hopIdsTrunc.length > 0) {
         const total = hopIdsTrunc.reduce((a, k) => a + (truncated[Number(k)] ?? 0), 0);
+        const noteY = layout.narrow ? height - 14 : legendY + 4;
+        const noteAnchor = layout.narrow ? "middle" : "end";
+        const noteX = layout.narrow ? width / 2 : width - 12;
         zoomRoot
           .append("text")
-          .attr("x", width - 12)
-          .attr("y", legendY + 4)
-          .attr("text-anchor", "end")
+          .attr("x", noteX)
+          .attr("y", noteY)
+          .attr("text-anchor", noteAnchor)
           .attr("fill", COLORS.muted)
           .attr("font-size", 10)
           .text(`+${total} more rule(s) — edit on Routing page`);
@@ -447,14 +444,24 @@ export const ChainTrafficDiagram = forwardRef<
     svg.call(zoom);
     zoomBehaviorRef.current = zoom;
     svg.call(zoom.transform, transformRef.current);
-  }, [width, hops, routingByChainHopId, routingFailedChainHopIds, routingLoading, draftLabels, diagramKey]);
+  }, [
+    width,
+    hops,
+    routingByChainHopId,
+    routingFailedChainHopIds,
+    routingLoading,
+    draftLabels,
+    diagramKey,
+    graph,
+    layout,
+  ]);
 
   const showDraftOnly = hops.length === 0 && !!draftLabels?.length;
   const showEmpty = hops.length === 0 && !draftLabels?.length;
 
   const outerStyle: CSSProperties = {
     width: "100%",
-    minHeight: showEmpty ? 48 : showDraftOnly ? 200 : 220,
+    minHeight: showEmpty ? 48 : showDraftOnly ? 200 : Math.max(220, svgHeight + 40),
     borderRadius: 14,
     border: "1px solid #e5e7eb",
     background: "#ffffff",
@@ -486,7 +493,7 @@ export const ChainTrafficDiagram = forwardRef<
       <svg
         ref={svgRef}
         width={width}
-        height={showEmpty ? 48 : showDraftOnly ? 200 : 240}
+        height={showEmpty ? 48 : showDraftOnly ? 200 : svgHeight}
         style={{ display: "block" }}
       />
     </div>
