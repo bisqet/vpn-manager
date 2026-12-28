@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { findNextFreePort, getProtectedPortsForProfile, loadUsedPortKeys } from "../relay/portAllocator";
-import { randomHex } from "../relay/keys";
-import { vlessencClientEncryption, vlessencServerDecryption } from "../relay/cdnFallback/secrets";
+import { generateVlessencKeyPairSync, randomHex } from "../relay/keys";
+import { hasUsableCdnVlessenc } from "../relay/cdnFallback/secrets";
 import type { RelayPairSecrets } from "../relay/types";
 import {
   cdnEndpointCreateSchema,
@@ -25,12 +25,6 @@ const CDN_ENDPOINT_SELECT_COLS = `id, label, provider, origin_profile_id, delive
   monthly_quota_gb, listen_port, service_name, nginx_conf_name, roles_json, edge_token_hex, notes, last_test_json,
   created_at, updated_at`;
 
-function randomVlessencSegment(): string {
-  const bytes = new Uint8Array(32);
-  crypto.getRandomValues(bytes);
-  return Buffer.from(bytes).toString("base64url");
-}
-
 function generateEndpointSecrets(vlessencEnabled: boolean): {
   edgeTokenHex: string;
   vlessencServerDecryption: string;
@@ -40,13 +34,38 @@ function generateEndpointSecrets(vlessencEnabled: boolean): {
   if (!vlessencEnabled) {
     return { edgeTokenHex, vlessencServerDecryption: "", vlessencClientEncryption: "" };
   }
-  const serverSeg = randomVlessencSegment();
-  const clientSeg = randomVlessencSegment();
+  const pair = generateVlessencKeyPairSync();
   return {
     edgeTokenHex,
-    vlessencServerDecryption: vlessencServerDecryption(serverSeg),
-    vlessencClientEncryption: vlessencClientEncryption(clientSeg),
+    vlessencServerDecryption: pair.decryption,
+    vlessencClientEncryption: pair.encryption,
   };
+}
+
+export function ensureCdnEndpointVlessenc(db: Database, id: number): CdnEndpointRow | null {
+  const row = getCdnEndpointRow(db, id);
+  if (!row) return null;
+  if (!row.vlessenc_enabled) return row;
+  if (hasUsableCdnVlessenc(row.vlessenc_server_decryption, row.vlessenc_client_encryption)) {
+    return row;
+  }
+  const pair = generateVlessencKeyPairSync();
+  const stored = encodeCdnEndpointSecretsForStorage(db, {
+    edgeTokenHex: row.edge_token_hex,
+    vlessencServerDecryption: pair.decryption,
+  });
+  db.query(
+    `UPDATE cdn_endpoints SET
+      ${CDN_ENDPOINT_VLESS_DEC_COL} = ?,
+      vlessenc_client_encryption = ?,
+      updated_at = datetime('now')
+     WHERE id = ?`,
+  ).run(
+    stored[CDN_ENDPOINT_VLESS_DEC_COL as keyof typeof stored],
+    pair.encryption,
+    id,
+  );
+  return getCdnEndpointRow(db, id);
 }
 
 export function allocateCdnEndpointListenPort(db: Database, originProfileId: number, endpointId: number): number {
@@ -188,7 +207,8 @@ export function patchCdnEndpoint(db: Database, id: number, raw: unknown): CdnEnd
     input.notes !== undefined ? input.notes : null,
     id,
   );
-  return getCdnEndpointRow(db, id);
+  const refreshed = ensureCdnEndpointVlessenc(db, id);
+  return refreshed ?? getCdnEndpointRow(db, id);
 }
 
 export function deleteCdnEndpoint(db: Database, id: number, force: boolean): { ok: true } | { ok: false; reason: string } {

@@ -1,3 +1,4 @@
+import { generateKeyPairSync } from "node:crypto";
 import { generateRealityClientMaterial } from "../xui/realityKeyMaterial";
 const X25519_PKCS8_PREFIX_LEN = 16;
 
@@ -73,12 +74,22 @@ export async function ensureVisionRealityMaterial(
 }
 
 /** Generate Xray 25.8+/26.x VLESS X25519 encryption keypair (decryption/encryption pair). */
-export async function generateVlessencKeyPair(): Promise<{ decryption: string; encryption: string }> {
-  const mat = await generateRealityClientMaterial();
+export function generateVlessencKeyPairSync(): { decryption: string; encryption: string } {
+  const { publicKey, privateKey } = generateKeyPairSync("x25519");
+  const pkcs8 = privateKey.export({ format: "der", type: "pkcs8" });
+  const seed = pkcs8.subarray(pkcs8.length - 32);
+  const spki = publicKey.export({ format: "der", type: "spki" });
+  const pubRaw = spki.subarray(spki.length - 32);
+  const privateKeyB64 = Buffer.from(seed).toString("base64url");
+  const publicKeyB64 = Buffer.from(pubRaw).toString("base64url");
   return {
-    decryption: `mlkem768x25519plus.native.600s.${mat.realityPrivateKeyB64}`,
-    encryption: `mlkem768x25519plus.native.0rtt.${mat.realityPublicKeyB64}`,
+    decryption: `mlkem768x25519plus.native.600s.${privateKeyB64}`,
+    encryption: `mlkem768x25519plus.native.0rtt.${publicKeyB64}`,
   };
+}
+
+export async function generateVlessencKeyPair(): Promise<{ decryption: string; encryption: string }> {
+  return generateVlessencKeyPairSync();
 }
 
 /** Idempotently backfill Reality + vlessenc materials for the managed exit Xray sidecar. */

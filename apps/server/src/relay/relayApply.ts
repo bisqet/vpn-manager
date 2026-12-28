@@ -231,9 +231,11 @@ async function applyRelayPairInner(
   const embeddedCdnActive =
     activeCdnFallback(storedConfig) != null &&
     (storedConfig.cdnEndpointId == null || storedConfig.cdnEndpointId <= 0);
+  let embeddedCdnSecretsGenerated = false;
   if (embeddedCdnActive) {
     const ensuredCdnSecrets = ensureCdnFallbackSecrets(secrets);
     secrets = ensuredCdnSecrets.secrets;
+    embeddedCdnSecretsGenerated = ensuredCdnSecrets.generated;
   }
 
   let persistedConfig = storedConfig;
@@ -543,6 +545,14 @@ async function applyRelayPairInner(
   const fileDrift =
     entryChangedSet.size > 0 || exitChangedSet.size > 0;
   if (!fileDrift && !subscriberApply && !opts.force) {
+    if (embeddedCdnSecretsGenerated) {
+      const encEarly = await encryptRelaySecrets(opts.masterKey, secrets);
+      opts.db
+        .query(
+          `UPDATE relay_pairs SET secrets_ciphertext = ?, secrets_nonce = ?, updated_at = datetime('now') WHERE id = ?`,
+        )
+        .run(encEarly.ciphertext, encEarly.nonce, opts.relayPairId);
+    }
     return { backupStamp: null, noop: true };
   }
 
@@ -891,6 +901,14 @@ done
         exitChangedSet.size === 0 &&
         !panelResult.changed
       ) {
+        if (embeddedCdnSecretsGenerated) {
+          const encEarly = await encryptRelaySecrets(opts.masterKey, secrets);
+          opts.db
+            .query(
+              `UPDATE relay_pairs SET secrets_ciphertext = ?, secrets_nonce = ?, updated_at = datetime('now') WHERE id = ?`,
+            )
+            .run(encEarly.ciphertext, encEarly.nonce, opts.relayPairId);
+        }
         return { backupStamp: null, noop: true };
       }
     }
