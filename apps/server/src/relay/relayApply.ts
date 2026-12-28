@@ -159,6 +159,7 @@ export async function applyRelayPairCore(opts: {
   sshExec: SshExecFn;
   subscriberApply?: { mutation?: RelaySubscriberMutation };
   force?: boolean;
+  allowStopped?: boolean;
   sftpUpload?: SftpUploadFn;
 }): Promise<{ backupStamp: string | null; noop?: boolean }> {
   const backboneTlsTracker: BackboneTlsApplyTracker = { persisted: false };
@@ -202,6 +203,7 @@ async function applyRelayPairInner(
     sshExec: SshExecFn;
     subscriberApply?: { mutation?: RelaySubscriberMutation };
     force?: boolean;
+    allowStopped?: boolean;
     sftpUpload?: SftpUploadFn;
   },
   backboneTlsTracker: BackboneTlsApplyTracker,
@@ -224,7 +226,7 @@ async function applyRelayPairInner(
     .get(opts.relayPairId);
   if (!row) throw new Error("relay pair not found");
 
-  if (isRelayPairStopped(opts.db, opts.relayPairId)) {
+  if (!opts.allowStopped && isRelayPairStopped(opts.db, opts.relayPairId)) {
     throw new Error("chain_stopped");
   }
 
@@ -1128,6 +1130,7 @@ fi
     masterKey: opts.masterKey,
     relayPairId: opts.relayPairId,
     sshExec: opts.sshExec,
+    allowStopped: opts.allowStopped,
   });
   assertRelayApplyHealthOrThrow(health, {
     xrayTieredBackbone,

@@ -10,6 +10,7 @@ import { pairNamespace, backboneNamespace } from "./isolation";
 import { clientEntryPort } from "./relayProfilePorts";
 import { relayPairConfigSchema, type RelayApplyStatus, type RelayHealthSnapshot } from "./types";
 import { resolvePairEffectiveBackboneMode } from "./resolvePairBackboneMode";
+import { relayPairStopIncomplete } from "./relayPairStopTypes";
 
 export type ChainRelaySummary = {
   relayPairId: number;
@@ -20,6 +21,7 @@ export type ChainRelaySummary = {
   lastApplyError: string | null;
   lastApplyAt: string | null;
   stoppedAt: string | null;
+  stopIncomplete: boolean;
   subscriberCount: number;
   cdnFallbackEnabled: boolean;
   cdnProvider: string | null;
@@ -149,6 +151,7 @@ type RelayPairSummaryRow = {
   last_apply_error: string | null;
   last_apply_at: string | null;
   stopped_at: string | null;
+  stopped_units_json: string | null;
 };
 
 export function buildChainRelaySummary(
@@ -168,7 +171,7 @@ export function buildChainRelaySummary(
 
   const row = db
     .query<RelayPairSummaryRow, [number, number]>(
-      `SELECT id, name, config_json, apply_status, backbone_active, health_json, last_apply_error, last_apply_at, stopped_at
+      `SELECT id, name, config_json, apply_status, backbone_active, health_json, last_apply_error, last_apply_at, stopped_at, stopped_units_json
        FROM relay_pairs
        WHERE entry_profile_id = ? AND exit_profile_id = ?`,
     )
@@ -240,6 +243,7 @@ export function buildChainRelaySummary(
     lastApplyError: row.last_apply_error,
     lastApplyAt: row.last_apply_at,
     stoppedAt: row.stopped_at,
+    stopIncomplete: relayPairStopIncomplete(row.stopped_at, row.stopped_units_json),
     subscriberCount: subCountRow?.count ?? 0,
     cdnFallbackEnabled: Boolean(activeCdn),
     cdnProvider: config.cdnFallback?.provider ?? null,

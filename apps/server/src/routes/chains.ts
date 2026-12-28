@@ -35,6 +35,8 @@ import {
   runHostTeardown,
   type TeardownHostResult,
 } from "../relay/relayTeardown";
+import { withRelayPairMutationLock } from "../relay/relayPairMutationLock";
+import { removeRelayPairCdnMarkerIfPresent } from "../relay/relayPairStopStart";
 import { getAppSettings } from "../db/appSettings";
 import { buildExportV2, ExportNotFoundError } from "../export/buildExport";
 import { buildPanelHttpsUrl } from "../net/panelAddress";
@@ -991,6 +993,16 @@ export function chainsRoutes(
       throw e;
     }
 
+    const runCleanup = async () => {
+      if (pairRow) {
+        await removeRelayPairCdnMarkerIfPresent({
+          db,
+          masterKey: env.masterKey,
+          relayPairId: pairRow.id,
+          sshExec,
+        });
+      }
+
     const tasks: Array<Promise<TeardownHostResult>> = [];
 
     const teardownScope =
@@ -1099,13 +1111,19 @@ export function chainsRoutes(
       throw error;
     }
 
-    return c.json({
+    return {
       ok: true,
       teardown: {
         attempted: true,
         hosts,
       },
-    });
+    };
+    };
+
+    const result = pairRow
+      ? await withRelayPairMutationLock(pairRow.id, runCleanup)
+      : await runCleanup();
+    return c.json(result);
   });
 
   return app;

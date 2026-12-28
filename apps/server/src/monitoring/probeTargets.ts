@@ -31,7 +31,9 @@ export function listMonitoredTargets(db: Database): ProbeTarget[] {
 
   const pairs = db
     .query<{ id: number; entry_profile_id: number; exit_profile_id: number; config_json: string }, []>(
-      `SELECT id, entry_profile_id, exit_profile_id, config_json FROM relay_pairs ORDER BY id`,
+      `SELECT id, entry_profile_id, exit_profile_id, config_json FROM relay_pairs
+       WHERE stopped_at IS NULL
+       ORDER BY id`,
     )
     .all();
 

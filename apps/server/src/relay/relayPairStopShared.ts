@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { activeCdnFallback } from "./cdnFallback/schema";
+import { effectiveCdnFallback } from "../cdnEndpoints/effective";
 import type { RelayPairConfig } from "./types";
 
 export function pairUsesSharedBackbone(configJson: string): boolean {
@@ -34,7 +34,7 @@ export function cdnServiceInUseByOthers(
     .all(opts.exitProfileId, opts.relayPairId);
   for (const row of pairs) {
     const cfg = JSON.parse(row.config_json) as RelayPairConfig;
-    const cdn = activeCdnFallback(cfg);
+    const cdn = effectiveCdnFallback(db, cfg);
     const name = cdn?.serviceName?.trim();
     if (name && name === opts.serviceName) return true;
   }
@@ -47,21 +47,42 @@ export function cdnServiceInUseByOthers(
   return endpoints.length > 0;
 }
 
+export function otherExitPairHasActiveCdn(
+  db: Database,
+  exitProfileId: number,
+  excludePairId: number,
+): boolean {
+  const pairs = db
+    .query<{ config_json: string }, [number, number]>(
+      `SELECT config_json FROM relay_pairs
+       WHERE exit_profile_id = ? AND id <> ? AND apply_status <> 'removed' AND stopped_at IS NULL`,
+    )
+    .all(exitProfileId, excludePairId);
+  for (const row of pairs) {
+    const cfg = JSON.parse(row.config_json) as RelayPairConfig;
+    if (effectiveCdnFallback(db, cfg)) return true;
+  }
+  return false;
+}
+
 export function listChainsSharingRelayPair(
   db: Database,
   _relayPairId: number,
   entryProfileId: number,
   exitProfileId: number,
+  excludeChainId?: number,
 ): string[] {
   return db
-    .query<{ name: string }, [number, number]>(
+    .query<{ name: string }, [number, number, number | null, number | null]>(
       `SELECT DISTINCT c.name
        FROM chains c
        INNER JOIN chain_hops h0 ON h0.chain_id = c.id AND h0.position = 0
        INNER JOIN chain_hops h1 ON h1.chain_id = c.id AND h1.position = 1
        WHERE h0.vpn_profile_id = ? AND h1.vpn_profile_id = ?
+         AND (SELECT COUNT(*) FROM chain_hops ch WHERE ch.chain_id = c.id) = 2
+         AND (? IS NULL OR c.id <> ?)
        ORDER BY c.name ASC`,
     )
-    .all(entryProfileId, exitProfileId)
+    .all(entryProfileId, exitProfileId, excludeChainId ?? null, excludeChainId ?? null)
     .map((r) => r.name);
 }

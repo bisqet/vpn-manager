@@ -16,7 +16,7 @@ import {
   countNonStoppedSharedBackbonePeers,
 } from "./relayPairStopGuards";
 import { withRelayPairMutationLock } from "./relayPairMutationLock";
-import { resolveRelayStopCandidateUnits } from "./relayPairOwnedUnits";
+import { resolveRelayStopPlan, type RelayStopPlan } from "./relayPairOwnedUnits";
 import {
   buildCdnMarkerRemoveScript,
   buildCdnMarkerWriteScript,
@@ -27,13 +27,14 @@ import {
   parseRecordedUnitStates,
 } from "./relayPairStopShell";
 import {
-  cdnServiceInUseByOthers,
   cdnStopMarkerPath,
   listChainsSharingRelayPair,
 } from "./relayPairStopShared";
 import {
   parseStoppedUnitsJson,
+  unitNamesFromSnapshot,
   type StoppedUnitsSnapshot,
+  type StoppedUnitRecord,
 } from "./relayPairStopTypes";
 import {
   finalizeRelayApplyErrorMessage,
@@ -130,17 +131,127 @@ export function clearRelayPairStoppedState(db: Database, relayPairId: number): v
   ).run(relayPairId);
 }
 
+function persistStoppedSnapshot(db: Database, relayPairId: number, snapshot: StoppedUnitsSnapshot): void {
+  db.query(
+    `UPDATE relay_pairs SET stopped_units_json = ?, updated_at = datetime('now') WHERE id = ?`,
+  ).run(JSON.stringify(snapshot), relayPairId);
+}
+
+export async function removeRelayPairCdnMarkerIfPresent(opts: {
+  db: Database;
+  masterKey: Uint8Array;
+  relayPairId: number;
+  sshExec: SshExecFn;
+}): Promise<void> {
+  const row = opts.db
+    .query<{ exit_profile_id: number; stopped_units_json: string | null }, [number]>(
+      "SELECT exit_profile_id, stopped_units_json FROM relay_pairs WHERE id = ?",
+    )
+    .get(opts.relayPairId);
+  if (!row) return;
+  const snap = parseStoppedUnitsJson(row.stopped_units_json);
+  if (!snap?.cdnMarkerService) return;
+  const exitConn = await profileTarget(opts.db, opts.masterKey, row.exit_profile_id);
+  await runRemote(
+    opts.sshExec,
+    exitConn.target,
+    buildCdnMarkerRemoveScript(cdnStopMarkerPath(snap.cdnMarkerService)),
+    60_000,
+  );
+}
+
+async function recordSideUnits(
+  opts: {
+    sshExec: SshExecFn;
+    redaction: RelayApplyErrorRedactionContext;
+    units: string[];
+  },
+  conn: Awaited<ReturnType<typeof profileTarget>>,
+  side: "entry" | "exit",
+): Promise<StoppedUnitRecord[]> {
+  const rec = await runRemote(opts.sshExec, conn.target, buildRecordUnitStatesScript(opts.units));
+  if (rec.code !== 0) {
+    throw new RelayPairStopStartError(
+      formatSshFailure({
+        side,
+        profileLabel: conn.label,
+        phaseTitle: "Record unit state",
+        stdout: rec.stdout,
+        stderr: rec.stderr,
+        exitCode: rec.code,
+        redaction: opts.redaction,
+      }),
+      { code: "record_failed", side },
+    );
+  }
+  return parseRecordedUnitStates(rec.stdout);
+}
+
+async function stopSideUnits(
+  opts: {
+    sshExec: SshExecFn;
+    redaction: RelayApplyErrorRedactionContext;
+  },
+  conn: Awaited<ReturnType<typeof profileTarget>>,
+  side: "entry" | "exit",
+  units: string[],
+): Promise<void> {
+  const script = side === "entry" ? buildStopEntryScript(units) : buildStopExitScript(units);
+  const result = await runRemote(opts.sshExec, conn.target, script);
+  if (result.code !== 0) {
+    const unit = /unit still active: (.+)/.exec(result.stderr)?.[1]?.trim();
+    throw new RelayPairStopStartError(
+      formatSshFailure({
+        side,
+        profileLabel: conn.label,
+        phaseTitle: "Stop relay units",
+        stdout: result.stdout,
+        stderr: result.stderr,
+        exitCode: result.code,
+        redaction: opts.redaction,
+      }),
+      { code: "stop_failed", side, unit },
+    );
+  }
+}
+
+async function buildStopPlanForPair(
+  db: Database,
+  row: PairRow,
+  config: RelayPairConfig,
+  secrets: ReturnType<typeof effectiveCdnSecrets>,
+): Promise<RelayStopPlan> {
+  const preserveSharedBackbone =
+    (config.shareBackbone ?? true) &&
+    countNonStoppedSharedBackbonePeers(
+      db,
+      row.id,
+      row.entry_profile_id,
+      row.exit_profile_id,
+    ) > 0;
+  return resolveRelayStopPlan({
+    db,
+    pairId: row.id,
+    entryProfileId: row.entry_profile_id,
+    exitProfileId: row.exit_profile_id,
+    config,
+    secrets,
+    preserveSharedBackbone,
+  });
+}
+
 export async function stopRelayPair(opts: {
   db: Database;
   masterKey: Uint8Array;
   relayPairId: number;
   sshExec: SshExecFn;
-}): Promise<{ warnings: string[]; sharedChains: string[] }> {
+}): Promise<{ warnings: string[]; sharedChains: string[]; stopIncomplete: boolean }> {
   return withRelayPairMutationLock(opts.relayPairId, async () => {
     const row = opts.db.query<PairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(opts.relayPairId);
     if (!row) throw new RelayPairStopStartError("relay pair not found", { code: "not_found" });
 
-    if (row.stopped_at) {
+    const existingSnapshot = parseStoppedUnitsJson(row.stopped_units_json);
+    if (row.stopped_at && existingSnapshot?.complete) {
       return {
         warnings: [],
         sharedChains: listChainsSharingRelayPair(
@@ -149,6 +260,7 @@ export async function stopRelayPair(opts: {
           row.entry_profile_id,
           row.exit_profile_id,
         ),
+        stopIncomplete: false,
       };
     }
 
@@ -156,7 +268,7 @@ export async function stopRelayPair(opts: {
       applyStatus: row.apply_status,
       lastApplyAt: row.last_apply_at,
     });
-    if (block) {
+    if (block && !(row.stopped_at && existingSnapshot && !existingSnapshot.complete)) {
       throw new RelayPairStopStartError(`cannot stop relay pair (${block})`, { code: block });
     }
 
@@ -175,52 +287,12 @@ export async function stopRelayPair(opts: {
       );
     }
 
-    const warnings: string[] = [];
-    const preserveSharedBackbone =
-      (config.shareBackbone ?? true) &&
-      countNonStoppedSharedBackbonePeers(
-        opts.db,
-        row.id,
-        row.entry_profile_id,
-        row.exit_profile_id,
-      ) > 0;
-    if (preserveSharedBackbone) {
-      warnings.push(
-        "Another chain still shares the backbone on this link; shared backbone units were left running.",
-      );
+    const plan = await buildStopPlanForPair(opts.db, row, config, secrets);
+    const warnings = [...plan.warnings];
+    if (warnings.length === 0 && plan.cdnMarkerService == null && config.cdnFallback?.enabled) {
+      /* no-op */
     }
 
-    let stopCdnService = true;
-    let cdnServiceName: string | null = null;
-  const cdnNameFromConfig = config.cdnFallback?.serviceName?.trim();
-    if (cdnNameFromConfig) {
-      cdnServiceName = cdnNameFromConfig;
-      if (
-        cdnServiceInUseByOthers(opts.db, {
-          relayPairId: row.id,
-          exitProfileId: row.exit_profile_id,
-          serviceName: cdnNameFromConfig,
-        })
-      ) {
-        stopCdnService = false;
-        warnings.push(
-          `CDN service ${cdnNameFromConfig}.service is shared; it was left running for other chains.`,
-        );
-      }
-    }
-
-    const candidates = resolveRelayStopCandidateUnits({
-      pairId: row.id,
-      entryProfileId: row.entry_profile_id,
-      exitProfileId: row.exit_profile_id,
-      config,
-      secrets,
-      preserveSharedBackbone,
-      stopCdnService,
-    });
-    cdnServiceName = cdnServiceName ?? candidates.cdnServiceName;
-
-    const existingSnapshot = parseStoppedUnitsJson(row.stopped_units_json);
     const isRetry = row.stopped_at != null && existingSnapshot != null;
 
     for (const profileId of new Set([row.entry_profile_id, row.exit_profile_id])) {
@@ -231,52 +303,28 @@ export async function stopRelayPair(opts: {
     const exitConn = await profileTarget(opts.db, opts.masterKey, row.exit_profile_id);
 
     let snapshot: StoppedUnitsSnapshot;
-    if (isRetry) {
+    if (isRetry && existingSnapshot) {
       snapshot = existingSnapshot;
     } else {
-      const entryRec = await runRemote(
-        opts.sshExec,
-        entryConn.target,
-        buildRecordUnitStatesScript(candidates.entry),
+      const entryUnits = plan.entry;
+      const exitUnits = plan.exit;
+      const entryRecords = await recordSideUnits(
+        { sshExec: opts.sshExec, redaction, units: entryUnits },
+        entryConn,
+        "entry",
       );
-      if (entryRec.code !== 0) {
-        throw new RelayPairStopStartError(
-          formatSshFailure({
-            side: "entry",
-            profileLabel: entryConn.label,
-            phaseTitle: "Record unit state",
-            stdout: entryRec.stdout,
-            stderr: entryRec.stderr,
-            exitCode: entryRec.code,
-            redaction,
-          }),
-          { code: "record_failed", side: "entry" },
-        );
-      }
-      const exitRec = await runRemote(
-        opts.sshExec,
-        exitConn.target,
-        buildRecordUnitStatesScript(candidates.exit),
+      const exitRecords = await recordSideUnits(
+        { sshExec: opts.sshExec, redaction, units: exitUnits },
+        exitConn,
+        "exit",
       );
-      if (exitRec.code !== 0) {
-        throw new RelayPairStopStartError(
-          formatSshFailure({
-            side: "exit",
-            profileLabel: exitConn.label,
-            phaseTitle: "Record unit state",
-            stdout: exitRec.stdout,
-            stderr: exitRec.stderr,
-            exitCode: exitRec.code,
-            redaction,
-          }),
-          { code: "record_failed", side: "exit" },
-        );
-      }
       snapshot = {
-        entry: parseRecordedUnitStates(entryRec.stdout),
-        exit: parseRecordedUnitStates(exitRec.stdout),
+        entry: entryRecords,
+        exit: exitRecords,
+        complete: false,
+        cdnMarkerService: plan.cdnMarkerService,
       };
-      const stoppedAt = new Date().toISOString();
+      const stoppedAt = row.stopped_at ?? new Date().toISOString();
       opts.db
         .query(
           `UPDATE relay_pairs SET stopped_at = ?, stopped_units_json = ?, updated_at = datetime('now') WHERE id = ?`,
@@ -284,52 +332,38 @@ export async function stopRelayPair(opts: {
         .run(stoppedAt, JSON.stringify(snapshot), row.id);
     }
 
-    const entryStop = await runRemote(
-      opts.sshExec,
-      entryConn.target,
-      buildStopEntryScript(candidates.entry),
-    );
-    if (entryStop.code !== 0) {
-      const unit = /unit still active: (.+)/.exec(entryStop.stderr)?.[1]?.trim();
-      throw new RelayPairStopStartError(
-        formatSshFailure({
-          side: "entry",
-          profileLabel: entryConn.label,
-          phaseTitle: "Stop relay units",
-          stdout: entryStop.stdout,
-          stderr: entryStop.stderr,
-          exitCode: entryStop.code,
-          redaction,
-        }),
-        { code: "stop_failed", side: "entry", unit },
+    const entryStopList = unitNamesFromSnapshot(snapshot, "entry");
+    const exitStopList = unitNamesFromSnapshot(snapshot, "exit");
+
+    await stopSideUnits({ sshExec: opts.sshExec, redaction }, entryConn, "entry", entryStopList);
+
+    if (snapshot.cdnMarkerService) {
+      const markerWrite = await runRemote(
+        opts.sshExec,
+        exitConn.target,
+        buildCdnMarkerWriteScript(cdnStopMarkerPath(snapshot.cdnMarkerService)),
+        60_000,
       );
+      if (markerWrite.code !== 0) {
+        throw new RelayPairStopStartError(
+          formatSshFailure({
+            side: "exit",
+            profileLabel: exitConn.label,
+            phaseTitle: "Write CDN stop marker",
+            stdout: markerWrite.stdout,
+            stderr: markerWrite.stderr,
+            exitCode: markerWrite.code,
+            redaction,
+          }),
+          { code: "marker_failed", side: "exit" },
+        );
+      }
     }
 
-    const exitStop = await runRemote(
-      opts.sshExec,
-      exitConn.target,
-      buildStopExitScript(candidates.exit),
-    );
-    if (exitStop.code !== 0) {
-      const unit = /unit still active: (.+)/.exec(exitStop.stderr)?.[1]?.trim();
-      throw new RelayPairStopStartError(
-        formatSshFailure({
-          side: "exit",
-          profileLabel: exitConn.label,
-          phaseTitle: "Stop relay units",
-          stdout: exitStop.stdout,
-          stderr: exitStop.stderr,
-          exitCode: exitStop.code,
-          redaction,
-        }),
-        { code: "stop_failed", side: "exit", unit },
-      );
-    }
+    await stopSideUnits({ sshExec: opts.sshExec, redaction }, exitConn, "exit", exitStopList);
 
-    if (cdnServiceName && stopCdnService) {
-      const marker = cdnStopMarkerPath(cdnServiceName);
-      await runRemote(opts.sshExec, exitConn.target, buildCdnMarkerWriteScript(marker), 60_000);
-    }
+    snapshot = { ...snapshot, complete: true };
+    persistStoppedSnapshot(opts.db, row.id, snapshot);
 
     return {
       warnings,
@@ -339,8 +373,92 @@ export async function stopRelayPair(opts: {
         row.entry_profile_id,
         row.exit_profile_id,
       ),
+      stopIncomplete: false,
     };
   });
+}
+
+async function restopAfterFailedStart(opts: {
+  db: Database;
+  masterKey: Uint8Array;
+  row: PairRow;
+  config: RelayPairConfig;
+  secrets: ReturnType<typeof effectiveCdnSecrets>;
+  sshExec: SshExecFn;
+  snapshot: StoppedUnitsSnapshot;
+  redaction: RelayApplyErrorRedactionContext;
+  entryConn: Awaited<ReturnType<typeof profileTarget>>;
+  exitConn: Awaited<ReturnType<typeof profileTarget>>;
+}): Promise<string | null> {
+  let restopError: string | null = null;
+  try {
+    const plan = await buildStopPlanForPair(opts.db, opts.row, opts.config, opts.secrets);
+    const mergedEntry = uniqueUnitNames([
+      ...unitNamesFromSnapshot(opts.snapshot, "entry"),
+      ...plan.entry,
+    ]);
+    const mergedExit = uniqueUnitNames([
+      ...unitNamesFromSnapshot(opts.snapshot, "exit"),
+      ...plan.exit,
+    ]);
+    const markerService = opts.snapshot.cdnMarkerService ?? plan.cdnMarkerService;
+
+    try {
+      await stopSideUnits(
+        { sshExec: opts.sshExec, redaction: opts.redaction },
+        opts.entryConn,
+        "entry",
+        mergedEntry,
+      );
+    } catch (e) {
+      restopError = e instanceof Error ? e.message : String(e);
+    }
+
+    if (markerService) {
+      const markerWrite = await runRemote(
+        opts.sshExec,
+        opts.exitConn.target,
+        buildCdnMarkerWriteScript(cdnStopMarkerPath(markerService)),
+        60_000,
+      );
+      if (markerWrite.code !== 0 && !restopError) {
+        restopError = "CDN marker rewrite failed after failed start";
+      }
+    }
+
+    try {
+      await stopSideUnits(
+        { sshExec: opts.sshExec, redaction: opts.redaction },
+        opts.exitConn,
+        "exit",
+        mergedExit,
+      );
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      restopError = restopError ? `${restopError}; ${msg}` : msg;
+    }
+
+    const incomplete: StoppedUnitsSnapshot = {
+      ...opts.snapshot,
+      complete: restopError == null,
+      cdnMarkerService: markerService,
+    };
+    persistStoppedSnapshot(opts.db, opts.row.id, incomplete);
+    if (!opts.row.stopped_at) {
+      opts.db
+        .query(`UPDATE relay_pairs SET stopped_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`)
+        .run(opts.row.id);
+    }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    persistStoppedSnapshot(opts.db, opts.row.id, { ...opts.snapshot, complete: false });
+    return msg;
+  }
+  return restopError;
+}
+
+function uniqueUnitNames(units: string[]): string[] {
+  return [...new Set(units)];
 }
 
 export async function startRelayPair(opts: {
@@ -365,9 +483,6 @@ export async function startRelayPair(opts: {
     }
 
     const snapshot = parseStoppedUnitsJson(row.stopped_units_json);
-    if (!snapshot) {
-      throw new RelayPairStopStartError("stopped unit snapshot missing", { code: "invalid_state" });
-    }
 
     const config = relayPairConfigSchema.parse(JSON.parse(row.config_json));
     const secrets = effectiveCdnSecrets(
@@ -376,7 +491,6 @@ export async function startRelayPair(opts: {
       await decryptRelaySecrets(opts.masterKey, row.secrets_ciphertext, row.secrets_nonce),
     );
     const redaction: RelayApplyErrorRedactionContext = { secrets };
-    const cdnServiceName = config.cdnFallback?.serviceName?.trim() || null;
 
     for (const profileId of new Set([row.entry_profile_id, row.exit_profile_id])) {
       await assertCanMutateProfile(opts.db, opts.masterKey, opts.sshExec, profileId);
@@ -385,14 +499,54 @@ export async function startRelayPair(opts: {
     const exitConn = await profileTarget(opts.db, opts.masterKey, row.exit_profile_id);
     const entryConn = await profileTarget(opts.db, opts.masterKey, row.entry_profile_id);
 
+  const runApply = async () => {
+      await applyRelayPairCore({
+        db: opts.db,
+        masterKey: opts.masterKey,
+        relayPairId: opts.relayPairId,
+        sshExec: opts.sshExec,
+        force: true,
+        allowStopped: true,
+      });
+      opts.db
+        .query(
+          `UPDATE relay_pairs SET apply_status = 'applied', last_apply_error = NULL, last_apply_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`,
+        )
+        .run(opts.relayPairId);
+      clearRelayPairStoppedState(opts.db, opts.relayPairId);
+    };
+
+    if (!snapshot) {
+      try {
+        await runApply();
+        return { warnings: [] };
+      } catch (e) {
+        throw e;
+      }
+    }
+
     try {
-      if (cdnServiceName) {
-        await runRemote(
+      if (snapshot.cdnMarkerService) {
+        const markerRemove = await runRemote(
           opts.sshExec,
           exitConn.target,
-          buildCdnMarkerRemoveScript(cdnStopMarkerPath(cdnServiceName)),
+          buildCdnMarkerRemoveScript(cdnStopMarkerPath(snapshot.cdnMarkerService)),
           60_000,
         );
+        if (markerRemove.code !== 0) {
+          throw new RelayPairStopStartError(
+            formatSshFailure({
+              side: "exit",
+              profileLabel: exitConn.label,
+              phaseTitle: "Remove CDN stop marker",
+              stdout: markerRemove.stdout,
+              stderr: markerRemove.stderr,
+              exitCode: markerRemove.code,
+              redaction,
+            }),
+            { code: "marker_failed", side: "exit" },
+          );
+        }
       }
 
       const exitStart = await runRemote(
@@ -435,44 +589,26 @@ export async function startRelayPair(opts: {
         );
       }
 
-      clearRelayPairStoppedState(opts.db, row.id);
-
-      await applyRelayPairCore({
-        db: opts.db,
-        masterKey: opts.masterKey,
-        relayPairId: opts.relayPairId,
-        sshExec: opts.sshExec,
-        force: true,
-      });
+      await runApply();
       return { warnings: [] };
     } catch (e) {
-      try {
-        const candidates = resolveRelayStopCandidateUnits({
-          pairId: row.id,
-          entryProfileId: row.entry_profile_id,
-          exitProfileId: row.exit_profile_id,
-          config,
-          secrets,
-          preserveSharedBackbone: false,
-          stopCdnService: true,
+      const restopMsg = await restopAfterFailedStart({
+        db: opts.db,
+        masterKey: opts.masterKey,
+        row,
+        config,
+        secrets,
+        sshExec: opts.sshExec,
+        snapshot,
+        redaction,
+        entryConn,
+        exitConn,
+      });
+      if (restopMsg) {
+        const base = e instanceof Error ? e.message : String(e);
+        throw new RelayPairStopStartError(`${base} (re-stop: ${restopMsg})`, {
+          code: e instanceof RelayPairStopStartError ? e.code : "start_failed",
         });
-        await runRemote(opts.sshExec, exitConn.target, buildStopExitScript(candidates.exit));
-        await runRemote(opts.sshExec, entryConn.target, buildStopEntryScript(candidates.entry));
-        if (cdnServiceName) {
-          await runRemote(
-            opts.sshExec,
-            exitConn.target,
-            buildCdnMarkerWriteScript(cdnStopMarkerPath(cdnServiceName)),
-            60_000,
-          );
-        }
-      } catch {
-        /* best-effort re-stop */
-      }
-      if (!opts.db.query<{ stopped_at: string | null }, [number]>("SELECT stopped_at FROM relay_pairs WHERE id = ?").get(row.id)?.stopped_at) {
-        opts.db
-          .query(`UPDATE relay_pairs SET stopped_at = COALESCE(stopped_at, datetime('now')), updated_at = datetime('now') WHERE id = ?`)
-          .run(row.id);
       }
       throw e;
     }

@@ -45,6 +45,7 @@ export async function probeRelayPairHealth(opts: {
   masterKey: Uint8Array;
   relayPairId: number;
   sshExec: SshExecFn;
+  allowStopped?: boolean;
 }): Promise<RelayHealthSnapshot> {
   const row = opts.db
     .query<
@@ -55,7 +56,7 @@ export async function probeRelayPairHealth(opts: {
     )
     .get(opts.relayPairId);
   if (!row) throw new Error("not found");
-  if (isRelayPairStopped(opts.db, opts.relayPairId)) {
+  if (!opts.allowStopped && isRelayPairStopped(opts.db, opts.relayPairId)) {
     if (row.health_json) {
       return JSON.parse(row.health_json) as RelayHealthSnapshot;
     }

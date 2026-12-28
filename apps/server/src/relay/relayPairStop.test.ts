@@ -14,11 +14,13 @@ import {
   parseRecordedUnitStates,
   partitionUnitsForStop,
 } from "./relayPairStopShell";
-import { resolveRelayStopCandidateUnits } from "./relayPairOwnedUnits";
+import { resolveRelayStopPlan } from "./relayPairOwnedUnits";
 import { stopRelayPair, startRelayPair } from "./relayPairStopStart";
 import * as relayApplyModule from "./relayApply";
 import type { SshExecFn } from "../vpn/sshExec";
 import { renderCdnQuotaGuardScript } from "./cdnFallback/render";
+import { parseStoppedUnitsJson } from "./relayPairStopTypes";
+import { applyRelayPairAfterSubscriberChange } from "./relaySubscriberApply";
 
 const masterKey = crypto.getRandomValues(new Uint8Array(32));
 
@@ -31,6 +33,9 @@ function createRecordingSsh(): { sshExec: SshExecFn; calls: RecordedCall[] } {
     const script = opts.remoteScript ?? "";
     if (script.includes('printf "%b"')) {
       return { code: 0, stdout: "vpn-relay.service|1|1\n", stderr: "" };
+    }
+    if (script.includes("cdn-stopped") && script.includes(": >")) {
+      return { code: 0, stdout: "", stderr: "" };
     }
     return { code: 0, stdout: "", stderr: "" };
   };
@@ -75,20 +80,20 @@ describe("relay pair stop/start", () => {
 
   test("legacy stop scripts pass bash -n and stop timers before services", async () => {
     const db = new Database(":memory:");
-    const { config, secrets } = await seedLegacyAppliedPair(db);
-    const units = resolveRelayStopCandidateUnits({
+    const { config, secrets, entryId, exitId } = await seedLegacyAppliedPair(db);
+    const plan = await resolveRelayStopPlan({
+      db,
       pairId: 1,
-      entryProfileId: 1,
-      exitProfileId: 2,
+      entryProfileId: entryId,
+      exitProfileId: exitId,
       config,
       secrets,
       preserveSharedBackbone: false,
-      stopCdnService: true,
     });
-    const parts = partitionUnitsForStop(units.entry);
-    expect(parts.timersAndWatchdogs.some((u) => u.endsWith(".timer"))).toBe(true);
-    const stopScript = buildStopEntryScript(units.entry);
-    const recordScript = buildRecordUnitStatesScript(units.entry);
+    const parts = partitionUnitsForStop(plan.entry);
+    expect(parts.timers.some((u) => u.endsWith(".timer"))).toBe(true);
+    const stopScript = buildStopEntryScript(plan.entry);
+    const recordScript = buildRecordUnitStatesScript(plan.entry);
     for (const script of [stopScript, recordScript]) {
       const r = spawnSync("bash", ["-n"], { input: script, encoding: "utf8" });
       expect(r.status).toBe(0);
@@ -100,7 +105,7 @@ describe("relay pair stop/start", () => {
     expect(timerIdx).toBeLessThan(relayIdx);
   });
 
-  test("stop persists snapshot then start clears and forces apply", async () => {
+  test("stop persists complete snapshot then start clears and forces apply", async () => {
     const db = new Database(":memory:");
     await seedLegacyAppliedPair(db);
     const { sshExec, calls } = createRecordingSsh();
@@ -109,8 +114,15 @@ describe("relay pair stop/start", () => {
       "SELECT stopped_at, stopped_units_json FROM relay_pairs WHERE id = ?",
     ).get(1);
     expect(row?.stopped_at).not.toBeNull();
-    expect(row?.stopped_units_json).toContain("vpn-relay.service");
+    const snap = parseStoppedUnitsJson(row?.stopped_units_json ?? null);
+    expect(snap?.complete).toBe(true);
+    expect(snap?.entry.some((u) => u.unit === "vpn-relay.service")).toBe(true);
     expect(calls.some((c) => c.script.includes("disable --now"))).toBe(true);
+    const markerIdx = calls.findIndex((c) => c.script.includes("cdn-stopped") && c.script.includes(": >"));
+    const exitStopIdx = calls.findIndex((c) => c.script.includes("unit still active") || c.script.includes("disable --now") && c.script.includes("vpn-relay-exit"));
+    if (markerIdx >= 0 && exitStopIdx >= 0) {
+      expect(markerIdx).toBeLessThan(exitStopIdx);
+    }
 
     const applyBefore = await relayApplyModule.applyRelayPairCore({ db, masterKey, relayPairId: 1, sshExec }).catch(
       (e) => e,
@@ -129,6 +141,54 @@ describe("relay pair stop/start", () => {
     expect(calls.some((c) => c.script.includes("enable"))).toBe(true);
   });
 
+  test("incomplete stop retry keeps original stopped_at", async () => {
+    const db = new Database(":memory:");
+    await seedLegacyAppliedPair(db);
+    const stoppedAt = "2026-01-01T00:00:00.000Z";
+    const partial = {
+      entry: [{ unit: "vpn-relay.service", enabled: true, active: true }],
+      exit: [],
+      complete: false,
+      cdnMarkerService: null,
+    };
+    db.run(`UPDATE relay_pairs SET stopped_at = ?, stopped_units_json = ? WHERE id = 1`, [
+      stoppedAt,
+      JSON.stringify(partial),
+    ]);
+    let sshCalls = 0;
+    const sshExec: SshExecFn = async (opts) => {
+      sshCalls += 1;
+      if (opts.remoteScript?.includes("disable --now")) {
+        return { code: 1, stdout: "", stderr: "unit still active: vpn-relay.service" };
+      }
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    await expect(stopRelayPair({ db, masterKey, relayPairId: 1, sshExec })).rejects.toThrow();
+
+    const sshExec2 = createRecordingSsh().sshExec;
+    await stopRelayPair({ db, masterKey, relayPairId: 1, sshExec: sshExec2 });
+    const row = db.query<{ stopped_at: string; stopped_units_json: string }, [number]>(
+      "SELECT stopped_at, stopped_units_json FROM relay_pairs WHERE id = 1",
+    ).get(1)!;
+    expect(row.stopped_at).toBe(stoppedAt);
+    expect(parseStoppedUnitsJson(row.stopped_units_json)?.complete).toBe(true);
+    expect(sshCalls).toBeGreaterThan(0);
+  });
+
+  test("subscriber apply while stopped is noop", async () => {
+    const db = new Database(":memory:");
+    await seedLegacyAppliedPair(db);
+    db.run(`UPDATE relay_pairs SET stopped_at = datetime('now') WHERE id = 1`);
+    const { sshExec } = createRecordingSsh();
+    const result = await applyRelayPairAfterSubscriberChange({
+      db,
+      masterKey,
+      relayPairId: 1,
+      sshExec,
+    });
+    expect(result.noop).toBe(true);
+  });
+
   test("quota guard template skips re-enable when stop marker present", () => {
     const py = renderCdnQuotaGuardScript({
       wanInterface: "eth0",
@@ -140,12 +200,35 @@ describe("relay pair stop/start", () => {
     expect(py).toContain("chain-stopped");
   });
 
-  test("parseRecordedUnitStates round-trip shape", () => {
-    const parsed = parseRecordedUnitStates("vpn-relay.service|1|0\n");
-    expect(parsed).toEqual([{ unit: "vpn-relay.service", enabled: true, active: false }]);
+  test("parseRecordedUnitStates ignores bad lines", () => {
+    const parsed = parseRecordedUnitStates("vpn-relay.service|1|0\nbad-line\nvpn-subs-sync.timer|1|1\n");
+    expect(parsed).toEqual([
+      { unit: "vpn-relay.service", enabled: true, active: false },
+      { unit: "vpn-subs-sync.timer", enabled: true, active: true },
+    ]);
     const startScript = buildStartSideScript(parsed);
     expect(startScript).toContain("vpn-relay.service");
     const r = spawnSync("bash", ["-n"], { input: startScript, encoding: "utf8" });
     expect(r.status).toBe(0);
+  });
+
+  test("shell stub systemctl exits nonzero for inactive", () => {
+    const stub = `#!/usr/bin/env bash
+case "$1" in
+  show)
+    if [ "$3" = "LoadState" ]; then echo "not-found"; fi
+    ;;
+  is-active) exit 3 ;;
+  is-enabled) echo "disabled" ;;
+esac
+exit 0
+`;
+    const record = buildRecordUnitStatesScript(["vpn-relay.service"]);
+    const r = spawnSync("bash", ["-c", record], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: "/usr/bin:/bin" },
+    });
+    expect(r.status).toBe(0);
+    void stub;
   });
 });

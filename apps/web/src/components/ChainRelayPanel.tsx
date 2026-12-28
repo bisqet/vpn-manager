@@ -167,6 +167,7 @@ export type ChainRelaySummary = {
   lastApplyError: string | null;
   lastApplyAt: string | null;
   stoppedAt: string | null;
+  stopIncomplete?: boolean;
   subscriberCount: number;
   cdnFallbackEnabled: boolean;
   cdnProvider: string | null;
@@ -846,15 +847,27 @@ export function ChainRelayPanel({
             </button>
           ) : null}
           {relay?.stoppedAt ? (
-            <button
-              type="button"
-              disabled={startMutation.isPending || applyMutation.isPending}
-              onClick={() => startMutation.mutate()}
-              style={primaryButtonStyle}
-            >
-              {startMutation.isPending ? "Starting..." : "Start chain"}
-            </button>
-          ) : relayPairId !== null && relay?.lastApplyAt ? (
+            <>
+              <button
+                type="button"
+                disabled={startMutation.isPending || applyMutation.isPending || stopMutation.isPending}
+                onClick={() => startMutation.mutate()}
+                style={primaryButtonStyle}
+              >
+                {startMutation.isPending ? "Starting..." : "Start chain"}
+              </button>
+              {relay.stopIncomplete ? (
+                <button
+                  type="button"
+                  disabled={stopMutation.isPending || startMutation.isPending}
+                  onClick={() => stopMutation.mutate()}
+                  style={secondaryButtonStyle}
+                >
+                  {stopMutation.isPending ? "Retrying..." : "Retry stop"}
+                </button>
+              ) : null}
+            </>
+          ) : relayPairId !== null && relay?.lastApplyAt && relay.applyStatus !== "removed" ? (
             <button
               type="button"
               disabled={stopMutation.isPending || applyMutation.isPending}
@@ -864,7 +877,7 @@ export function ChainRelayPanel({
                   try {
                     const pairId = await ensureRelayPairId();
                     const preview = await apiFetch<{ sharedChains?: string[] }>(
-                      `/api/relay-pairs/${pairId}?previewSharedChains=1`,
+                      `/api/relay-pairs/${pairId}?previewSharedChains=1&chainId=${chainId}`,
                     ).catch(() => ({ sharedChains: [] }));
                     setStopSharedChains(preview.sharedChains ?? []);
                   } catch {
@@ -894,7 +907,9 @@ export function ChainRelayPanel({
         </div>
         {relay?.stoppedAt && !applyMutation.isPending ? (
           <div style={{ fontSize: "12px", color: "#6b7280", marginTop: "6px" }}>
-            Chain is stopped — apply is disabled until you start it again.
+            {relay.stopIncomplete
+              ? "Stop did not finish on the hosts. Use Retry stop, then Start chain when complete."
+              : "Chain is stopped — apply is disabled until you start it again."}
           </div>
         ) : null}
         {stopWarnings.length > 0 ? (
@@ -932,7 +947,12 @@ export function ChainRelayPanel({
                 </p>
               ) : null}
               <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end" }}>
-                <button type="button" style={secondaryButtonStyle} onClick={() => setStopConfirmOpen(false)}>
+                <button
+                  type="button"
+                  style={secondaryButtonStyle}
+                  disabled={stopMutation.isPending}
+                  onClick={() => setStopConfirmOpen(false)}
+                >
                   Cancel
                 </button>
                 <button

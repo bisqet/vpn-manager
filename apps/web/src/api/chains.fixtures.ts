@@ -20,6 +20,7 @@ export function mockChainRelaySummary(
     lastApplyError: null,
     lastApplyAt: null,
     stoppedAt: null,
+    stopIncomplete: false,
     subscriberCount: 0,
     cdnFallbackEnabled: false,
     cdnProvider: null,

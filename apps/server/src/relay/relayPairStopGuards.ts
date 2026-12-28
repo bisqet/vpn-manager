@@ -41,6 +41,23 @@ export function stopPreconditionReason(input: {
   return null;
 }
 
+function profileHosts(
+  db: Database,
+  entryProfileId: number,
+  exitProfileId: number,
+): { entryHost: string; exitHost: string } | null {
+  const hosts = db
+    .query<{ id: number; host: string }, [number, number]>(
+      `SELECT id, host FROM vpn_profiles WHERE id IN (?, ?)`,
+    )
+    .all(entryProfileId, exitProfileId);
+  const byId = new Map(hosts.map((h) => [h.id, h.host]));
+  const entryHost = byId.get(entryProfileId);
+  const exitHost = byId.get(exitProfileId);
+  if (!entryHost || !exitHost) return null;
+  return { entryHost, exitHost };
+}
+
 export function countLegacyHostSharingPeers(
   db: Database,
   pairId: number,
@@ -49,19 +66,30 @@ export function countLegacyHostSharingPeers(
   config: RelayPairConfig,
 ): number {
   if (isIsolatedRelayPair(config)) return 0;
+  const ours = profileHosts(db, entryProfileId, exitProfileId);
+  if (!ours) return 0;
+  const ourHostSet = new Set([ours.entryHost, ours.exitHost]);
   const rows = db
-    .query<{ id: number; config_json: string }, [number, number, number]>(
-      `SELECT id, config_json FROM relay_pairs
-       WHERE id <> ? AND apply_status <> 'removed'
-         AND (entry_profile_id = ? OR exit_profile_id = ?)`,
+    .query<
+      { id: number; config_json: string; entry_host: string; exit_host: string },
+      [number]
+    >(
+      `SELECT rp.id, rp.config_json, e.host AS entry_host, x.host AS exit_host
+       FROM relay_pairs rp
+       JOIN vpn_profiles e ON e.id = rp.entry_profile_id
+       JOIN vpn_profiles x ON x.id = rp.exit_profile_id
+       WHERE rp.id <> ? AND rp.apply_status <> 'removed'`,
     )
-    .all(pairId, entryProfileId, exitProfileId);
+    .all(pairId);
   let peers = 0;
   for (const row of rows) {
     try {
       const parsed = JSON.parse(row.config_json) as RelayPairConfig;
-      if (!isIsolatedRelayPair(parsed)) peers += 1;
+      if (isIsolatedRelayPair(parsed)) continue;
     } catch {
+      /* legacy peer */
+    }
+    if (ourHostSet.has(row.entry_host) || ourHostSet.has(row.exit_host)) {
       peers += 1;
     }
   }
