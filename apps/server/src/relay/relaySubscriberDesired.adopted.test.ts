@@ -1,8 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { migrate } from "../db/migrate";
+import { getRelaySubscriberRowById } from "../db/relaySubscriberSecrets";
+import {
+  DEFAULT_TEST_MASTER_KEY,
+  prepareProtectedDb,
+  seedRelaySubscriber,
+} from "../testHelpers/protectedSeed";
 import { buildAdoptedSubscriberApplyPatches, hy2UserNameForRow } from "./relaySubscriberDesired";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
+
+const SUB_TOKEN = "00000000-0000-4000-8000-000000000099";
 
 const FAST_SNAP = `{
   "inbounds": [
@@ -11,7 +18,7 @@ const FAST_SNAP = `{
       "tag": "hy2-fast",
       "users": [
         { "name": "imported-hy2-user", "password": "keep-other" },
-        { "name": "target-user", "password": "00000000-0000-4000-8000-000000000099" }
+        { "name": "target-user", "password": "${SUB_TOKEN}" }
       ]
     }
   ],
@@ -22,7 +29,8 @@ const FAST_SNAP = `{
 describe("buildAdoptedSubscriberApplyPatches legacy fast.json", () => {
   test("does not emit fast.json patches when legacy snapshots are present", () => {
     const db = new Database(":memory:");
-    migrate(db);
+    db.exec("PRAGMA foreign_keys = ON;");
+    prepareProtectedDb(db, DEFAULT_TEST_MASTER_KEY);
     db.query(
       `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce, operational_status)
        VALUES ('entry', 'e', 22, 'root', x'00', x'00', 'working')`,
@@ -34,14 +42,17 @@ describe("buildAdoptedSubscriberApplyPatches legacy fast.json", () => {
     db.query(
       `INSERT INTO relay_pairs (name, entry_profile_id, exit_profile_id, config_json, apply_status) VALUES ('p', 1, 2, '{}', 'applied')`,
     ).run();
-    db.query(
-      `INSERT INTO relay_subscribers (relay_pair_id, display_name, token, disabled) VALUES (1, 'Friendly Name', ?, 0)`,
-    ).run("00000000-0000-4000-8000-000000000099");
+    seedRelaySubscriber(db, {
+      id: 1,
+      relayPairId: 1,
+      displayName: "Friendly Name",
+      token: SUB_TOKEN,
+    });
 
     const secrets: RelayPairSecrets = {
       hy2EntryUserPasswords: {
         "imported-hy2-user": "keep-other",
-        "target-user": "00000000-0000-4000-8000-000000000099",
+        "target-user": SUB_TOKEN,
       },
       entryHy2FastInbound: JSON.parse(FAST_SNAP).inbounds[0] as Record<string, unknown>,
       entryFastJsonSnapshot: FAST_SNAP,
@@ -50,11 +61,7 @@ describe("buildAdoptedSubscriberApplyPatches legacy fast.json", () => {
       adoption: { skipExitSubsPipeline: true, sidecarAdoptions: [] },
     } as RelayPairConfig;
 
-    const row = db
-      .query<{ id: number; display_name: string; token: string; disabled: number; traffic_upload: number; traffic_download: number; traffic_total: number; traffic_expire: number }, [number]>(
-        `SELECT id, display_name, token, disabled, traffic_upload, traffic_download, traffic_total, traffic_expire FROM relay_subscribers WHERE id = 1`,
-      )
-      .get()!;
+    const row = getRelaySubscriberRowById(db, 1)!;
 
     expect(hy2UserNameForRow(row, secrets)).toBe("target-user");
 

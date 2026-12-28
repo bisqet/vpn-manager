@@ -11,7 +11,7 @@ import {
   XHTTP_SELFSTEAL_PORT,
   type RelaySubscriberArtifacts,
 } from "./relayExitSubscriptionBuild";
-import { clientEntryPort } from "./relayProfilePorts";
+import { clientEntryPort, XHTTP_H3_PORT } from "./relayProfilePorts";
 import { buildUserSubscriptionBundle, encodeSubTxtBody } from "./subscriptionBuild";
 import { applyCdnFallbackToSubscriberArtifacts } from "./cdnFallback/subscription";
 import { DEFAULT_TCP_REALITY_SNI, DEFAULT_XHTTP_REALITY_SNI } from "./relaySidecarAuth";
@@ -136,6 +136,7 @@ export function enrichRelaySubscriberArtifacts(
   const selfstealPort = clientEntryPort(config, "selfsteal", XHTTP_SELFSTEAL_PORT);
   const xhttpRealityPort = clientEntryPort(config, "xreality", XHTTP_REALITY_PORT);
   const tcpRealityPort = clientEntryPort(config, "yahoo", TCP_REALITY_PORT);
+  const panelXhttpPort = clientEntryPort(config, "yahoo_slitok", 42801);
 
   const lines: string[] = [];
   if (obfsB && includeRelayProfileKind(filter, "hysteria2b")) {
@@ -143,6 +144,7 @@ export function enrichRelaySubscriberArtifacts(
       `hysteria2://${hy2Auth}@${host}:${hy2bPort}/?obfs=salamander&obfs-password=${encodeURIComponent(obfsB)}&sni=${encodeURIComponent(sidecarTls.hy2Sni)}${hy2InsecureQuery}${shareLinkFragment(relayProfileName(config, input.displayName, "hysteria2b"))}`,
     );
   }
+  const h3Port = clientEntryPort(config, "h3", XHTTP_H3_PORT);
   if (exitXrayEnabled && vlessenc && includeRelayProfileKind(filter, "xhttpH3")) {
     lines.push(
       buildXhttpH3ShareLink({
@@ -152,6 +154,7 @@ export function enrichRelaySubscriberArtifacts(
         sni: sidecarTls.hy2Sni,
         verified: sidecarTls.verified,
         name: relayProfileName(config, input.displayName, "xhttpH3"),
+        port: h3Port,
       }),
     );
   }
@@ -237,7 +240,7 @@ export function enrichRelaySubscriberArtifacts(
       vlessRealityLink({
         uuid,
         host,
-        port: 42801,
+        port: panelXhttpPort,
         publicKeyB64: panelXhttp.publicKeyB64,
         shortId: panelXhttp.shortIds[0] ?? "",
         sni: visionSni,
@@ -253,7 +256,7 @@ export function enrichRelaySubscriberArtifacts(
     displayName: input.displayName,
     token: input.token,
     host,
-    hy2bPort: obfsB ? HY2B_PORT : undefined,
+    hy2bPort: obfsB ? hy2bPort : undefined,
     hy2bObfsPassword: obfsB,
     hy2Port,
     tuicPort,
@@ -447,7 +450,7 @@ export function enrichRelaySubscriberArtifacts(
         vnext: [
           {
             address: host,
-            port: 42801,
+            port: panelXhttpPort,
             users: [{ id: uuid, encryption: "none" }],
           },
         ],

@@ -2,10 +2,9 @@
 /**
  * After api-harness first apply: second apply must be a true no-op (no SFTP verify, no restarts).
  */
-import { Database } from "bun:sqlite";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { migrate } from "../../apps/server/src/db/migrate";
+import { openE2eDatabase } from "./e2eDb";
 import { loadEnv } from "../../apps/server/src/env";
 import { buildRelayDesiredState } from "../../apps/server/src/relay/relayDesiredState";
 import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
@@ -48,8 +47,7 @@ async function main() {
   }
   const { pairId } = JSON.parse(readFileSync(ARTIFACT, "utf8")) as { pairId: number };
   const env = loadEnv();
-  const db = new Database(dbPath);
-  migrate(db);
+  const db = openE2eDatabase(dbPath, env.masterKey);
 
   const base = buildSshExecUsingSpawn();
   let sftpUploads = 0;

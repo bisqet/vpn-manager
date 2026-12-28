@@ -523,7 +523,7 @@ export function renderExitSidecarAuthFiles(input: {
   const obfs = requireHy2ObfsSecrets(input.secrets, input.config, "hy2");
   const obfsB = requireHy2ObfsSecrets(input.secrets, input.config, "hy2b");
   const tlsName = input.config.sidecarTls?.domain?.trim() || input.config.exitAddresses.tlsName || "relay.example";
-  const { certPath, keyPath } = requireTuicTlsPaths(input.secrets, input.config);
+  const { certPath, keyPath } = requireTuicTlsPaths(input.secrets, input.config, input.ctx);
   const lockSeed = input.secrets.subscriptionSyncKey;
   const ctx = input.ctx;
   const dockerHy2 = process.env.RELAY_E2E_LOCAL_XRAY === "1" || input.config.relayE2eDockerMode === true;

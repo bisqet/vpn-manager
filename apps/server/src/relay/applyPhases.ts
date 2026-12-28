@@ -12,6 +12,7 @@ import {
   entryRelayUnitNamesForContext,
   entryRestartUnitsForChangedPaths,
   exitRelayUnitNamesForContext,
+  requireFileExistsShell,
   buildRemoveLegacyFastConfigShell,
   buildStopAndDisableLegacyVpnFastShell,
   buildStopLegacyExitVpnFastBeforeXrayShell,
@@ -38,6 +39,7 @@ export type CdnApplyPrereqs = {
 export type RelayApplyPhaseOpts = {
   backupStamp: string;
   backupPaths: string[];
+  config?: import("./types").RelayPairConfig;
   skipSidecarInstall?: boolean;
   skipExitSubsPipeline?: boolean;
   dockerE2e?: boolean;
@@ -169,11 +171,6 @@ function applyE2ePhasePatches(phases: RelayApplyPhase[]): RelayApplyPhase[] {
   );
 }
 
-function requireFileExistsInDeploy(path: string): string {
-  const q = `'${path.replace(/'/g, "'\\''")}'`;
-  return `if [ ! -f ${q} ]; then echo "missing file: ${path}" >&2; exit 1; fi`;
-}
-
 export function buildEntryRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayApplyPhase[] {
   const backupUnits = entryRelayUnitNamesForContext(opts.renderCtx);
   const orphanAfterBackup =
@@ -214,13 +211,13 @@ export function buildEntryRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayAppl
       title: "Deploy rendered configs (injected by vpn-manager)",
       script: opts.xrayTieredBackbone
         ? `set -euo pipefail
-${requireFileExistsInDeploy(entryBackboneJson)}
-${requireFileExistsInDeploy(entryLadderPath)}
-${requireFileExistsInDeploy(entryUdpBridgePath)}
+${requireFileExistsShell(entryBackboneJson)}
+${requireFileExistsShell(entryLadderPath)}
+${requireFileExistsShell(entryUdpBridgePath)}
 ${opts.renderCtx ? "" : `${buildStopAndDisableLegacyVpnFastShell()}\n${buildRemoveLegacyFastConfigShell()}`}
 `
         : `set -euo pipefail
-${requireFileExistsInDeploy(`${RELAY_ETC_DIR}/rathole-server.toml`)}
+${requireFileExistsShell(`${RELAY_ETC_DIR}/rathole-server.toml`)}
 ${buildStopAndDisableLegacyVpnFastShell()}
 ${buildRemoveLegacyFastConfigShell()}
 `,
@@ -310,7 +307,10 @@ systemctl reload nginx
 
 export function buildExitRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayApplyPhase[] {
   const pathCtx = relayApplyPathContext(opts.renderCtx);
-  const backupUnits = exitRelayUnitNamesForContext(opts.renderCtx);
+  const backupUnits =
+    opts.renderCtx && opts.config
+      ? exitRelayUnitNamesForContext(opts.renderCtx, opts.config)
+      : exitRelayUnitNamesForContext(opts.renderCtx);
   const orphanAfterBackup =
     opts.renderCtx && !opts.dockerE2e ? buildOrphanUnitCleanupShell(backupUnits) : "";
   const phases: RelayApplyPhase[] = [
@@ -372,7 +372,7 @@ chmod +x /usr/local/bin/vpn-subs-build-exit 2>/dev/null || true
       title: "Deploy exit configs + activate v6 or v4",
       script: opts.xrayTieredBackbone
         ? `set -euo pipefail
-${requireFileExistsInDeploy(exitBackboneJson)}
+${requireFileExistsShell(exitBackboneJson)}
 ${opts.renderCtx ? "" : `${buildStopAndDisableLegacyVpnFastShell()}\n${buildRemoveLegacyFastConfigShell()}`}
 `
         : `set -euo pipefail

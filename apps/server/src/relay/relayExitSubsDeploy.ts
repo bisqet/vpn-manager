@@ -7,6 +7,15 @@ import {
 import { buildRelaySubscriberArtifacts } from "./relayExitSubscriptionBuild";
 import { enrichRelaySubscriberArtifacts } from "./relaySubscriberRealityEnrich";
 import { buildUserSubscriptionBundle, encodeSubTxtBody } from "./subscriptionBuild";
+import {
+  listRelaySubscriberDetailRows,
+  RELAY_SUBSCRIBER_AMNEZIA_FIELD,
+  RELAY_SUBSCRIBER_CLASH_FIELD,
+  RELAY_SUBSCRIBER_LINKS_FIELD,
+  RELAY_SUBSCRIBER_SINGBOX_FIELD,
+  RELAY_SUBSCRIBER_XRAY_FIELD,
+  updateRelaySubscriberArtifactsByPairAndToken,
+} from "../db/relaySubscriberSecrets";
 import { renderExitSidecarAuthFiles } from "./relaySidecarAuth";
 import { listRelaySubscribers } from "./relaySubscriberDb";
 import { renderExitSubsUsersJson } from "./relaySubsExitSync";
@@ -23,11 +32,11 @@ type SubRow = {
   display_name: string;
   token: string;
   disabled: number;
-  links_b64_lines: string | null;
-  xray_json: string | null;
-  singbox_json: string | null;
-  clash_json: string | null;
-  amneziawg_config: string | null;
+  linksB64: string;
+  xrayJson: string;
+  singboxJson: string;
+  clashJson: string | null;
+  amneziawgConfig: string | null;
   traffic_upload: number;
   traffic_download: number;
   traffic_total: number;
@@ -189,13 +198,20 @@ export async function buildExitSubsSftpFiles(input: {
   onHostFiles?: Record<string, string>;
   renderCtx?: RelayRenderContext;
 }): Promise<Record<string, string>> {
-  const rows = input.db
-    .query<SubRow, [number]>(
-      `SELECT display_name, token, disabled, links_b64_lines, xray_json, singbox_json, clash_json, amneziawg_config,
-              traffic_upload, traffic_download, traffic_total, traffic_expire
-       FROM relay_subscribers WHERE relay_pair_id = ? ORDER BY id`,
-    )
-    .all(input.relayPairId);
+  const rows: SubRow[] = listRelaySubscriberDetailRows(input.db, input.relayPairId).map((row) => ({
+    display_name: row.display_name,
+    token: row.token,
+    disabled: row.disabled,
+    linksB64: row[RELAY_SUBSCRIBER_LINKS_FIELD],
+    xrayJson: row[RELAY_SUBSCRIBER_XRAY_FIELD],
+    singboxJson: row[RELAY_SUBSCRIBER_SINGBOX_FIELD],
+    clashJson: row[RELAY_SUBSCRIBER_CLASH_FIELD],
+    amneziawgConfig: row[RELAY_SUBSCRIBER_AMNEZIA_FIELD],
+    traffic_upload: row.traffic_upload,
+    traffic_download: row.traffic_download,
+    traffic_total: row.traffic_total,
+    traffic_expire: row.traffic_expire,
+  }));
 
   const awgKeys = await ensureAwgServerKeys(input.secrets);
   const awgPort = clientEntryPort(input.config, "awg", 14723);
@@ -209,12 +225,12 @@ export async function buildExitSubsSftpFiles(input: {
     if (row.disabled) continue;
     users.push({ displayName: row.display_name, token: row.token });
     const base = `/root/vpn-subs/users/${row.token}`;
-    let links = row.links_b64_lines ? decodeLinksB64(row.links_b64_lines) : "";
-    let xrayText = row.xray_json ?? "";
-    let singText = row.singbox_json ?? "";
-    let clashText = row.clash_json ?? "";
+    let links = row.linksB64?.trim() ? decodeLinksB64(row.linksB64) : "";
+    let xrayText = row.xrayJson ?? "";
+    let singText = row.singboxJson ?? "";
+    let clashText = row.clashJson ?? "";
     const awgOnHost = forceRebuildDbArtifacts ? undefined : input.onHostFiles?.[`${base}/amneziawg.conf`];
-    let awg = awgOnHost?.trim() || row.amneziawg_config || undefined;
+    let awg = awgOnHost?.trim() || row.amneziawgConfig || undefined;
     if (forceRebuildDbArtifacts) {
       links = "";
       xrayText = "";
@@ -319,27 +335,12 @@ export async function buildExitSubsSftpFiles(input: {
       if (needsSingbox) singText = JSON.stringify(built.singbox, null, 2);
       if ((!clashText || legacyClash) && built.clash) clashText = JSON.stringify(built.clash, null, 2);
       if (legacyLinks || legacyClash || needsXray || needsSingbox) {
-        const params: [string, string | null, string | null, string | null, number, string] = [
-          rebuiltLinksB64 ?? row.links_b64_lines ?? built.linksB64Lines,
-          xrayText || null,
-          singText || null,
-          clashText || null,
-          input.relayPairId,
-          row.token,
-        ];
-        try {
-          input.db
-            .query(
-              "UPDATE relay_subscribers SET links_b64_lines = ?, xray_json = ?, singbox_json = ?, clash_json = ?, updated_at = datetime('now') WHERE relay_pair_id = ? AND token = ?",
-            )
-            .run(...params);
-        } catch {
-          input.db
-            .query(
-              "UPDATE relay_subscribers SET links_b64_lines = ?, xray_json = ?, singbox_json = ?, clash_json = ? WHERE relay_pair_id = ? AND token = ?",
-            )
-            .run(...params);
-        }
+        updateRelaySubscriberArtifactsByPairAndToken(input.db, input.relayPairId, row.token, {
+          linksB64Lines: rebuiltLinksB64 ?? row.linksB64 ?? built.linksB64Lines,
+          xrayJson: xrayText || "{}",
+          singboxJson: singText || "{}",
+          clashJson: clashText || null,
+        });
       }
       if (!awg && built.amneziawgConfig) awg = built.amneziawgConfig;
     }
@@ -354,7 +355,7 @@ export async function buildExitSubsSftpFiles(input: {
       download: liveMeta?.download ?? row.traffic_download ?? 0,
       total: liveMeta?.total ?? row.traffic_total ?? 0,
       expire: liveMeta?.expire ?? row.traffic_expire ?? 0,
-      subTxtBody: rebuiltLinksB64 ?? row.links_b64_lines ?? encodeSubTxtBody(links),
+      subTxtBody: rebuiltLinksB64 ?? row.linksB64 ?? encodeSubTxtBody(links),
       xray: JSON.parse(xrayText || "{}") as Record<string, unknown>,
       singbox: JSON.parse(singText || "{}") as Record<string, unknown>,
       clash: clashText ? (JSON.parse(clashText) as Record<string, unknown>) : undefined,

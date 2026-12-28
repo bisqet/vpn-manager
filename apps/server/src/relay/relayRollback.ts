@@ -59,7 +59,10 @@ export function buildRelayRollbackScript(
   const units = dockerE2e
     ? `# docker e2e: restore files only (stack left to proof harness)\n`
     : buildRestartUnitsShell(restarted, { daemonReload: false, skipMissingUnits: true });
-  const unitNames = side === "entry" ? entryRelayUnitNamesForContext(renderCtx) : exitRelayUnitNamesForContext(renderCtx);
+  const unitNames =
+    side === "entry"
+      ? entryRelayUnitNamesForContext(renderCtx)
+      : exitRelayUnitNamesForContext(renderCtx, config);
   const nginxReload = side === "entry" && entryNginxPathsChanged(changed);
   return buildRollbackScript(stamp, paths, units, {
     createdPaths: opts?.createdPaths,

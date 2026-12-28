@@ -25,7 +25,13 @@ import {
   type RelayRenderContext,
   type RelayRenderPairIds,
 } from "./relayRenderContext";
+import { activeCdnFallback } from "./cdnFallback/schema";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
+import {
+  wrapPhaseScriptWithErrTrap,
+  wrapSystemctlEnableNowWithJournal,
+  wrapSystemctlRestartWithJournal,
+} from "./relayApplyErrors";
 
 const SYSTEMD_UNIT_DIR = "/etc/systemd/system";
 
@@ -58,7 +64,7 @@ function shellQuote(path: string): string {
   return `'${path.replace(/'/g, "'\\''")}'`;
 }
 
-function requireFileExistsShell(path: string): string {
+export function requireFileExistsShell(path: string): string {
   const q = shellQuote(path);
   return `if [ ! -f ${q} ]; then echo "missing file: ${path}" >&2; exit 1; fi`;
 }
@@ -234,9 +240,9 @@ function isolatedEntryUnits(ctx: RelayRenderContext): string[] {
   ];
 }
 
-function isolatedExitUnits(ctx: RelayRenderContext): string[] {
+function isolatedExitUnits(ctx: RelayRenderContext, config: RelayPairConfig): string[] {
   const s = ctx.exit.systemd;
-  return [
+  const units = [
     s.exitRelay,
     s.backboneXrayExit,
     s.sidecarXrayExit,
@@ -249,10 +255,22 @@ function isolatedExitUnits(ctx: RelayRenderContext): string[] {
     s.sidecarVision,
     s.sidecarSelfsteal,
     s.exitRuexitFw,
-    "xray-cdn.service",
-    "cdn-hc-delay.service",
-    "cdn-hc-delay-xray.service",
   ];
+  const cdn = activeCdnFallback(config);
+  const cdnUnit = resolvePairCdnUnitForApply(config);
+  if (cdn && cdnUnit && !cdn.skipXrayService) {
+    units.push(cdnUnit);
+    if (cdn.hcDelayEnabled) {
+      units.push("cdn-hc-delay.service", "cdn-hc-delay-xray.service");
+    }
+  }
+  return units;
+}
+
+function resolvePairCdnUnitForApply(config: RelayPairConfig): string | null {
+  const rawName = config.cdnFallback?.serviceName?.trim();
+  if (!rawName || !/^[a-z0-9][a-z0-9_-]*$/i.test(rawName)) return null;
+  return `${rawName}.service`;
 }
 
 export function entryRelayUnitNamesForContext(ctx?: RelayRenderContext): string[] {
@@ -260,8 +278,11 @@ export function entryRelayUnitNamesForContext(ctx?: RelayRenderContext): string[
   return entryRelayUnitNames();
 }
 
-export function exitRelayUnitNamesForContext(ctx?: RelayRenderContext): string[] {
-  if (ctx) return isolatedExitUnits(ctx);
+export function exitRelayUnitNamesForContext(
+  ctx?: RelayRenderContext,
+  config?: RelayPairConfig,
+): string[] {
+  if (ctx && config) return isolatedExitUnits(ctx, config);
   return exitRelayUnitNames();
 }
 
@@ -507,7 +528,11 @@ export function buildRestartUnitsShell(
       if (opts?.skipMissingUnits) {
         return `if systemctl list-unit-files '${u}' 2>/dev/null | grep -qE '^[^[:space:]]+'; then systemctl restart '${u}'; fi`;
       }
-      return `systemctl restart '${u}'`;
+      const q = `'${u.replace(/'/g, "'\\''")}'`;
+      return `if ! systemctl restart ${q}; then
+  journalctl -u ${q} --no-pager -n 15 -o cat >&2 || true
+  exit 1
+fi`;
     })
     .join("\n");
   return `${reload}${pre}${restart}
@@ -731,5 +756,13 @@ export function systemdEnableNowShell(
     }
   }
   if (units.size === 0) return "";
-  return [...units].map((u) => `systemctl enable --now ${u} 2>/dev/null || true`).join("\n");
+  return [...units]
+    .map((u) => {
+      const q = `'${u.replace(/'/g, "'\\''")}'`;
+      return `if ! systemctl enable --now ${q}; then
+  journalctl -u ${q} --no-pager -n 15 -o cat >&2 || true
+  exit 1
+fi`;
+    })
+    .join("\n");
 }

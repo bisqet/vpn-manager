@@ -13,6 +13,17 @@ import {
   serviceNameForEndpoint,
   type CdnEndpointRow,
 } from "./schema";
+import {
+  CDN_ENDPOINT_EDGE_TOKEN_COL,
+  CDN_ENDPOINT_VLESS_DEC_COL,
+  decodeCdnEndpointRow,
+  encodeCdnEndpointSecretsForStorage,
+} from "./rowSecrets";
+
+const CDN_ENDPOINT_SELECT_COLS = `id, label, provider, origin_profile_id, delivery_domain, cdn_cname_target, xhttp_path,
+  vlessenc_enabled, vlessenc_server_decryption, vlessenc_client_encryption, origin_lockdown, quota_guard_enabled,
+  monthly_quota_gb, listen_port, service_name, nginx_conf_name, roles_json, edge_token_hex, notes, last_test_json,
+  created_at, updated_at`;
 
 function randomVlessencSegment(): string {
   const bytes = new Uint8Array(32);
@@ -71,11 +82,17 @@ export function countRelayPairsReferencingEndpoint(db: Database, endpointId: num
 }
 
 export function getCdnEndpointRow(db: Database, id: number): CdnEndpointRow | null {
-  return db.query<CdnEndpointRow, [number]>(`SELECT * FROM cdn_endpoints WHERE id = ?`).get(id) ?? null;
+  const row = db
+    .query<CdnEndpointRow, [number]>(`SELECT ${CDN_ENDPOINT_SELECT_COLS} FROM cdn_endpoints WHERE id = ?`)
+    .get(id);
+  return row ? decodeCdnEndpointRow(db, row) : null;
 }
 
 export function listCdnEndpointRows(db: Database): CdnEndpointRow[] {
-  return db.query<CdnEndpointRow, []>(`SELECT * FROM cdn_endpoints ORDER BY id ASC`).all();
+  return db
+    .query<CdnEndpointRow, []>(`SELECT ${CDN_ENDPOINT_SELECT_COLS} FROM cdn_endpoints ORDER BY id ASC`)
+    .all()
+    .map((row) => decodeCdnEndpointRow(db, row));
 }
 
 export function createCdnEndpoint(db: Database, raw: unknown): CdnEndpointRow {
@@ -89,15 +106,19 @@ export function createCdnEndpoint(db: Database, raw: unknown): CdnEndpointRow {
 
   const vlessencEnabled = input.vlessencEnabled ?? true;
   const secrets = generateEndpointSecrets(vlessencEnabled);
+  const storedSecrets = encodeCdnEndpointSecretsForStorage(db, {
+    edgeTokenHex: secrets.edgeTokenHex,
+    vlessencServerDecryption: secrets.vlessencServerDecryption,
+  });
   const rolesJson = JSON.stringify(cdnEndpointRolesSchema.parse(input.roles ?? undefined));
 
   const tx = db.transaction(() => {
     db.query(
       `INSERT INTO cdn_endpoints (
         label, provider, origin_profile_id, delivery_domain, cdn_cname_target, xhttp_path,
-        vlessenc_enabled, vlessenc_server_decryption, vlessenc_client_encryption,
+        vlessenc_enabled, ${CDN_ENDPOINT_VLESS_DEC_COL}, vlessenc_client_encryption,
         origin_lockdown, quota_guard_enabled, monthly_quota_gb,
-        listen_port, service_name, nginx_conf_name, roles_json, edge_token_hex, notes
+        listen_port, service_name, nginx_conf_name, roles_json, ${CDN_ENDPOINT_EDGE_TOKEN_COL}, notes
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'pending', 'pending', ?, ?, ?)`,
     ).run(
       input.label.trim(),
@@ -107,13 +128,13 @@ export function createCdnEndpoint(db: Database, raw: unknown): CdnEndpointRow {
       input.cdnCnameTarget?.trim() || null,
       input.xhttpPath?.trim() || "/assets/v2/feed",
       vlessencEnabled ? 1 : 0,
-      secrets.vlessencServerDecryption,
+      storedSecrets[CDN_ENDPOINT_VLESS_DEC_COL as keyof typeof storedSecrets],
       secrets.vlessencClientEncryption,
       input.originLockdown ?? "prep",
       (input.quotaGuardEnabled ?? true) ? 1 : 0,
       input.monthlyQuotaGb ?? 1000,
       rolesJson,
-      secrets.edgeTokenHex,
+      storedSecrets[CDN_ENDPOINT_EDGE_TOKEN_COL as keyof typeof storedSecrets],
       input.notes ?? null,
     );
     const id = Number((db.query("SELECT last_insert_rowid() AS id").get() as { id: number }).id);
@@ -188,8 +209,10 @@ export function endpointSecretsForRelay(row: CdnEndpointRow): Pick<
   "cdnEdgeTokenHex" | "cdnVlessencServerDecryption" | "cdnVlessencClientEncryption"
 > {
   return {
-    cdnEdgeTokenHex: row.edge_token_hex,
-    cdnVlessencServerDecryption: row.vlessenc_enabled ? row.vlessenc_server_decryption : undefined,
+    cdnEdgeTokenHex: row[CDN_ENDPOINT_EDGE_TOKEN_COL as keyof CdnEndpointRow] as string,
+    cdnVlessencServerDecryption: row.vlessenc_enabled
+      ? (row[CDN_ENDPOINT_VLESS_DEC_COL as keyof CdnEndpointRow] as string)
+      : undefined,
     cdnVlessencClientEncryption: row.vlessenc_enabled ? row.vlessenc_client_encryption : undefined,
   };
 }

@@ -39,7 +39,12 @@ export function createPanelApiClient(opts: {
     );
 
     const url = `https://127.0.0.1:${localPort}${basePath}${path}`;
-    const res = await fetch(url, { ...init, headers });
+    const res = await fetch(url, {
+      ...init,
+      headers,
+      // Bun fetch ignores NODE_TLS_REJECT_UNAUTHORIZED for lab HTTPS to localhost.
+      tls: { rejectUnauthorized: false },
+    });
     const setCookie = res.headers.get("set-cookie");
     if (setCookie) {
       cookie = setCookie.split(";")[0] ?? cookie;

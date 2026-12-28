@@ -16,7 +16,9 @@ describe("strict systemd restart scripts", () => {
   test("restart script does not hide systemctl failures", () => {
     const script = buildRestartUnitsShell(["vpn-relay.service"], { daemonReload: false });
     expect(script).toContain("systemctl restart 'vpn-relay.service'");
-    expect(script).not.toContain("|| true");
+    expect(script).toContain("if ! systemctl restart");
+    expect(script).toContain("journalctl -u 'vpn-relay.service'");
+    expect(script).not.toMatch(/systemctl restart[^\n]*\|\| true/);
     expect(script).toContain("systemctl is-active");
   });
 

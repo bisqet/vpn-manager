@@ -5,16 +5,14 @@ import { migrate } from "../db/migrate";
 import { createApp } from "../index";
 import { decryptRelaySecrets, encryptRelaySecrets } from "../relay/relaySecretsCrypto";
 import { XRAY_BACKBONE_EXIT_SYSTEMD_UNIT } from "../relay/xrayTieredBackbone/constants";
+import { seedTestSession } from "../testHelpers/session";
 
 const masterKey = crypto.getRandomValues(new Uint8Array(32));
 
 function seedDb(db: Database) {
   migrate(db);
   db.query(`INSERT INTO users (username, password_hash) VALUES ('admin', 'hash')`).run();
-  db.query("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, 1, ?)").run(
-    "session-token",
-    Date.now() + 3_600_000,
-  );
+  seedTestSession(db, { token: "session-token", userId: 1, expiresAt: Date.now() + 3_600_000 });
   db.query(
     `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce, operational_status)
      VALUES ('entry', 'entry.test', 22, 'root', x'00', x'00', 'working')`,

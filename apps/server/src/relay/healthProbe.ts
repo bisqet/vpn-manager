@@ -102,7 +102,7 @@ export function buildExitHealthProbeScript(opts?: ExitHealthProbeOpts): string {
     ? backboneLayout(renderCtx).xrayExitUnit
     : XRAY_BACKBONE_EXIT_SYSTEMD_UNIT;
   const activeTierPath = renderCtx
-    ? `${backboneLayout(renderCtx).entryEtc}/backbone.active`
+    ? `${backboneLayout(renderCtx).exitEtc}/backbone.active-tier`
     : BACKBONE_ACTIVE_TIER_PATH;
   return `set -euo pipefail
 RELAY=${RELAY_ETC_DIR}

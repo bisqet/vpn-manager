@@ -5,6 +5,7 @@ import { putTestAppSettings } from "../db/appSettings";
 import { migrate } from "../db/migrate";
 import type { Env } from "../env";
 import { createApp } from "../index";
+import { seedTestSession } from "../testHelpers/session";
 
 const baseEnv: Env = {
   port: 3000,
@@ -20,11 +21,7 @@ describe("settingsRoutes", () => {
     db.exec("PRAGMA foreign_keys = ON;");
     migrate(db);
     db.query("INSERT INTO users (username, password_hash) VALUES (?, ?)").run("alice", "hash");
-    db.query("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)").run(
-      "session-token",
-      1,
-      Date.now() + 60_000,
-    );
+    seedTestSession(db, { token: "session-token", userId: 1, expiresAt: Date.now() + 60_000 });
     putTestAppSettings(db, {
       acmeEmail: "a@b.co",
       vpnSshEnabled: false,

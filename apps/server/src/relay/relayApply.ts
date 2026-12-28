@@ -20,6 +20,7 @@ import {
 import { decryptRelaySecrets, encryptRelaySecrets } from "./relaySecretsCrypto";
 import { probeRelayPairHealth, recordRelayBackupRows } from "./relayHealth";
 import { buildRelayDesiredState } from "./relayDesiredState";
+import { getRelaySubscriberRowById } from "../db/relaySubscriberSecrets";
 import { listRelaySubscribers } from "./relaySubscriberDb";
 import { provisionRelayExitPanel, syncRelayExitPanelSubscribers } from "./relayPanelProvision";
 import type { RelaySubscriberMutation } from "./relaySubscriberDesired";
@@ -46,11 +47,18 @@ import { effectiveCdnSecrets, withEffectiveCdnConfig } from "../cdnEndpoints/eff
 import { relayPairConfigSchema } from "./types";
 import { assertRelayApplyHealthOrThrow } from "./healthProbe";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
-import type { RelayPairConfig } from "./types";
+import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { compensatePanelMutations, type PanelMutationLedgerEntry } from "../xui/panelClientCompensate";
 import { isolatedSkipsPerPairSubsPipeline, pairStaysLegacyOnApply } from "./isolatedRelay";
 import { sidecarReloadScriptPath } from "./relayRenderContext";
 import { ensureRelayPairPortsOnApply } from "./relayPairPortsPreApply";
+import {
+  formatRelayApplyPhaseError,
+  redactRelayApplyErrorMessage,
+  wrapPhaseScriptWithErrTrap,
+  wrapSystemctlEnableNowWithJournal,
+  wrapSystemctlRestartWithJournal,
+} from "./relayApplyErrors";
 
 const e2eXrayConfigPath = "/usr/local/etc/xray/e2e-config.json";
 
@@ -76,17 +84,29 @@ function toSftpFiles(
 async function runPhases(
   sshExec: SshExecFn,
   target: ProfileSshTarget,
-  phases: { id: string; script: string }[],
-  label: string,
+  phases: { id: string; title?: string; script: string }[],
+  side: "entry" | "exit",
+  profileLabel: string,
+  secrets?: RelayPairSecrets,
 ): Promise<void> {
   for (const phase of phases) {
+    let remoteScript = wrapPhaseScriptWithErrTrap(phase.script);
+    remoteScript = wrapSystemctlRestartWithJournal(remoteScript);
+    remoteScript = wrapSystemctlEnableNowWithJournal(remoteScript);
     const r = await execSshWithMgmtTunnelFallback(sshExec, target, {
-      remoteScript: phase.script,
+      remoteScript,
       timeoutMs: target.timeoutMs ?? 300_000,
     });
     if (r.code !== 0) {
-      const detail = (r.stderr || r.stdout).trim() || `exit code ${r.code}`;
-      throw new Error(`${label} ${phase.id}: ${detail}`);
+      const message = formatRelayApplyPhaseError({
+        side,
+        profileLabel,
+        phaseTitle: phase.title ?? phase.id,
+        stdout: r.stdout,
+        stderr: r.stderr,
+        exitCode: r.code,
+      });
+      throw new Error(redactRelayApplyErrorMessage(message, secrets));
     }
   }
 }
@@ -171,6 +191,7 @@ export async function applyRelayPair(opts: {
     opts.db
       .query<
         {
+          label: string;
           host: string;
           ssh_port: number;
           ssh_user: string;
@@ -179,12 +200,14 @@ export async function applyRelayPair(opts: {
         },
         [number]
       >(
-        "SELECT host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce FROM vpn_profiles WHERE id = ?",
+        "SELECT label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce FROM vpn_profiles WHERE id = ?",
       )
       .get(id)!;
 
   const entryProfile = loadProfile(row.entry_profile_id);
   const exitProfile = loadProfile(row.exit_profile_id);
+  const entryProfileLabel = entryProfile.label?.trim() || entryProfile.host;
+  const exitProfileLabel = exitProfile.label?.trim() || exitProfile.host;
   const entryPass = await decryptVpnPassword(
     opts.masterKey,
     entryProfile.ssh_password_ciphertext,
@@ -312,6 +335,7 @@ export async function applyRelayPair(opts: {
     : undefined;
   const xrayTieredBackbone = usesXrayTieredBackbone(config);
   const phaseOpts = {
+    config,
     renderCtx,
     skipSidecarInstall: config.adoption?.skipSidecarInstallScript === true,
     skipExitSubsPipeline,
@@ -331,8 +355,22 @@ export async function applyRelayPair(opts: {
     },
   };
 
-  await runPhases(opts.sshExec, entryTarget, buildEntryPreflightPhases(phaseOpts), "entry preflight");
-  await runPhases(opts.sshExec, exitTarget, buildExitPreflightPhases(phaseOpts), "exit preflight");
+  await runPhases(
+    opts.sshExec,
+    entryTarget,
+    buildEntryPreflightPhases(phaseOpts),
+    "entry",
+    entryProfileLabel,
+    secrets,
+  );
+  await runPhases(
+    opts.sshExec,
+    exitTarget,
+    buildExitPreflightPhases(phaseOpts),
+    "exit",
+    exitProfileLabel,
+    secrets,
+  );
 
   if (entryChangedSet.size > 0) {
     await runPhases(
@@ -345,6 +383,8 @@ export async function applyRelayPair(opts: {
         ...phaseOpts,
       }).filter((p) => p.id === "backup"),
       "entry",
+      entryProfileLabel,
+      secrets,
     );
   }
   if (exitChangedSet.size > 0) {
@@ -358,6 +398,8 @@ export async function applyRelayPair(opts: {
         ...phaseOpts,
       }).filter((p) => p.id === "backup"),
       "exit",
+      exitProfileLabel,
+      secrets,
     );
   }
 
@@ -413,7 +455,9 @@ done
               }),
             },
           ],
-          "entry rollback",
+          "entry",
+          entryProfileLabel,
+          secrets,
         );
       }
       if (exitChangedSet.size > 0) {
@@ -434,7 +478,9 @@ done
               }),
             },
           ],
-          "exit rollback",
+          "exit",
+          exitProfileLabel,
+          secrets,
         );
       }
     } catch (rollbackErr) {
@@ -492,12 +538,8 @@ done
         if (m.kind === "remove") {
           return { token: m.token, displayName: m.displayName, disabled: false };
         }
-        const subRow = opts.db
-          .query<{ display_name: string; token: string; disabled: number }, [number, number]>(
-            `SELECT display_name, token, disabled FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`,
-          )
-          .get(m.subId, opts.relayPairId);
-        if (!subRow) return null;
+        const subRow = getRelaySubscriberRowById(opts.db, m.subId);
+        if (!subRow || subRow.relay_pair_id !== opts.relayPairId) return null;
         return { token: subRow.token, displayName: subRow.display_name, disabled: subRow.disabled === 1 };
       })();
       if (!targetRow) {
@@ -605,6 +647,8 @@ done
         ...phaseOpts,
       }).filter((p) => p.id !== "backup"),
       "entry",
+      entryProfileLabel,
+      secrets,
     );
   }
   if (exitChangedSet.size > 0) {
@@ -625,6 +669,8 @@ done
       exitTarget,
       exitPhases.filter((p) => !(dockerE2e && !forceExitDeploy && p.id === "deploy_configs")),
       "exit",
+      exitProfileLabel,
+      secrets,
     );
   }
 
@@ -657,6 +703,8 @@ ${buildEntrySubsSyncPostExitShell(renderCtx)}`,
           },
         ],
         "entry",
+        entryProfileLabel,
+        secrets,
       );
     }
   }
@@ -670,8 +718,7 @@ ${buildEntrySubsSyncPostExitShell(renderCtx)}`,
   if [ -x /usr/local/bin/vpn-subs-build-exit ]; then
     /usr/local/bin/vpn-subs-build-exit
   fi`;
-    const reload = await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
-      remoteScript: `set -euo pipefail
+    let reloadRemoteScript = wrapPhaseScriptWithErrTrap(`set -euo pipefail
 if [ -f /docker/e2e-mode ]; then
   /docker/e2e-relay-activate.sh exit
 else
@@ -679,12 +726,23 @@ else
     ${reloadScript}
   fi${buildExitSubs}
 fi
-`,
+`);
+    reloadRemoteScript = wrapSystemctlRestartWithJournal(reloadRemoteScript);
+    reloadRemoteScript = wrapSystemctlEnableNowWithJournal(reloadRemoteScript);
+    const reload = await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
+      remoteScript: reloadRemoteScript,
       timeoutMs: 120_000,
     });
     if (reload.code !== 0) {
-      const detail = (reload.stderr || reload.stdout).trim() || `exit code ${reload.code}`;
-      throw new Error(`exit subs reload: ${detail}`);
+      const message = formatRelayApplyPhaseError({
+        side: "exit",
+        profileLabel: exitProfile.label,
+        phaseTitle: "Reload exit sidecars and subscription bundle",
+        stdout: reload.stdout,
+        stderr: reload.stderr,
+        exitCode: reload.code,
+      });
+      throw new Error(redactRelayApplyErrorMessage(message, secrets));
     }
   }
 

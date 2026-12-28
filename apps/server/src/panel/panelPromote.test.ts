@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { migrate } from "../db/migrate";
+import { prepareDatabaseForRuntime } from "../db/client";
 import { setPanelRole } from "./controlPlaneDb";
 import {
   defaultPanelTransferDeps,
@@ -17,7 +18,9 @@ describe("promoteStandbyPanel", () => {
   test("records non-empty promote steps including promote_finished", async () => {
     const capturedSteps: TransferStepLog[] = [];
     const db = new Database(":memory:");
+    db.exec("PRAGMA foreign_keys = ON;");
     migrate(db);
+    prepareDatabaseForRuntime(db, masterKey);
     setPanelRole(db, { role: "standby", standbySourceUrl: "https://198.51.100.2:2053/panel/" });
     db.query(`UPDATE app_settings SET vpn_ssh_enabled = 0 WHERE id = 1`).run();
 

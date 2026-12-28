@@ -19,6 +19,7 @@ import {
   buildProvisionSubscriberExitFiles,
   type RelaySubscriberMutation,
 } from "./relaySubscriberDesired";
+import { appendCdnFallbackExitFiles } from "./cdnFallback/render";
 
 const e2eXrayPath = "/usr/local/etc/xray/e2e-config.json";
 
@@ -204,15 +205,16 @@ export async function buildRelayDesiredState(opts: {
     }
   }
 
-  if (isolatedPair && subsRows.length > 0) {
-    const refreshed = await buildExitSubsSftpFiles({
-      db: opts.db,
-      relayPairId: opts.relayPairId,
-      config: opts.config,
-      secrets,
-      renderCtx,
-    });
-    void refreshed;
+  if (isolatedPair) {
+    if (subsRows.length > 0) {
+      await buildExitSubsSftpFiles({
+        db: opts.db,
+        relayPairId: opts.relayPairId,
+        config: opts.config,
+        secrets,
+        renderCtx,
+      });
+    }
     const sidecarFiles = renderExitSidecarAuthFiles({
       config: opts.config,
       secrets,
@@ -221,6 +223,10 @@ export async function buildRelayDesiredState(opts: {
       ctx: renderCtx,
     });
     exitDesired = { ...exitDesired, ...sidecarFiles };
+    appendCdnFallbackExitFiles(exitDesired, opts.config, secrets, sidecarSubs);
+    for (const p of Object.keys(exitDesired)) {
+      if (p.startsWith("/root/vpn-subs/users/")) delete exitDesired[p];
+    }
   } else if (!skipExitSubsPipeline) {
     const exitDeploy = await buildProvisionSubscriberExitFiles({
       db: opts.db,
@@ -244,7 +250,7 @@ export async function buildRelayDesiredState(opts: {
         }),
       );
     }
-  } else if (opts.subscriberApply) {
+  } else if (opts.subscriberApply && !isolatedPair) {
     const sidecarPaths = (opts.config.adoption?.sidecarAdoptions ?? [])
       .map((a) => a.hostConfigPath)
       .filter((p): p is string => Boolean(p?.trim()));

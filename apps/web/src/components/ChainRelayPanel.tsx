@@ -1462,6 +1462,9 @@ const errorBoxStyle: CSSProperties = {
   border: "1px solid #fecaca",
   color: "#991b1b",
   fontSize: "13px",
+  whiteSpace: "pre-wrap",
+  wordBreak: "break-word",
+  overflowWrap: "anywhere",
 };
 
 const successBoxStyle: CSSProperties = {

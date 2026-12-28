@@ -125,11 +125,12 @@ function renderRuexitAwgNft(config: RelayPairConfig, ctx?: RelayRenderContext): 
   const prefixes = config.adoption?.ruNftIpv4Prefixes ?? ["198.51.100.0/24"];
   const elements = prefixes.join(", ");
   const table = ctx ? `ruexit_awg_${ctx.pairNs}` : "ruexit_awg";
+  const ruSocks = ruHubSocksForRender(ctx);
   return `table ip ${table} {
   set ru4 { type ipv4_addr; flags interval; elements { ${elements} } }
   chain prerouting {
     type nat hook prerouting priority -110; policy accept;
-    iifname "${iface}" ip daddr @ru4 meta l4proto tcp redirect to :10882
+    iifname "${iface}" ip daddr @ru4 meta l4proto tcp redirect to :${ruSocks}
   }
 }
 `;
@@ -140,12 +141,13 @@ function renderRuexitFwScript(config: RelayPairConfig, ctx?: RelayRenderContext)
   if (snap) return snap.endsWith("\n") ? snap : `${snap}\n`;
   const iface = config.adoption?.awgIfaceName ?? "awg0";
   const nftPath = ctx ? exitRuexitNftPath(ctx) : "/etc/vpn-relay/ruexit-awg.nft";
+  const ruSocks = ruHubSocksForRender(ctx);
   return `#!/bin/bash
 set -euo pipefail
-iptables -C INPUT -p tcp --dport 10882 ! -i ${iface} -j DROP 2>/dev/null || \\
-  iptables -I INPUT 1 -p tcp --dport 10882 ! -i ${iface} -j DROP
-ip6tables -C INPUT -p tcp --dport 10882 -j DROP 2>/dev/null || \\
-  ip6tables -I INPUT 1 -p tcp --dport 10882 -j DROP
+iptables -C INPUT -p tcp --dport ${ruSocks} ! -i ${iface} -j DROP 2>/dev/null || \\
+  iptables -I INPUT 1 -p tcp --dport ${ruSocks} ! -i ${iface} -j DROP
+ip6tables -C INPUT -p tcp --dport ${ruSocks} -j DROP 2>/dev/null || \\
+  ip6tables -I INPUT 1 -p tcp --dport ${ruSocks} -j DROP
 nft -f ${nftPath}
 `;
 }
@@ -269,7 +271,7 @@ export function renderExitProvisionExtras(
   const tls = config.exitAddresses.tlsName ?? "example.com";
   const obfs = requireHy2ObfsSecrets(secrets, config, "hy2");
   const obfsB = requireHy2ObfsSecrets(secrets, config, "hy2b");
-  const { certPath, keyPath } = requireTuicTlsPaths(secrets, config);
+  const { certPath, keyPath } = requireTuicTlsPaths(secrets, config, ctx);
   const dockerMode = process.env.RELAY_E2E_LOCAL_XRAY === "1" || config.relayE2eDockerMode === true;
   const statsSecret =
     !dockerMode && secrets.subscriptionSyncKey
@@ -399,7 +401,7 @@ WantedBy=multi-user.target
         `[Service]
 Type=oneshot
 RemainAfterExit=yes
-        ExecStart=${ctx ? exitRuexitFwScriptPath(ctx) : "/usr/local/sbin/vpn-ruexit-fw.sh"}
+ExecStart=${ctx ? exitRuexitFwScriptPath(ctx) : "/usr/local/sbin/vpn-ruexit-fw.sh"}
 [Install]
 WantedBy=multi-user.target
 `,

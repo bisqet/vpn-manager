@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { migrate } from "../db/migrate";
+import { listRelaySubscriberDetailRows } from "../db/relaySubscriberSecrets";
+import { prepareProtectedDb, seedRelaySubscriber } from "../testHelpers/protectedSeed";
 import type { SshExecFn } from "../vpn/sshExec";
 import { withDefaultRelayConfig } from "./defaults";
 import { allocatePortsForPair } from "./portAllocator";
@@ -15,17 +16,36 @@ import {
   configWithSyncedRatholePorts,
   sidecarReloadScriptPath,
 } from "./relayRenderContext";
+import { buildChainTeardownPlan, pairTeardownScope } from "./relayTeardown";
 
-const mockSsh: SshExecFn = async (opts) => {
-  const script = opts.remoteScript ?? "";
-  const paths = [...script.matchAll(/if \[ -f '([^']+)' \]/g)].map((m) => m[1]!);
-  const missing = paths.map((p) => `___MISSING___${p}___`).join("\n");
-  return { code: 0, stdout: `${missing}\n___FETCH_DONE___\n`, stderr: "" };
-};
+function mockRelaySshStdout(script: string): string {
+  const fetchPaths = [...script.matchAll(/echo "___FILE___([^"]+)___"/g)].map((m) => m[1]!);
+  const lines: string[] = [];
+  for (const p of fetchPaths) {
+    lines.push(`___FILE___${p}___`, "___BYTES___0___", "___END___");
+  }
+  const checked = [
+    ...script.matchAll(/if \[ -f '([^']+)' \]/g),
+    ...script.matchAll(/if \[ ! -f ([^\s]+) \]/g),
+  ]
+    .map((m) => m[1]!.replace(/^'|'$/g, ""))
+    .filter((p) => !fetchPaths.includes(p));
+  for (const p of checked) {
+    lines.push(`___MISSING___${p}___`);
+  }
+  lines.push("___FETCH_DONE___");
+  return `${lines.join("\n")}\n`;
+}
+
+const mockSsh: SshExecFn = async (opts) => ({
+  code: 0,
+  stdout: mockRelaySshStdout(opts.remoteScript ?? ""),
+  stderr: "",
+});
 
 function isolatedPairFixture() {
   const db = new Database(":memory:");
-  migrate(db);
+  prepareProtectedDb(db);
   db.run(
     `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
      VALUES ('e', '203.0.113.10', 22, 'root', X'', X'')`,
@@ -68,11 +88,12 @@ describe("isolated relay apply spec checklist", () => {
       `UPDATE relay_pairs SET name = 'iso', config_json = ?, secrets_ciphertext = ?, secrets_nonce = ? WHERE id = ?`,
       [JSON.stringify(config), enc.ciphertext, enc.nonce, pairId],
     );
-    db.run(
-      `INSERT INTO relay_subscribers (relay_pair_id, display_name, token, disabled, links_b64_lines, xray_json, singbox_json)
-       VALUES (?, 'alice', 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 0, ?, '{}', '{}')`,
-      [pairId, Buffer.from("", "utf8").toString("base64")],
-    );
+    seedRelaySubscriber(db, {
+      relayPairId: pairId,
+      displayName: "alice",
+      token: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+      linksB64Lines: "",
+    });
 
     const state = await buildRelayDesiredState({
       db,
@@ -112,14 +133,10 @@ describe("isolated relay apply spec checklist", () => {
     const sidecarBlob = sidecarPaths.map((p) => state.exitDesired[p] ?? "").join("\n");
     expect(sidecarBlob).toContain("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
 
-    const subRow = db
-      .query<{ links_b64_lines: string | null; xray_json: string | null }, [number]>(
-        `SELECT links_b64_lines, xray_json FROM relay_subscribers WHERE relay_pair_id = ?`,
-      )
-      .get(pairId);
+    const subRow = listRelaySubscriberDetailRows(db, pairId)[0];
     expect(subRow?.links_b64_lines).toBeTruthy();
     expect(subRow?.xray_json).toBeTruthy();
-    const links = Buffer.from(subRow!.links_b64_lines!, "base64").toString("utf8");
+    const links = Buffer.from(subRow!.links_b64_lines, "base64").toString("utf8");
     expect(links).toContain(`:${config.allocatedPorts!.entry.hy2!.port}`);
 
     const changedEntry = new Set(Object.keys(state.entryDesired));
@@ -158,6 +175,45 @@ describe("isolated relay apply spec checklist", () => {
 
     expect(pairStaysLegacyOnApply(withDefaultRelayConfig({ name: "leg" }), "2020-01-01")).toBe(true);
     expect(pairStaysLegacyOnApply(config, null)).toBe(false);
+
+    const scope = pairTeardownScope(db, pairId, entryId, exitId, config);
+    expect(scope.includeSharedBackbone).toBe(true);
+    const entryTeardown = buildChainTeardownPlan(config, "entry", 22, scope);
+    const exitTeardown = buildChainTeardownPlan(config, "exit", 22, scope);
+    const entryRenderedUnits = Object.keys(state.entryDesired).filter(
+      (p) => p.startsWith("/etc/systemd/system/") && p.endsWith(".service"),
+    );
+    const exitRenderedUnits = Object.keys(state.exitDesired).filter(
+      (p) => p.startsWith("/etc/systemd/system/") && p.endsWith(".service"),
+    );
+    const entryPlanned = new Set(entryTeardown.units);
+    const exitPlanned = new Set(exitTeardown.units);
+    const sharedHostUnits = new Set([
+      "vpn-geo-refresh-entry.service",
+      "vpn-geo-refresh-entry.timer",
+      "vpn-geo-refresh-exit.service",
+      "vpn-geo-refresh-exit.timer",
+    ]);
+    for (const unitPath of entryRenderedUnits) {
+      const unit = unitPath.replace("/etc/systemd/system/", "");
+      if (sharedHostUnits.has(unit)) continue;
+      expect(entryPlanned.has(unit)).toBe(true);
+    }
+    for (const unitPath of exitRenderedUnits) {
+      const unit = unitPath.replace("/etc/systemd/system/", "");
+      if (sharedHostUnits.has(unit)) continue;
+      expect(exitPlanned.has(unit)).toBe(true);
+    }
+    const blob = [...Object.values(state.entryDesired), ...Object.values(state.exitDesired)].join("\n");
+    const namespacedScripts = [
+      ...allPaths,
+      ...[...blob.matchAll(/\/usr\/local\/(?:sbin|bin)\/vpn-[a-z0-9-]+-p\d+[^\s'"\s]*/g)].map((m) => m[0]!),
+    ].filter((p) => p.includes(`p${pairId}`) || p.includes(ctx.pairNs));
+    const plannedPaths = new Set([...entryTeardown.paths, ...exitTeardown.paths]);
+    for (const scriptPath of namespacedScripts) {
+      if (scriptPath.endsWith(".service")) continue;
+      expect(plannedPaths.has(scriptPath) || allPaths.has(scriptPath)).toBe(true);
+    }
   });
 
   test("two isolated pairs on same host profiles get disjoint ports and paths", async () => {

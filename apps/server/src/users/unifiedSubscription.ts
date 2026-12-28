@@ -1,4 +1,6 @@
 import type { Database } from "bun:sqlite";
+import { listUserChainRelayArtifactSources } from "../db/relaySubscriberSecrets";
+import { getVpnUserWithTokenBySubscriptionToken } from "../db/vpnUserTokens";
 import { decryptRelaySecrets } from "../relay/relaySecretsCrypto";
 import { buildRelaySubscriberArtifacts, buildXrayLeastLoadBalancer } from "../relay/relayExitSubscriptionBuild";
 import { enrichRelaySubscriberArtifacts } from "../relay/relaySubscriberRealityEnrich";
@@ -16,35 +18,6 @@ import {
 import { relayPairConfigSchema, type RelayPairConfig } from "../relay/types";
 
 export type UnifiedSubscriptionFormat = SubscriptionFormat | "raw";
-
-type UserRow = {
-  id: string;
-  name: string;
-  subscription_token: string;
-  enabled: number;
-  upload_bytes: number;
-  download_bytes: number;
-  traffic_limit_bytes: number;
-  expire_at: number;
-};
-
-type AssignedChainSubRow = {
-  chain_id: number;
-  chain_name: string;
-  relay_subscriber_id: number | null;
-  sub_token: string | null;
-  sub_disabled: number | null;
-  sub_links_b64_lines: string | null;
-  sub_traffic_upload: number | null;
-  sub_traffic_download: number | null;
-  sub_traffic_total: number | null;
-  sub_traffic_expire: number | null;
-  pair_id: number | null;
-  pair_name: string | null;
-  pair_config_json: string | null;
-  pair_secrets_ciphertext: Uint8Array | null;
-  pair_secrets_nonce: Uint8Array | null;
-};
 
 export type RenderedUnifiedSubscription = {
   format: UnifiedSubscriptionFormat;
@@ -126,42 +99,13 @@ export async function renderUnifiedUserSubscription(input: {
   formatParam?: string | null;
 }): Promise<RenderedUnifiedSubscription | null> {
   const { db, masterKey, token } = input;
-  const user = db
-    .query<UserRow, [string]>(
-      "SELECT id, name, subscription_token, enabled, upload_bytes, download_bytes, traffic_limit_bytes, expire_at FROM vpn_users WHERE subscription_token = ?",
-    )
-    .get(token);
+  const user = getVpnUserWithTokenBySubscriptionToken(db, token);
 
   if (!user || user.enabled !== 1) {
     return null;
   }
 
-  const rows = db
-    .query<AssignedChainSubRow, [string]>(
-      `SELECT
-         vuc.chain_id,
-         c.name AS chain_name,
-         vuc.relay_subscriber_id,
-         rs.token AS sub_token,
-         rs.disabled AS sub_disabled,
-         rs.links_b64_lines AS sub_links_b64_lines,
-         rs.traffic_upload AS sub_traffic_upload,
-         rs.traffic_download AS sub_traffic_download,
-         rs.traffic_total AS sub_traffic_total,
-         rs.traffic_expire AS sub_traffic_expire,
-         rp.id AS pair_id,
-         rp.name AS pair_name,
-         rp.config_json AS pair_config_json,
-         rp.secrets_ciphertext AS pair_secrets_ciphertext,
-         rp.secrets_nonce AS pair_secrets_nonce
-       FROM vpn_user_chains vuc
-       JOIN chains c ON c.id = vuc.chain_id
-       LEFT JOIN relay_subscribers rs ON rs.id = vuc.relay_subscriber_id
-       LEFT JOIN relay_pairs rp ON rp.id = rs.relay_pair_id
-       WHERE vuc.user_id = ?
-       ORDER BY vuc.chain_id ASC`,
-    )
-    .all(user.id);
+  const rows = listUserChainRelayArtifactSources(db, user.id);
 
   const usedPrefixes = new Set<string>();
   const usedClashNames = new Set<string>();
@@ -285,8 +229,8 @@ export async function renderUnifiedUserSubscription(input: {
         allXrayOutbounds.push(cloned);
         allXrayProxyTags.push(newTag);
       }
-    } else if (row.sub_links_b64_lines) {
-      const lines = decodePlainShareLines(row.sub_links_b64_lines);
+    } else if (row.sub_links_b64) {
+      const lines = decodePlainShareLines(row.sub_links_b64);
       if (lines.length > 0) {
         allShareLines.push(...lines);
         includedChains += 1;

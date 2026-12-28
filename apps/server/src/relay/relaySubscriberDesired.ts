@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { listRelaySubscriberDetailRows } from "../db/relaySubscriberSecrets";
 import { buildExitDeploySftpFiles } from "./relayExitSubsDeploy";
 import type { RelayRenderContext } from "./relayRenderContext";
 import { buildRelaySubscriberArtifacts } from "./relayExitSubscriptionBuild";
@@ -10,7 +11,6 @@ import { collectRotateCredentialPairs } from "./relaySubscriberRotateCredentials
 import { patchTuicConfigUserInPlace, tuicIdentityForSubscriber } from "./relayTuicSidecarPatch";
 import { effectiveCdnFallback, withEffectiveCdnConfig, effectiveCdnSecrets } from "../cdnEndpoints/effective";
 import { appendCdnFallbackExitFiles, xrayCdnConfigPath } from "./cdnFallback/render";
-
 export type RelaySubscriberMutation =
   | { kind: "add"; subId: number }
   | { kind: "remove"; subId: number; token: string; displayName: string }
@@ -68,12 +68,16 @@ type SubDbRow = {
 };
 
 function loadSubscribers(db: Database, relayPairId: number): SubDbRow[] {
-  return db
-    .query<SubDbRow, [number]>(
-      `SELECT id, display_name, token, disabled, traffic_upload, traffic_download, traffic_total, traffic_expire
-       FROM relay_subscribers WHERE relay_pair_id = ? ORDER BY id`,
-    )
-    .all(relayPairId);
+  return listRelaySubscriberDetailRows(db, relayPairId).map((row) => ({
+    id: row.id!,
+    display_name: row.display_name,
+    token: row.token,
+    disabled: row.disabled,
+    traffic_upload: row.traffic_upload,
+    traffic_download: row.traffic_download,
+    traffic_total: row.traffic_total,
+    traffic_expire: row.traffic_expire,
+  }));
 }
 
 function buildSubscriberLinks(

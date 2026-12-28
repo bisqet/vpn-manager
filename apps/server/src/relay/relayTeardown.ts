@@ -9,6 +9,7 @@ import {
   type RelaySide,
 } from "./isolation";
 import { renderTransactionalNginxSnippetRemoveScript } from "./relayNginxTransactional";
+import { isIsolatedRelayPair } from "./isolatedRelay";
 import type { RelayPairConfig } from "./types";
 
 export type TeardownSide = RelaySide;
@@ -179,6 +180,30 @@ function resolvePairCdnUnit(config: RelayPairConfig | null | undefined): string 
   return sanitizeUnitName(`${rawName}.service`);
 }
 
+function collectIsolatedAllocatedPorts(
+  config: RelayPairConfig | null | undefined,
+  side: TeardownSide,
+  sshPort: number,
+): Array<{ port: number; proto: "tcp" | "udp" }> {
+  const protectedPorts = new Set<number>([22, sshPort]);
+  const seen = new Set<string>();
+  const ports: Array<{ port: number; proto: "tcp" | "udp" }> = [];
+  const bucket =
+    side === "entry" ? config?.allocatedPorts?.entry : config?.allocatedPorts?.exit;
+  if (!bucket) return ports;
+  for (const ref of Object.values(bucket)) {
+    if (!ref?.port) continue;
+    if (ref.bindScope === "loopback") continue;
+    if (protectedPorts.has(ref.port)) continue;
+    const proto = ref.protocol === "udp" ? "udp" : "tcp";
+    const key = `${ref.port}/${proto}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    ports.push({ port: ref.port, proto });
+  }
+  return ports;
+}
+
 function collectChainEntryPorts(
   config: RelayPairConfig | null | undefined,
   sshPort: number,
@@ -236,6 +261,7 @@ function isolatedPlanForSide(
       : [
           paths.systemd.exitRelay,
           paths.systemd.exitFast,
+          paths.systemd.backboneXrayExit,
           paths.systemd.exitRuexitFw,
           paths.systemd.sidecarHy2,
           paths.systemd.sidecarHy2b,
@@ -259,15 +285,29 @@ function isolatedPlanForSide(
 
   const units = scope.includeSharedBackbone ? [...pairUnits, ...backboneUnits] : [...pairUnits];
 
+  const roleEntry = pairRoleNamespace(scope.pairId, "entry");
+  const roleExit = pairRoleNamespace(scope.pairId, "exit");
   const pathList =
     side === "entry"
       ? [
           paths.configDir,
           paths.subscriptionsDir,
-          `/usr/local/sbin/vpn-relay-fw-${pairRoleNamespace(scope.pairId, "entry")}.sh`,
+          `/usr/local/sbin/vpn-relay-fw-${roleEntry}.sh`,
+          `/usr/local/sbin/vpn-relay-install-sidecars-${pairNs}.sh`,
+          `/usr/local/sbin/vpn-relay-reload-sidecars-${pairNs}.sh`,
           `/usr/local/bin/vpn-nginx-subs-apply-${pairNs}.sh`,
+          `/usr/local/sbin/vpn-backbone-tier2-cert-${bbNs}.sh`,
         ]
-      : [paths.configDir, paths.exitSidecarsDir, `/root/vpn-subs/${pairNs}`];
+      : [
+          paths.configDir,
+          paths.exitSidecarsDir,
+          `/root/vpn-subs/${pairNs}`,
+          `/usr/local/sbin/vpn-ruexit-fw-${roleExit}.sh`,
+          `${paths.configDir}/ruexit-awg.nft`,
+          `/usr/local/sbin/vpn-relay-install-sidecars-${pairNs}.sh`,
+          `/usr/local/sbin/vpn-relay-reload-sidecars-${pairNs}.sh`,
+          `/usr/local/sbin/vpn-backbone-tier2-cert-${bbNs}.sh`,
+        ];
 
   if (scope.includeSharedBackbone) {
     pathList.push(paths.backboneConfigDir);
@@ -279,24 +319,29 @@ function isolatedPlanForSide(
     nginxPaths.push(paths.nginxBackboneTier2Conf);
   }
 
-  const entryPorts = side === "entry" ? collectChainEntryPorts(config, sshPort) : [];
+  const isolatedPorts =
+    side === "entry"
+      ? collectIsolatedAllocatedPorts(config, "entry", sshPort)
+      : collectIsolatedAllocatedPorts(config, "exit", sshPort);
   const firewallActions =
     side === "entry"
       ? [
           `Flush isolated iptables chain ${paths.iptablesChain} (pair ${pairNs} only)`,
           `Remove UFW rules tagged ${paths.ufwCommentTag}`,
           ...(scope.includeSharedBackbone ? ["Remove backbone-related entry firewall when last shared peer"] : []),
-          ...(entryPorts.length > 0
-            ? [`Close pair entry ports: ${entryPorts.map((p) => `${p.port}/${p.proto}`).join(", ")}`]
+          ...(isolatedPorts.length > 0
+            ? [`Close pair allocated entry ports: ${isolatedPorts.map((p) => `${p.port}/${p.proto}`).join(", ")}`]
             : []),
         ]
       : [
+          `Remove nft table ip ruexit_awg_${pairNs} for this pair only`,
           ...(scope.includeSharedBackbone
-            ? ["Delete nftables / ruexit tables for this backbone namespace when last peer"]
-            : ["Skip shared exit nftables (other pairs still use backbone)"]),
+            ? ["Delete shared backbone nftables when last peer on link"]
+            : ["Do not touch legacy ruexit_awg / fast0 rules"]),
+          `Flush isolated iptables chain ${paths.iptablesChain}`,
           `Remove UFW rules tagged ${paths.ufwCommentTag}`,
-          ...(scope.includeSharedBackbone
-            ? ["Remove vpn-fast-nat / ruexit iptables rules scoped to this pair"]
+          ...(isolatedPorts.length > 0
+            ? [`Close pair allocated exit ports: ${isolatedPorts.map((p) => `${p.port}/${p.proto}`).join(", ")}`]
             : []),
         ];
 
@@ -384,7 +429,7 @@ export function buildChainTeardownPlan(
   sshPort = 22,
   scope?: PairTeardownScope,
 ): TeardownPlan {
-  if (scope) {
+  if (scope && config && isIsolatedRelayPair(config)) {
     return isolatedPlanForSide(config, side, sshPort, scope);
   }
   return legacyPlanForSide(config, side, sshPort);
@@ -539,8 +584,9 @@ function buildIsolatedFirewallCleanupShell(opts: {
   const ufwTag = paths.ufwCommentTag;
   const lines: string[] = [];
 
+  const pairNs = pairNamespace(opts.scope.pairId);
   if (opts.side === "entry") {
-    const entryPorts = collectChainEntryPorts(opts.config, opts.sshPort);
+    const entryPorts = collectIsolatedAllocatedPorts(opts.config, "entry", opts.sshPort);
     lines.push(
       buildFirewallCleanupShell({
         includeEntryRules: true,
@@ -562,14 +608,20 @@ function buildIsolatedFirewallCleanupShell(opts: {
       }),
     );
   } else {
+  lines.push(`if command -v nft >/dev/null 2>&1; then
+  if nft list table ip ruexit_awg_${pairNs} >/dev/null 2>&1; then
+    nft delete table ip ruexit_awg_${pairNs} 2>/dev/null && echo "CLOSED_FW:nft delete table ip ruexit_awg_${pairNs}" || echo "WARNING:failed to delete nft table ruexit_awg_${pairNs}"
+  fi
+fi`);
+    const exitPorts = collectIsolatedAllocatedPorts(opts.config, "exit", opts.sshPort);
     lines.push(
       buildFirewallCleanupShell({
-        includeEntryRules: false,
+        includeEntryRules: true,
         includeExitRules: false,
-        entryPorts: [],
+        entryPorts: exitPorts,
         sshPort: opts.sshPort,
         ufwCommentFilter: ufwTag,
-        iptablesChainsToFlush: shareBackbone ? [] : [chain],
+        iptablesChainsToFlush: [chain],
       }),
     );
   }

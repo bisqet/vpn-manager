@@ -1,4 +1,6 @@
 import { isSidecarSlotAdopted } from "./liveImportMerge";
+import type { RelayRenderContext } from "./relayRenderContext";
+import { exitSidecarDir } from "./relaySidecarAuth";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 
 /** Substrings that must not appear in host render output (public repo safety). */
@@ -45,6 +47,7 @@ export function requireHy2ObfsSecrets(
 export function requireTuicTlsPaths(
   secrets: RelayPairSecrets,
   config: RelayPairConfig,
+  ctx?: RelayRenderContext,
 ): {
   certPath: string;
   keyPath: string;
@@ -53,6 +56,10 @@ export function requireTuicTlsPaths(
   const overrideKey = config.sidecarTls?.keyPath?.trim();
   if (overrideCert && overrideKey) {
     return { certPath: overrideCert, keyPath: overrideKey };
+  }
+  if (ctx && !isSidecarSlotAdopted(config, "tuic")) {
+    const dir = exitSidecarDir(ctx, "tuic");
+    return { certPath: `${dir}/tuic.crt`, keyPath: `${dir}/tuic.key` };
   }
   if (isSidecarSlotAdopted(config, "tuic")) {
     return {
