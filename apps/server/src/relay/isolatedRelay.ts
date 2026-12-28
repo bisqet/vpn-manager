@@ -3,6 +3,9 @@ import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 
 /** Pair uses per-pair ports, paths, and systemd names (`config.allocatedPorts`). */
 export function isIsolatedRelayPair(config: RelayPairConfig): boolean {
+  if (config.relayE2eDockerMode && config.allocatedPorts) {
+    return true;
+  }
   return Boolean(config.allocatedPorts) && usesXrayTieredBackbone(config);
 }
 

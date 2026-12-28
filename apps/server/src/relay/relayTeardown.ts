@@ -746,7 +746,7 @@ export function buildChainTeardownScript(
 ): string {
   const plan = buildChainTeardownPlan(config, side, sshPort, scope);
   const entryPorts = side === "entry" ? collectChainEntryPorts(config, sshPort) : [];
-  const isolated = Boolean(scope);
+  const isolated = Boolean(scope && config && isIsolatedRelayPair(config));
   const firewall = isolated
     ? buildIsolatedFirewallCleanupShell({
         side,
