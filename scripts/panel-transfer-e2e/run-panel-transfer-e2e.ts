@@ -916,7 +916,7 @@ async function runSuite(docker: string, runIndex: number) {
       fail(`standby re-configure job failed: ${JSON.stringify(cfg2Job)}`);
     }
 
-    const sw = await source.postSwitchPrimary();
+    const sw = await source.postSwitchPrimary({ targetProfileId: transferProfileId });
     if (sw.status !== 202 || !sw.json?.jobId) {
       fail(`switch-primary: ${sw.status} ${sw.text}`);
     }
