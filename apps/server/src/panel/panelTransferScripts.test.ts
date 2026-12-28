@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
   missingToolIdsFromChecks,
+  RELAY_RUNTIME_OPT_SUBDIRS,
   renderBootstrapDepsScript,
+  renderRelayRuntimeDirsPreserveBeforeWipeShell,
+  renderRelayRuntimeDirsRestoreAfterStageShell,
   renderResolvePanelTlsScript,
   renderReadRemoteStagedCommitScript,
   renderStageCodeFromArchiveScript,
@@ -45,6 +48,43 @@ describe("panelTransferScripts", () => {
     expect(script).toContain(".vpn-manager-staged-commit");
     expect(script).toContain("abc123");
     expect(script).toContain("bun --cwd apps/web build");
+  });
+
+  test("relay runtime preserve shell stashes and restores sidecars and geo", () => {
+    const stash = renderRelayRuntimeDirsPreserveBeforeWipeShell();
+    const restore = renderRelayRuntimeDirsRestoreAfterStageShell();
+    for (const sub of RELAY_RUNTIME_OPT_SUBDIRS) {
+      expect(stash).toContain(`relay_runtime_stash ${sub}`);
+      expect(stash).toContain(`"/opt/vpn-manager/$name"`);
+      expect(restore).toContain("relay_runtime_restore_all");
+    }
+    expect(stash).toContain("trap relay_runtime_restore_all EXIT");
+    expect(restore).toContain("trap - EXIT");
+  });
+
+  test("renderStageCodeFromArchiveScript preserves relay runtime dirs across wipe and tar", () => {
+    const script = renderStageCodeFromArchiveScript("/tmp/code.tar.gz", "abc123");
+    const tarIdx = script.indexOf("tar -xzf");
+    const findIdx = script.indexOf("find /opt/vpn-manager -mindepth 1");
+    const stashIdx = script.indexOf("relay_runtime_stash sidecars");
+    const restoreAfterTarIdx = script.indexOf("relay_runtime_restore_all\ntrap - EXIT");
+    expect(stashIdx).toBeGreaterThan(-1);
+    expect(findIdx).toBeGreaterThan(stashIdx);
+    expect(tarIdx).toBeGreaterThan(findIdx);
+    expect(restoreAfterTarIdx).toBeGreaterThan(tarIdx);
+    expect(restoreAfterTarIdx).toBeLessThan(script.indexOf(".vpn-manager-staged-commit"));
+  });
+
+  test("renderStageCodeScript preserves relay runtime dirs on git clone fallback wipe", () => {
+    const script = renderStageCodeScript("/tmp/vpn-manager.bundle");
+    const elseBranch = script.slice(script.indexOf("else"));
+    expect(elseBranch).toContain("relay_runtime_stash sidecars");
+    expect(elseBranch.indexOf("relay_runtime_stash")).toBeLessThan(
+      elseBranch.indexOf("find /opt/vpn-manager -mindepth 1"),
+    );
+    expect(elseBranch.indexOf("git checkout -f HEAD")).toBeLessThan(
+      elseBranch.indexOf("relay_runtime_restore_all"),
+    );
   });
 
   test("renderReadRemoteStagedCommitScript prefers git over marker when both exist", () => {

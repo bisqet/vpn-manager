@@ -37,7 +37,6 @@ import { pickSubscriptionFormat, SUBSCRIPTION_FORMAT_FILES } from "../relay/subs
 import { buildEntryRelayApplyPhases, buildExitRelayApplyPhases } from "../relay/applyPhases";
 import { releasePortsForPair, rotatePublicPortsForPair } from "../relay/portAllocator";
 import { resolvePairEffectiveBackboneMode } from "../relay/resolvePairBackboneMode";
-import { DEFAULT_RATHOLE_SERVICES } from "../relay/defaults";
 import {
   buildEmbeddedCdnTeardownPlan,
   renderManagedCdnTeardownShellForExit,
