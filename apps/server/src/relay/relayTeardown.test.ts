@@ -191,11 +191,29 @@ describe("relayTeardown plans & scripts", () => {
   });
 
   test("isolated pair teardown touches only p<id> units and transactional nginx remove", () => {
+    const db = new Database(":memory:");
+    migrate(db);
+    dbs.push(db);
+    db.run(
+      `INSERT INTO vpn_profiles (id, label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+       VALUES (10, 'e', '127.0.0.1', 22, 'root', X'', X''), (20, 'x', '127.0.0.2', 22, 'root', X'', X'')`,
+    );
+    db.run(
+      `INSERT INTO relay_pairs (id, name, entry_profile_id, exit_profile_id, config_json)
+       VALUES (1, 'pair-a', 10, 20, '{}')`,
+    );
+    const allocated = allocatePortsForPair(db, {
+      pairId: 1,
+      entryProfileId: 10,
+      exitProfileId: 20,
+      shareBackbone: true,
+    });
     const config = withDefaultRelayConfig({
       name: "pair-a",
       shareBackbone: true,
       entryAddresses: { ipv4: "198.51.100.10" },
       exitAddresses: { ipv4: "198.51.100.20" },
+      allocatedPorts: allocated,
     });
     const scope: PairTeardownScope = {
       pairId: 1,
@@ -216,11 +234,29 @@ describe("relayTeardown plans & scripts", () => {
   });
 
   test("shared backbone removed only when includeSharedBackbone is true", () => {
+    const db = new Database(":memory:");
+    migrate(db);
+    dbs.push(db);
+    db.run(
+      `INSERT INTO vpn_profiles (id, label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+       VALUES (10, 'e', '127.0.0.1', 22, 'root', X'', X''), (20, 'x', '127.0.0.2', 22, 'root', X'', X'')`,
+    );
+    db.run(
+      `INSERT INTO relay_pairs (id, name, entry_profile_id, exit_profile_id, config_json)
+       VALUES (2, 'pair-b', 10, 20, '{}')`,
+    );
+    const allocated = allocatePortsForPair(db, {
+      pairId: 2,
+      entryProfileId: 10,
+      exitProfileId: 20,
+      shareBackbone: true,
+    });
     const config = withDefaultRelayConfig({
       name: "pair-b",
       shareBackbone: true,
       entryAddresses: { ipv4: "198.51.100.10" },
       exitAddresses: { ipv4: "198.51.100.20" },
+      allocatedPorts: allocated,
     });
     const keptScope: PairTeardownScope = {
       pairId: 2,
@@ -241,11 +277,29 @@ describe("relayTeardown plans & scripts", () => {
   });
 
   test("non-shared backbone torn down with pair (dedicated bb namespace)", () => {
+    const db = new Database(":memory:");
+    migrate(db);
+    dbs.push(db);
+    db.run(
+      `INSERT INTO vpn_profiles (id, label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+       VALUES (10, 'e', '127.0.0.1', 22, 'root', X'', X''), (20, 'x', '127.0.0.2', 22, 'root', X'', X'')`,
+    );
+    db.run(
+      `INSERT INTO relay_pairs (id, name, entry_profile_id, exit_profile_id, config_json)
+       VALUES (3, 'solo', 10, 20, '{}')`,
+    );
+    const allocated = allocatePortsForPair(db, {
+      pairId: 3,
+      entryProfileId: 10,
+      exitProfileId: 20,
+      shareBackbone: false,
+    });
     const config = withDefaultRelayConfig({
       name: "solo",
       shareBackbone: false,
       entryAddresses: { ipv4: "198.51.100.10" },
       exitAddresses: { ipv4: "198.51.100.20" },
+      allocatedPorts: allocated,
     });
     const scope: PairTeardownScope = {
       pairId: 3,

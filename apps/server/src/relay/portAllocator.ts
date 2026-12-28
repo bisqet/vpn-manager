@@ -53,6 +53,14 @@ export const CLIENT_PORT_SPECS: PortPurposeSpec[] = [
   { purpose: "vision", protocol: "tcp", bindScope: "public", basePort: 36_000, side: "exit", category: "client" },
   { purpose: "selfsteal", protocol: "tcp", bindScope: "public", basePort: 37_000, side: "entry", category: "client" },
   { purpose: "selfsteal", protocol: "tcp", bindScope: "public", basePort: 37_000, side: "exit", category: "client" },
+  {
+    purpose: "selfsteal_caddy",
+    protocol: "tcp",
+    bindScope: "loopback",
+    basePort: 39_000,
+    side: "exit",
+    category: "client",
+  },
   { purpose: "yahoo", protocol: "tcp", bindScope: "public", basePort: 38_000, side: "entry", category: "client", optional: true },
   { purpose: "yahoo", protocol: "tcp", bindScope: "public", basePort: 38_000, side: "exit", category: "client", optional: true },
   {
@@ -120,6 +128,8 @@ export const BACKBONE_PORT_SPECS: PortPurposeSpec[] = [
   { purpose: "bb_free2_vless_tls", protocol: "tcp", bindScope: "public", basePort: 23_900, side: "exit", category: "backbone" },
   { purpose: "bb_free5_vless_grpc", protocol: "tcp", bindScope: "public", basePort: 24_300, side: "exit", category: "backbone" },
   { purpose: "bb_xray_api", protocol: "tcp", bindScope: "loopback", basePort: 10_100, side: "entry", category: "backbone" },
+  { purpose: "bb_xray_api_in", protocol: "tcp", bindScope: "loopback", basePort: 10_300, side: "entry", category: "backbone" },
+  { purpose: "bb_tier5_portal_in", protocol: "tcp", bindScope: "loopback", basePort: 10_500, side: "entry", category: "backbone" },
   {
     purpose: "bb_active_probe_socks",
     protocol: "tcp",
@@ -280,16 +290,127 @@ function collectAllRowsForPair(
   db: Database,
   pairId: number,
   bbKey: string,
-  pairNs: string,
+  bbNs: string,
+  shareBackbone: boolean,
 ): AllocationRow[] {
+  if (shareBackbone) {
+    return db
+      .query<AllocationRow, [number, string, string]>(
+        `SELECT port, protocol, bind_scope, purpose, side FROM host_port_allocations
+         WHERE relay_pair_id = ?
+            OR backbone_link_key = ?
+            OR backbone_link_key = ?`,
+      )
+      .all(pairId, bbKey, bbNs);
+  }
   return db
-    .query<AllocationRow, [number, string, string]>(
+    .query<AllocationRow, [number, string]>(
       `SELECT port, protocol, bind_scope, purpose, side FROM host_port_allocations
        WHERE relay_pair_id = ?
-          OR backbone_link_key = ?
           OR backbone_link_key = ?`,
     )
-    .all(pairId, bbKey, pairNs);
+    .all(pairId, bbNs);
+}
+
+function allocatedPurposeKeys(
+  db: Database,
+  pairId: number,
+  bbKey: string,
+  bbNs: string,
+  shareBackbone: boolean,
+): Set<string> {
+  const rows = collectAllRowsForPair(db, pairId, bbKey, bbNs, shareBackbone);
+  return new Set(rows.map((r) => `${r.side}:${r.purpose}`));
+}
+
+function backfillMissingPortsForPair(db: Database, input: AllocatePortsForPairInput): void {
+  const shareBackbone = input.shareBackbone ?? true;
+  const bbKey = backboneLinkKey(input.entryProfileId, input.exitProfileId);
+  const bbNs = backboneNamespace({
+    pairId: input.pairId,
+    entryProfileId: input.entryProfileId,
+    exitProfileId: input.exitProfileId,
+    shareBackbone,
+  });
+  const existing = allocatedPurposeKeys(db, input.pairId, bbKey, bbNs, shareBackbone);
+
+  const optionalPurposes = new Set<string>();
+  if (!input.yahooEnabled) optionalPurposes.add("yahoo");
+  if (!input.yahooSlitokEnabled) optionalPurposes.add("yahoo_slitok");
+  if (!input.cdnFallbackEnabled) optionalPurposes.add("cdnFallback");
+
+  const backboneMode = input.effectiveBackboneMode ?? "censored";
+  const allowedBackbone = backbonePurposesForMode(backboneMode);
+  const specs = [
+    ...CLIENT_PORT_SPECS.filter((s) => !s.optional || !optionalPurposes.has(s.purpose)),
+    ...BACKBONE_PORT_SPECS.filter((s) => allowedBackbone.has(s.purpose)),
+    ...statsPortSpecs(),
+  ];
+
+  const insert = db.query<
+    void,
+    [number, number | null, string | null, RelaySide, PortProtocol, BindScope, number, string]
+  >(
+    `INSERT INTO host_port_allocations
+      (vpn_profile_id, relay_pair_id, backbone_link_key, side, protocol, bind_scope, port, purpose)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  );
+
+  const tx = db.transaction(() => {
+    for (const spec of specs) {
+      const key = `${spec.side}:${spec.purpose}`;
+      if (existing.has(key)) continue;
+
+      const vpnProfileId = spec.side === "entry" ? input.entryProfileId : input.exitProfileId;
+      const protectedPorts = getProtectedPortsForProfile(db, vpnProfileId);
+      const usedKeys = loadUsedPortKeys(db, vpnProfileId);
+
+      let relayPairId: number | null = input.pairId;
+      let linkKey: string | null = null;
+
+      if (spec.category === "backbone") {
+        if (shareBackbone) {
+          relayPairId = null;
+          linkKey = bbKey;
+          const reused = db
+            .query<{ port: number }, [number, string, string]>(
+              `SELECT port FROM host_port_allocations
+               WHERE vpn_profile_id = ? AND backbone_link_key = ? AND purpose = ? LIMIT 1`,
+            )
+            .get(vpnProfileId, bbKey, spec.purpose);
+          if (reused) continue;
+        } else {
+          relayPairId = input.pairId;
+          linkKey = bbNs;
+        }
+      } else if (spec.category === "stats" || spec.category === "client") {
+        linkKey = null;
+        relayPairId = input.pairId;
+      }
+
+      const port = findNextFreePort({
+        vpnProfileId,
+        protocol: spec.protocol,
+        basePort: spec.basePort,
+        protectedPorts,
+        usedKeys,
+      });
+      usedKeys.add(`${spec.protocol}:${port}`);
+
+      insert.run(
+        vpnProfileId,
+        relayPairId,
+        linkKey,
+        spec.side,
+        spec.protocol,
+        spec.bindScope,
+        port,
+        spec.purpose,
+      );
+      existing.add(key);
+    }
+  });
+  tx();
 }
 
 export type AllocatePortsForPairInput = {
@@ -315,7 +436,8 @@ export function allocatePortsForPair(db: Database, input: AllocatePortsForPairIn
   });
 
   if (pairAlreadyAllocated(db, input.pairId)) {
-    const all = collectAllRowsForPair(db, input.pairId, bbKey, bbNs);
+    backfillMissingPortsForPair(db, input);
+    const all = collectAllRowsForPair(db, input.pairId, bbKey, bbNs, shareBackbone);
     return rowsToAllocatedPorts(input.pairId, input.entryProfileId, input.exitProfileId, shareBackbone, all);
   }
 
@@ -399,7 +521,7 @@ export function allocatePortsForPair(db: Database, input: AllocatePortsForPairIn
   });
   tx();
 
-  const all = collectAllRowsForPair(db, input.pairId, bbKey, bbNs);
+  const all = collectAllRowsForPair(db, input.pairId, bbKey, bbNs, shareBackbone);
   return rowsToAllocatedPorts(input.pairId, input.entryProfileId, input.exitProfileId, shareBackbone, all);
 }
 

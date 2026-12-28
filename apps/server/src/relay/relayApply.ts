@@ -35,7 +35,13 @@ import { decryptXuiSecretsJson } from "../crypto/xuiSecrets";
 import { buildPanelHttpsUrl } from "../net/panelAddress";
 import { effectiveRelaySftpFileMode, fetchRemoteFileMeta } from "./relayRemoteFileMeta";
 import { RELAY_ETC_DIR } from "./defaults";
-import { exitActiveStackDriftPaths, filterChangedFiles, relayBackupPathsForSide } from "./relayApplyPaths";
+import {
+  buildEntrySubsSyncPostExitShell,
+  exitActiveStackDriftPaths,
+  filterChangedFiles,
+  relayBackupPathsForSide,
+} from "./relayApplyPaths";
+import { buildRelayRenderContext, subsSyncScriptPath } from "./relayRenderContext";
 import { activeCdnFallback } from "./cdnFallback/schema";
 import { effectiveCdnSecrets, withEffectiveCdnConfig } from "../cdnEndpoints/effective";
 import { mergeCdnNginxIntoExitDesired } from "./cdnFallback/nginxMerge";
@@ -47,14 +53,33 @@ import { cdnDeliveryDomainResolved } from "./cdnFallback/schema";
 import { relayPairConfigSchema } from "./types";
 import { assertRelayApplyHealthOrThrow } from "./healthProbe";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
-import type { RelayPairConfig } from "./types";
+import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { compensatePanelMutations, type PanelMutationLedgerEntry } from "../xui/panelClientCompensate";
+import { isTieredIsolatedPair, isolatedSkipsPerPairSubsPipeline, pairStaysLegacyOnApply } from "./isolatedRelay";
+import {
+  parseIsolatedBackboneTlsStdout,
+  renderIsolatedBackboneTlsProvisionScript,
+  shouldPersistBackboneTlsState,
+  shouldSkipIsolatedBackboneTlsProvision,
+  validateBackboneTlsDomain,
+} from "./xrayTieredBackbone/isolatedBackboneTls";
+import { resolvePairEffectiveBackboneMode } from "./resolvePairBackboneMode";
+import { backboneLayout } from "./relayBackboneLayout";
+import { resolveTier2TlsPlan } from "./xrayTieredBackbone/tier2Domain";
+import { sidecarReloadScriptPath } from "./relayRenderContext";
 import { ensureRelayPairPortsOnApply } from "./relayPairPortsPreApply";
-import { buildRelayRenderContext } from "./relayRenderContext";
+import {
+  finalizeRelayApplyErrorMessage,
+  formatRelayApplyPhaseError,
+  type RelayApplyErrorRedactionContext,
+  wrapPhaseScriptWithErrTrap,
+} from "./relayApplyErrors";
+
+type SftpUploadFn = ReturnType<typeof buildSftpUploadFn>;
 
 const e2eXrayConfigPath = "/usr/local/etc/xray/e2e-config.json";
 
-const sftpUpload = buildSftpUploadFn();
+const defaultSftpUpload = buildSftpUploadFn();
 
 const sftpFileMode = effectiveRelaySftpFileMode;
 
@@ -76,16 +101,53 @@ function toSftpFiles(
 async function runPhases(
   sshExec: SshExecFn,
   target: ProfileSshTarget,
-  phases: { id: string; script: string }[],
-  label: string,
+  phases: { id: string; title?: string; script: string }[],
+  side: "entry" | "exit",
+  profileLabel: string,
+  redaction: RelayApplyErrorRedactionContext,
 ): Promise<void> {
   for (const phase of phases) {
+    const remoteScript = wrapPhaseScriptWithErrTrap(phase.script);
     const r = await execSshWithMgmtTunnelFallback(sshExec, target, {
-      remoteScript: phase.script,
+      remoteScript,
       timeoutMs: target.timeoutMs ?? 300_000,
     });
-    if (r.code !== 0) throw new Error(`${label} ${phase.id}: ${r.stderr || r.stdout}`);
+    if (r.code !== 0) {
+      const message = formatRelayApplyPhaseError({
+        side,
+        profileLabel,
+        phaseTitle: phase.title ?? phase.id,
+        stdout: r.stdout,
+        stderr: r.stderr,
+        exitCode: r.code,
+        redaction,
+      });
+      throw new Error(finalizeRelayApplyErrorMessage(message, redaction));
+    }
   }
+}
+
+type BackboneTlsApplyTracker = {
+  persisted: boolean;
+  previousBackboneTls?: RelayPairConfig["backboneTls"];
+  persistedConfig?: RelayPairConfig;
+  configForRender?: RelayPairConfig;
+  applyErrorRedaction?: () => RelayApplyErrorRedactionContext;
+};
+
+function restorePersistedBackboneTls(
+  db: Database,
+  relayPairId: number,
+  tracker: BackboneTlsApplyTracker,
+): void {
+  if (!tracker.persisted || !tracker.persistedConfig) return;
+  const current = tracker.configForRender?.backboneTls;
+  if (current === tracker.previousBackboneTls) return;
+  db.query(`UPDATE relay_pairs SET config_json = ?, updated_at = datetime('now') WHERE id = ?`)
+    .run(
+      JSON.stringify({ ...tracker.persistedConfig, backboneTls: tracker.previousBackboneTls }),
+      relayPairId,
+    );
 }
 
 export async function applyRelayPair(opts: {
@@ -95,7 +157,42 @@ export async function applyRelayPair(opts: {
   sshExec: SshExecFn;
   subscriberApply?: { mutation?: RelaySubscriberMutation };
   force?: boolean;
+  sftpUpload?: SftpUploadFn;
 }): Promise<{ backupStamp: string | null; noop?: boolean }> {
+  const backboneTlsTracker: BackboneTlsApplyTracker = { persisted: false };
+  try {
+    return await applyRelayPairInner(opts, backboneTlsTracker);
+  } catch (err) {
+    try {
+      restorePersistedBackboneTls(opts.db, opts.relayPairId, backboneTlsTracker);
+    } catch {
+      /* keep original apply error */
+    }
+    if (err instanceof PanelFencedError) throw err;
+    const redaction = backboneTlsTracker.applyErrorRedaction?.();
+    const raw = err instanceof Error ? err.message : String(err);
+    const finalized = finalizeRelayApplyErrorMessage(raw, redaction);
+    if (err instanceof Error) {
+      err.message = finalized;
+      throw err;
+    }
+    throw new Error(finalized);
+  }
+}
+
+async function applyRelayPairInner(
+  opts: {
+    db: Database;
+    masterKey: Uint8Array;
+    relayPairId: number;
+    sshExec: SshExecFn;
+    subscriberApply?: { mutation?: RelaySubscriberMutation };
+    force?: boolean;
+    sftpUpload?: SftpUploadFn;
+  },
+  backboneTlsTracker: BackboneTlsApplyTracker,
+): Promise<{ backupStamp: string | null; noop?: boolean }> {
+  const sftpUpload = opts.sftpUpload ?? defaultSftpUpload;
   const row = opts.db
     .query<
       {
@@ -104,9 +201,12 @@ export async function applyRelayPair(opts: {
         secrets_nonce: Uint8Array;
         entry_profile_id: number;
         exit_profile_id: number;
+        last_apply_at: string | null;
       },
       [number]
-    >("SELECT * FROM relay_pairs WHERE id = ?")
+    >(
+      "SELECT config_json, secrets_ciphertext, secrets_nonce, entry_profile_id, exit_profile_id, last_apply_at FROM relay_pairs WHERE id = ?",
+    )
     .get(opts.relayPairId);
   if (!row) throw new Error("relay pair not found");
 
@@ -137,7 +237,11 @@ export async function applyRelayPair(opts: {
   }
 
   let persistedConfig = storedConfig;
-  if (!storedConfig.adoption && usesXrayTieredBackbone(storedConfig)) {
+  if (
+    !storedConfig.adoption &&
+    usesXrayTieredBackbone(storedConfig) &&
+    !pairStaysLegacyOnApply(storedConfig, row.last_apply_at)
+  ) {
     const portsApply = await ensureRelayPairPortsOnApply({
       db: opts.db,
       masterKey: opts.masterKey,
@@ -168,6 +272,7 @@ export async function applyRelayPair(opts: {
     opts.db
       .query<
         {
+          label: string;
           host: string;
           ssh_port: number;
           ssh_user: string;
@@ -176,12 +281,14 @@ export async function applyRelayPair(opts: {
         },
         [number]
       >(
-        "SELECT host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce FROM vpn_profiles WHERE id = ?",
+        "SELECT label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce FROM vpn_profiles WHERE id = ?",
       )
       .get(id)!;
 
   const entryProfile = loadProfile(row.entry_profile_id);
   const exitProfile = loadProfile(row.exit_profile_id);
+  const entryProfileLabel = entryProfile.label?.trim() || entryProfile.host;
+  const exitProfileLabel = exitProfile.label?.trim() || exitProfile.host;
   const entryPass = await decryptVpnPassword(
     opts.masterKey,
     entryProfile.ssh_password_ciphertext,
@@ -242,13 +349,94 @@ export async function applyRelayPair(opts: {
 
   const dockerE2e = process.env.RELAY_E2E_LOCAL_XRAY === "1";
   const forceExitDeploy = process.env.RELAY_E2E_FORCE_EXIT_DEPLOY === "1";
-  const skipExitSubsPipeline = config.adoption?.skipExitSubsPipeline === true;
+  const skipExitSubsPipeline =
+    config.adoption?.skipExitSubsPipeline === true || isolatedSkipsPerPairSubsPipeline(config);
   const subscriberApply = opts.subscriberApply;
+  const subscriberTokens = listRelaySubscribers(opts.db, opts.relayPairId).map((s) => s.token);
+  const applyErrorRedaction = (): RelayApplyErrorRedactionContext => ({
+    secrets,
+    subscriberTokens,
+  });
+  backboneTlsTracker.applyErrorRedaction = applyErrorRedaction;
+
+  const previousBackboneTls = persistedConfig.backboneTls;
+  backboneTlsTracker.previousBackboneTls = previousBackboneTls;
+  backboneTlsTracker.persistedConfig = persistedConfig;
+  let configForRender = config;
+  const renderCtxEarly = config.allocatedPorts
+    ? buildRelayRenderContext({
+        pairId: opts.relayPairId,
+        entryProfileId: row.entry_profile_id,
+        exitProfileId: row.exit_profile_id,
+        config,
+      })
+    : undefined;
+  if (
+    renderCtxEarly &&
+    isTieredIsolatedPair(config) &&
+    !shouldSkipIsolatedBackboneTlsProvision({
+      config,
+      force: opts.force,
+      subscriberApply: Boolean(subscriberApply),
+    })
+  ) {
+    const tier2Plan = resolveTier2TlsPlan(config, renderCtxEarly);
+    if (tier2Plan) {
+      validateBackboneTlsDomain(tier2Plan.domain);
+      const effectiveBackboneMode = resolvePairEffectiveBackboneMode(
+        opts.db,
+        row.entry_profile_id,
+        row.exit_profile_id,
+        config,
+      );
+      const script = renderIsolatedBackboneTlsProvisionScript(tier2Plan, config, renderCtxEarly, {
+        effectiveBackboneMode,
+      });
+      const tlsRes = await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
+        remoteScript: script,
+        timeoutMs: sshTimeoutMs,
+      });
+      if (tlsRes.code !== 0) {
+        const message = formatRelayApplyPhaseError({
+          side: "exit",
+          profileLabel: exitProfileLabel,
+          phaseTitle: "Provision backbone TLS",
+          stdout: tlsRes.stdout,
+          stderr: tlsRes.stderr,
+          exitCode: tlsRes.code,
+          redaction: applyErrorRedaction(),
+        });
+        throw new Error(finalizeRelayApplyErrorMessage(message, applyErrorRedaction()));
+      }
+      const parsed = parseIsolatedBackboneTlsStdout(tlsRes.stdout);
+      if (parsed.unexpected) {
+        throw new Error(
+          finalizeRelayApplyErrorMessage(
+            `Exit server ${exitProfileLabel}: Provision backbone TLS failed. unexpected script output`,
+            applyErrorRedaction(),
+          ),
+        );
+      }
+      const nextBackboneTls = {
+        domain: tier2Plan.domain,
+        available: parsed.available,
+        checkedAt: new Date().toISOString(),
+      };
+      if (shouldPersistBackboneTlsState(previousBackboneTls, nextBackboneTls)) {
+        opts.db
+          .query(`UPDATE relay_pairs SET config_json = ?, updated_at = datetime('now') WHERE id = ?`)
+          .run(JSON.stringify({ ...persistedConfig, backboneTls: nextBackboneTls }), opts.relayPairId);
+        backboneTlsTracker.persisted = true;
+      }
+      configForRender = { ...config, backboneTls: nextBackboneTls };
+    }
+  }
+  backboneTlsTracker.configForRender = configForRender;
 
   const desiredState = await buildRelayDesiredState({
     db: opts.db,
     relayPairId: opts.relayPairId,
-    config,
+    config: configForRender,
     secrets,
     sshExec: opts.sshExec,
     entryConn,
@@ -298,12 +486,12 @@ export async function applyRelayPair(opts: {
   const cdnNginxTouched = cdnNginxMerge.touchedPaths;
   const cdnNginxRemoved = cdnNginxMerge.removedPaths;
   const backboneActive = desiredState.backboneActive;
-  const renderCtx = config.allocatedPorts
+  const renderCtx = configForRender.allocatedPorts
     ? buildRelayRenderContext({
         pairId: opts.relayPairId,
         entryProfileId: row.entry_profile_id,
         exitProfileId: row.exit_profile_id,
-        config,
+        config: configForRender,
       })
     : undefined;
   const pairIds = {
@@ -311,10 +499,16 @@ export async function applyRelayPair(opts: {
     entryProfileId: row.entry_profile_id,
     exitProfileId: row.exit_profile_id,
   };
-  const entryBackupPaths = relayBackupPathsForSide("entry", config, secrets, renderCtx, pairIds);
+  const entryBackupPaths = relayBackupPathsForSide(
+    "entry",
+    configForRender,
+    secrets,
+    renderCtx,
+    pairIds,
+  );
   const exitBackupPaths = [
     ...new Set([
-      ...relayBackupPathsForSide("exit", config, secrets, renderCtx, pairIds),
+      ...relayBackupPathsForSide("exit", configForRender, secrets, renderCtx, pairIds),
       ...cdnNginxTouched,
       ...cdnNginxRemoved,
     ]),
@@ -331,6 +525,15 @@ export async function applyRelayPair(opts: {
 
   const exitActiveDrift = exitActiveStackDriftPaths(exitDesired, exitActual, backboneActive);
   for (const p of exitActiveDrift) exitChangedSet.add(p);
+  if (renderCtx && isTieredIsolatedPair(configForRender)) {
+    const layout = backboneLayout(renderCtx);
+    if (
+      exitActual[layout.tier2NginxConfPath] !== undefined &&
+      exitDesired[layout.tier2NginxConfPath] === undefined
+    ) {
+      exitChangedSet.add(layout.tier2NginxConfPath);
+    }
+  }
   if (opts.force) {
     if (exitDesired[`${RELAY_ETC_DIR}/rathole-client.${backboneActive}.toml`] !== undefined) {
       exitChangedSet.add(`${RELAY_ETC_DIR}/rathole-client.toml`);
@@ -352,6 +555,7 @@ export async function applyRelayPair(opts: {
     : undefined;
   const xrayTieredBackbone = usesXrayTieredBackbone(config);
   const phaseOpts = {
+    config: configForRender,
     renderCtx,
     skipSidecarInstall: config.adoption?.skipSidecarInstallScript === true,
     skipExitSubsPipeline,
@@ -371,8 +575,22 @@ export async function applyRelayPair(opts: {
     },
   };
 
-  await runPhases(opts.sshExec, entryTarget, buildEntryPreflightPhases(phaseOpts), "entry preflight");
-  await runPhases(opts.sshExec, exitTarget, buildExitPreflightPhases(phaseOpts), "exit preflight");
+  await runPhases(
+    opts.sshExec,
+    entryTarget,
+    buildEntryPreflightPhases(phaseOpts),
+    "entry",
+    entryProfileLabel,
+    applyErrorRedaction(),
+  );
+  await runPhases(
+    opts.sshExec,
+    exitTarget,
+    buildExitPreflightPhases(phaseOpts),
+    "exit",
+    exitProfileLabel,
+    applyErrorRedaction(),
+  );
   if (!dockerE2e && activeCdn && !activeCdn.skipNginxOrigin) {
     const deliveryDomain = cdnDeliveryDomainResolved(activeCdn);
     if (deliveryDomain) {
@@ -382,6 +600,7 @@ export async function applyRelayPair(opts: {
         [
           {
             id: "cdn_origin_preflight",
+            title: "CDN origin preflight",
             script: renderCdnOriginPreflightShell({
               deliveryDomain,
               nginxConfPath: `/etc/nginx/conf.d/${activeCdn.nginxConfName}`,
@@ -389,7 +608,9 @@ export async function applyRelayPair(opts: {
             }),
           },
         ],
-        "cdn origin preflight",
+        "exit",
+        exitProfileLabel,
+        applyErrorRedaction(),
       );
     }
   }
@@ -403,8 +624,11 @@ export async function applyRelayPair(opts: {
         backupPaths: entryBackupPaths,
         changedPaths: entryChangedSet,
         ...phaseOpts,
+        desiredPaths: new Set(Object.keys(entryDesired)),
       }).filter((p) => p.id === "backup"),
       "entry",
+      entryProfileLabel,
+      applyErrorRedaction(),
     );
   }
   if (exitChangedSet.size > 0) {
@@ -416,15 +640,22 @@ export async function applyRelayPair(opts: {
         backupPaths: exitBackupPaths,
         changedPaths: exitChangedSet,
         ...phaseOpts,
+        desiredPaths: new Set(Object.keys(exitDesired)),
       }).filter((p) => p.id === "backup"),
       "exit",
+      exitProfileLabel,
+      applyErrorRedaction(),
     );
   }
 
-  const writeCreatedManifest = async (target: ProfileSshTarget, created: string[]) => {
+  const writeCreatedManifest = async (
+    target: ProfileSshTarget,
+    side: "entry" | "exit",
+    created: string[],
+  ) => {
     if (created.length === 0) return;
     const quoted = created.map((p) => `'${p.replace(/'/g, "'\\''")}'`).join(" ");
-    await execSshWithMgmtTunnelFallback(opts.sshExec, target, {
+    const r = await execSshWithMgmtTunnelFallback(opts.sshExec, target, {
       remoteScript: `set -euo pipefail
 base="/var/backups/vpn-manager-relay/${stamp.replace(/'/g, "'\\''")}"
 mkdir -p "$base"
@@ -434,12 +665,25 @@ done
 `,
       timeoutMs: 60_000,
     });
+    if (r.code !== 0) {
+      const label = side === "entry" ? entryProfileLabel : exitProfileLabel;
+      const message = formatRelayApplyPhaseError({
+        side,
+        profileLabel: label,
+        phaseTitle: "Write created-files manifest",
+        stdout: r.stdout,
+        stderr: r.stderr,
+        exitCode: r.code,
+        redaction: applyErrorRedaction(),
+      });
+      throw new Error(finalizeRelayApplyErrorMessage(message, applyErrorRedaction()));
+    }
   };
 
   const entryCreated = Object.keys(entryChanged).filter((p) => entryActual[p] === undefined);
   const exitCreated = Object.keys(exitChanged).filter((p) => exitActual[p] === undefined);
-  await writeCreatedManifest(entryTarget, entryCreated);
-  await writeCreatedManifest(exitTarget, exitCreated);
+  await writeCreatedManifest(entryTarget, "entry", entryCreated);
+  await writeCreatedManifest(exitTarget, "exit", exitCreated);
 
   let panelLedger: PanelMutationLedgerEntry[] = [];
   let panelSession: { panelApiBase: string; cookieHeader: string } | null = null;
@@ -463,17 +707,20 @@ done
             {
               id: "rollback",
               title: "Rollback entry",
-              script: buildRelayRollbackScript(stamp, "entry", config, secrets, {
+              script: buildRelayRollbackScript(stamp, "entry", configForRender, secrets, {
                 backupPaths: entryBackupPaths,
                 createdPaths: entryCreated,
                 dockerE2e,
                 changedPaths: entryChangedSet,
                 backboneActive,
                 xrayTieredBackbone,
+                renderCtx,
               }),
             },
           ],
-          "entry rollback",
+          "entry",
+          entryProfileLabel,
+          applyErrorRedaction(),
         );
       }
       if (exitChangedSet.size > 0) {
@@ -484,25 +731,42 @@ done
             {
               id: "rollback",
               title: "Rollback exit",
-              script: buildRelayRollbackScript(stamp, "exit", config, secrets, {
+              script: buildRelayRollbackScript(stamp, "exit", configForRender, secrets, {
                 backupPaths: exitBackupPaths,
                 createdPaths: exitCreated,
                 dockerE2e,
                 changedPaths: exitChangedSet,
                 backboneActive,
                 xrayTieredBackbone,
+                renderCtx,
               }),
             },
           ],
-          "exit rollback",
+          "exit",
+          exitProfileLabel,
+          applyErrorRedaction(),
         );
       }
     } catch (rollbackErr) {
+      if (phaseErr instanceof PanelFencedError) throw phaseErr;
       const applyMsg = phaseErr instanceof Error ? phaseErr.message : String(phaseErr);
       const rollbackMsg = rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr);
-      throw new Error(`apply failed: ${applyMsg}; rollback failed: ${rollbackMsg}`);
+      const redaction = applyErrorRedaction();
+      throw new Error(
+        finalizeRelayApplyErrorMessage(
+          `apply failed: ${applyMsg}; rollback failed: ${rollbackMsg}`,
+          redaction,
+        ),
+      );
     }
-    throw phaseErr;
+    if (phaseErr instanceof PanelFencedError) throw phaseErr;
+    const redaction = applyErrorRedaction();
+    throw new Error(
+      finalizeRelayApplyErrorMessage(
+        phaseErr instanceof Error ? phaseErr.message : String(phaseErr),
+        redaction,
+      ),
+    );
   };
 
   try {
@@ -525,7 +789,7 @@ done
 
   if (
     subscriberApply?.mutation &&
-    skipExitSubsPipeline &&
+    config.adoption?.skipExitSubsPipeline === true &&
     exitPanelRow &&
     exitPanelRow.operational_status === "working" &&
     exitPanelRow.xui_secrets_ciphertext &&
@@ -659,8 +923,11 @@ done
         backupPaths: entryBackupPaths,
         changedPaths: entryChangedSet,
         ...phaseOpts,
+        desiredPaths: new Set(Object.keys(entryDesired)),
       }).filter((p) => p.id !== "backup"),
       "entry",
+      entryProfileLabel,
+      applyErrorRedaction(),
     );
   }
   if (exitChangedSet.size > 0) {
@@ -670,6 +937,7 @@ done
       changedPaths: exitChangedSet,
       deletedPaths: exitDeletedPaths,
       ...phaseOpts,
+      desiredPaths: new Set(Object.keys(exitDesired)),
     }).filter((p) => p.id !== "backup");
     if (dockerE2e) {
       await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
@@ -682,28 +950,79 @@ done
       exitTarget,
       exitPhases.filter((p) => !(dockerE2e && !forceExitDeploy && p.id === "deploy_configs")),
       "exit",
+      exitProfileLabel,
+      applyErrorRedaction(),
     );
   }
 
+  if (
+    renderCtx &&
+    !isolatedSkipsPerPairSubsPipeline(config) &&
+    !dockerE2e &&
+    exitChangedSet.size > 0 &&
+    entryChangedSet.size > 0
+  ) {
+    const subsSyncScript = subsSyncScriptPath(renderCtx);
+    const subsTouched = [...entryChangedSet].some(
+      (p) =>
+        p === subsSyncScript ||
+        p.includes(renderCtx.entry.subscriptionsDir) ||
+        p.includes("vpn-subs") ||
+        p === `/etc/systemd/system/${renderCtx.entry.systemd.entrySubsSyncTimer}` ||
+        p === `/etc/systemd/system/${renderCtx.entry.systemd.entrySubsSync}`,
+    );
+    if (subsTouched) {
+      await runPhases(
+        opts.sshExec,
+        entryTarget,
+        [
+          {
+            id: "subs_sync_initial",
+            title: "Initial subscription sync after exit is up",
+            script: `set -euo pipefail
+${buildEntrySubsSyncPostExitShell(renderCtx)}`,
+          },
+        ],
+        "entry",
+        entryProfileLabel,
+        applyErrorRedaction(),
+      );
+    }
+  }
+
   const exitE2eXrayChanged = dockerE2e && exitChangedSet.has(e2eXrayConfigPath);
-  if (exitChangedSet.size > 0 && (!skipExitSubsPipeline || subscriberApply || exitE2eXrayChanged)) {
-    const reload = await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
-      remoteScript: `set -euo pipefail
+  if (exitChangedSet.size > 0 && (!skipExitSubsPipeline || subscriberApply || exitE2eXrayChanged || renderCtx)) {
+    const reloadScript = renderCtx
+      ? sidecarReloadScriptPath(renderCtx)
+      : "/usr/local/sbin/vpn-relay-reload-sidecars.sh";
+    const buildExitSubs = isolatedSkipsPerPairSubsPipeline(config) ? "" : `
+  if [ -x /usr/local/bin/vpn-subs-build-exit ]; then
+    /usr/local/bin/vpn-subs-build-exit
+  fi`;
+    const reloadRemoteScript = wrapPhaseScriptWithErrTrap(`set -euo pipefail
 if [ -f /docker/e2e-mode ]; then
   /docker/e2e-relay-activate.sh exit
 else
-  if [ -x /usr/local/sbin/vpn-relay-reload-sidecars.sh ]; then
-    /usr/local/sbin/vpn-relay-reload-sidecars.sh
-  fi
-  if [ -x /usr/local/bin/vpn-subs-build-exit ]; then
-    /usr/local/bin/vpn-subs-build-exit
-  fi
+  if [ -x ${reloadScript} ]; then
+    ${reloadScript}
+  fi${buildExitSubs}
 fi
-`,
+`);
+    const reload = await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
+      remoteScript: reloadRemoteScript,
       timeoutMs: 120_000,
     });
     if (reload.code !== 0) {
-      throw new Error(`exit subs reload: ${reload.stderr || reload.stdout}`);
+      const message = formatRelayApplyPhaseError({
+        side: "exit",
+        profileLabel: exitProfileLabel,
+        phaseTitle: "Reload exit sidecars and subscription bundle",
+        stdout: reload.stdout,
+        stderr: reload.stderr,
+        exitCode: reload.code,
+        redaction: applyErrorRedaction(),
+      });
+      throw new Error(finalizeRelayApplyErrorMessage(message, applyErrorRedaction()));
     }
   }
 
@@ -792,7 +1111,12 @@ fi
     relayPairId: opts.relayPairId,
     sshExec: opts.sshExec,
   });
-  assertRelayApplyHealthOrThrow(health, { xrayTieredBackbone });
+  assertRelayApplyHealthOrThrow(health, {
+    xrayTieredBackbone,
+    entryLabel: entryProfileLabel,
+    exitLabel: exitProfileLabel,
+    redaction: applyErrorRedaction(),
+  });
 
   recordRelayBackupRows(opts.db, opts.relayPairId, stamp, {
     entry: entryChangedSet.size > 0,

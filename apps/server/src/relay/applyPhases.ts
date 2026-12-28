@@ -3,13 +3,17 @@ import { buildRelayApplyHealthGateScript } from "./healthProbe";
 import type { RelayRenderContext } from "./relayRenderContext";
 import { pairFwScriptPath } from "./relayRenderContext";
 import { backboneLayout } from "./relayBackboneLayout";
+import { isTieredIsolatedPair } from "./isolatedRelay";
 import {
   buildBackupScript,
+  relayApplyPathContext,
   buildEntryBackboneWatchdogPreflightShell,
+  buildOrphanUnitCleanupShell,
   buildRestartUnitsShell,
   entryRelayUnitNamesForContext,
   entryRestartUnitsForChangedPaths,
   exitRelayUnitNamesForContext,
+  requireFileExistsShell,
   buildRemoveLegacyFastConfigShell,
   buildStopAndDisableLegacyVpnFastShell,
   buildStopLegacyExitVpnFastBeforeXrayShell,
@@ -37,10 +41,12 @@ export type CdnApplyPrereqs = {
 export type RelayApplyPhaseOpts = {
   backupStamp: string;
   backupPaths: string[];
+  config?: import("./types").RelayPairConfig;
   skipSidecarInstall?: boolean;
   skipExitSubsPipeline?: boolean;
   dockerE2e?: boolean;
   changedPaths?: Set<string>;
+  desiredPaths?: Set<string>;
   deletedPaths?: Set<string>;
   backboneActive?: "v4" | "v6";
   healthProbe?: { entryIpv4: string; entryIpv6?: string; controlPort: number };
@@ -53,6 +59,7 @@ export function renderCoreBinsInstallScript(opts: {
   dockerE2e?: boolean;
   cdnPrereqs?: CdnApplyPrereqs;
   skipRathole?: boolean;
+  isolatedEntry?: boolean;
 }): string {
   if (opts.dockerE2e) {
     return `set -euo pipefail
@@ -79,6 +86,7 @@ command -v unzip >/dev/null 2>&1 || missing_apt="$missing_apt unzip"
 command -v tar >/dev/null 2>&1 || missing_apt="$missing_apt tar"
 command -v python3 >/dev/null 2>&1 || missing_apt="$missing_apt python3"
 command -v openssl >/dev/null 2>&1 || missing_apt="$missing_apt openssl"
+${opts.isolatedEntry ? 'command -v iptables >/dev/null 2>&1 || missing_apt="$missing_apt iptables"' : ""}
 ${wantNft ? 'command -v nft >/dev/null 2>&1 || missing_apt="$missing_apt nftables"' : ""}
 ${wantNginx ? 'command -v nginx >/dev/null 2>&1 || missing_apt="$missing_apt nginx"' : ""}
 if [ -n "$missing_apt" ] && command -v apt-get >/dev/null 2>&1; then
@@ -140,7 +148,15 @@ if ! command -v xray >/dev/null 2>&1; then
   rm -f "$tmp"
 fi
 ` : ""}
-command -v rathole >/dev/null
+ensure_local_bin() {
+  name="$1"
+  if [ -x "/usr/local/bin/$name" ]; then return 0; fi
+  p=$(command -v "$name" 2>/dev/null || true)
+  if [ -n "$p" ] && [ -x "$p" ]; then ln -sf "$p" "/usr/local/bin/$name"; return 0; fi
+  return 1
+}
+${opts.isolatedEntry ? `${wantXray ? `ensure_local_bin xray\n` : ""}ensure_local_bin sing-box\n` : ""}
+${skipRathole ? "" : "command -v rathole >/dev/null\n"}
 command -v sing-box >/dev/null
 ${wantXray ? "command -v xray >/dev/null" : ""}
 ${wantNginx ? "command -v nginx >/dev/null" : ""}
@@ -175,11 +191,19 @@ function applyE2ePhasePatches(phases: RelayApplyPhase[]): RelayApplyPhase[] {
 }
 
 export function buildEntryRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayApplyPhase[] {
+  const tieredIsolated = opts.config != null && isTieredIsolatedPair(opts.config);
+  const backupUnits = entryRelayUnitNamesForContext(opts.renderCtx);
+  const orphanAfterBackup =
+    opts.renderCtx && !opts.dockerE2e
+      ? buildOrphanUnitCleanupShell(backupUnits, { geoRefreshEntryTimer: true })
+      : "";
   const phases: RelayApplyPhase[] = [
     {
       id: "backup",
       title: "Backup existing relay configs",
-      script: buildBackupScript(opts.backupStamp, opts.backupPaths, entryRelayUnitNamesForContext(opts.renderCtx)),
+      script: `${buildBackupScript(opts.backupStamp, opts.backupPaths, backupUnits, {
+        compactUnitEnablement: Boolean(opts.renderCtx),
+      })}${orphanAfterBackup ? `\n${orphanAfterBackup}` : ""}`,
     },
     {
       id: "install_bins",
@@ -187,7 +211,8 @@ export function buildEntryRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayAppl
       script: renderCoreBinsInstallScript({
         dockerE2e: opts.dockerE2e,
         cdnPrereqs: opts.xrayTieredBackbone ? { installXray: true } : undefined,
-        skipRathole: opts.xrayTieredBackbone,
+        skipRathole: tieredIsolated && !opts.dockerE2e,
+        isolatedEntry: tieredIsolated,
       }),
     },
   ];
@@ -209,14 +234,13 @@ export function buildEntryRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayAppl
       title: "Deploy rendered configs (injected by vpn-manager)",
       script: opts.xrayTieredBackbone
         ? `set -euo pipefail
-test -f ${entryBackboneJson}
-test -f ${entryLadderPath}
-test -f ${entryUdpBridgePath}
-${buildStopAndDisableLegacyVpnFastShell()}
-${buildRemoveLegacyFastConfigShell()}
+${requireFileExistsShell(entryBackboneJson)}
+${requireFileExistsShell(entryLadderPath)}
+${requireFileExistsShell(entryUdpBridgePath)}
+${opts.renderCtx ? "" : `${buildStopAndDisableLegacyVpnFastShell()}\n${buildRemoveLegacyFastConfigShell()}`}
 `
         : `set -euo pipefail
-test -f ${RELAY_ETC_DIR}/rathole-server.toml
+${requireFileExistsShell(`${RELAY_ETC_DIR}/rathole-server.toml`)}
 ${buildStopAndDisableLegacyVpnFastShell()}
 ${buildRemoveLegacyFastConfigShell()}
 `,
@@ -234,8 +258,16 @@ ${entryFwScript}
     });
   }
   const entryChanged = opts.changedPaths ?? new Set<string>();
-  const entryRestartUnits = entryRestartUnitsForChangedPaths(entryChanged);
-  const entryEnable = systemdEnableNowShell(entryChanged);
+  const entryRestartUnits = entryRestartUnitsForChangedPaths(entryChanged, opts.renderCtx);
+  const entryWatchdogUnit =
+    opts.renderCtx && opts.xrayTieredBackbone
+      ? backboneLayout(opts.renderCtx).backboneWatchdogUnit
+      : "vpn-backbone-watchdog.service";
+  const deferSubsSyncTimer = opts.renderCtx?.entry.systemd.entrySubsSyncTimer;
+  const entryEnable = systemdEnableNowShell(entryChanged, {
+    excludeUnits: deferSubsSyncTimer ? [deferSubsSyncTimer] : undefined,
+    desiredPaths: opts.desiredPaths,
+  });
   const entryChmodLines = [
     entryChanged.has("/usr/local/lib/vpn-backbone/watchdog.py")
       ? "chmod +x /usr/local/lib/vpn-backbone/watchdog.py"
@@ -243,7 +275,8 @@ ${entryFwScript}
   ]
     .filter(Boolean)
     .join("\n");
-  if (opts.dockerE2e) {
+  const dockerRealSystemd = opts.dockerE2e && process.env.RELAY_E2E_REAL_SYSTEMD === "1";
+  if (opts.dockerE2e && !dockerRealSystemd) {
     if (entryRestartUnits.length > 0 || entryEnable.length > 0 || entryChmodLines.length > 0) {
       phases.push({
         id: "systemd",
@@ -255,16 +288,15 @@ if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh entry; fi
       });
     }
   } else if (entryRestartUnits.length > 0 || entryEnable.length > 0 || entryChmodLines.length > 0) {
-    const watchdogPreflight = entryRestartUnits.includes("vpn-backbone-watchdog.service")
-      ? buildEntryBackboneWatchdogPreflightShell()
+    const watchdogPreflight = entryRestartUnits.includes(entryWatchdogUnit)
+      ? buildEntryBackboneWatchdogPreflightShell(opts.renderCtx)
       : "";
     phases.push({
       id: "systemd",
       title: "Reload systemd and restart affected entry units",
       script: `set -euo pipefail
 ${entryChmodLines}
-${buildStopAndDisableLegacyVpnFastShell()}
-${buildRemoveLegacyFastConfigShell()}
+${opts.renderCtx ? "" : `${buildStopAndDisableLegacyVpnFastShell()}\n${buildRemoveLegacyFastConfigShell()}\n`}
 systemctl daemon-reload
 ${entryEnable}
 ${buildRestartUnitsShell(entryRestartUnits, {
@@ -276,7 +308,7 @@ ${buildRestartUnitsShell(entryRestartUnits, {
       phases.push({
         id: "post_restart_health",
         title: "Verify entry health after restarts",
-        script: buildRelayApplyHealthGateScript("entry"),
+        script: buildRelayApplyHealthGateScript("entry", { renderCtx: opts.renderCtx }),
       });
     }
   }
@@ -298,32 +330,44 @@ systemctl reload nginx
 }
 
 export function buildExitRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayApplyPhase[] {
+  const tieredIsolated = opts.config != null && isTieredIsolatedPair(opts.config);
+  const pathCtx = relayApplyPathContext(opts.renderCtx);
+  const backupUnits =
+    opts.renderCtx && opts.config
+      ? exitRelayUnitNamesForContext(opts.renderCtx, opts.config)
+      : exitRelayUnitNamesForContext(opts.renderCtx);
+  const orphanAfterBackup =
+    opts.renderCtx && !opts.dockerE2e ? buildOrphanUnitCleanupShell(backupUnits) : "";
   const phases: RelayApplyPhase[] = [
     {
       id: "backup",
       title: "Backup exit relay configs",
-      script: buildBackupScript(opts.backupStamp, opts.backupPaths, exitRelayUnitNamesForContext(opts.renderCtx)),
+      script: `${buildBackupScript(opts.backupStamp, opts.backupPaths, backupUnits, {
+        compactUnitEnablement: Boolean(opts.renderCtx),
+      })}${orphanAfterBackup ? `\n${orphanAfterBackup}` : ""}`,
     },
     {
       id: "install_bins",
-      title: "Ensure rathole, sing-box, and optional CDN prerequisites are installed",
+      title: tieredIsolated
+        ? "Ensure xray, sing-box, and optional CDN prerequisites are installed"
+        : "Ensure rathole, sing-box, and optional CDN prerequisites are installed",
       script: renderCoreBinsInstallScript({
         dockerE2e: opts.dockerE2e,
         cdnPrereqs: {
           ...(opts.cdnPrereqs ?? {}),
           ...(opts.xrayTieredBackbone ? { installXray: true } : {}),
         },
-        skipRathole: opts.xrayTieredBackbone,
+        skipRathole: tieredIsolated && !opts.dockerE2e,
       }),
     },
   ];
-  if (opts.xrayTieredBackbone && hasChanged(opts, (p) => p.includes("tier2"))) {
+  if (opts.xrayTieredBackbone && !tieredIsolated && hasChanged(opts, (p) => p.includes("tier2"))) {
     phases.push({
       id: "tier2_cert",
       title: "Provision tier2 TLS (sslip.io or custom domain)",
       script: `set -euo pipefail
-chmod +x /usr/local/sbin/vpn-backbone-tier2-cert.sh
-/usr/local/sbin/vpn-backbone-tier2-cert.sh
+chmod +x ${pathCtx.tier2CertScriptPath}
+${pathCtx.tier2CertScriptPath}
 `,
     });
   }
@@ -338,11 +382,11 @@ command -v xray >/dev/null || true
 mkdir -p /opt/vpn-manager/test-tuic /opt/vpn-manager/test-hy2
 `
         : `set -euo pipefail
-if [ ! -x /usr/local/sbin/vpn-relay-install-sidecars.sh ]; then
-  echo "missing vpn-relay-install-sidecars.sh on adopted host"; exit 1
+if [ ! -x ${pathCtx.sidecarInstallScriptPath} ]; then
+  echo "missing ${pathCtx.sidecarInstallScriptPath} on adopted host"; exit 1
 fi
-chmod +x /usr/local/sbin/vpn-relay-install-sidecars.sh
-/usr/local/sbin/vpn-relay-install-sidecars.sh
+chmod +x ${pathCtx.sidecarInstallScriptPath}
+${pathCtx.sidecarInstallScriptPath}
 chmod +x /usr/local/bin/vpn-subs-build-exit 2>/dev/null || true
 `,
     });
@@ -357,9 +401,8 @@ chmod +x /usr/local/bin/vpn-subs-build-exit 2>/dev/null || true
       title: "Deploy exit configs + activate v6 or v4",
       script: opts.xrayTieredBackbone
         ? `set -euo pipefail
-test -f ${exitBackboneJson}
-${buildStopAndDisableLegacyVpnFastShell()}
-${buildRemoveLegacyFastConfigShell()}
+${requireFileExistsShell(exitBackboneJson)}
+${opts.renderCtx ? "" : `${buildStopAndDisableLegacyVpnFastShell()}\n${buildRemoveLegacyFastConfigShell()}`}
 `
         : `set -euo pipefail
 cur=${opts.backboneActive ?? "v6"}
@@ -385,13 +428,38 @@ fi
 `,
     });
   }
+  if (tieredIsolated && opts.renderCtx) {
+    const exitFwScript = pairFwScriptPath(opts.renderCtx, "exit");
+    const exitEtc = opts.renderCtx.exit.configDir;
+    const exitDeployTouched = hasChanged(
+      opts,
+      (p) =>
+        p === exitFwScript ||
+        p.startsWith(`${exitEtc}/`) ||
+        (p.includes("nginx") && p.endsWith(".conf")),
+    );
+    if (exitDeployTouched) {
+      phases.push({
+        id: "exit_firewall",
+        title: "Exit backbone firewall (UFW)",
+        script: `set -euo pipefail
+chmod +x ${exitFwScript}
+${exitFwScript}
+`,
+      });
+    }
+  }
   const exitChanged = opts.changedPaths ?? new Set<string>();
   const exitRestartUnits = exitRestartUnitsForChangedPaths(exitChanged, {
     backboneActive: opts.backboneActive,
     xrayTieredBackbone: opts.xrayTieredBackbone,
+    renderCtx: opts.renderCtx,
+    config: opts.config,
   });
-  const stopLegacyExitVpnFast = buildStopLegacyExitVpnFastBeforeXrayShell();
-  const exitEnable = systemdEnableNowShell(exitChanged);
+  const stopLegacyExitVpnFast = opts.renderCtx ? "" : buildStopLegacyExitVpnFastBeforeXrayShell();
+  const exitEnable = systemdEnableNowShell(exitChanged, {
+    desiredPaths: opts.desiredPaths,
+  });
   const exitChmodLines = [
     exitChanged.has("/usr/local/sbin/vpn-backbone-watch.sh")
       ? "chmod +x /usr/local/sbin/vpn-backbone-watch.sh"
@@ -399,7 +467,8 @@ fi
   ]
     .filter(Boolean)
     .join("\n");
-  if (opts.dockerE2e) {
+  const dockerRealSystemdExit = opts.dockerE2e && process.env.RELAY_E2E_REAL_SYSTEMD === "1";
+  if (opts.dockerE2e && !dockerRealSystemdExit) {
     if (exitRestartUnits.length > 0 || exitEnable.length > 0 || exitChmodLines.length > 0) {
       phases.push({
         id: "systemd",
@@ -420,7 +489,7 @@ fi
       script: `set -euo pipefail
 ${exitChmodLines}
 ${stopLegacyExitVpnFast}
-${buildRemoveLegacyFastConfigShell()}
+${opts.renderCtx ? "" : `${buildRemoveLegacyFastConfigShell()}\n`}
 systemctl daemon-reload
 ${exitEnable}
 ${buildRestartUnitsShell(exitRestartUnits, { daemonReload: false })}`,
@@ -432,6 +501,7 @@ ${buildRestartUnitsShell(exitRestartUnits, { daemonReload: false })}`,
         script: buildRelayApplyHealthGateScript("exit", {
           ...opts.healthProbe,
           xrayTieredBackbone: opts.xrayTieredBackbone,
+          renderCtx: opts.renderCtx,
         }),
       });
     }
@@ -439,7 +509,7 @@ ${buildRestartUnitsShell(exitRestartUnits, { daemonReload: false })}`,
   const exitSubsUserTreeChanged = [...(opts.changedPaths ?? [])].some((p) =>
     p.startsWith("/root/vpn-subs/users/"),
   );
-  if (!opts.skipExitSubsPipeline && exitSubsUserTreeChanged) {
+  if (!opts.skipExitSubsPipeline && !opts.renderCtx && exitSubsUserTreeChanged) {
     phases.push({
       id: "publish_subs",
       title: "Build exit subscription bundle tarball",
@@ -461,14 +531,41 @@ fi
     }
   }
   if (hasChanged(opts, (p) => p.includes("nginx") && p.endsWith(".conf"))) {
+    const desired = opts.desiredPaths;
+    const staleNginxDeletes =
+      desired != null
+        ? [...(opts.changedPaths ?? [])]
+            .filter((p) => p.includes("nginx") && p.endsWith(".conf") && !desired.has(p))
+            .map((p) => `'${p.replace(/'/g, `'\\''`)}'`)
+            .join(" ")
+        : "";
+    const isolatedNginxScript =
+      staleNginxDeletes.length > 0
+        ? `for f in ${staleNginxDeletes}; do rm -f "$f"; done\n`
+        : "";
+    const wantsNginxConf =
+      desired != null && [...desired].some((p) => p.includes("nginx") && p.endsWith(".conf"));
     phases.push({
       id: "nginx_validate_reload",
-      title: "Validate and reload nginx (CDN origin)",
+      title: tieredIsolated ? "Validate and reload nginx" : "Validate and reload nginx (CDN origin)",
       script: opts.dockerE2e
         ? `set -euo pipefail
 if command -v nginx >/dev/null 2>&1; then nginx -t >/dev/null 2>&1; fi
 `
-        : `set -euo pipefail
+        : tieredIsolated
+          ? `set -euo pipefail
+${isolatedNginxScript}if ! command -v nginx >/dev/null 2>&1; then
+  if [ "${wantsNginxConf ? "1" : "0"}" = "1" ]; then
+    echo "nginx is required for backbone tier2 vhost but is not installed" >&2
+    exit 1
+  fi
+  exit 0
+fi
+if ! systemctl is-active --quiet nginx 2>/dev/null; then systemctl start nginx || true; fi
+nginx -t
+systemctl reload nginx
+`
+          : `set -euo pipefail
 nginx -t
 systemctl reload nginx
 `,
@@ -477,20 +574,29 @@ systemctl reload nginx
   return applyE2ePhasePatches(phases);
 }
 
-export function buildEntryPreflightPhases(opts: Pick<RelayApplyPhaseOpts, "skipSidecarInstall" | "dockerE2e">): RelayApplyPhase[] {
+export function buildEntryPreflightPhases(
+  opts: Pick<
+    RelayApplyPhaseOpts,
+    "skipSidecarInstall" | "dockerE2e" | "xrayTieredBackbone" | "renderCtx" | "config"
+  >,
+): RelayApplyPhase[] {
   return buildEntryRelayApplyPhases({
     backupStamp: "preflight",
     backupPaths: [],
     dockerE2e: opts.dockerE2e,
+    config: opts.config,
+    renderCtx: opts.renderCtx,
+    xrayTieredBackbone: opts.xrayTieredBackbone,
     changedPaths: new Set(["/etc/vpn-relay/rathole-server.toml"]),
   }).filter((p) => p.id === "install_bins");
 }
 
 export function buildExitPreflightPhases(
-  opts: Pick<RelayApplyPhaseOpts, "skipSidecarInstall" | "skipExitSubsPipeline" | "dockerE2e" | "cdnPrereqs">,
+  opts: Pick<
+    RelayApplyPhaseOpts,
+    "skipSidecarInstall" | "skipExitSubsPipeline" | "dockerE2e" | "cdnPrereqs" | "xrayTieredBackbone" | "renderCtx" | "config"
+  >,
 ): RelayApplyPhase[] {
-  // Only install core binaries in preflight; sidecar install script is uploaded via SFTP
-  // right after preflight and then executed in buildExitRelayApplyPhases.
   return buildExitRelayApplyPhases({
     backupStamp: "preflight",
     backupPaths: [],
@@ -498,6 +604,9 @@ export function buildExitPreflightPhases(
     skipExitSubsPipeline: opts.skipExitSubsPipeline,
     dockerE2e: opts.dockerE2e,
     cdnPrereqs: opts.cdnPrereqs,
+    config: opts.config,
+    renderCtx: opts.renderCtx,
+    xrayTieredBackbone: opts.xrayTieredBackbone,
     changedPaths: new Set(["/etc/vpn-relay/rathole-client.v6.toml"]),
   }).filter((p) => p.id === "install_bins");
 }

@@ -14,8 +14,27 @@ ${body.trim()}
 `;
 }
 
-function watchdogEnvironment(layout: ReturnType<typeof backboneLayout>): string {
-  const tierProbeBase = layout.tierProbePorts[1];
+function watchdogEnvironment(layout: ReturnType<typeof backboneLayout>, ctx: RelayRenderContext): string {
+  const tierProbeBase = layout.tierProbePorts[1] ?? 18082;
+  const probeEntries = Object.entries(layout.tierProbePorts).sort(
+    ([a], [b]) => Number(a) - Number(b),
+  );
+  let customProbeEnv = "";
+  if (probeEntries.length > 0) {
+    let nonContiguous = false;
+    for (const [n, port] of probeEntries) {
+      if (port !== tierProbeBase + Number(n) - 1) {
+        nonContiguous = true;
+        break;
+      }
+    }
+    if (nonContiguous && ctx.pairNs) {
+      customProbeEnv = `Environment=BACKBONE_TIER_PROBE_PORTS=${probeEntries
+        .map(([n, port]) => `${n}=${port}`)
+        .join(",")}
+`;
+    }
+  }
   return `Environment=ETC_DIR=${layout.entryEtc}
 Environment=VPN_BACKBONE_ETC=${layout.entryEtc}
 Environment=STATE_DIR=${layout.stateDir}
@@ -23,7 +42,7 @@ Environment=VPN_BACKBONE_STATE_DIR=${layout.stateDir}
 Environment=XRAY_API_SERVER=${layout.xrayApiServer}
 Environment=BACKBONE_ACTIVE_PROBE_PORT=${layout.activeProbePort}
 Environment=BACKBONE_TIER_PROBE_BASE=${tierProbeBase}
-Environment=BACKBONE_UNIT=${layout.backboneUnit}
+${customProbeEnv}Environment=BACKBONE_UNIT=${layout.backboneUnit}
 `;
 }
 
@@ -87,7 +106,7 @@ WantedBy=multi-user.target
       "vpn-manager passive backbone tier watchdog",
       `[Service]
 Type=simple
-${watchdogEnvironment(layout)}ExecStart=/usr/bin/python3 ${WATCHDOG_SCRIPT_PATH}
+${watchdogEnvironment(layout, ctx)}ExecStart=/usr/bin/python3 ${WATCHDOG_SCRIPT_PATH}
 Restart=always
 RestartSec=5
 [Install]

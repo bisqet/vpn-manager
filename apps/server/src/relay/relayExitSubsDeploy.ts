@@ -20,6 +20,10 @@ import { renderExitSidecarAuthFiles } from "./relaySidecarAuth";
 import { listRelaySubscribers } from "./relaySubscriberDb";
 import { renderExitSubsUsersJson } from "./relaySubsExitSync";
 import { relayApplyPreferActualContent } from "./fileDiff";
+import { isIsolatedRelayPair } from "./isolatedRelay";
+import { clientEntryPort } from "./relayProfilePorts";
+import type { RelayRenderContext } from "./relayRenderContext";
+import { buildRelayRenderContext } from "./relayRenderContext";
 import { ensureExitXrayMaterials, ensureVisionRealityMaterial } from "./keys";
 import { clashConfigLooksLegacy, resolveSidecarTls, shareLinksLackNames, type ResolvedSidecarTls } from "./relayProfileNames";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
@@ -133,6 +137,9 @@ export async function buildExitDeploySftpFiles(input: {
   /** When DB subscriber artifacts are empty, reuse on-host files for idempotent apply. */
   onHostFiles?: Record<string, string>;
   skipVisionSidecar?: boolean;
+  renderCtx?: RelayRenderContext;
+  entryProfileId?: number;
+  exitProfileId?: number;
 }): Promise<{ files: Record<string, string>; secrets: RelayPairSecrets }> {
   let secrets = { ...input.secrets };
   if (!input.config.adoption) {
@@ -147,6 +154,16 @@ export async function buildExitDeploySftpFiles(input: {
     awgServerPrivateKeyB64: awgKeys.serverPrivateKeyB64,
     awgServerPublicKeyB64: awgKeys.serverPublicKeyB64,
   };
+  const renderCtx =
+    input.renderCtx ??
+    (input.config.allocatedPorts
+      ? buildRelayRenderContext({
+          pairId: input.relayPairId,
+          entryProfileId: input.entryProfileId ?? 0,
+          exitProfileId: input.exitProfileId ?? 0,
+          config: input.config,
+        })
+      : undefined);
   const subsList = listRelaySubscribers(input.db, input.relayPairId);
   const sidecarSubs = subsList.map((s) => ({ token: s.token, disabled: s.disabled === 1 }));
   const files = renderExitSidecarAuthFiles({
@@ -154,11 +171,20 @@ export async function buildExitDeploySftpFiles(input: {
     secrets,
     subscribers: sidecarSubs,
     skipVisionSidecar: input.skipVisionSidecar,
+    ctx: renderCtx,
   });
-  Object.assign(files, await buildExitSubsSftpFiles({ ...input, secrets, onHostFiles: input.onHostFiles }));
+  const subsTree = await buildExitSubsSftpFiles({ ...input, secrets, onHostFiles: input.onHostFiles, renderCtx });
+  if (!isIsolatedRelayPair(input.config)) {
+    Object.assign(files, subsTree);
+  }
   const onHost = input.onHostFiles ?? {};
+  const isolated = isIsolatedRelayPair(input.config);
   for (const [p, content] of Object.entries(files)) {
-    files[p] = relayApplyPreferActualContent(p, content, onHost[p]);
+    if (isolated) {
+      files[p] = content;
+    } else {
+      files[p] = relayApplyPreferActualContent(p, content, onHost[p]);
+    }
   }
   return { files, secrets };
 }
@@ -170,6 +196,7 @@ export async function buildExitSubsSftpFiles(input: {
   config: RelayPairConfig;
   secrets: RelayPairSecrets;
   onHostFiles?: Record<string, string>;
+  renderCtx?: RelayRenderContext;
 }): Promise<Record<string, string>> {
   const rows: SubRow[] = listRelaySubscriberDetailRows(input.db, input.relayPairId).map((row) => ({
     display_name: row.display_name,
@@ -186,8 +213,13 @@ export async function buildExitSubsSftpFiles(input: {
     traffic_expire: row.traffic_expire,
   }));
 
-  const awgKeys = await ensureAwgServerKeys(input.secrets);
-  const awgEndpoint = `${input.config.entryAddresses.ipv4}:14723`;
+  const awgKeys = await ensureAwgServerKeys({
+    serverPrivateKeyB64: input.secrets.awgServerPrivateKeyB64,
+    serverPublicKeyB64: input.secrets.awgServerPublicKeyB64,
+  });
+  const awgPort = clientEntryPort(input.config, "awg", 14723);
+  const awgEndpoint = `${input.config.entryAddresses.ipv4}:${awgPort}`;
+  const forceRebuildDbArtifacts = isIsolatedRelayPair(input.config);
 
   const files: Record<string, string> = {};
   const users: { displayName: string; token: string }[] = [];
@@ -200,8 +232,14 @@ export async function buildExitSubsSftpFiles(input: {
     let xrayText = row.xrayJson ?? "";
     let singText = row.singboxJson ?? "";
     let clashText = row.clashJson ?? "";
-    const awgOnHost = input.onHostFiles?.[`${base}/amneziawg.conf`];
+    const awgOnHost = forceRebuildDbArtifacts ? undefined : input.onHostFiles?.[`${base}/amneziawg.conf`];
     let awg = awgOnHost?.trim() || row.amneziawgConfig || undefined;
+    if (forceRebuildDbArtifacts) {
+      links = "";
+      xrayText = "";
+      singText = "";
+      clashText = "";
+    }
 
     if (xrayText && input.secrets.panelRealityByTag) {
       try {

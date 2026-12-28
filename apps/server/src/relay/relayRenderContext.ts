@@ -76,7 +76,8 @@ export function buildLegacyRelayRenderContext(config: RelayPairConfig): RelayRen
     sidecarTuic: "test-tuic.service",
     sidecarVision: "test-vless-vision.service",
     sidecarSelfsteal: "test-selfsteal-caddy.service",
-    sidecarXrayExit: "vpn-backbone-xray-exit.service",
+    sidecarXrayExit: "test-xray-exit.service",
+    backboneXrayExit: "vpn-backbone-xray-exit.service",
   } satisfies IsolatedPaths["systemd"];
 
   const legacyEtc: IsolatedPaths = {
@@ -273,8 +274,41 @@ export function pairFwScriptPath(ctx: RelayRenderContext, side: RelaySide): stri
   return `/usr/local/sbin/vpn-relay-fw-${pairRoleNamespace(ctx.pairId, side)}.sh`;
 }
 
+export function exitRuexitFwScriptPath(ctx: RelayRenderContext): string {
+  return `/usr/local/sbin/vpn-ruexit-fw-${pairRoleNamespace(ctx.pairId, "exit")}.sh`;
+}
+
+export function exitRuexitNftPath(ctx: RelayRenderContext): string {
+  return `${exitPairEtc(ctx)}/ruexit-awg.nft`;
+}
+
+export function sidecarInstallScriptPath(ctx: RelayRenderContext): string {
+  return `/usr/local/sbin/vpn-relay-install-sidecars-${ctx.pairNs}.sh`;
+}
+
+export function sidecarReloadScriptPath(ctx: RelayRenderContext): string {
+  return `/usr/local/sbin/vpn-relay-reload-sidecars-${ctx.pairNs}.sh`;
+}
+
+export function tier2CertScriptPath(ctx: RelayRenderContext): string {
+  return `/usr/local/sbin/vpn-backbone-tier2-cert-${ctx.bbNs}.sh`;
+}
+
 export function subsSyncKeyPath(ctx: RelayRenderContext): string {
   return `${ctx.entry.subscriptionsDir}/synckey`;
+}
+
+export function subsSyncScriptPath(ctx?: RelayRenderContext): string {
+  return ctx ? `/usr/local/bin/vpn-subs-sync-${ctx.pairNs}` : "/usr/local/bin/vpn-subs-sync";
+}
+
+export function subsPromoteScriptPath(ctx?: RelayRenderContext): string {
+  return ctx ? `/usr/local/bin/vpn-subs-promote-${ctx.pairNs}` : "/usr/local/bin/vpn-subs-promote";
+}
+
+/** Entry-side rathole bind port used to reach the exit subscription bundle HTTP server. */
+export function subsBundleTunnelPort(ctx: RelayRenderContext): number {
+  return portOnSide(ctx, "entry", "subs");
 }
 
 export function exitSubsSyncKeyPath(ctx: RelayRenderContext): string {
@@ -292,6 +326,15 @@ export function ratholeServicesFromAllocation(
     const exitRef = ctx.allocatedPorts.exit[purpose];
     if (!entryRef || !exitRef) {
       if (svc.name === "yahoo" || svc.name === "yahoo_slitok") return svc;
+      if (svc.name === "subs" && entryRef && !exitRef) {
+        return {
+          ...svc,
+          entryBindPort: entryRef.port,
+          exitLocalPort: entryRef.port,
+          entryBindHost: "127.0.0.1",
+          exitLocalHost: svc.exitLocalHost,
+        };
+      }
       throw new Error(`rathole sync: missing ports for ${purpose}`);
     }
     const entryBindHost =

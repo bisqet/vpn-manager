@@ -97,7 +97,8 @@ async function sshExecChecked(
 ): Promise<void> {
   const res = await sshExec(args);
   if (res.code !== 0) {
-    throw new Error(`${label}: ${res.stderr || res.stdout}`);
+    const detail = (res.stderr || res.stdout).trim() || `exit code ${res.code}`;
+    throw new Error(`${label}: ${detail}`);
   }
 }
 

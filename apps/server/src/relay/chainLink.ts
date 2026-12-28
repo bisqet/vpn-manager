@@ -7,6 +7,7 @@ import {
 import { ALL_RELAY_PROFILE_KINDS } from "./relayProfileCatalog";
 import { PROFILE_LABELS, resolveSidecarTls } from "./relayProfileNames";
 import { pairNamespace, backboneNamespace } from "./isolation";
+import { clientEntryPort } from "./relayProfilePorts";
 import { relayPairConfigSchema, type RelayApplyStatus, type RelayHealthSnapshot } from "./types";
 import { resolvePairEffectiveBackboneMode } from "./resolvePairBackboneMode";
 
@@ -205,8 +206,7 @@ export function buildChainRelaySummary(
     if (kind === "cdn" && !activeCdn) continue;
     protocols.push(PROFILE_LABELS[kind]);
   }
-  const xrealityEntryPort =
-    config.ratholeServices?.find((s) => s.name === "xreality")?.entryBindPort ?? 2083;
+  const xrealityEntryPort = clientEntryPort(config, "xreality", 2083);
   const shareBackbone = config.shareBackbone ?? null;
   const pairNs = pairNamespace(row.id);
   const bbNs =

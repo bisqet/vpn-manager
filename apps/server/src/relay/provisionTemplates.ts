@@ -2,9 +2,16 @@ import { renderGeoRefreshScript, renderGeoRefreshServiceUnit, renderGeoRefreshTi
 import { isSidecarPathSkipped, nginxSubsPathsForConfig } from "./liveImportMerge";
 import { renderTransactionalNginxSnippetApplyScript } from "./relayNginxTransactional";
 import {
+  exitRuexitFwScriptPath,
+  exitRuexitNftPath,
   portOnSide,
+  portOnSideOptional,
+  sidecarInstallScriptPath,
   statsPort,
+  subsBundleTunnelPort,
+  subsPromoteScriptPath,
   subsSyncKeyPath,
+  subsSyncScriptPath,
   type RelayRenderContext,
 } from "./relayRenderContext";
 import {
@@ -22,6 +29,10 @@ import {
 } from "./relaySidecarAuth";
 import { renderExitSidecarInstallScript } from "./relaySidecarInstall";
 import { RU_HUB_SOCKS_PORT } from "./xrayTieredBackbone/constants";
+import { isIsolatedRelayPair, tieredIsolatedSkipsRuexit } from "./isolatedRelay";
+
+/** Dokodemo-door redirect port for awg-ru (distinct from ru-hub SOCKS 10881). */
+const AWG_RU_DOKODEMO_PORT = 10882;
 import {
   renderExitSubsBuildScript,
   renderExitSubsHttpServerPy,
@@ -61,6 +72,12 @@ server {
 `;
 }
 
+function subsExitBundleListenPort(config: RelayPairConfig, ctx?: RelayRenderContext): number {
+  const fromRathole = (config.ratholeServices ?? []).find((s) => s.name === "subs")?.exitLocalPort;
+  if (fromRathole != null) return fromRathole;
+  return ctx ? subsBundleTunnelPort(ctx) : 8445;
+}
+
 function renderEntrySubsSyncScript(config: RelayPairConfig, ctx?: RelayRenderContext): string {
   const e2eHost =
     config.adoption?.subsSyncE2eBundleHost ??
@@ -70,12 +87,14 @@ function renderEntrySubsSyncScript(config: RelayPairConfig, ctx?: RelayRenderCon
     : "BUNDLE_HOST=127.0.0.1";
   const keyPath = ctx ? subsSyncKeyPath(ctx) : "/etc/vpn-subs/synckey";
   const subsDir = ctx?.entry.subscriptionsDir ?? "/var/lib/vpn-subs";
+  const bundlePort = ctx ? subsBundleTunnelPort(ctx) : 8445;
+  const promotePath = subsPromoteScriptPath(ctx);
   return `#!/bin/bash
 set -euo pipefail
 KEY=$(cat ${keyPath})
 ${hostLine}
-curl -fsSL "http://\${BUNDLE_HOST}:8445/$KEY/bundle.tar.gz" | tar -xzf - -C ${subsDir}/incoming
-/usr/local/bin/vpn-subs-promote
+curl -fsSL "http://\${BUNDLE_HOST}:${bundlePort}/$KEY/bundle.tar.gz" | tar -xzf - -C ${subsDir}/incoming
+${promotePath}
 `;
 }
 
@@ -100,7 +119,7 @@ function statsPortForRender(
   return ctx ? statsPort(ctx, key) : legacy;
 }
 
-function renderRuexitAwgNft(config: RelayPairConfig): string {
+function renderRuexitAwgNft(config: RelayPairConfig, ctx?: RelayRenderContext): string {
   const snap = config.adoption?.ruexitAwgNftSnapshot?.trim();
   if (snap) return snap.endsWith("\n") ? snap : `${snap}\n`;
   if (config.adoption && !config.relayE2eDockerMode) {
@@ -109,27 +128,29 @@ function renderRuexitAwgNft(config: RelayPairConfig): string {
   const iface = config.adoption?.awgIfaceName ?? "awg0";
   const prefixes = config.adoption?.ruNftIpv4Prefixes ?? ["198.51.100.0/24"];
   const elements = prefixes.join(", ");
-  return `table ip ruexit_awg {
+  const table = ctx ? `ruexit_awg_${ctx.pairNs}` : "ruexit_awg";
+  return `table ip ${table} {
   set ru4 { type ipv4_addr; flags interval; elements { ${elements} } }
   chain prerouting {
     type nat hook prerouting priority -110; policy accept;
-    iifname "${iface}" ip daddr @ru4 meta l4proto tcp redirect to :10882
+    iifname "${iface}" ip daddr @ru4 meta l4proto tcp redirect to :${AWG_RU_DOKODEMO_PORT}
   }
 }
 `;
 }
 
-function renderRuexitFwScript(config: RelayPairConfig): string {
+function renderRuexitFwScript(config: RelayPairConfig, ctx?: RelayRenderContext): string {
   const snap = config.adoption?.exitVpnRuexitFwScriptSnapshot?.trim();
   if (snap) return snap.endsWith("\n") ? snap : `${snap}\n`;
   const iface = config.adoption?.awgIfaceName ?? "awg0";
+  const nftPath = ctx ? exitRuexitNftPath(ctx) : "/etc/vpn-relay/ruexit-awg.nft";
   return `#!/bin/bash
 set -euo pipefail
-iptables -C INPUT -p tcp --dport 10882 ! -i ${iface} -j DROP 2>/dev/null || \\
-  iptables -I INPUT 1 -p tcp --dport 10882 ! -i ${iface} -j DROP
-ip6tables -C INPUT -p tcp --dport 10882 -j DROP 2>/dev/null || \\
-  ip6tables -I INPUT 1 -p tcp --dport 10882 -j DROP
-nft -f /etc/vpn-relay/ruexit-awg.nft
+iptables -C INPUT -p tcp --dport ${AWG_RU_DOKODEMO_PORT} ! -i ${iface} -j DROP 2>/dev/null || \\
+  iptables -I INPUT 1 -p tcp --dport ${AWG_RU_DOKODEMO_PORT} ! -i ${iface} -j DROP
+ip6tables -C INPUT -p tcp --dport ${AWG_RU_DOKODEMO_PORT} -j DROP 2>/dev/null || \\
+  ip6tables -I INPUT 1 -p tcp --dport ${AWG_RU_DOKODEMO_PORT} -j DROP
+nft -f ${nftPath}
 `;
 }
 
@@ -154,6 +175,8 @@ export function renderEntryProvisionExtras(
   const subsHttpUnit = ctx?.entry.systemd.entrySubsHttp ?? "vpn-subs-http.service";
   const subsSyncUnit = ctx?.entry.systemd.entrySubsSync ?? "vpn-subs-sync.service";
   const subsSyncTimer = ctx?.entry.systemd.entrySubsSyncTimer ?? "vpn-subs-sync.timer";
+  const subsSyncScript = subsSyncScriptPath(ctx);
+  const subsPromoteScript = subsPromoteScriptPath(ctx);
   const nginxVhost =
     config.adoption?.entryNginxSubsConfSnapshot?.trim() ?? entryNginxSubsVhost(config, ctx);
   const subsServerPy =
@@ -172,7 +195,7 @@ export function renderEntryProvisionExtras(
   const files: Record<string, string> = {
     [nginxPath]: nginxVhost,
     "/usr/local/lib/vpn-subs/server.py": subsServerPy,
-    "/usr/local/bin/vpn-subs-sync":
+    [subsSyncScript]:
       config.adoption?.entryVpnSubsSyncSnapshot?.trim() ?? renderEntrySubsSyncScript(config, ctx),
     [`${SYSTEMD}/${subsHttpUnit}`]:
       config.adoption?.entryVpnSubsHttpServiceSnapshot?.trim() ??
@@ -206,15 +229,15 @@ WantedBy=timers.target
         "vpn-subs sync",
         `[Service]
 Type=oneshot
-ExecStart=/usr/local/bin/vpn-subs-sync
+ExecStart=${subsSyncScript}
 `,
       ),
   };
   const promoteSnap = config.adoption?.entryVpnSubsPromoteSnapshot?.trim();
   if (promoteSnap) {
-    files["/usr/local/bin/vpn-subs-promote"] = promoteSnap;
+    files[subsPromoteScript] = promoteSnap;
   } else if (!config.adoption) {
-    files["/usr/local/bin/vpn-subs-promote"] = renderExitSubsPromoteScript(
+    files[subsPromoteScript] = renderExitSubsPromoteScript(
       ctx ? { subscriptionsDir: subsDir, usersJsonPath: exitSubsUsersJsonPath(ctx) } : undefined,
     );
   }
@@ -245,11 +268,12 @@ export function renderExitProvisionExtras(
   subscribers: { token: string; disabled: boolean }[] = [],
   opts?: { skipVisionSidecar?: boolean },
   ctx?: RelayRenderContext,
+  skipPerPairSubs?: boolean,
 ): Record<string, string> {
   const tls = config.exitAddresses.tlsName ?? "example.com";
   const obfs = requireHy2ObfsSecrets(secrets, config, "hy2");
   const obfsB = requireHy2ObfsSecrets(secrets, config, "hy2b");
-  const { certPath, keyPath } = requireTuicTlsPaths(secrets, config);
+  const { certPath, keyPath } = requireTuicTlsPaths(secrets, config, ctx);
   const dockerMode = process.env.RELAY_E2E_LOCAL_XRAY === "1" || config.relayE2eDockerMode === true;
   const statsSecret =
     !dockerMode && secrets.subscriptionSyncKey
@@ -266,6 +290,7 @@ export function renderExitProvisionExtras(
   const selfstealUnit = ctx?.exit.systemd.sidecarSelfsteal ?? "test-selfsteal-caddy.service";
   const ruexitFwUnit = ctx?.exit.systemd.exitRuexitFw ?? "vpn-ruexit-fw.service";
   const ruSocks = ruHubSocksForRender(ctx);
+  const skipRuexit = Boolean(ctx && tieredIsolatedSkipsRuexit(config));
 
   const files: Record<string, string> = {
     [hy2Cfg]: renderHy2ServerYaml({
@@ -323,15 +348,13 @@ export function renderExitProvisionExtras(
     }),
     [`${selfstealDir}/Caddyfile`]: `{
   auto_https disable_redirects
-  https_port 8444
+  https_port ${ctx ? (portOnSideOptional(ctx, "exit", "selfsteal_caddy") ?? 8444) : 8444}${ctx && isIsolatedRelayPair(config) ? "\n  admin off\n  default_bind 127.0.0.1" : ""}
 }
 ${tls} {
   tls ${config.sidecarTls?.verified && config.sidecarTls?.domain?.trim() ? `${certPath} ${keyPath}` : "internal"}
   respond "ok" 200
 }
 `,
-    "/etc/vpn-relay/ruexit-awg.nft": renderRuexitAwgNft(config),
-    "/usr/local/sbin/vpn-ruexit-fw.sh": renderRuexitFwScript(config),
     [`${SYSTEMD}/${hy2Unit}`]: systemdUnitAfterNetwork(
       "vpn-manager Hysteria2 exit sidecar",
       `[Service]
@@ -372,27 +395,38 @@ RestartSec=3
 WantedBy=multi-user.target
 `,
     ),
-    [`${SYSTEMD}/${ruexitFwUnit}`]:
+  };
+  if (!skipRuexit) {
+    files[ctx ? exitRuexitNftPath(ctx) : "/etc/vpn-relay/ruexit-awg.nft"] = renderRuexitAwgNft(config, ctx);
+    files[ctx ? exitRuexitFwScriptPath(ctx) : "/usr/local/sbin/vpn-ruexit-fw.sh"] = renderRuexitFwScript(
+      config,
+      ctx,
+    );
+    files[`${SYSTEMD}/${ruexitFwUnit}`] =
       config.adoption?.vpnRuexitFwServiceSnapshot?.trim() ??
       systemdUnitAfterNetwork(
         "vpn ruexit firewall",
         `[Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/local/sbin/vpn-ruexit-fw.sh
+ExecStart=${ctx ? exitRuexitFwScriptPath(ctx) : "/usr/local/sbin/vpn-ruexit-fw.sh"}
 [Install]
 WantedBy=multi-user.target
 `,
-      ),
-    [exitSubsUsersJsonPath(ctx)]: renderExitSubsUsersJson(config, []),
-  };
-  if (!config.adoption?.skipSidecarInstallScript) {
-    files["/usr/local/sbin/vpn-relay-install-sidecars.sh"] = renderExitSidecarInstallScript(config);
+      );
   }
-  if (!config.adoption?.skipExitSubsPipeline) {
+  if (!skipPerPairSubs) {
+    files[exitSubsUsersJsonPath(ctx)] = renderExitSubsUsersJson(config, []);
+  }
+  const installScriptPath = ctx ? sidecarInstallScriptPath(ctx) : "/usr/local/sbin/vpn-relay-install-sidecars.sh";
+  if (!config.adoption?.skipSidecarInstallScript) {
+    files[installScriptPath] = renderExitSidecarInstallScript(config, ctx);
+  }
+  if (!config.adoption?.skipExitSubsPipeline && !skipPerPairSubs) {
     files["/usr/local/bin/vpn-subs-build-exit"] = renderExitSubsBuildScript();
     files["/usr/local/lib/vpn-subs/exit-bundle-http.py"] = renderExitSubsHttpServerPy(
       secrets.subscriptionSyncKey,
+      subsExitBundleListenPort(config, ctx),
     );
   }
   if (!config.adoption?.skipGeoRefreshTimers) {

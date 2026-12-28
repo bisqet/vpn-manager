@@ -40,8 +40,11 @@ import {
 } from "../relay/cdnFallback/cdnTeardown";
 import { buildChainTeardownScript, pairTeardownScope } from "../relay/relayTeardown";
 import { activeCdnFallback } from "../relay/cdnFallback/schema";
+import { isIsolatedRelayPair } from "../relay/isolatedRelay";
 import { usesXrayTieredBackbone } from "../relay/xrayTieredBackbone/transport";
-import { renderedRelayRemotePaths } from "../relay/relayApplyPaths";
+import { relayBackupPathsForSide, renderedRelayRemotePaths } from "../relay/relayApplyPaths";
+import { buildRelayRenderContext } from "../relay/relayRenderContext";
+import { isTieredIsolatedPair } from "../relay/isolatedRelay";
 import { applyRelayPair } from "../relay/relayApply";
 import {
   applyRelayPairAfterSubscriberChange,
@@ -310,7 +313,19 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     const config = parseConfig(row.config_json);
     let secrets = await decryptRelaySecrets(opts.masterKey, row.secrets_ciphertext!, row.secrets_nonce!);
     secrets = await ensureRelaySecretsForRender(config, secrets);
-    const paths = renderedRelayRemotePaths(config, secrets);
+    const renderCtx = isTieredIsolatedPair(config)
+      ? buildRelayRenderContext({
+          pairId: id,
+          entryProfileId: row.entry_profile_id,
+          exitProfileId: row.exit_profile_id,
+          config,
+        })
+      : undefined;
+    const pairIds = { pairId: id, entryProfileId: row.entry_profile_id, exitProfileId: row.exit_profile_id };
+    const paths = {
+      entry: relayBackupPathsForSide("entry", config, secrets, renderCtx, pairIds),
+      exit: relayBackupPathsForSide("exit", config, secrets, renderCtx, pairIds),
+    };
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
     const activeCdn = activeCdnFallback(config);
     const cdnPrereqs = activeCdn
@@ -323,6 +338,8 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     const xrayTieredBackbone = usesXrayTieredBackbone(config);
     const backboneActive = (row.backbone_active as "v4" | "v6" | null) ?? (config.entryAddresses.ipv6 ? "v6" : "v4");
     const phaseOpts = {
+      config,
+      renderCtx,
       skipSidecarInstall: config.adoption?.skipSidecarInstallScript === true,
       skipExitSubsPipeline: config.adoption?.skipExitSubsPipeline === true,
       dockerE2e: process.env.RELAY_E2E_LOCAL_XRAY === "1",
@@ -1018,6 +1035,15 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     const sub = getRelaySubscriberRowById(db, subId);
     if (!sub || sub.relay_pair_id !== id) return c.json({ error: "not found" }, 404);
     const config = parseConfig(pair.config_json);
+    if (isIsolatedRelayPair(config)) {
+      return c.json(
+        {
+          error:
+            "This relay pair uses unified panel subscriptions; use the user's global /sub/ subscription URL instead of a per-pair relay URL.",
+        },
+        409,
+      );
+    }
     const host = config.entryAddresses.ipv4;
     const port = config.reserved?.subscriptionHttpsPort ?? 8443;
     return c.json({

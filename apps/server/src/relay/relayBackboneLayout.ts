@@ -20,6 +20,7 @@ export type BackboneLayout = {
   udpBridgePath: string;
   udpExitPath: string;
   ladderPath: string;
+  exitLadderPath: string;
   activeTierPath: string;
   tier2StatePath: string;
   tier2NginxConfPath: string;
@@ -36,6 +37,8 @@ export type BackboneLayout = {
   free2VlessTlsPort: number | undefined;
   free5VlessGrpcPort: number | undefined;
   xrayApiPort: number;
+  xrayApiInPort: number;
+  tier5PortalInPort: number;
   activeProbePort: number;
   tierProbePorts: Partial<Record<1 | 2 | 3 | 4 | 5 | 6 | 7 | 8, number>>;
   ruHubSocksPort: number;
@@ -63,6 +66,7 @@ export function backboneLayout(ctx: RelayRenderContext): BackboneLayout {
     udpBridgePath: `${entryEtc}/backbone-udp-bridge.json`,
     udpExitPath: `${exitEtc}/backbone-udp-exit.json`,
     ladderPath: `${entryEtc}/backbone-ladder.json`,
+    exitLadderPath: `${exitEtc}/backbone-ladder.json`,
     activeTierPath: `${entryEtc}/backbone.active-tier`,
     tier2StatePath: `${entryEtc}/tier2-provisioned.json`,
     tier2NginxConfPath: ctx.exit.nginxBackboneTier2Conf,
@@ -79,6 +83,12 @@ export function backboneLayout(ctx: RelayRenderContext): BackboneLayout {
     free2VlessTlsPort: portOnSideOptional(ctx, "exit", "bb_free2_vless_tls"),
     free5VlessGrpcPort: portOnSideOptional(ctx, "exit", "bb_free5_vless_grpc"),
     xrayApiPort: portOnSide(ctx, "entry", "bb_xray_api"),
+    xrayApiInPort:
+      portOnSideOptional(ctx, "entry", "bb_xray_api_in") ??
+      portOnSide(ctx, "entry", "bb_xray_api") + 1,
+    tier5PortalInPort:
+      portOnSideOptional(ctx, "entry", "bb_tier5_portal_in") ??
+      portOnSide(ctx, "entry", "bb_xray_api") + 2,
     activeProbePort: portOnSide(ctx, "entry", "bb_active_probe_socks"),
     tierProbePorts: Object.fromEntries(
       ([1, 2, 3, 4, 5, 6, 7, 8] as const)
@@ -92,6 +102,6 @@ export function backboneLayout(ctx: RelayRenderContext): BackboneLayout {
     backboneUdpBridgeUnit: ctx.entry.systemd.backboneUdpBridge,
     backboneUdpExitUnit: ctx.exit.systemd.backboneUdpExit,
     backboneWatchdogUnit: ctx.entry.systemd.backboneWatchdog,
-    xrayExitUnit: ctx.exit.systemd.sidecarXrayExit,
+    xrayExitUnit: ctx.exit.systemd.backboneXrayExit,
   };
 }

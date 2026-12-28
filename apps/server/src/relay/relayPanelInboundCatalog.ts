@@ -1,3 +1,4 @@
+import { isIsolatedRelayPair } from "./isolatedRelay";
 import type { RelayPairConfig } from "./types";
 
 export type PanelInboundKind =
@@ -29,12 +30,30 @@ export function relayExitPanelInboundCatalog(config: RelayPairConfig): RelayPane
   }
   const tlsName = config.exitAddresses.tlsName ?? "relay.example";
   void tlsName;
+
+  const exitPort = (purpose: string, legacy: number): number => {
+    if (isIsolatedRelayPair(config) && config.allocatedPorts?.exit[purpose]) {
+      return config.allocatedPorts.exit[purpose]!.port;
+    }
+    return legacy;
+  };
+
   return [
-    { tag: "relay-vision", port: 9443, remark: "vpnmgr-vision", kind: "vision-reality-tcp" },
-    { tag: "relay-xreality", port: 2053, remark: "vpnmgr-xreality", kind: "xreality-reality-tcp" },
-    { tag: "relay-yahoo", port: 51468, remark: "vpnmgr-yahoo", kind: "yahoo-reality-tcp" },
-    { tag: "relay-selfsteal", port: 8443, remark: "vpnmgr-selfsteal", kind: "selfsteal-reality-tcp" },
-    { tag: "relay-xhttp", port: 42801, remark: "vpnmgr-xhttp", kind: "vision-reality-xhttp" },
-    { tag: "relay-h3", port: 17443, remark: "vpnmgr-h3", kind: "yahoo-reality-h3" },
+    { tag: "relay-vision", port: exitPort("vision", 9443), remark: "vpnmgr-vision", kind: "vision-reality-tcp" },
+    { tag: "relay-xreality", port: exitPort("xreality", 2053), remark: "vpnmgr-xreality", kind: "xreality-reality-tcp" },
+    { tag: "relay-yahoo", port: exitPort("yahoo", 51468), remark: "vpnmgr-yahoo", kind: "yahoo-reality-tcp" },
+    {
+      tag: "relay-selfsteal",
+      port: exitPort("selfsteal", 8443),
+      remark: "vpnmgr-selfsteal",
+      kind: "selfsteal-reality-tcp",
+    },
+    {
+      tag: "relay-xhttp",
+      port: exitPort("yahoo_slitok", 42801),
+      remark: "vpnmgr-xhttp",
+      kind: "vision-reality-xhttp",
+    },
+    { tag: "relay-h3", port: exitPort("h3", 17443), remark: "vpnmgr-h3", kind: "yahoo-reality-h3" },
   ];
 }

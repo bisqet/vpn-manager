@@ -1273,6 +1273,7 @@ export default function ChainsPage() {
             profiles.find((p) => p.id === sortedHopsForDiagram[1]?.vpnProfileId)?.host ?? ""
           }
           relay={selectedChain.relay}
+          viewMode={isViewMode}
           onChainUpdated={async () => {
             await queryClient.invalidateQueries({ queryKey: chainsQueryKey });
           }}

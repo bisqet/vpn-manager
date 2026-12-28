@@ -67,6 +67,7 @@ export function backbonePurposesForMode(mode: EffectiveBackboneNetworkMode): Set
     "bb_xray_api",
     "bb_active_probe_socks",
     "bb_ru_hub_socks",
+    "bb_xray_api_in",
   ];
   for (const p of always) purposes.add(p);
 
@@ -76,6 +77,7 @@ export function backbonePurposesForMode(mode: EffectiveBackboneNetworkMode): Set
     "bb_tier2_xhttp_internal",
     "bb_tier5_reverse",
     "bb_tier6_cdn",
+    "bb_tier5_portal_in",
   ];
   const freeOnly = ["bb_free1_ss2022", "bb_free2_vless_tls", "bb_free5_vless_grpc"];
 
@@ -83,6 +85,7 @@ export function backbonePurposesForMode(mode: EffectiveBackboneNetworkMode): Set
     for (const p of censoredOnly) purposes.add(p);
   } else if (mode === "free") {
     for (const p of freeOnly) purposes.add(p);
+    for (const p of censoredOnly) purposes.add(p);
   } else {
     for (const p of censoredOnly) purposes.add(p);
     for (const p of freeOnly) purposes.add(p);
@@ -97,10 +100,13 @@ export function backbonePurposesForMode(mode: EffectiveBackboneNetworkMode): Set
 
 export function tiersForEffectiveMode(
   mode: EffectiveBackboneNetworkMode,
-  opts: { tier2Enabled: boolean; cdnEnabled: boolean },
+  opts: { tier2Enabled: boolean; cdnEnabled: boolean; freeTlsTiersEnabled?: boolean },
 ): BackboneTierId[] {
   if (mode === "free") {
-    return [...FREE_LADDER_PRIORITY];
+    const freeTls = opts.freeTlsTiersEnabled !== false;
+    return FREE_LADDER_PRIORITY.filter((t) =>
+      freeTls ? true : t !== "free2-vless-tls" && t !== "free5-vless-grpc",
+    );
   }
   const ladder: BackboneTierId[] = [...CENSORED_LADDER_HEAD];
   if (opts.tier2Enabled) {
@@ -113,8 +119,12 @@ export function tiersForEffectiveMode(
   if (mode === "censored") {
     return ladder;
   }
+  const freeTls = opts.freeTlsTiersEnabled !== false;
+  const freeLadder = FREE_LADDER_PRIORITY.filter((t) =>
+    freeTls ? true : t !== "free2-vless-tls" && t !== "free5-vless-grpc",
+  );
   // auto: union (8 unique physical tiers; hy2/tuic appear once as tier3/tier4)
-  const union: BackboneTierId[] = [...FREE_LADDER_PRIORITY];
+  const union: BackboneTierId[] = [...freeLadder];
   for (const t of ladder) {
     if (t === "tier3-hy2" || t === "tier4-tuic") continue;
     if (!union.includes(t)) union.push(t);

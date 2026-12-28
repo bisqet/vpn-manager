@@ -37,6 +37,22 @@ PROBE_TIMEOUT_S = float(os.environ.get("WATCHDOG_PROBE_TIMEOUT_S", "6"))
 RETRY_DELAY_S = float(os.environ.get("WATCHDOG_RETRY_DELAY_S", "1"))
 ACTIVE_PROBE_PORT = int(os.environ.get("BACKBONE_ACTIVE_PROBE_PORT", "18081"))
 TIER_PROBE_BASE = int(os.environ.get("BACKBONE_TIER_PROBE_BASE", "18082"))
+
+
+def _tier_probe_port_map() -> dict[int, int] | None:
+    raw = os.environ.get("BACKBONE_TIER_PROBE_PORTS", "").strip()
+    if not raw:
+        return None
+    out: dict[int, int] = {}
+    for part in raw.split(","):
+        if "=" not in part:
+            continue
+        key, val = part.split("=", 1)
+        try:
+            out[int(key.strip())] = int(val.strip())
+        except ValueError:
+            continue
+    return out or None
 CDN_TIER = "tier6-cdn"
 RULE_TAG = "active-backbone"
 
@@ -283,6 +299,9 @@ def tier_probe_port(tier: str) -> int | None:
     n = TIER_PROBE_NUM.get(tier)
     if n is None:
         return None
+    custom = _tier_probe_port_map()
+    if custom is not None and n in custom:
+        return custom[n]
     return TIER_PROBE_BASE + n - 1
 
 

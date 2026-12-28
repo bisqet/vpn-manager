@@ -7,11 +7,19 @@ import type { RelayPairConfig } from "../relay/types";
 import { probeRelayPairHealth } from "../relay/relayHealth";
 import { assertCanMutateProfile } from "../panel/panelRemoteFence";
 import type { SshExecFn } from "../vpn/sshExec";
+import { buildRelayRenderContext } from "../relay/relayRenderContext";
+import { listRelaySubscribers } from "../relay/relaySubscriberDb";
+import {
+  finalizeRelayApplyErrorMessage,
+  formatRelayApplyPhaseError,
+} from "../relay/relayApplyErrors";
+import { usesXrayTieredBackbone } from "../relay/xrayTieredBackbone/transport";
 
 async function profileConn(db: Database, masterKey: Uint8Array, profileId: number) {
   const p = db
     .query<
       {
+        label: string | null;
         host: string;
         ssh_port: number;
         ssh_user: string;
@@ -19,11 +27,14 @@ async function profileConn(db: Database, masterKey: Uint8Array, profileId: numbe
         ssh_password_nonce: Uint8Array;
       },
       [number]
-    >("SELECT host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce FROM vpn_profiles WHERE id = ?")
+    >(
+      "SELECT label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce FROM vpn_profiles WHERE id = ?",
+    )
     .get(profileId)!;
   const password = await decryptVpnPassword(masterKey, p.ssh_password_ciphertext, p.ssh_password_nonce);
   const endpoint = await resolveProfileSshEndpoint(db, profileId, { host: p.host, port: p.ssh_port });
-  return { host: endpoint.host, port: endpoint.port, user: p.ssh_user, password };
+  const profileLabel = p.label?.trim() || p.host;
+  return { host: endpoint.host, port: endpoint.port, user: p.ssh_user, password, profileLabel };
 }
 
 export async function rollbackRelayPair(opts: {
@@ -58,6 +69,18 @@ export async function rollbackRelayPair(opts: {
     .get(opts.relayPairId, opts.stamp);
   if (!backup) throw new Error("unknown backup stamp");
 
+  const renderCtx = config.allocatedPorts
+    ? buildRelayRenderContext({
+        pairId: opts.relayPairId,
+        entryProfileId: row.entry_profile_id,
+        exitProfileId: row.exit_profile_id,
+        config,
+      })
+    : undefined;
+  const subscriberTokens = listRelaySubscribers(opts.db, opts.relayPairId).map((s) => s.token);
+  const redaction = { secrets, subscriberTokens };
+  const xrayTieredBackbone = usesXrayTieredBackbone(config);
+
   const sides: ("entry" | "exit")[] =
     opts.side === "both" ? ["entry", "exit"] : [opts.side];
 
@@ -66,11 +89,28 @@ export async function rollbackRelayPair(opts: {
     const conn = await profileConn(opts.db, opts.masterKey, profileId);
     await assertCanMutateProfile(opts.db, opts.masterKey, opts.sshExec, profileId);
     const r = await opts.sshExec({
-      ...conn,
-      remoteScript: buildRelayRollbackScript(opts.stamp, side, config, secrets),
+      host: conn.host,
+      port: conn.port,
+      user: conn.user,
+      password: conn.password,
+      remoteScript: buildRelayRollbackScript(opts.stamp, side, config, secrets, {
+        renderCtx,
+        xrayTieredBackbone,
+      }),
       timeoutMs: 180_000,
     });
-    if (r.code !== 0) throw new Error(`${side} rollback: ${r.stderr || r.stdout}`);
+    if (r.code !== 0) {
+      const message = formatRelayApplyPhaseError({
+        side,
+        profileLabel: conn.profileLabel,
+        phaseTitle: "Rollback from backup",
+        stdout: r.stdout,
+        stderr: r.stderr,
+        exitCode: r.code,
+        redaction,
+      });
+      throw new Error(finalizeRelayApplyErrorMessage(message, redaction));
+    }
   }
 
   await probeRelayPairHealth({

@@ -23,7 +23,7 @@ export function renderTier2CertProvisionScript(
 set -euo pipefail
 MUST_CUSTOM=${mustHaveTier2}
 STATE=${layout.tier2StatePath}
-LADDER=${layout.ladderPath}
+LADDER=${layout.exitLadderPath}
 mkdir -p "${plan.certDir}"
 if [ -f "${plan.certPath}" ] && [ -f "${plan.keyPath}" ]; then
   echo '{"ok":true,"source":"existing"}' > "$STATE"

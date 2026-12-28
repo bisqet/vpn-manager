@@ -8,6 +8,8 @@ import { userSuppliedCustomTier2Domain } from "./tier2Domain";
 export type BackboneLadderOpts = {
   /** When false, tier2 is omitted from the ladder (sslip issuance failed, no custom domain). */
   tier2Enabled?: boolean;
+  /** When false, free2-vless-tls and free5-vless-grpc are omitted (isolated backbone TLS unavailable). */
+  freeTlsTiersEnabled?: boolean;
 };
 
 /** Probeable tiers in failover priority (tier2 inserted after tier3-hy2 when enabled). */
@@ -34,6 +36,7 @@ export function buildBackboneLadderForMode(
   return tiersForEffectiveMode(mode, {
     tier2Enabled: tier2On,
     cdnEnabled: Boolean(activeCdnFallback(config)),
+    freeTlsTiersEnabled: opts?.freeTlsTiersEnabled,
   });
 }
 

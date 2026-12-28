@@ -1,11 +1,16 @@
 import type { Database } from "bun:sqlite";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
+import { buildExitSubsSftpFiles } from "./relayExitSubsDeploy";
+import { isIsolatedRelayPair, isTieredIsolatedPair } from "./isolatedRelay";
+import { backboneLayout } from "./relayBackboneLayout";
 import { buildRelayRenderContext } from "./relayRenderContext";
+import { renderExitSidecarAuthFiles } from "./relaySidecarAuth";
 import { fetchRemoteFiles } from "./relayRemote";
 import type { SshExecFn } from "../vpn/sshExec";
 import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { ensureBackboneRealityMaterial, ensureExitXrayMaterials, ensureVisionRealityMaterial } from "./keys";
+import { ensureAwgServerKeys } from "./relayAmneziaWg";
 import { resolvePairEffectiveBackboneMode } from "./resolvePairBackboneMode";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import { EXIT_DEPLOY_ACTIVE_PATHS, renderedRelayRemotePaths } from "./relayApplyPaths";
@@ -16,6 +21,7 @@ import {
   buildProvisionSubscriberExitFiles,
   type RelaySubscriberMutation,
 } from "./relaySubscriberDesired";
+import { appendCdnFallbackExitFiles } from "./cdnFallback/render";
 
 const e2eXrayPath = "/usr/local/etc/xray/e2e-config.json";
 
@@ -49,6 +55,17 @@ export async function ensureRelaySecretsForRender(
       next = await ensureBackboneRealityMaterial(next);
     }
   }
+  if (isIsolatedRelayPair(config)) {
+    const awg = await ensureAwgServerKeys({
+      serverPrivateKeyB64: next.awgServerPrivateKeyB64,
+      serverPublicKeyB64: next.awgServerPublicKeyB64,
+    });
+    next = {
+      ...next,
+      awgServerPrivateKeyB64: awg.serverPrivateKeyB64,
+      awgServerPublicKeyB64: awg.serverPublicKeyB64,
+    };
+  }
   return next;
 }
 
@@ -66,7 +83,8 @@ export async function buildRelayDesiredState(opts: {
   subscriberApply?: { mutation?: RelaySubscriberMutation };
 }): Promise<RelayDesiredState> {
   const dockerE2e = process.env.RELAY_E2E_LOCAL_XRAY === "1";
-  const skipExitSubsPipeline = opts.config.adoption?.skipExitSubsPipeline === true;
+  const isolatedPair = isIsolatedRelayPair(opts.config);
+  const skipExitSubsPipeline = opts.config.adoption?.skipExitSubsPipeline === true || isolatedPair;
   let secrets = await ensureRelaySecretsForRender(opts.config, opts.secrets);
   let exitHasWorkingPanel = false;
   try {
@@ -118,10 +136,14 @@ export async function buildRelayDesiredState(opts: {
   const entryActual = await fetchRemoteFiles(opts.sshExec, opts.entryConn, pathLists.entry, 120_000, {
     sshTarget: opts.entryTarget,
   });
+  const exitFetchPaths = [...new Set([...pathLists.exit, ...EXIT_DEPLOY_ACTIVE_PATHS, e2eXrayPath])];
+  if (renderCtx && isTieredIsolatedPair(opts.config)) {
+    exitFetchPaths.push(backboneLayout(renderCtx).tier2NginxConfPath);
+  }
   const exitActual = await fetchRemoteFiles(
     opts.sshExec,
     opts.exitConn,
-    [...new Set([...pathLists.exit, ...EXIT_DEPLOY_ACTIVE_PATHS, e2eXrayPath])],
+    [...new Set(exitFetchPaths)],
     120_000,
     { sshTarget: opts.exitTarget },
   );
@@ -168,7 +190,7 @@ export async function buildRelayDesiredState(opts: {
     ...renderExitRelayFiles(
       opts.config,
       secrets,
-      { skipVisionSidecar: exitHasWorkingPanel },
+      { skipVisionSidecar: isolatedPair ? false : exitHasWorkingPanel },
       renderCtx,
       pairIds,
       effectiveBackboneMode,
@@ -200,7 +222,29 @@ export async function buildRelayDesiredState(opts: {
     }
   }
 
-  if (!skipExitSubsPipeline) {
+  if (isolatedPair) {
+    if (subsRows.length > 0) {
+      await buildExitSubsSftpFiles({
+        db: opts.db,
+        relayPairId: opts.relayPairId,
+        config: opts.config,
+        secrets,
+        renderCtx,
+      });
+    }
+    const sidecarFiles = renderExitSidecarAuthFiles({
+      config: opts.config,
+      secrets,
+      subscribers: sidecarSubs,
+      skipVisionSidecar: false,
+      ctx: renderCtx,
+    });
+    exitDesired = { ...exitDesired, ...sidecarFiles };
+    appendCdnFallbackExitFiles(exitDesired, opts.config, secrets, sidecarSubs);
+    for (const p of Object.keys(exitDesired)) {
+      if (p.startsWith("/root/vpn-subs/users/")) delete exitDesired[p];
+    }
+  } else if (!skipExitSubsPipeline) {
     const exitDeploy = await buildProvisionSubscriberExitFiles({
       db: opts.db,
       relayPairId: opts.relayPairId,
@@ -208,6 +252,9 @@ export async function buildRelayDesiredState(opts: {
       secrets,
       onHostFiles: exitActual,
       skipVisionSidecar: exitHasWorkingPanel,
+      entryProfileId: pairIds.entryProfileId,
+      exitProfileId: pairIds.exitProfileId,
+      renderCtx,
     });
     secrets = exitDeploy.secrets;
     exitDesired = { ...exitDesired, ...exitDeploy.files };
@@ -220,7 +267,7 @@ export async function buildRelayDesiredState(opts: {
         }),
       );
     }
-  } else if (opts.subscriberApply) {
+  } else if (opts.subscriberApply && !isolatedPair) {
     const sidecarPaths = (opts.config.adoption?.sidecarAdoptions ?? [])
       .map((a) => a.hostConfigPath)
       .filter((p): p is string => Boolean(p?.trim()));

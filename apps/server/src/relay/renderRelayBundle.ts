@@ -2,6 +2,11 @@ import { RELAY_ETC_DIR } from "./defaults";
 import { renderEntryProvisionExtras, renderExitProvisionExtras } from "./provisionTemplates";
 import { renderBackboneWatchShell } from "./backboneWatch";
 import { renderEntryRelayFirewallScript } from "./entryRelayFirewall";
+import { isTieredIsolatedPair } from "./isolatedRelay";
+import {
+  renderIsolatedEntryFirewallScript,
+  renderIsolatedExitFirewallScript,
+} from "./isolatedRelayFirewall";
 import { renderRatholeClientToml, renderRatholeServerToml, validateRatholeServicePorts } from "./ratholeToml";
 import { entryRoutingListsFromConfig, isSidecarPathSkipped, type EntryRoutingLists } from "./liveImportMerge";
 import type { SidecarSubscriber } from "./relaySidecarAuth";
@@ -15,6 +20,7 @@ import {
   type RelayRenderPairIds,
 } from "./relayRenderContext";
 import type { EffectiveBackboneNetworkMode } from "../vpn/networkEnvironment";
+import { isolatedSkipsPerPairSubsPipeline } from "./isolatedRelay";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import { renderXrayTieredEntryFiles, renderXrayTieredExitFiles } from "./xrayTieredBackbone/renderBundle";
 
@@ -42,24 +48,44 @@ function renderEntryFirewallFiles(
   backbone: RelayBackboneParams,
   pathCtx: RelayRenderContext | undefined,
   renderCtx: RelayRenderContext,
+  effectiveBackboneMode?: EffectiveBackboneNetworkMode,
 ): Record<string, string> {
   const fwSnap = config.adoption?.entryVpnRelayFwScriptSnapshot;
   const fwScriptPath = pathCtx ? pairFwScriptPath(renderCtx, "entry") : "/usr/local/sbin/vpn-relay-fw.sh";
   const fwScript =
     fwSnap !== undefined && fwSnap !== ""
       ? fwSnap
-      : renderEntryRelayFirewallScript({
-          exitIpv4: config.exitAddresses.ipv4,
-          exitIpv6: config.exitAddresses.ipv6,
-          ratholeControlPort: backbone.ratholeControlPort,
-          ...(pathCtx
-            ? {
-                iptablesChain: renderCtx.entry.iptablesChain,
-                ufwCommentTag: renderCtx.entry.ufwCommentTag,
-              }
-            : {}),
-        });
-  return { [fwScriptPath]: fwScript };
+      : pathCtx && isTieredIsolatedPair(config)
+        ? renderIsolatedEntryFirewallScript({ config, ctx: renderCtx, effectiveBackboneMode })
+        : renderEntryRelayFirewallScript({
+            exitIpv4: config.exitAddresses.ipv4,
+            exitIpv6: config.exitAddresses.ipv6,
+            ratholeControlPort: backbone.ratholeControlPort,
+            ...(pathCtx
+              ? {
+                  iptablesChain: renderCtx.entry.iptablesChain,
+                  ufwCommentTag: renderCtx.entry.ufwCommentTag,
+                }
+              : {}),
+          });
+  const out: Record<string, string> = { [fwScriptPath]: fwScript };
+  if (pathCtx) {
+    const fwUnit = renderCtx.entry.systemd.entryRelayFw;
+    out[`/etc/systemd/system/${fwUnit}`] = `[Unit]
+Description=vpn-manager entry relay firewall (${renderCtx.pairNs})
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=${fwScriptPath}
+
+[Install]
+WantedBy=multi-user.target
+`;
+  }
+  return out;
 }
 
 export function renderEntryRelayFiles(
@@ -78,7 +104,8 @@ export function renderEntryRelayFiles(
 
   const renderCtx = resolveRelayRenderContext(config, ctx, pairIds);
   const pathCtx = resolvePathCtx(config, renderCtx, ctx);
-  const entrySyncKey = pathCtx ? subsSyncKeyPath(renderCtx) : "/etc/vpn-subs/synckey";
+  const skipPerPairSubs = isolatedSkipsPerPairSubsPipeline(config);
+  const entrySyncKey = pathCtx && !skipPerPairSubs ? subsSyncKeyPath(renderCtx) : "/etc/vpn-subs/synckey";
 
   const files: Record<string, string> = {};
   if (usesXrayTieredBackbone(config)) {
@@ -89,19 +116,29 @@ export function renderEntryRelayFiles(
         renderXrayTieredEntryFiles(config, secrets, renderCtx, { effectiveBackboneMode }),
       ),
     );
-    files[entrySyncKey] = `${secrets.subscriptionSyncKey}\n`;
-    Object.assign(files, renderEntryFirewallFiles(config, backbone, pathCtx, renderCtx));
+    if (!skipPerPairSubs) {
+      files[entrySyncKey] = `${secrets.subscriptionSyncKey}\n`;
+    }
     Object.assign(
       files,
-      filterSkippedPaths(config, renderEntryProvisionExtras(config, secrets, pathCtx)),
+      renderEntryFirewallFiles(config, backbone, pathCtx, renderCtx, effectiveBackboneMode),
     );
+    if (!skipPerPairSubs) {
+      Object.assign(
+        files,
+        filterSkippedPaths(config, renderEntryProvisionExtras(config, secrets, pathCtx)),
+      );
+    }
     return { files };
   }
   const serverSnap = config.adoption?.entryRatholeServerTomlSnapshot;
   files[`${RELAY_ETC_DIR}/rathole-server.toml`] =
     serverSnap !== undefined && serverSnap !== "" ? serverSnap : renderRatholeServerToml(config, secrets, backbone);
   files[entrySyncKey] = `${secrets.subscriptionSyncKey}\n`;
-  Object.assign(files, renderEntryFirewallFiles(config, backbone, pathCtx, renderCtx));
+  Object.assign(
+    files,
+    renderEntryFirewallFiles(config, backbone, pathCtx, renderCtx, effectiveBackboneMode),
+  );
   Object.assign(
     files,
     filterSkippedPaths(config, renderEntryProvisionExtras(config, secrets, pathCtx)),
@@ -122,7 +159,8 @@ export function renderExitRelayFiles(
 
   const renderCtx = resolveRelayRenderContext(config, ctx, pairIds);
   const pathCtx = resolvePathCtx(config, renderCtx, ctx);
-  const exitSyncKey = pathCtx ? exitSubsSyncKeyPath(renderCtx) : "/root/vpn-subs/synckey";
+  const skipPerPairSubs = isolatedSkipsPerPairSubsPipeline(config);
+  const exitSyncKey = pathCtx && !skipPerPairSubs ? exitSubsSyncKeyPath(renderCtx) : "/root/vpn-subs/synckey";
 
   if (usesXrayTieredBackbone(config)) {
     Object.assign(
@@ -132,14 +170,23 @@ export function renderExitRelayFiles(
         renderXrayTieredExitFiles(config, secrets, renderCtx, { effectiveBackboneMode }),
       ),
     );
-    files[exitSyncKey] = `${secrets.subscriptionSyncKey}\n`;
+    if (!skipPerPairSubs) {
+      files[exitSyncKey] = `${secrets.subscriptionSyncKey}\n`;
+    }
     Object.assign(
       files,
       filterSkippedPaths(
         config,
-        renderExitProvisionExtras(config, secrets, [], opts, pathCtx),
+        renderExitProvisionExtras(config, secrets, [], opts, pathCtx, skipPerPairSubs),
       ),
     );
+    if (pathCtx && isTieredIsolatedPair(config)) {
+      files[pairFwScriptPath(renderCtx, "exit")] = renderIsolatedExitFirewallScript({
+        config,
+        ctx: renderCtx,
+        effectiveBackboneMode,
+      });
+    }
     return { files };
   }
 

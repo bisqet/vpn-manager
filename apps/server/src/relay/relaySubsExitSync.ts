@@ -2,7 +2,7 @@ import type { RelayPairConfig } from "./types";
 import { subsUsersJsonShape } from "./liveImportMerge";
 
 /** Exit-side subscription tree builder + tarball for rathole subs forwarding. */
-export function renderExitSubsHttpServerPy(syncKey: string): string {
+export function renderExitSubsHttpServerPy(syncKey: string, listenPort = 8445): string {
   return `#!/usr/bin/env python3
 # vpn-manager exit subs bundle HTTP (e2e / rathole subs tunnel)
 import os
@@ -24,7 +24,7 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(body)
 if __name__=="__main__":
     bind=os.environ.get("VPN_SUBS_HTTP_BIND","127.0.0.1")
-    ThreadingHTTPServer((bind,8445),H).serve_forever()
+    ThreadingHTTPServer((bind,${listenPort}),H).serve_forever()
 `;
 }
 

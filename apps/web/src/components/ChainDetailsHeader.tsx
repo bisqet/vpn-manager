@@ -237,6 +237,9 @@ const errorBoxStyle: CSSProperties = {
   background: "#fef2f2",
   color: "#b91c1c",
   fontSize: "0.9rem",
+  whiteSpace: "pre-wrap",
+  wordBreak: "break-word",
+  overflowWrap: "anywhere",
 };
 
 const singleHopBoxStyle: CSSProperties = {

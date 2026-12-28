@@ -14,6 +14,7 @@ describe("relayNginxTransactional", () => {
     expect(script).toContain("nginx -t");
     expect(script).toContain('mv "$BACKUP" "$SNIPPET"');
     expect(script).toContain("systemctl reload nginx");
+    expect(script).toContain("command -v nginx");
   });
 
   test("apply rolls back snippet when nginx -t fails", () => {

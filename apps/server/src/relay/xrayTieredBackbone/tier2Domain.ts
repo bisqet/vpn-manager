@@ -1,5 +1,6 @@
 import { ipToSslipIo } from "../chainLink";
-import { entryPairEtc, type RelayRenderContext } from "../relayRenderContext";
+import { backboneExitEtc, entryPairEtc, type RelayRenderContext } from "../relayRenderContext";
+import { isTieredIsolatedPair } from "../isolatedRelay";
 import type { RelayPairConfig } from "../types";
 import { RELAY_ETC_DIR } from "../defaults";
 
@@ -16,7 +17,10 @@ export function defaultSslipDomainForExit(exitIpv4: string): string {
   return ipToSslipIo(exitIpv4);
 }
 
-function certsRoot(ctx?: RelayRenderContext): string {
+function certsRoot(ctx?: RelayRenderContext, config?: RelayPairConfig): string {
+  if (ctx && config && isTieredIsolatedPair(config)) {
+    return `${backboneExitEtc(ctx)}/certs`;
+  }
   return ctx ? `${entryPairEtc(ctx)}/certs` : `${RELAY_ETC_DIR}/certs`;
 }
 
@@ -27,25 +31,56 @@ export function resolveTier2TlsPlan(
   const exitIp = config.exitAddresses.ipv4.trim();
   const sidecar = config.sidecarTls;
   const tlsName = config.exitAddresses.tlsName?.trim();
+  const isolated = ctx && config && isTieredIsolatedPair(config);
+  const sidecarCertOverride =
+    isolated &&
+    Boolean(sidecar?.certPath?.trim()) &&
+    Boolean(sidecar?.keyPath?.trim());
   const customDomain = sidecar?.verified && sidecar.domain?.trim() ? sidecar.domain.trim() : tlsName;
-  const certsBase = certsRoot(ctx);
+  const certsBase = certsRoot(ctx, config);
 
   if (customDomain && !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(customDomain)) {
-    const certPath =
-      sidecar?.certPath?.trim() ?? `${certsBase}/${customDomain}/fullchain.pem`;
-    const keyPath =
-      sidecar?.keyPath?.trim() ?? `${certsBase}/${customDomain}/privkey.pem`;
+    let certPath: string;
+    let keyPath: string;
+    if (isolated) {
+      if (sidecarCertOverride) {
+        certPath = sidecar!.certPath!.trim();
+        keyPath = sidecar!.keyPath!.trim();
+      } else {
+        certPath = `${certsBase}/${customDomain}/fullchain.pem`;
+        keyPath = `${certsBase}/${customDomain}/privkey.pem`;
+      }
+    } else {
+      certPath = sidecar?.certPath?.trim() ?? `${certsBase}/${customDomain}/fullchain.pem`;
+      keyPath = sidecar?.keyPath?.trim() ?? `${certsBase}/${customDomain}/privkey.pem`;
+    }
+    const source =
+      isolated && sidecarCertOverride
+        ? "custom-cert"
+        : !isolated && sidecar?.certPath?.trim()
+          ? "custom-cert"
+          : "custom-domain";
     return {
       domain: customDomain,
       certDir: `${certsBase}/${customDomain}`,
       certPath,
       keyPath,
-      source: sidecar?.certPath ? "custom-cert" : "custom-domain",
+      source,
       exitIpPinned: exitIp,
     };
   }
 
   const sslip = defaultSslipDomainForExit(exitIp);
+  if (isolated && sidecarCertOverride) {
+    return {
+      domain: sslip,
+      certDir: `${certsBase}/${sslip}`,
+      certPath: sidecar!.certPath!.trim(),
+      keyPath: sidecar!.keyPath!.trim(),
+      source: "custom-cert",
+      exitIpPinned: exitIp,
+    };
+  }
   return {
     domain: sslip,
     certDir: `${certsBase}/${sslip}`,

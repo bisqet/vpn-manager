@@ -26,10 +26,12 @@ describe("tiersForEffectiveMode", () => {
 });
 
 describe("backbonePurposesForMode", () => {
-  test("free mode allocates free backbone ports not censored tier1", () => {
+  test("free mode allocates free and censored backbone ports (isolated layout)", () => {
     const p = backbonePurposesForMode("free");
     expect(p.has("bb_free1_ss2022")).toBe(true);
-    expect(p.has("bb_tier1_reality")).toBe(false);
+    expect(p.has("bb_tier1_reality")).toBe(true);
+    expect(p.has("bb_xray_api_in")).toBe(true);
+    expect(p.has("bb_tier5_portal_in")).toBe(true);
   });
 
   test("auto includes both families", () => {

@@ -14,7 +14,7 @@ function seedProfiles(db: Database): { entry: number; exit: number } {
 }
 
 describe("allocatePortsForPair effective mode", () => {
-  test("free mode skips censored-only purposes", () => {
+  test("free mode allocates censored backbone purposes for isolated layout", () => {
     const db = new Database(":memory:");
     migrate(db);
     const { entry, exit } = seedProfiles(db);
@@ -28,7 +28,9 @@ describe("allocatePortsForPair effective mode", () => {
       exitProfileId: exit,
       effectiveBackboneMode: "free",
     });
-    expect(alloc.exit.bb_tier1_reality).toBeUndefined();
+    expect(alloc.exit.bb_tier1_reality).toBeDefined();
     expect(alloc.exit.bb_free1_ss2022).toBeDefined();
+    expect(alloc.entry.bb_xray_api_in).toBeDefined();
+    expect(alloc.entry.bb_tier5_portal_in).toBeDefined();
   });
 });

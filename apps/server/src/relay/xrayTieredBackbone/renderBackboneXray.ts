@@ -11,6 +11,7 @@ import {
 } from "./constants";
 import type { RelayRenderContext } from "../relayRenderContext";
 import type { EffectiveBackboneNetworkMode } from "../../vpn/networkEnvironment";
+import { isTieredIsolatedPair } from "../isolatedRelay";
 import { backboneLayout } from "../relayBackboneLayout";
 import { buildBackboneLadderForMode, buildDefaultBackboneLadder, serializeBackboneLadder } from "./ladder";
 import { entryForwardInboundTags, entryForwardInbounds, exitForwardDispatcherInbound } from "./renderForwards";
@@ -35,17 +36,26 @@ type BackboneRenderOpts = {
   tier2?: Tier2TlsPlan | null;
   activeTier?: BackboneTierId;
   effectiveBackboneMode?: EffectiveBackboneNetworkMode;
+  freeTlsTiersEnabled?: boolean;
 };
 
 function resolveBackboneLadder(
   config: RelayPairConfig,
-  opts: { tier2?: Tier2TlsPlan | null; effectiveBackboneMode?: EffectiveBackboneNetworkMode },
+  opts: {
+    tier2?: Tier2TlsPlan | null;
+    effectiveBackboneMode?: EffectiveBackboneNetworkMode;
+    freeTlsTiersEnabled?: boolean;
+  },
 ): BackboneTierId[] {
   const tier2Enabled = Boolean(opts.tier2);
+  const ladderOpts = {
+    tier2Enabled,
+    freeTlsTiersEnabled: opts.freeTlsTiersEnabled,
+  };
   if (opts.effectiveBackboneMode != null) {
-    return buildBackboneLadderForMode(config, opts.effectiveBackboneMode, { tier2Enabled });
+    return buildBackboneLadderForMode(config, opts.effectiveBackboneMode, ladderOpts);
   }
-  return buildDefaultBackboneLadder(config, { tier2Enabled });
+  return buildDefaultBackboneLadder(config, ladderOpts);
 }
 
 function ladderHas(ladder: BackboneTierId[], tier: BackboneTierId): boolean {
@@ -413,7 +423,7 @@ export function renderEntryBackboneXray(
       {
         tag: "api-in",
         listen: "127.0.0.1",
-        port: layout.xrayApiPort + 1,
+        port: layout.xrayApiInPort,
         protocol: "dokodemo-door",
         settings: { address: "127.0.0.1" },
       },
@@ -422,13 +432,13 @@ export function renderEntryBackboneXray(
             {
               tag: "tier5-portal-in",
               listen: "127.0.0.1",
-              port: layout.xrayApiPort + 2,
+              port: layout.tier5PortalInPort,
               protocol: "tunnel",
             },
             {
               tag: "tier5-reverse-accept-in",
               listen: "0.0.0.0",
-              port: layout.tier1RealityPort,
+              port: layout.tier5ReversePort,
               protocol: "vless",
               settings: {
                 clients: [
@@ -498,7 +508,7 @@ export function renderExitBackboneXray(
   }
 
   const inbounds: Json[] = [
-    exitForwardDispatcherInbound(),
+    ...(isTieredIsolatedPair(config) ? [] : [exitForwardDispatcherInbound()]),
     {
       tag: "ru-hub",
       listen: "127.0.0.1",
@@ -632,7 +642,7 @@ export function renderExitBackboneXray(
           return vlessFlatOutbound({
             tag: tier5ReverseDialOutboundTag(idx),
             address: entryIp,
-            port: layout.tier1RealityPort,
+            port: layout.tier5ReversePort,
             id: uuid,
             reverse: { tag: TIER5_REVERSE_BRIDGE_INBOUND_TAG },
             streamSettings: withTier5ReverseTcpSockopt({
@@ -724,15 +734,15 @@ export function renderExitBackboneXray(
 
 export function renderBackboneLadderFile(
   config: RelayPairConfig,
-  tier2Enabled: boolean,
+  ladderOpts: { tier2Enabled: boolean; freeTlsTiersEnabled?: boolean },
   services?: RatholeServiceDef[],
   effectiveBackboneMode?: EffectiveBackboneNetworkMode,
 ): string {
   const servicesList = services ?? config.ratholeServices ?? [];
   const ladder =
     effectiveBackboneMode != null
-      ? buildBackboneLadderForMode(config, effectiveBackboneMode, { tier2Enabled })
-      : buildDefaultBackboneLadder(config, { tier2Enabled });
+      ? buildBackboneLadderForMode(config, effectiveBackboneMode, ladderOpts)
+      : buildDefaultBackboneLadder(config, ladderOpts);
   return serializeBackboneLadder(ladder, entryForwardInboundTags(servicesList));
 }
 
