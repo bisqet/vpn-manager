@@ -36,6 +36,7 @@ import { isPrimaryPanel } from "./panel/controlPlaneDb";
 import { defaultPanelTransferDeps } from "./panel/panelTransfer";
 import { buildCopyFileToRemoteViaSsh } from "./panel/panelTransferCopy";
 import { startPanelFenceScheduler } from "./panel/panelFenceScheduler";
+import { startSubscriptionCertMaintenanceScheduler } from "./panel/subscriptionCertMaintenance";
 import { prunePreSwapDbBackups } from "./panel/panelDbSwap";
 import { startStandbySyncScheduler } from "./panel/standbySync";
 import { buildSshExecUsingSpawn } from "./vpn/sshExec";
@@ -245,6 +246,11 @@ function getServerState() {
     if (relaySshExec) {
       startTrafficStatsCollector({ db, masterKey: env.masterKey, sshExec: relaySshExec });
       startChainOnChainCollector({ db, masterKey: env.masterKey, sshExec: relaySshExec });
+      startSubscriptionCertMaintenanceScheduler({
+        db,
+        masterKey: env.masterKey,
+        sshExec: relaySshExec,
+      });
     }
     startChainSegmentCollector({ db });
   }
