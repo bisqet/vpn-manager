@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { execSync } from "node:child_process";
+import { chmodSync, mkdirSync, statSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -29,6 +30,7 @@ import {
   resolveSubscriptionCertHost,
   runSubscriptionCertMaintenance,
   maybeFixLocalStandaloneRenewal,
+  ensureSubscriptionAcmeWebroot,
   shouldReplaceRemoteCert,
   splitFullChainPem,
   SUBSCRIPTION_ACME_NGINX_PATH,
@@ -304,6 +306,20 @@ describe("subscriptionCertMaintenance helpers", () => {
 });
 
 describe("runSubscriptionCertMaintenance sync", () => {
+  let ensureWebrootSpy: ReturnType<typeof spyOn> | undefined;
+
+  beforeEach(async () => {
+    ensureWebrootSpy = spyOn(
+      await import("./subscriptionCertMaintenance"),
+      "ensureSubscriptionAcmeWebroot",
+    ).mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    ensureWebrootSpy?.mockRestore();
+    ensureWebrootSpy = undefined;
+  });
+
   test("no-op without local certificate", async () => {
     const db = createDb();
     await seedProfiles(db);
@@ -477,6 +493,77 @@ describe("runSubscriptionCertMaintenance sync", () => {
       readLocalPems: localPems(),
     });
     expect(scripts.some((s) => s.includes("base64 -d"))).toBe(false);
+  });
+});
+
+describe("ensureSubscriptionAcmeWebroot", () => {
+  function expectAcmeDirsMode755(webrootPath: string): void {
+    const paths = [
+      webrootPath,
+      join(webrootPath, ".well-known"),
+      join(webrootPath, ".well-known", "acme-challenge"),
+    ];
+    for (const p of paths) {
+      expect((statSync(p).mode & 0o777) === 0o755).toBe(true);
+    }
+  }
+
+  test("creates webroot chain with 0755 under restrictive umask (fresh path)", async () => {
+    const root = await mkdtemp(join(tmpdir(), "submaint-acme-fresh-"));
+    const webrootPath = join(root, "var", "www", "acme");
+    const prevUmask = process.umask(0o077);
+    try {
+      ensureSubscriptionAcmeWebroot(webrootPath);
+      expectAcmeDirsMode755(webrootPath);
+      const wwwParent = join(root, "var", "www");
+      expect((statSync(wwwParent).mode & 0o777) === 0o755).toBe(true);
+    } finally {
+      process.umask(prevUmask);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("repairs pre-existing 0700 webroot to 0755 under restrictive umask", async () => {
+    const root = await mkdtemp(join(tmpdir(), "submaint-acme-repair-"));
+    const webrootPath = join(root, "acme");
+    const wellKnown = join(webrootPath, ".well-known");
+    const challenge = join(wellKnown, "acme-challenge");
+    const prevUmask = process.umask(0o077);
+    try {
+      mkdirSync(challenge, { recursive: true, mode: 0o700 });
+      chmodSync(webrootPath, 0o700);
+      chmodSync(wellKnown, 0o700);
+      chmodSync(challenge, 0o700);
+
+      ensureSubscriptionAcmeWebroot(webrootPath);
+      expectAcmeDirsMode755(webrootPath);
+    } finally {
+      process.umask(prevUmask);
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("runSubscriptionCertMaintenance invokes webroot ensure on each tick", async () => {
+    const ensureSpy = spyOn(
+      await import("./subscriptionCertMaintenance"),
+      "ensureSubscriptionAcmeWebroot",
+    ).mockImplementation(() => {});
+    try {
+      const db = createDb();
+      await seedProfiles(db);
+      await seedRelayPair(db, 40);
+      const sshExec: SshExecFn = async () => ({ code: 0, stdout: "", stderr: "" });
+
+      await runSubscriptionCertMaintenance({
+        db,
+        masterKey,
+        sshExec,
+        readLocalPems: localPems(),
+      });
+      expect(ensureSpy).toHaveBeenCalled();
+    } finally {
+      ensureSpy.mockRestore();
+    }
   });
 });
 
