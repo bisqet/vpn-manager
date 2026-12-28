@@ -10,6 +10,7 @@ import { defaultPanelTransferDeps, type PanelTransferDeps } from "./panelTransfe
 import {
   buildStandbyTargetSnapshotSql,
   configureStandbyMirror,
+  standbySyncCooldownMs,
   switchPrimaryToStandby,
   syncStandbySnapshotOnce,
 } from "./standbySync";
@@ -247,6 +248,55 @@ describe("standbySync", () => {
     const synced = await syncStandbySnapshotOnce(db, deps);
     expect(synced.ok).toBe(true);
     expect(codeArchiveUploads).toBeGreaterThan(0);
+  });
+
+  test("standbySyncCooldownMs shortens wait after failed sync", () => {
+    const row = getPanelControlPlane(db);
+    row.standby_sync_interval_min = 15;
+    row.last_standby_sync_status = "error";
+    expect(standbySyncCooldownMs(row)).toBe(5 * 60_000);
+    row.standby_sync_interval_min = 3;
+    expect(standbySyncCooldownMs(row)).toBe(3 * 60_000);
+    row.last_standby_sync_status = "ok";
+    row.standby_sync_interval_min = 15;
+    expect(standbySyncCooldownMs(row)).toBe(15 * 60_000);
+  });
+
+  test("syncStandbySnapshotOnce retries transient SSH failure on machine-id read", async () => {
+    await configureStandbyMirror(db, deps, { targetProfileId: 1 });
+    let machineIdCalls = 0;
+    const happy = happySshExec();
+    const flakySsh: SshExecFn = async (args) => {
+      if (args.remoteScript.includes("cat /etc/machine-id")) {
+        machineIdCalls += 1;
+        if (machineIdCalls < 3) {
+          throw new Error("connect ETIMEDOUT");
+        }
+        return { code: 0, stdout: "remote-test-machine-id\n", stderr: "" };
+      }
+      return happy(args);
+    };
+    deps = { ...deps, sshExec: flakySsh };
+    const synced = await syncStandbySnapshotOnce(db, deps);
+    expect(synced.ok).toBe(true);
+    expect(machineIdCalls).toBe(3);
+  });
+
+  test("syncStandbySnapshotOnce does not retry SSH auth failure on machine-id read", async () => {
+    await configureStandbyMirror(db, deps, { targetProfileId: 1 });
+    let machineIdCalls = 0;
+    const happy = happySshExec();
+    const authFailSsh: SshExecFn = async (args) => {
+      if (args.remoteScript.includes("cat /etc/machine-id")) {
+        machineIdCalls += 1;
+        throw new Error("All configured authentication methods failed");
+      }
+      return happy(args);
+    };
+    deps = { ...deps, sshExec: authFailSsh };
+    const synced = await syncStandbySnapshotOnce(db, deps);
+    expect(synced.ok).toBe(false);
+    expect(machineIdCalls).toBe(1);
   });
 
   test("syncStandbySnapshotOnce fails when local revision cannot be resolved", async () => {
