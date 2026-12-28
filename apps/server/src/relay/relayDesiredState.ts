@@ -4,6 +4,7 @@ import { buildExitSubsSftpFiles } from "./relayExitSubsDeploy";
 import { isIsolatedRelayPair, isTieredIsolatedPair } from "./isolatedRelay";
 import { backboneLayout } from "./relayBackboneLayout";
 import { buildRelayRenderContext } from "./relayRenderContext";
+import { loadChainRoutingForRelayPair } from "./chainRoutingCompile";
 import { renderExitSidecarAuthFiles } from "./relaySidecarAuth";
 import { fetchRemoteFiles } from "./relayRemote";
 import type { SshExecFn } from "../vpn/sshExec";
@@ -232,12 +233,14 @@ export async function buildRelayDesiredState(opts: {
         renderCtx,
       });
     }
+    const chainRouting = loadChainRoutingForRelayPair(opts.db, opts.relayPairId);
     const sidecarFiles = renderExitSidecarAuthFiles({
       config: opts.config,
       secrets,
       subscribers: sidecarSubs,
       skipVisionSidecar: false,
       ctx: renderCtx,
+      exitRouting: chainRouting.exit,
     });
     exitDesired = { ...exitDesired, ...sidecarFiles };
     appendCdnFallbackExitFiles(exitDesired, opts.config, secrets, sidecarSubs);

@@ -1,8 +1,11 @@
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { Hono } from "hono";
+import { loadChainRouting } from "../relay/chainRoutingCompile";
+import { applyRoutingProfileToExitSidecars } from "../relay/relayRoutingExitApply";
 import { assertValidCidr } from "../rules/cidr";
 import { assertValidDomainRule, normalizeDomainSuffix } from "../rules/domain";
+import type { SshExecFn } from "../vpn/sshExec";
 
 type DefaultAction = "use_chain" | "direct" | "block";
 type MatchKind = "domain" | "cidr";
@@ -219,7 +222,10 @@ function getRoutingProfileById(db: Database, routingProfileId: number): RoutingP
   return mapRoutingProfile(rows);
 }
 
-export function routingRoutes(db: Database) {
+export function routingRoutes(
+  db: Database,
+  opts?: { masterKey?: Uint8Array; sshExec?: SshExecFn },
+) {
   const app = new Hono();
 
   app.get("/by-hop/:chainHopId", (c) => {
@@ -291,6 +297,47 @@ export function routingRoutes(db: Database) {
     }
 
     return c.json(getRoutingProfileById(db, routingProfileId)!);
+  });
+
+  app.post("/:routingProfileId/apply", async (c) => {
+    const routingProfileId = parseId(c.req.param("routingProfileId"));
+    if (routingProfileId === null) {
+      return c.json({ error: "Invalid routing profile id" }, 400);
+    }
+
+    const profile = getRoutingProfileById(db, routingProfileId);
+    if (!profile) {
+      return c.json({ error: "Routing profile not found" }, 404);
+    }
+
+  if (!isTerminalRoutingProfile(db, routingProfileId)) {
+      return c.json(
+        { error: "Apply to servers is only available for the exit (terminal) hop routing profile." },
+        400,
+      );
+    }
+
+    const masterKey = opts?.masterKey;
+    if (!masterKey) {
+      return c.json({ error: "Server master key is not configured" }, 500);
+    }
+
+    const compiled = loadChainRouting(db, profile.chainId);
+    try {
+      const result = await applyRoutingProfileToExitSidecars({
+        db,
+        masterKey,
+        chainId: profile.chainId,
+        exitRouting: compiled.exit,
+        sshExec: opts?.sshExec,
+      });
+      return c.json(result);
+    } catch (error) {
+      return c.json(
+        { error: error instanceof Error ? error.message : "Failed to apply routing to servers" },
+        502,
+      );
+    }
   });
 
   return app;

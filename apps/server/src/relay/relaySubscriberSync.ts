@@ -8,6 +8,7 @@ import {
   RELAY_SUBSCRIBER_XRAY_FIELD,
   updateRelaySubscriberArtifacts,
 } from "../db/relaySubscriberSecrets";
+import { loadChainRoutingForRelayPair } from "./chainRoutingCompile";
 import { buildRelaySubscriberArtifacts } from "./relayExitSubscriptionBuild";
 import { enrichRelaySubscriberArtifacts } from "./relaySubscriberRealityEnrich";
 import { decryptRelaySecrets } from "./relaySecretsCrypto";
@@ -78,6 +79,7 @@ export function refreshRelaySubscriberArtifactsInDb(opts: {
     return;
   }
 
+  const entryRouting = loadChainRoutingForRelayPair(opts.db, opts.relayPairId).entry;
   const built = enrichRelaySubscriberArtifacts(
     opts.config,
     opts.secrets,
@@ -86,6 +88,7 @@ export function refreshRelaySubscriberArtifactsInDb(opts: {
       displayName: sub.display_name,
       token: sub.token,
       amneziawgConfig: sub[RELAY_SUBSCRIBER_AMNEZIA_FIELD] ?? undefined,
+      entryRouting,
     }),
   );
   updateRelaySubscriberArtifacts(opts.db, opts.subId, {

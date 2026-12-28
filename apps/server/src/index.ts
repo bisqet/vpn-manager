@@ -103,7 +103,7 @@ export function createApp(
     chainsRoutes(db, { masterKey: env.masterKey, sshExec: options?.chains?.sshExec }),
   );
   authed.route("/protocol-profiles", protocolProfilesRoutes(db));
-  authed.route("/routing", routingRoutes(db));
+  authed.route("/routing", routingRoutes(db, { masterKey: env.masterKey, sshExec: options?.relay?.sshExec }));
   authed.route("/import", importRoutes(db, env));
   authed.route(
     "/settings",

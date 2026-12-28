@@ -1,3 +1,9 @@
+import {
+  applyChainRoutingToClash,
+  applyChainRoutingToSingbox,
+  applyChainRoutingToXray,
+  type HopRoutingProfile,
+} from "./chainRoutingCompile";
 import { patchClashRuDirect, patchSingboxRuDirect, patchXrayRuDirect } from "./routingPatch";
 
 /** sub.txt on disk: single base64 layer over plain share URL lines. */
@@ -30,14 +36,30 @@ export type SubscriptionBundleFiles = {
   "meta.json": string;
 };
 
-export function buildUserSubscriptionBundle(user: SubscriptionUserRecord): SubscriptionBundleFiles {
-  const xray = patchXrayRuDirect(user.xray as Parameters<typeof patchXrayRuDirect>[0]);
-  const singbox = patchSingboxRuDirect(user.singbox as Parameters<typeof patchSingboxRuDirect>[0]);
+export function buildUserSubscriptionBundle(
+  user: SubscriptionUserRecord,
+  opts?: { entryRouting?: HopRoutingProfile | null },
+): SubscriptionBundleFiles {
+  const entryRouting = opts?.entryRouting ?? null;
+  const xray = applyChainRoutingToXray(
+    patchXrayRuDirect(user.xray as Parameters<typeof patchXrayRuDirect>[0]) as Record<string, unknown>,
+    entryRouting,
+  );
+  const singbox = applyChainRoutingToSingbox(
+    patchSingboxRuDirect(user.singbox as Parameters<typeof patchSingboxRuDirect>[0]) as Record<string, unknown>,
+    entryRouting,
+  );
   const hiddify = user.hiddify
-    ? patchSingboxRuDirect(user.hiddify as Parameters<typeof patchSingboxRuDirect>[0])
+    ? applyChainRoutingToSingbox(
+        patchSingboxRuDirect(user.hiddify as Parameters<typeof patchSingboxRuDirect>[0]) as Record<string, unknown>,
+        entryRouting,
+      )
     : singbox;
   const clash = user.clash
-    ? patchClashRuDirect(user.clash as Parameters<typeof patchClashRuDirect>[0])
+    ? applyChainRoutingToClash(
+        patchClashRuDirect(user.clash as Parameters<typeof patchClashRuDirect>[0]) as Record<string, unknown>,
+        entryRouting,
+      )
     : undefined;
 
   const meta = {

@@ -58,6 +58,16 @@ function updateRoutingProfile(routingProfileId: number, payload: RoutingPatchPay
   });
 }
 
+type RoutingApplyResponse =
+  | { ok: true; appliedTo: "subscriptions_only"; message: string }
+  | { ok: true; appliedTo: "subscriptions_and_exit_sidecars"; reloadedUnits: string[] };
+
+function applyRoutingProfileToServers(routingProfileId: number) {
+  return apiFetch<RoutingApplyResponse>(`/api/routing/${routingProfileId}/apply`, {
+    method: "POST",
+  });
+}
+
 function getErrorMessage(error: unknown) {
   if (error instanceof ApiError) {
     return error.message;
@@ -133,6 +143,7 @@ export default function RoutingPage() {
   const [ruleRows, setRuleRows] = useState<RuleRow[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [applyMessage, setApplyMessage] = useState<string | null>(null);
 
   const chains = chainsQuery.data ?? [];
   const selectedChain = chains.find((chain) => chain.id === selectedChainId) ?? null;
@@ -236,6 +247,19 @@ export default function RoutingPage() {
     });
   }, [isTerminalHop, selectedChainHopId, selectedChain]);
 
+  const applyMutation = useMutation({
+    mutationFn: (id: number) => applyRoutingProfileToServers(id),
+    onSuccess: (result) => {
+      if (result.appliedTo === "subscriptions_only") {
+        setApplyMessage(result.message);
+      } else {
+        setApplyMessage(
+          `Exit sidecars reloaded (${result.reloadedUnits.join(", ") || "no units listed"}).`,
+        );
+      }
+    },
+  });
+
   const saveMutation = useMutation({
     mutationFn: ({ id, payload }: { id: number; payload: RoutingPatchPayload }) =>
       updateRoutingProfile(id, payload),
@@ -272,6 +296,7 @@ export default function RoutingPage() {
   function clearFeedback() {
     setFormError(null);
     setSaveMessage(null);
+    setApplyMessage(null);
   }
 
   function handleChainChange(chainId: string) {
@@ -352,7 +377,7 @@ export default function RoutingPage() {
   }
 
   const mutationError = saveMutation.error;
-  const isSaving = saveMutation.isPending;
+  const isSaving = saveMutation.isPending || applyMutation.isPending;
 
   return (
     <section className="vm-card" style={cardStyle}>
@@ -361,7 +386,9 @@ export default function RoutingPage() {
         <h2 style={pageTitleStyle}>Routing rules editor</h2>
         <p style={helperTextStyle}>
           Choose a chain and hop, define default handling for that hop, and add ordered domain or
-          CIDR overrides.
+          CIDR overrides. Entry-hop rules apply to client subscriptions on refresh (they override
+          built-in RU-direct). Exit-hop rules apply on exit server sidecars after you save and use
+          Apply to servers.
         </p>
       </div>
 
@@ -419,6 +446,14 @@ export default function RoutingPage() {
                   : (routingProfileQuery.data?.name ?? "Loading routing profile...")}
               </div>
             </div>
+          ) : null}
+
+          {selectedHop ? (
+            <p style={helperTextStyle}>
+              {isTerminalHop
+                ? "Exit hop: enforced on exit server sidecars (Xray, sing-box TUIC/AnyTLS, Hysteria2) when you apply to servers."
+                : "Entry hop: applied to client subscriptions (Xray, sing-box/Hiddify, Clash) immediately when users refresh, with priority over built-in RU-direct."}
+            </p>
           ) : null}
 
           {selectedChain && selectedChain.hops.length === 0 ? (
@@ -583,7 +618,11 @@ export default function RoutingPage() {
 
           {formError ? <div style={errorStyle}>{formError}</div> : null}
           {mutationError ? <div style={errorStyle}>{getErrorMessage(mutationError)}</div> : null}
+          {applyMutation.error ? (
+            <div style={errorStyle}>{getErrorMessage(applyMutation.error)}</div>
+          ) : null}
           {saveMessage ? <div style={successStyle}>{saveMessage}</div> : null}
+          {applyMessage ? <div style={successStyle}>{applyMessage}</div> : null}
 
           <div style={editorActionsStyle}>
             <button
@@ -604,8 +643,21 @@ export default function RoutingPage() {
               style={primaryButtonStyle}
               type="submit"
             >
-              {isSaving ? "Saving..." : "Save changes"}
+              {saveMutation.isPending ? "Saving..." : "Save changes"}
             </button>
+            {isTerminalHop && routingProfileId !== null ? (
+              <button
+                disabled={isSaving || applyMutation.isPending}
+                onClick={() => {
+                  clearFeedback();
+                  void applyMutation.mutateAsync(routingProfileId);
+                }}
+                style={secondaryButtonStyle}
+                type="button"
+              >
+                {applyMutation.isPending ? "Applying..." : "Apply to servers"}
+              </button>
+            ) : null}
           </div>
         </form>
       )}

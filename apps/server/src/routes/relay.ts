@@ -7,6 +7,7 @@ import { renderEntryRelayFiles, renderExitRelayFiles } from "../relay/renderRela
 import { ensureVisionRealityMaterial, generateRelayPairSecrets, randomToken } from "../relay/keys";
 import { ensureRelaySecretsForRender } from "../relay/relayDesiredState";
 import { buildRelaySubscriptionUrl } from "../relay/relaySubscriptionUrl";
+import { loadChainRoutingForRelayPair } from "../relay/chainRoutingCompile";
 import { buildRelaySubscriberArtifacts } from "../relay/relayExitSubscriptionBuild";
 import { enrichRelaySubscriberArtifacts } from "../relay/relaySubscriberRealityEnrich";
 import { decryptRelaySecrets, encryptRelaySecrets } from "../relay/relaySecretsCrypto";
@@ -912,6 +913,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     }
     const customXray = (body as { xray?: unknown }).xray;
     const customLinks = (body as { linksB64Lines?: string }).linksB64Lines;
+    const entryRouting = loadChainRoutingForRelayPair(db, id).entry;
     const built =
       customXray || customLinks
         ? null
@@ -923,6 +925,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
               displayName,
               token,
               amneziawgConfig: (body as { amneziawgConfig?: string }).amneziawgConfig,
+              entryRouting,
             }),
           );
     const links = customLinks ?? built?.linksB64Lines ?? "";

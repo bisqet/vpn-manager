@@ -15,6 +15,7 @@ import StandbyBanner from "./components/StandbyBanner";
 const navItems = [
   { path: "/vpns", label: "Servers" },
   { path: "/chains", label: "Chains" },
+  { path: "/routing", label: "Routing" },
   { path: "/profiles", label: "Profiles" },
   { path: "/users", label: "Users" },
   { path: "/settings", label: "Settings" },

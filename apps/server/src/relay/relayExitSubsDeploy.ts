@@ -16,6 +16,7 @@ import {
   RELAY_SUBSCRIBER_XRAY_FIELD,
   updateRelaySubscriberArtifactsByPairAndToken,
 } from "../db/relaySubscriberSecrets";
+import { loadChainRoutingForRelayPair } from "./chainRoutingCompile";
 import { renderExitSidecarAuthFiles } from "./relaySidecarAuth";
 import { listRelaySubscribers } from "./relaySubscriberDb";
 import { renderExitSubsUsersJson } from "./relaySubsExitSync";
@@ -166,12 +167,14 @@ export async function buildExitDeploySftpFiles(input: {
       : undefined);
   const subsList = listRelaySubscribers(input.db, input.relayPairId);
   const sidecarSubs = subsList.map((s) => ({ token: s.token, disabled: s.disabled === 1 }));
+  const chainRouting = loadChainRoutingForRelayPair(input.db, input.relayPairId);
   const files = renderExitSidecarAuthFiles({
     config: input.config,
     secrets,
     subscribers: sidecarSubs,
     skipVisionSidecar: input.skipVisionSidecar,
     ctx: renderCtx,
+    exitRouting: chainRouting.exit,
   });
   const subsTree = await buildExitSubsSftpFiles({ ...input, secrets, onHostFiles: input.onHostFiles, renderCtx });
   if (!isIsolatedRelayPair(input.config)) {
@@ -213,6 +216,7 @@ export async function buildExitSubsSftpFiles(input: {
     traffic_expire: row.traffic_expire,
   }));
 
+  const chainRouting = loadChainRoutingForRelayPair(input.db, input.relayPairId);
   const awgKeys = await ensureAwgServerKeys({
     serverPrivateKeyB64: input.secrets.awgServerPrivateKeyB64,
     serverPublicKeyB64: input.secrets.awgServerPublicKeyB64,
@@ -328,6 +332,7 @@ export async function buildExitSubsSftpFiles(input: {
           displayName: row.display_name,
           token: row.token,
           amneziawgConfig: awg ?? undefined,
+          entryRouting: chainRouting.entry,
         }),
       );
       if (!links || legacyLinks) {
@@ -351,18 +356,21 @@ export async function buildExitSubsSftpFiles(input: {
     const liveMeta = skipAdoptedSubsTree
       ? null
       : trafficFromHostMeta(input.onHostFiles, base);
-    const bundle = buildUserSubscriptionBundle({
-      name: row.display_name,
-      token: row.token,
-      upload: liveMeta?.upload ?? row.traffic_upload ?? 0,
-      download: liveMeta?.download ?? row.traffic_download ?? 0,
-      total: liveMeta?.total ?? row.traffic_total ?? 0,
-      expire: liveMeta?.expire ?? row.traffic_expire ?? 0,
-      subTxtBody: rebuiltLinksB64 ?? row.linksB64 ?? encodeSubTxtBody(links),
-      xray: JSON.parse(xrayText || "{}") as Record<string, unknown>,
-      singbox: JSON.parse(singText || "{}") as Record<string, unknown>,
-      clash: clashText ? (JSON.parse(clashText) as Record<string, unknown>) : undefined,
-    });
+    const bundle = buildUserSubscriptionBundle(
+      {
+        name: row.display_name,
+        token: row.token,
+        upload: liveMeta?.upload ?? row.traffic_upload ?? 0,
+        download: liveMeta?.download ?? row.traffic_download ?? 0,
+        total: liveMeta?.total ?? row.traffic_total ?? 0,
+        expire: liveMeta?.expire ?? row.traffic_expire ?? 0,
+        subTxtBody: rebuiltLinksB64 ?? row.linksB64 ?? encodeSubTxtBody(links),
+        xray: JSON.parse(xrayText || "{}") as Record<string, unknown>,
+        singbox: JSON.parse(singText || "{}") as Record<string, unknown>,
+        clash: clashText ? (JSON.parse(clashText) as Record<string, unknown>) : undefined,
+      },
+      { entryRouting: chainRouting.entry },
+    );
     files[`${base}/sub.txt`] = bundle["sub.txt"] + "\n";
     files[`${base}/meta.json`] = bundle["meta.json"] + "\n";
     files[`${base}/singbox.json`] = bundle["singbox.json"] + "\n";

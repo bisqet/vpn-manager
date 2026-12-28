@@ -4,6 +4,14 @@ import { getVpnUserWithTokenBySubscriptionToken } from "../db/vpnUserTokens";
 import { decryptRelaySecrets } from "../relay/relaySecretsCrypto";
 import { buildRelaySubscriberArtifacts, buildXrayLeastLoadBalancer } from "../relay/relayExitSubscriptionBuild";
 import { enrichRelaySubscriberArtifacts } from "../relay/relaySubscriberRealityEnrich";
+import {
+  applyChainRoutingToClash,
+  applyChainRoutingToSingbox,
+  applyChainRoutingToXray,
+  hopRoutingHasSubscriptionEffect,
+  loadChainRouting,
+  type HopRoutingProfile,
+} from "../relay/chainRoutingCompile";
 import { patchClashRuDirect, patchSingboxRuDirect, patchXrayRuDirect } from "../relay/routingPatch";
 import { encodeSubTxtBody } from "../relay/subscriptionBuild";
 import {
@@ -128,6 +136,7 @@ export async function renderUnifiedUserSubscription(input: {
   let totalTraffic = 0;
   let maxExpire = 0;
   let includedChains = 0;
+  let primaryEntryRouting: HopRoutingProfile | null = null;
 
   for (let idx = 0; idx < rows.length; idx++) {
     const row = rows[idx]!;
@@ -183,6 +192,12 @@ export async function renderUnifiedUserSubscription(input: {
       const lines = decodePlainShareLines(built.linksB64Lines);
       allShareLines.push(...lines);
       includedChains += 1;
+      if (primaryEntryRouting === null) {
+        const candidate = loadChainRouting(db, row.chain_id).entry;
+        if (hopRoutingHasSubscriptionEffect(candidate)) {
+          primaryEntryRouting = candidate;
+        }
+      }
 
       const clashProxies = (built.clash.proxies as Record<string, unknown>[] | undefined) ?? [];
       for (const proxy of clashProxies) {
@@ -288,7 +303,7 @@ export async function renderUnifiedUserSubscription(input: {
       return b64LinkListResult();
     }
     const proxyNames = allClashProxies.map((p) => String(p.name));
-    const clashDoc = patchClashRuDirect({
+    let clashDoc = patchClashRuDirect({
       dns: { enable: true, nameserver: ["1.1.1.1"] },
       rules: [proxyNames.length > 0 ? "MATCH,select" : "MATCH,DIRECT"],
       proxies: allClashProxies,
@@ -310,7 +325,10 @@ export async function renderUnifiedUserSubscription(input: {
               },
             ]
           : [],
-    });
+    }) as Record<string, unknown>;
+    if (primaryEntryRouting) {
+      clashDoc = applyChainRoutingToClash(clashDoc, primaryEntryRouting);
+    }
     return {
       format,
       contentType: SUBSCRIPTION_FORMAT_FILES.clash.contentType,
@@ -349,11 +367,14 @@ export async function renderUnifiedUserSubscription(input: {
       );
     }
     outbounds.push(...srcOutbounds, { type: "direct", tag: "direct" });
-    const singboxDoc = patchSingboxRuDirect({
+    let singboxDoc = patchSingboxRuDirect({
       dns: { servers: [{ tag: "local", address: "1.1.1.1" }], rules: [] },
       outbounds,
       route: { rules: [], final: srcProxyTags.length > 0 ? "select" : "direct" },
-    });
+    }) as Record<string, unknown>;
+    if (primaryEntryRouting) {
+      singboxDoc = applyChainRoutingToSingbox(singboxDoc, primaryEntryRouting);
+    }
     return {
       format,
       contentType: SUBSCRIPTION_FORMAT_FILES[format].contentType,
@@ -374,7 +395,7 @@ export async function renderUnifiedUserSubscription(input: {
     ...allXrayOutbounds,
     { tag: "direct", protocol: "freedom" },
   ];
-  const xrayDoc = patchXrayRuDirect({
+  let xrayDoc = patchXrayRuDirect({
     log: {},
     dns: { servers: [{ address: "1.1.1.1" }] },
     inbounds: [{ tag: "socks-in", port: 10808, listen: "127.0.0.1", protocol: "socks" }],
@@ -394,7 +415,10 @@ export async function renderUnifiedUserSubscription(input: {
             probeInterval: "30s",
           }
         : undefined,
-  });
+  }) as Record<string, unknown>;
+  if (primaryEntryRouting) {
+    xrayDoc = applyChainRoutingToXray(xrayDoc, primaryEntryRouting);
+  }
 
   return {
     format,

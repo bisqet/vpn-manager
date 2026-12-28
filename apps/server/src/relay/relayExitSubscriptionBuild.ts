@@ -1,6 +1,7 @@
 import { normalizeVlessUuid } from "./relayPanelClientMerge";
 import { pickSubscriptionFormat } from "./subscriptionUa";
 import { buildUserSubscriptionBundle, encodeSubTxtBody } from "./subscriptionBuild";
+import type { HopRoutingProfile } from "./chainRoutingCompile";
 import { patchSingboxRuDirect, patchXrayRuDirect } from "./routingPatch";
 import { applyCdnFallbackToSubscriberArtifacts } from "./cdnFallback/subscription";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
@@ -27,6 +28,8 @@ export type RelaySubscriberBuildInput = {
   amneziawgConfig?: string;
   /** When set, only these protocol profiles are included in generated client artifacts. */
   profileKindFilter?: ReadonlySet<RelayProfileKind>;
+  /** Entry-hop routing profile applied to client subscription configs. */
+  entryRouting?: HopRoutingProfile | null;
 };
 
 export type RelaySubscriberArtifacts = {
@@ -453,18 +456,21 @@ export function buildRelaySubscriberArtifacts(
     singbox: patchedSing as Record<string, unknown>,
     clash: patchedClash as Record<string, unknown>,
     amneziawgConfig: input.amneziawgConfig ?? null,
-    bundle: buildUserSubscriptionBundle({
-      name: input.displayName,
-      token: input.token,
-      upload: input.trafficUpload ?? 0,
-      download: input.trafficDownload ?? 0,
-      total: input.trafficTotal ?? 0,
-      expire: input.trafficExpire ?? 0,
-      subTxtBody: linksB64Lines,
-      xray: patchedXray,
-      singbox: patchedSing,
-      clash: patchedClash,
-    }),
+    bundle: buildUserSubscriptionBundle(
+      {
+        name: input.displayName,
+        token: input.token,
+        upload: input.trafficUpload ?? 0,
+        download: input.trafficDownload ?? 0,
+        total: input.trafficTotal ?? 0,
+        expire: input.trafficExpire ?? 0,
+        subTxtBody: linksB64Lines,
+        xray: patchedXray,
+        singbox: patchedSing,
+        clash: patchedClash,
+      },
+      { entryRouting: input.entryRouting ?? null },
+    ),
   };
 
   return applyCdnFallbackToSubscriberArtifacts(config, _secrets, input, baseArtifacts, filter);
