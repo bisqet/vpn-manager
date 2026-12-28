@@ -1,13 +1,14 @@
 // @ts-expect-error TS7016 -- ssh2 has no bundled declarations in this workspace
 import { Client } from "ssh2";
 import { buildSsh2ConnectOptions } from "./ssh2ConnectOptions";
+import type { DecodedSshCredential } from "./sshCredential";
 import { collectSshExecStreamOutput, type ExecStreamLike } from "./sshExecStream";
 
 export type SshExecArgs = {
   host: string;
   port: number;
   user: string;
-  password: string;
+  credential: DecodedSshCredential;
   remoteScript: string;
   timeoutMs: number;
   /** SSH handshake ready timeout (defaults to min(60s, timeoutMs)). */
@@ -80,7 +81,7 @@ export function buildSshExecUsingSpawn(): SshExecFn {
           host: args.host,
           port: args.port,
           username: args.user,
-          password: args.password,
+          credential: args.credential,
           knownHostsFile: args.knownHostsFile,
           readyTimeoutMs: readyCap,
         }),

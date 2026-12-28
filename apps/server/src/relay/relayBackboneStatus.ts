@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { decryptVpnPassword } from "../crypto/vpnSecret";
+import { decryptSshCredential } from "../vpn/sshCredential";
 import {
   buildProfileSshTarget,
   execSshWithMgmtTunnelFallback,
@@ -57,7 +57,7 @@ export async function fetchRelayBackboneChainStatus(opts: {
       [number]
     >("SELECT host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce FROM vpn_profiles WHERE id = ?")
     .get(row.entry_profile_id)!;
-  const password = await decryptVpnPassword(opts.masterKey, p.ssh_password_ciphertext, p.ssh_password_nonce);
+  const credential = await decryptSshCredential(opts.masterKey, p.ssh_password_ciphertext, p.ssh_password_nonce);
   const endpoint = await resolveProfileSshEndpoint(opts.db, row.entry_profile_id, {
     host: p.host,
     port: p.ssh_port,
@@ -66,7 +66,7 @@ export async function fetchRelayBackboneChainStatus(opts: {
     host: p.host,
     port: p.ssh_port,
     user: p.ssh_user,
-    password,
+    credential,
   });
 
   const renderCtx = config.allocatedPorts

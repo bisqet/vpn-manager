@@ -151,7 +151,7 @@ function openHandlers(ws: FakeWs): {
   FakeClient.lastInstance = null;
   const handlers = createProfileSshWebSocketHandlers({
     row: ROW,
-    sshPassword: "hunter2",
+    sshCredential: { kind: "password", password: "hunter2" },
     env: {},
     // Cast needed because FakeClient doesn't exactly satisfy typeof Client
     ClientImpl: FakeClient as unknown as typeof import("ssh2").Client,

@@ -12,7 +12,7 @@ describe("SshExecFn injection", () => {
       host: "10.0.0.1",
       port: 22,
       user: "root",
-      password: "x",
+      credential: { kind: "password", password: "x" },
       remoteScript: "echo hi",
       timeoutMs: 1000,
     });

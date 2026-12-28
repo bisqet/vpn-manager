@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { decryptVpnPassword } from "../crypto/vpnSecret";
+import { decryptSshCredential, type DecodedSshCredential } from "./sshCredential";
 import { resolveProfileSshEndpoint } from "./mgmtTunnelTransport";
 
 export type ProfileSshRow = {
@@ -20,7 +20,7 @@ export type ResolveProfileSshTerminalArgs = {
 };
 
 export type ResolveProfileSshTerminalResult =
-  | { ok: true; row: ProfileSshRow; sshPassword: string }
+  | { ok: true; row: ProfileSshRow; sshCredential: DecodedSshCredential }
   | { ok: false; status: 400 | 401 | 403 | 404 };
 
 export async function resolveProfileSshTerminal(
@@ -48,7 +48,7 @@ export async function resolveProfileSshTerminal(
     return { ok: false, status: 404 };
   }
 
-  const sshPassword = await decryptVpnPassword(
+  const sshCredential = await decryptSshCredential(
     args.masterKey,
     row.ssh_password_ciphertext,
     row.ssh_password_nonce,
@@ -62,6 +62,6 @@ export async function resolveProfileSshTerminal(
   return {
     ok: true,
     row: { ...row, host: endpoint.host, ssh_port: endpoint.port },
-    sshPassword,
+    sshCredential,
   };
 }

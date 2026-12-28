@@ -36,6 +36,7 @@ import {
   REPOINT_BANNER_WAIT_MS,
   type TunnelExecFn,
   type TunnelNodeCredentials,
+  storedPlaintextFromCredential,
 } from "./tunnelLocalRepointSsh";
 
 export type RepointMgmtTunnelResult = {
@@ -64,7 +65,7 @@ async function copyXrayToTargetIfMissing(
     host: ssh.host,
     port: ssh.port,
     user: ssh.user,
-    password: ssh.password,
+    credential: ssh.credential,
     remoteScript: `command -v xray >/dev/null 2>&1 || test -x /usr/local/bin/xray && echo HAS=1 || echo HAS=0`,
     timeoutMs: 30_000,
   });
@@ -411,7 +412,7 @@ export async function repointMgmtTunnels(opts: {
       const scheduleConn = await resolveProfileSshConnection(opts.db, opts.masterKey, t.profile_id);
       const nodeCreds: TunnelNodeCredentials = {
         user: scheduleConn.user,
-        password: scheduleConn.password,
+        password: storedPlaintextFromCredential(scheduleConn.credential),
       };
       const localPort = t.local_port;
       const bridgeConfig = renderMgmtBridgeXrayConfig({

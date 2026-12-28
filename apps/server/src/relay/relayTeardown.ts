@@ -932,7 +932,7 @@ export function parseTeardownOutput(stdout: string, stderr: string): TeardownSum
  */
 export async function runHostTeardown(args: {
   profile: { id: number; label: string; host: string; sshPort: number; sshUser: string };
-  password: string;
+  credential: import("../vpn/sshCredential").DecodedSshCredential;
   script: string;
   side?: TeardownSide;
   sshExec: SshExecFn;
@@ -944,7 +944,7 @@ export async function runHostTeardown(args: {
       host: args.profile.host,
       port: args.profile.sshPort,
       user: args.profile.sshUser,
-      password: args.password,
+      credential: args.credential,
       remoteScript: args.script,
       timeoutMs: args.timeoutMs ?? 60_000,
       ...(args.knownHostsFile ? { knownHostsFile: args.knownHostsFile } : {}),

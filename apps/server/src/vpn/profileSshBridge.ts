@@ -2,6 +2,7 @@
 import { Client } from "ssh2";
 import type { WSContext } from "hono/ws";
 import { buildSsh2ConnectOptions } from "./ssh2ConnectOptions";
+import type { DecodedSshCredential } from "./sshCredential";
 
 const IDLE_TIMEOUT_MS = 45 * 60 * 1000;
 
@@ -20,7 +21,7 @@ function webSocketCloseReasonFromError(err: Error, fallback: string): string {
 
 export function createProfileSshWebSocketHandlers(options: {
   row: { host: string; ssh_port: number; ssh_user: string };
-  sshPassword: string;
+  sshCredential: DecodedSshCredential;
   env: { sshKnownHostsFile?: string };
   ClientImpl?: typeof Client;
 }): {
@@ -28,7 +29,7 @@ export function createProfileSshWebSocketHandlers(options: {
   onMessage: (evt: MessageEvent, ws: WSContext) => void;
   onClose: (evt: CloseEvent, ws: WSContext) => void;
 } {
-  const { row, sshPassword, env, ClientImpl } = options;
+  const { row, sshCredential, env, ClientImpl } = options;
 
   const state: {
     conn: InstanceType<typeof Client> | null;
@@ -128,7 +129,7 @@ export function createProfileSshWebSocketHandlers(options: {
           host: row.host,
           port: row.ssh_port,
           username: row.ssh_user,
-          password: sshPassword,
+          credential: sshCredential,
           knownHostsFile: env.sshKnownHostsFile,
           readyTimeoutMs: 30_000,
         }),

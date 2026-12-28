@@ -75,8 +75,8 @@ export async function buildRelayDesiredState(opts: {
   config: RelayPairConfig;
   secrets: RelayPairSecrets;
   sshExec: SshExecFn;
-  entryConn: { host: string; port: number; user: string; password: string; timeoutMs?: number };
-  exitConn: { host: string; port: number; user: string; password: string; timeoutMs?: number };
+  entryConn: { host: string; port: number; user: string; credential: import("../vpn/sshCredential").DecodedSshCredential; timeoutMs?: number };
+  exitConn: { host: string; port: number; user: string; credential: import("../vpn/sshCredential").DecodedSshCredential; timeoutMs?: number };
   entryTarget?: ProfileSshTarget;
   exitTarget?: ProfileSshTarget;
   /** When set, apply subscriber-specific file patches (never for import/diff noop). */

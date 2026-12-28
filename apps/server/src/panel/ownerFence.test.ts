@@ -16,7 +16,7 @@ describe("ownerFence", () => {
     host: "198.51.100.10",
     port: 22,
     user: "root",
-    password: "test",
+    credential: { kind: "password", password: "test" },
     viaTunnel: false,
     direct: { host: "198.51.100.10", port: 22 },
   };

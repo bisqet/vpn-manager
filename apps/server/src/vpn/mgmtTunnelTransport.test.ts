@@ -15,7 +15,12 @@ describe("mgmtTunnelTransport SSH fallback", () => {
       transport: "vless-reality",
       viaTunnel: true,
     },
-    { host: "198.51.100.10", port: 22, user: "root", password: "pw" },
+    {
+      host: "198.51.100.10",
+      port: 22,
+      user: "root",
+      credential: { kind: "password", password: "pw" },
+    },
   );
 
   test("falls back to direct SSH on Connection lost before handshake", async () => {

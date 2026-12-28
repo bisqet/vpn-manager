@@ -1,3 +1,4 @@
+import type { DecodedSshCredential } from "../vpn/sshCredential";
 import type { SshExecFn } from "../vpn/sshExec";
 
 /** Must be a single literal — passed to `bash -s` on the remote. */
@@ -7,7 +8,7 @@ export type RunXuiUfwSyncArgs = {
   host: string;
   port: number;
   user: string;
-  password: string;
+  credential: DecodedSshCredential;
   knownHostsFile?: string | null;
   sshExec: SshExecFn;
   timeoutMs: number;
@@ -35,7 +36,7 @@ export async function runXuiUfwSyncWithRetries(args: RunXuiUfwSyncArgs): Promise
       host: args.host,
       port: args.port,
       user: args.user,
-      password: args.password,
+      credential: args.credential,
       remoteScript: UFW_SYNC_REMOTE_BODY,
       timeoutMs: args.timeoutMs,
       knownHostsFile: args.knownHostsFile ?? undefined,

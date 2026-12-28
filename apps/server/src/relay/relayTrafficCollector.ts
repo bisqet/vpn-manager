@@ -4,7 +4,7 @@ import {
   listRelaySubscriberTokensForPair,
   listRelaySubscriberTrafficMeta,
 } from "../db/relaySubscriberSecrets";
-import { decryptVpnPassword } from "../crypto/vpnSecret";
+import { decryptSshCredential } from "../vpn/sshCredential";
 import {
   buildProfileSshTarget,
   execSshWithMgmtTunnelFallback,
@@ -36,6 +36,7 @@ import {
 } from "../observability/onChainRelayIngest";
 import { isPrimaryPanel } from "../panel/controlPlaneDb";
 import { findVpnUserIdBySubscriptionToken } from "../db/vpnUserTokens";
+import { reconcileUserLimits } from "../users/userLimitEnforcement";
 
 export type TrafficDelta = {
   upload: number;
@@ -535,7 +536,7 @@ async function loadProfileSshConn(
     )
     .get(profileId);
   if (!row) return null;
-  const password = await decryptVpnPassword(
+  const credential = await decryptSshCredential(
     masterKey,
     row.ssh_password_ciphertext,
     row.ssh_password_nonce,
@@ -545,7 +546,7 @@ async function loadProfileSshConn(
     host: row.host,
     port: row.ssh_port,
     user: row.ssh_user,
-    password,
+    credential,
   });
 }
 
@@ -947,6 +948,18 @@ export function startTrafficStatsCollector(opts: {
         err instanceof Error ? err.message : String(err),
       );
     } finally {
+      try {
+        await reconcileUserLimits({
+          db: opts.db,
+          masterKey: opts.masterKey,
+          sshExec: opts.sshExec,
+        });
+      } catch (err) {
+        console.warn(
+          "[relay-traffic] user limit reconcile failed:",
+          err instanceof Error ? err.message : String(err),
+        );
+      }
       collectorInFlight = false;
     }
   };

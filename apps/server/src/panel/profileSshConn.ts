@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { decryptVpnPassword } from "../crypto/vpnSecret";
+import { decryptSshCredential } from "../vpn/sshCredential";
 import {
   buildProfileSshTarget,
   resolveProfileSshEndpoint,
@@ -36,7 +36,7 @@ export async function resolveProfileSshConnection(
   if (!p) {
     throw new Error("Profile not found");
   }
-  const password = await decryptVpnPassword(
+  const credential = await decryptSshCredential(
     masterKey,
     p.ssh_password_ciphertext,
     p.ssh_password_nonce,
@@ -51,6 +51,6 @@ export async function resolveProfileSshConnection(
     host: p.host,
     port: p.ssh_port,
     user: p.ssh_user,
-    password,
+    credential,
   });
 }

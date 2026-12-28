@@ -6,6 +6,7 @@
  */
 import { readFileSync } from "node:fs";
 import type { SshExecResult } from "../src/vpn/sshExec";
+import { decodeSshCredential } from "../src/vpn/sshCredential";
 import { buildSshExecUsingSpawn } from "../src/vpn/sshExec";
 
 type TunnelSshStdin = {
@@ -26,7 +27,7 @@ try {
     host: input.host ?? "127.0.0.1",
     port: input.port,
     user: input.user,
-    password: input.password,
+    credential: decodeSshCredential(input.password),
     remoteScript: input.script,
     timeoutMs: input.timeoutMs ?? 60_000,
   });

@@ -16,6 +16,7 @@ export type VpnProfile = {
   host: string;
   sshPort: number;
   sshUser: string;
+  sshAuthMethod?: "password" | "key";
   serverStatus: ServerReachabilityStatus;
   serverLatencyMs: number | null;
   serverStatusError: string | null;
@@ -49,12 +50,17 @@ type CheckAllProfilesResponse = {
   profiles: VpnProfile[];
 };
 
+type SshAuthMethodForm = "password" | "key";
+
 type ProfileFormValues = {
   label: string;
   host: string;
   sshPort: string;
   sshUser: string;
+  sshAuthMethod: SshAuthMethodForm;
   sshPassword: string;
+  sshPrivateKey: string;
+  sshKeyPassphrase: string;
   networkEnvironment: "auto" | "free" | "censored";
 };
 
@@ -64,6 +70,8 @@ type ValidatedProfilePayload = {
   sshPort: number;
   sshUser: string;
   sshPassword?: string;
+  sshPrivateKey?: string;
+  sshKeyPassphrase?: string;
   networkEnvironment: "auto" | "free" | "censored";
 };
 
@@ -82,14 +90,7 @@ function fetchProfiles() {
   return apiFetch<VpnProfile[]>("/api/profiles");
 }
 
-function createProfile(payload: {
-  label: string;
-  host: string;
-  sshPort: number;
-  sshUser: string;
-  sshPassword: string;
-  networkEnvironment?: "auto" | "free" | "censored";
-}) {
+function createProfile(payload: ValidatedProfilePayload & { sshPassword?: string; sshPrivateKey?: string }) {
   return apiFetch<VpnProfile>("/api/profiles", {
     method: "POST",
     body: payload,
@@ -162,7 +163,10 @@ function getInitialValues(modalState: ModalState): ProfileFormValues {
       host: modalState.profile.host,
       sshPort: String(modalState.profile.sshPort),
       sshUser: modalState.profile.sshUser,
+      sshAuthMethod: modalState.profile.sshAuthMethod ?? "password",
       sshPassword: "",
+      sshPrivateKey: "",
+      sshKeyPassphrase: "",
       networkEnvironment: modalState.profile.networkEnvironment ?? "auto",
     };
   }
@@ -172,7 +176,10 @@ function getInitialValues(modalState: ModalState): ProfileFormValues {
     host: "",
     sshPort: "22",
     sshUser: "root",
+    sshAuthMethod: "password",
     sshPassword: "",
+    sshPrivateKey: "",
+    sshKeyPassphrase: "",
     networkEnvironment: "auto",
   };
 }
@@ -215,8 +222,17 @@ function validateFormValues(
     return { error: "SSH user is required." };
   }
 
-  if (mode === "create" && !values.sshPassword) {
-    return { error: "SSH password is required." };
+  if (mode === "create") {
+    if (values.sshAuthMethod === "password" && !values.sshPassword) {
+      return { error: "SSH password is required." };
+    }
+    if (values.sshAuthMethod === "key" && !values.sshPrivateKey.trim()) {
+      return { error: "SSH private key is required." };
+    }
+  } else if (values.sshAuthMethod === "password" && values.sshPassword) {
+    /* optional update */
+  } else if (values.sshAuthMethod === "key" && values.sshPrivateKey.trim()) {
+    /* optional update */
   }
 
   const payload: ValidatedProfilePayload = {
@@ -227,8 +243,18 @@ function validateFormValues(
     networkEnvironment: values.networkEnvironment,
   };
 
-  if (values.sshPassword) {
-    payload.sshPassword = values.sshPassword;
+  if (values.sshAuthMethod === "password") {
+    if (values.sshPassword) {
+      payload.sshPassword = values.sshPassword;
+    }
+  } else {
+    const key = values.sshPrivateKey.trim();
+    if (key) {
+      payload.sshPrivateKey = key;
+      if (values.sshKeyPassphrase) {
+        payload.sshKeyPassphrase = values.sshKeyPassphrase;
+      }
+    }
   }
 
   return { payload };
@@ -533,7 +559,10 @@ export default function VpnsPage() {
     host: "",
     sshPort: "22",
     sshUser: "root",
+    sshAuthMethod: "password",
     sshPassword: "",
+    sshPrivateKey: "",
+    sshKeyPassphrase: "",
     networkEnvironment: "auto",
   });
   const [formError, setFormError] = useState<string | null>(null);
@@ -699,14 +728,7 @@ export default function VpnsPage() {
     setFormError(null);
 
     if (modalState.mode === "create") {
-      await createMutation.mutateAsync({
-        label: validated.payload.label,
-        host: validated.payload.host,
-        sshPort: validated.payload.sshPort,
-        sshUser: validated.payload.sshUser,
-        sshPassword: validated.payload.sshPassword!,
-        networkEnvironment: validated.payload.networkEnvironment,
-      });
+      await createMutation.mutateAsync(validated.payload);
       return;
     }
 
@@ -1077,16 +1099,65 @@ export default function VpnsPage() {
               </div>
 
               <label style={labelStyle}>
-                SSH password {modalState.mode === "edit" ? "(optional)" : ""}
-                <input
-                  onChange={(event) =>
-                    setFormValues((current) => ({ ...current, sshPassword: event.target.value }))
-                  }
+                SSH authentication
+                <select
                   style={inputStyle}
-                  type="password"
-                  value={formValues.sshPassword}
-                />
+                  value={formValues.sshAuthMethod}
+                  onChange={(event) =>
+                    setFormValues((current) => ({
+                      ...current,
+                      sshAuthMethod: event.target.value as SshAuthMethodForm,
+                      sshPassword: "",
+                      sshPrivateKey: "",
+                      sshKeyPassphrase: "",
+                    }))
+                  }
+                >
+                  <option value="password">Password</option>
+                  <option value="key">Private key</option>
+                </select>
               </label>
+
+              {formValues.sshAuthMethod === "password" ? (
+                <label style={labelStyle}>
+                  SSH password {modalState.mode === "edit" ? "(leave blank to keep)" : ""}
+                  <input
+                    onChange={(event) =>
+                      setFormValues((current) => ({ ...current, sshPassword: event.target.value }))
+                    }
+                    style={inputStyle}
+                    type="password"
+                    autoComplete="off"
+                    value={formValues.sshPassword}
+                  />
+                </label>
+              ) : (
+                <>
+                  <label style={labelStyle}>
+                    Private key {modalState.mode === "edit" ? "(leave blank to keep)" : ""}
+                    <textarea
+                      onChange={(event) =>
+                        setFormValues((current) => ({ ...current, sshPrivateKey: event.target.value }))
+                      }
+                      style={{ ...inputStyle, minHeight: "7rem", fontFamily: "monospace", resize: "vertical" }}
+                      spellCheck={false}
+                      value={formValues.sshPrivateKey}
+                    />
+                  </label>
+                  <label style={labelStyle}>
+                    Key passphrase (optional)
+                    <input
+                      onChange={(event) =>
+                        setFormValues((current) => ({ ...current, sshKeyPassphrase: event.target.value }))
+                      }
+                      style={inputStyle}
+                      type="password"
+                      autoComplete="off"
+                      value={formValues.sshKeyPassphrase}
+                    />
+                  </label>
+                </>
+              )}
 
               <label style={labelStyle}>
                 Backbone network

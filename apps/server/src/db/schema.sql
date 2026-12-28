@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS vpn_profiles (
   ssh_user TEXT NOT NULL,
   ssh_password_ciphertext BLOB NOT NULL,
   ssh_password_nonce BLOB NOT NULL,
+  ssh_auth_method TEXT NOT NULL DEFAULT 'password' CHECK(ssh_auth_method IN ('password', 'key')),
   operational_status TEXT NOT NULL DEFAULT 'pending' CHECK (operational_status IN ('pending','working')),
   panel_hostname TEXT NOT NULL DEFAULT '',
   xui_secrets_ciphertext BLOB,

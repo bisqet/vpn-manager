@@ -38,7 +38,12 @@ function minimalRow(overrides: Partial<CdnEndpointRow> = {}): CdnEndpointRow {
   };
 }
 
-const sshTarget = { host: "203.0.113.1", port: 22, user: "root", password: "pw" };
+const sshTarget = {
+  host: "203.0.113.1",
+  port: 22,
+  user: "root",
+  credential: { kind: "password" as const, password: "pw" },
+};
 
 describe("normalizeCdnXhttpProbePath", () => {
   test("ensures exactly one trailing slash", () => {

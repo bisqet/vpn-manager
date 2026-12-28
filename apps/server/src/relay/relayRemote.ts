@@ -70,7 +70,7 @@ function parseFetchedFileMap(
 
 export async function fetchRemoteFiles(
   sshExec: SshExecFn,
-  conn: { host: string; port: number; user: string; password: string },
+  conn: { host: string; port: number; user: string; credential: import("../vpn/sshCredential").DecodedSshCredential },
   paths: readonly string[],
   timeoutMs = 120_000,
   opts?: { requirePaths?: readonly string[]; sshTarget?: ProfileSshTarget },
@@ -112,7 +112,7 @@ echo "___FETCH_DONE___"`;
 /** Lists a shell glob on the remote host and fetches each regular file. */
 export async function fetchRemoteGlobFiles(
   sshExec: SshExecFn,
-  conn: { host: string; port: number; user: string; password: string },
+  conn: { host: string; port: number; user: string; credential: import("../vpn/sshCredential").DecodedSshCredential },
   globPattern: string,
   timeoutMs = 120_000,
   opts?: { sshTarget?: ProfileSshTarget },
@@ -142,7 +142,7 @@ echo "___LIST_DONE___"`;
 /** Per-path SSH fetch results for relay docker e2e diagnostics. */
 export async function diagnoseRemoteFileFetches(
   sshExec: SshExecFn,
-  conn: { host: string; port: number; user: string; password: string },
+  conn: { host: string; port: number; user: string; credential: import("../vpn/sshCredential").DecodedSshCredential },
   paths: readonly string[],
   timeoutMs = 120_000,
 ): Promise<RemoteFileFetchPathResult[]> {

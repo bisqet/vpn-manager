@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 // @ts-expect-error TS7016 -- ssh2 has no bundled declarations in this workspace
 import { Client } from "ssh2";
-import { decryptVpnPassword } from "../crypto/vpnSecret";
+import { decryptSshCredential, type DecodedSshCredential } from "./sshCredential";
 import { getAppSettings } from "../db/appSettings";
 import { getProfileMgmtTunnel } from "./mgmtTunnelDb";
 import {
@@ -20,7 +20,7 @@ export type SshReachabilityCheckArgs = {
   host: string;
   port: number;
   user: string;
-  password: string;
+  credential: DecodedSshCredential;
   knownHostsFile?: string;
   timeoutMs: number;
 };
@@ -109,7 +109,7 @@ export function defaultSshReachabilityCheck(
           host: args.host,
           port: args.port,
           username: args.user,
-          password: args.password,
+          credential: args.credential,
           knownHostsFile: args.knownHostsFile,
           readyTimeoutMs: args.timeoutMs,
         }),
@@ -161,9 +161,9 @@ export async function checkProfileServerStatus(opts: {
     )
     .run(opts.profileId);
 
-  let password: string;
+  let credential: DecodedSshCredential;
   try {
-    password = await decryptVpnPassword(
+    credential = await decryptSshCredential(
       opts.masterKey,
       row.ssh_password_ciphertext,
       row.ssh_password_nonce,
@@ -207,7 +207,7 @@ export async function checkProfileServerStatus(opts: {
         host: endpoint.host,
         port: endpoint.port,
         user: row.ssh_user,
-        password,
+        credential,
         knownHostsFile,
         timeoutMs,
       });
@@ -227,7 +227,7 @@ export async function checkProfileServerStatus(opts: {
         host: row.host,
         port: row.ssh_port,
         user: row.ssh_user,
-        password,
+        credential,
         knownHostsFile,
         timeoutMs,
       });

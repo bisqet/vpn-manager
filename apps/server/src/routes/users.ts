@@ -21,6 +21,10 @@ import {
   type ChainSyncResult,
 } from "../users/userProvisioning";
 import type { SshExecFn } from "../vpn/sshExec";
+import {
+  reconcileUserLimits,
+  userLimitBlockReason,
+} from "../users/userLimitEnforcement";
 
 export type UsersRoutesOptions = {
   masterKey: Uint8Array;
@@ -36,9 +40,9 @@ const BYTES_PER_GB = 1024 * 1024 * 1024;
 
 function computeUserStatus(row: VpnUserRow, nowSec = Math.floor(Date.now() / 1000)): VpnUserStatus {
   if (row.enabled !== 1) return "disabled";
-  if (row.expire_at > 0 && row.expire_at <= nowSec) return "expired";
-  const totalUsed = (row.upload_bytes ?? 0) + (row.download_bytes ?? 0);
-  if (row.traffic_limit_bytes > 0 && totalUsed >= row.traffic_limit_bytes) return "over_limit";
+  const limitReason = userLimitBlockReason(row, nowSec);
+  if (limitReason === "expired") return "expired";
+  if (limitReason === "over_limit") return "over_limit";
   if ((row.online_connections ?? 0) > 0) return "online";
   return "active";
 }
@@ -106,6 +110,7 @@ export type VpnUserDto = {
   id: string;
   name: string;
   enabled: boolean;
+  limitBlocked: boolean;
   status: VpnUserStatus;
   uploadBytes: number;
   downloadBytes: number;
@@ -213,6 +218,7 @@ function loadUserDto(
     id: row.id,
     name: row.name,
     enabled: row.enabled === 1,
+    limitBlocked: (row.limit_blocked ?? 0) === 1,
     status: computeUserStatus(row),
     uploadBytes,
     downloadBytes,
@@ -376,6 +382,11 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
       masterKey: opts.masterKey,
       sshExec: opts.sshExec,
     });
+    await reconcileUserLimits({
+      db,
+      masterKey: opts.masterKey,
+      sshExec: opts.sshExec,
+    });
     const rows = db
       .query<{ id: string }, []>("SELECT id FROM vpn_users ORDER BY created_at ASC, name ASC")
       .all();
@@ -533,11 +544,19 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
       ).run(expireParsed.value!, id);
     }
 
+    await reconcileUserLimits({
+      db,
+      masterKey: opts.masterKey,
+      sshExec: opts.sshExec,
+      userId: id,
+      deferRelayApply,
+    });
+
     const user = loadUserDto(db, c, id, slug)!;
     return c.json({ user, syncResults, syncScheduled });
   });
 
-  app.post("/:id/reset-traffic", (c) => {
+  app.post("/:id/reset-traffic", async (c) => {
     const id = c.req.param("id");
     const existing = db
       .query<{ id: string }, [string]>("SELECT id FROM vpn_users WHERE id = ?")
@@ -558,6 +577,14 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
       ).run(id);
     });
     tx();
+
+    await reconcileUserLimits({
+      db,
+      masterKey: opts.masterKey,
+      sshExec: opts.sshExec,
+      userId: id,
+      deferRelayApply: true,
+    });
 
     const user = loadUserDto(db, c, id, slug)!;
     return c.json({ ok: true, user });

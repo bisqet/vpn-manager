@@ -214,7 +214,7 @@ function parseLocalHttp(stdout: string): string | null {
 export async function stepOrigin(
   row: CdnEndpointRow,
   sshExec: SshExecFn | undefined,
-  sshTarget: { host: string; port: number; user: string; password: string } | null,
+  sshTarget: { host: string; port: number; user: string; credential: import("../vpn/sshCredential").DecodedSshCredential } | null,
 ): Promise<CdnTestStep> {
   if (!sshExec || !sshTarget) {
     return { id: "origin", ok: false, detail: "SSH not configured for origin probe" };
@@ -247,7 +247,7 @@ export async function stepOrigin(
 export async function runCdnEndpointTest(opts: {
   row: CdnEndpointRow;
   sshExec?: SshExecFn;
-  sshTarget?: { host: string; port: number; user: string; password: string } | null;
+  sshTarget?: { host: string; port: number; user: string; credential: import("../vpn/sshCredential").DecodedSshCredential } | null;
   probes?: CdnEndpointTestProbes;
 }): Promise<CdnEndpointTestResult> {
   const domain = opts.row.delivery_domain;

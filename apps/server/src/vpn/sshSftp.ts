@@ -2,13 +2,14 @@
 import { Client } from "ssh2";
 import { createHash } from "node:crypto";
 import { buildSsh2ConnectOptions } from "./ssh2ConnectOptions";
+import type { DecodedSshCredential } from "./sshCredential";
 import type { SshExecFn } from "./sshExec";
 
 export type SshConnArgs = {
   host: string;
   port: number;
   user: string;
-  password: string;
+  credential: DecodedSshCredential;
   timeoutMs: number;
   knownHostsFile?: string;
 };
@@ -164,7 +165,7 @@ mv -f '${tmpQ}' '${remoteQ}'
                   host: args.host,
                   port: args.port,
                   user: args.user,
-                  password: args.password,
+                  credential: args.credential,
                   remoteScript: verifyScript,
                   timeoutMs: args.timeoutMs,
                 },
@@ -182,7 +183,7 @@ mv -f '${tmpQ}' '${remoteQ}'
           host: args.host,
           port: args.port,
           username: args.user,
-          password: args.password,
+          credential: args.credential,
           knownHostsFile: args.knownHostsFile,
           readyTimeoutMs: Math.min(60_000, args.timeoutMs),
         }),

@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { decryptVpnPassword } from "../crypto/vpnSecret";
+import { decryptSshCredential } from "../vpn/sshCredential";
 import { upsertRelaySubscriberImportRow } from "../db/relaySubscriberSecrets";
 import { resolveProfileSshEndpoint } from "../vpn/mgmtTunnelTransport";
 import { diffFileMaps } from "../relay/fileDiff";
@@ -51,14 +51,14 @@ async function profileConn(db: Database, masterKey: Uint8Array, profileId: numbe
       [number]
     >("SELECT host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce FROM vpn_profiles WHERE id = ?")
     .get(profileId)!;
-  const password = await decryptVpnPassword(masterKey, p.ssh_password_ciphertext, p.ssh_password_nonce);
+  const credential = await decryptSshCredential(masterKey, p.ssh_password_ciphertext, p.ssh_password_nonce);
   const endpoint = await resolveProfileSshEndpoint(db, profileId, { host: p.host, port: p.ssh_port });
-  return { host: endpoint.host, port: endpoint.port, user: p.ssh_user, password };
+  return { host: endpoint.host, port: endpoint.port, user: p.ssh_user, credential };
 }
 
 async function fetchDockerProbe(
   sshExec: SshExecFn,
-  conn: { host: string; port: number; user: string; password: string },
+  conn: { host: string; port: number; user: string; credential: import("../vpn/sshCredential").DecodedSshCredential },
 ) {
   const res = await sshExec({
     ...conn,
