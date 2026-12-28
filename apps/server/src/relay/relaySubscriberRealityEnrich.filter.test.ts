@@ -177,6 +177,14 @@ describe("enrichRelaySubscriberArtifacts profileKindFilter", () => {
     expect(xrayTags).not.toContain("tcp-reality");
     expect(xrayTags).not.toContain("xhttp-selfsteal");
     expect(xrayTags.every((t) => t === "cdn" || t === "cdn-hc-delay")).toBe(true);
+    const routing = (art.xray as Record<string, unknown>).routing as {
+      balancers?: { tag: string; selector?: string[]; fallbackTag?: string }[];
+      rules?: Record<string, unknown>[];
+    };
+    const auto = routing.balancers?.find((b) => b.tag === "auto");
+    expect(auto?.selector).toEqual(["cdn"]);
+    expect(auto?.fallbackTag).toBe("cdn");
+    expect(routing.rules?.some((r) => r.balancerTag === "auto")).toBe(true);
   });
 
   test("tuic-only filter removes dangling Xray balancer rule", async () => {
