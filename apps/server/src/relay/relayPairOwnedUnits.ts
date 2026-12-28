@@ -100,8 +100,10 @@ function appendOwnCdnStopUnits(
   opts: { pairId: number; exitProfileId: number; cdn: CdnFallbackEndpoint },
 ): string[] {
   const add: string[] = [`${opts.cdn.serviceName}.service`];
-  const base = cdnQuotaGuardUnitBase(opts.cdn.serviceName, opts.cdn);
-  add.push(`${base}.service`, `${base}.timer`);
+  if (opts.cdn.scopedHostFiles === true && opts.cdn.quotaGuardEnabled) {
+    const base = cdnQuotaGuardUnitBase(opts.cdn.serviceName, opts.cdn);
+    add.push(`${base}.service`, `${base}.timer`);
+  }
   const hcDelayOk =
     opts.cdn.hcDelayEnabled &&
     !otherExitPairHasActiveCdn(db, opts.exitProfileId, opts.pairId) &&
@@ -247,6 +249,9 @@ export async function resolveRelayStopPlan(opts: {
     entry = entry.filter((u) => !shared.has(u));
     exit = exit.filter((u) => !shared.has(u));
   }
+
+  entry = entry.filter((u) => !isNeverStopUnit(u, renderCtx));
+  exit = exit.filter((u) => !isNeverStopUnit(u, renderCtx));
 
   return { entry, exit, cdnMarkerService, warnings };
 }

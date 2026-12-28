@@ -390,22 +390,67 @@ export async function stopRelayPair(opts: {
   });
 }
 
-function mergeSnapshotWithPlanUnits(
-  snapshot: StoppedUnitsSnapshot,
-  plan: RelayStopPlan,
-): StoppedUnitsSnapshot {
-  const entryKnown = new Set(snapshot.entry.map((r) => r.unit));
-  const exitKnown = new Set(snapshot.exit.map((r) => r.unit));
-  const entry = [...snapshot.entry];
-  const exit = [...snapshot.exit];
-  const added = { unit: "", enabled: true, active: true } as StoppedUnitRecord;
-  for (const u of plan.entry) {
-    if (!entryKnown.has(u)) entry.push({ ...added, unit: u });
+function uniqueStopUnitNames(units: string[]): string[] {
+  return [...new Set(units)];
+}
+
+async function mergeSnapshotWithProbedPlanUnits(opts: {
+  snapshot: StoppedUnitsSnapshot;
+  plan: RelayStopPlan;
+  sshExec: SshExecFn;
+  redaction: RelayApplyErrorRedactionContext;
+  entryConn: Awaited<ReturnType<typeof profileTarget>>;
+  exitConn: Awaited<ReturnType<typeof profileTarget>>;
+}): Promise<{
+  snapshot: StoppedUnitsSnapshot;
+  entryProbeFailed: boolean;
+  exitProbeFailed: boolean;
+}> {
+  const entryKnown = new Set(opts.snapshot.entry.map((r) => r.unit));
+  const exitKnown = new Set(opts.snapshot.exit.map((r) => r.unit));
+  const newEntryUnits = opts.plan.entry.filter((u) => !entryKnown.has(u));
+  const newExitUnits = opts.plan.exit.filter((u) => !exitKnown.has(u));
+
+  let entry = [...opts.snapshot.entry];
+  let exit = [...opts.snapshot.exit];
+  let entryProbeFailed = false;
+  let exitProbeFailed = false;
+
+  if (newEntryUnits.length > 0) {
+    try {
+      const records = await recordSideUnits(
+        { sshExec: opts.sshExec, redaction: opts.redaction, units: newEntryUnits },
+        opts.entryConn,
+        "entry",
+      );
+      for (const r of records) {
+        entry.push({ unit: r.unit, enabled: true, active: true });
+      }
+    } catch {
+      entryProbeFailed = true;
+    }
   }
-  for (const u of plan.exit) {
-    if (!exitKnown.has(u)) exit.push({ ...added, unit: u });
+
+  if (newExitUnits.length > 0) {
+    try {
+      const records = await recordSideUnits(
+        { sshExec: opts.sshExec, redaction: opts.redaction, units: newExitUnits },
+        opts.exitConn,
+        "exit",
+      );
+      for (const r of records) {
+        exit.push({ unit: r.unit, enabled: true, active: true });
+      }
+    } catch {
+      exitProbeFailed = true;
+    }
   }
-  return { ...snapshot, entry, exit };
+
+  return {
+    snapshot: { ...opts.snapshot, entry, exit },
+    entryProbeFailed,
+    exitProbeFailed,
+  };
 }
 
 async function restopAfterFailedStart(opts: {
@@ -429,15 +474,31 @@ async function restopAfterFailedStart(opts: {
       await decryptRelaySecrets(opts.masterKey, freshRow.secrets_ciphertext, freshRow.secrets_nonce),
     );
     const plan = await buildStopPlanForPair(opts.db, freshRow, config, secrets);
-    const mergedSnapshot = mergeSnapshotWithPlanUnits(opts.snapshot, plan);
+    const probed = await mergeSnapshotWithProbedPlanUnits({
+      snapshot: opts.snapshot,
+      plan,
+      sshExec: opts.sshExec,
+      redaction: opts.redaction,
+      entryConn: opts.entryConn,
+      exitConn: opts.exitConn,
+    });
+    const mergedSnapshot = probed.snapshot;
     const markerService = mergedSnapshot.cdnMarkerService ?? plan.cdnMarkerService;
+    const entryStopUnits = uniqueStopUnitNames([
+      ...unitNamesFromSnapshot(mergedSnapshot, "entry"),
+      ...plan.entry,
+    ]);
+    const exitStopUnits = uniqueStopUnitNames([
+      ...unitNamesFromSnapshot(mergedSnapshot, "exit"),
+      ...plan.exit,
+    ]);
 
     try {
       await stopSideUnits(
         { sshExec: opts.sshExec, redaction: opts.redaction },
         opts.entryConn,
         "entry",
-        unitNamesFromSnapshot(mergedSnapshot, "entry"),
+        entryStopUnits,
       );
     } catch (e) {
       restopError = e instanceof Error ? e.message : String(e);
@@ -466,7 +527,7 @@ async function restopAfterFailedStart(opts: {
         { sshExec: opts.sshExec, redaction: opts.redaction },
         opts.exitConn,
         "exit",
-        unitNamesFromSnapshot(mergedSnapshot, "exit"),
+        exitStopUnits,
       );
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -475,7 +536,8 @@ async function restopAfterFailedStart(opts: {
 
     const incomplete: StoppedUnitsSnapshot = {
       ...mergedSnapshot,
-      complete: restopError == null,
+      complete:
+        restopError == null && !probed.entryProbeFailed && !probed.exitProbeFailed,
       cdnMarkerService: markerService,
     };
     persistStoppedSnapshot(opts.db, opts.row.id, incomplete);

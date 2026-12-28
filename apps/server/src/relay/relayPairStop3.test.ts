@@ -119,6 +119,35 @@ describe("chain-stop-3 required tests", () => {
     });
     expect(plan.exit).toContain("xray-cdn-other.service");
     expect(plan.exit).not.toContain("xray-cdn.service");
+    expect(plan.exit).not.toContain("cdn-quota-guard.service");
+    expect(plan.exit).not.toContain("cdn-quota-guard.timer");
+  });
+
+  test("scoped CDN with quotaGuardEnabled includes cdn-quota-guard-<service>.timer", async () => {
+    const db = new Database(":memory:");
+    const { config, secrets, entryId, exitId, pairId } = await seedAppliedPair(db, {
+      configPatch: {
+        cdnFallback: {
+          enabled: true,
+          deliveryDomain: "edge.example.test",
+          serviceName: "xray-cdn-scoped",
+          scopedHostFiles: true,
+          quotaGuardEnabled: true,
+          vlessencEnabled: false,
+        },
+      },
+    });
+    const plan = await resolveRelayStopPlan({
+      db,
+      pairId,
+      entryProfileId: entryId,
+      exitProfileId: exitId,
+      config,
+      secrets,
+      preserveSharedBackbone: false,
+    });
+    expect(plan.exit).toContain("cdn-quota-guard-xray-cdn-scoped.timer");
+    expect(plan.exit).toContain("cdn-quota-guard-xray-cdn-scoped.service");
   });
 
   test("Legacy pair without CDN and with disabled CDN: no xray-cdn.service and no cdn-hc-delay*", async () => {
@@ -445,6 +474,7 @@ describe("chain-stop-3 required tests", () => {
     await expect(startRelayPair({ db, masterKey, relayPairId: 1, sshExec })).rejects.toThrow();
     applySpy.mockRestore();
     const restopScripts = scripts.filter((s) => s.includes("disable --now"));
+    expect(restopScripts.length).toBeGreaterThan(0);
     const hitsShared = restopScripts.some((s) => s.includes("xray-cdn-shared.service"));
     expect(hitsShared).toBe(false);
   });
@@ -536,13 +566,20 @@ exit 0
     db.run(`INSERT INTO vpn_user_chains (user_id, chain_id, relay_subscriber_id) VALUES ('u1', 1, ?)`, [
       subId,
     ]);
-    db.run(`UPDATE relay_pairs SET stopped_at = datetime('now') WHERE id = 1`);
-    const result = await renderUnifiedUserSubscription({
+    const running = await renderUnifiedUserSubscription({
       db,
       masterKey,
       token,
       formatParam: "json",
     });
-    expect(result!.profileCount).toBe(0);
+    expect(running!.profileCount).toBeGreaterThan(0);
+    db.run(`UPDATE relay_pairs SET stopped_at = datetime('now') WHERE id = 1`);
+    const stopped = await renderUnifiedUserSubscription({
+      db,
+      masterKey,
+      token,
+      formatParam: "json",
+    });
+    expect(stopped!.profileCount).toBe(0);
   });
 });
