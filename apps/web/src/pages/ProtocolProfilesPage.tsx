@@ -107,7 +107,13 @@ function ChainsUsedList({ entry }: { entry: ProtocolProfileCatalogEntry }) {
 }
 
 const stackStyle: CSSProperties = { display: "grid", gap: "16px" };
-const cardStyle: CSSProperties = { padding: "24px" };
+const cardStyle: CSSProperties = {
+  padding: "24px",
+  borderRadius: "16px",
+  background: "#ffffff",
+  border: "1px solid #e5e7eb",
+  boxShadow: "0 16px 40px rgba(15, 23, 42, 0.08)",
+};
 const gridStyle: CSSProperties = {
   display: "grid",
   gap: "16px",

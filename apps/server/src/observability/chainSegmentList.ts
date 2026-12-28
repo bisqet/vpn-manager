@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { resolveChainSegmentProbePort } from "./chainSegmentProbePort";
 
 export type ChainTunnelSegment = {
   chainId: number;
@@ -67,12 +68,41 @@ export function listChainTunnelSegments(db: Database): ChainTunnelSegment[] {
 export function ensureChainSegmentMetricRows(db: Database, segments: ChainTunnelSegment[]): void {
   const tx = db.transaction(() => {
     for (const s of segments) {
+      const probePort = resolveChainSegmentProbePort(db, s);
       db.query(
         `INSERT OR IGNORE INTO chain_segment_tunnel_metrics (
            chain_id, segment_index, from_hop_position, to_hop_position,
            from_profile_id, to_profile_id, probe_port
-         ) VALUES (?, ?, ?, ?, ?, ?, 443)`,
-      ).run(s.chainId, s.segmentIndex, s.fromHopPosition, s.toHopPosition, s.fromProfileId, s.toProfileId);
+         ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        s.chainId,
+        s.segmentIndex,
+        s.fromHopPosition,
+        s.toHopPosition,
+        s.fromProfileId,
+        s.toProfileId,
+        probePort,
+      );
+
+      const existing = db
+        .query<{ probe_port: number }, [number, number]>(
+          `SELECT probe_port FROM chain_segment_tunnel_metrics
+           WHERE chain_id = ? AND segment_index = ?`,
+        )
+        .get(s.chainId, s.segmentIndex);
+      if (existing && existing.probe_port !== probePort) {
+        db.query(
+          `UPDATE chain_segment_tunnel_metrics
+           SET probe_port = ?,
+               probe_samples_json = '[]',
+               last_error = NULL,
+               last_error_at = NULL,
+               last_probe_at = NULL,
+               last_latency_ms = NULL,
+               updated_at = datetime('now')
+           WHERE chain_id = ? AND segment_index = ?`,
+        ).run(probePort, s.chainId, s.segmentIndex);
+      }
     }
   });
   tx();

@@ -7,6 +7,16 @@ const sectionStyle: CSSProperties = {
   gap: "24px",
 };
 
+const cardSurfaceStyle: CSSProperties = {
+  padding: "24px",
+  display: "grid",
+  gap: "24px",
+  borderRadius: "16px",
+  background: "#ffffff",
+  border: "1px solid #e5e7eb",
+  boxShadow: "0 16px 40px rgba(15, 23, 42, 0.08)",
+};
+
 const eyebrowStyle: CSSProperties = {
   fontSize: "0.75rem",
   fontWeight: 700,
@@ -30,7 +40,7 @@ const helperStyle: CSSProperties = {
 /** Self-contained Import / Export block for Settings (keeps merge conflicts localized). */
 export default function ImportExportSettingsSection() {
   return (
-    <section className="vm-card" style={{ padding: "24px", display: "grid", gap: "24px" }}>
+    <section className="vm-card" style={cardSurfaceStyle}>
       <div>
         <div style={eyebrowStyle}>Data transfer</div>
         <h2 style={titleStyle}>Import &amp; export</h2>

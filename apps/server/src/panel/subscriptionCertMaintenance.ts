@@ -1,15 +1,14 @@
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import {
   copyFile,
-  mkdir,
   readFile,
   realpath,
   rename,
   unlink,
   writeFile,
 } from "node:fs/promises";
-import { join } from "node:path";
 import type { Database } from "bun:sqlite";
 import { resolveEffectiveSubscriptionBaseUrl } from "../db/appSettings";
 import { decryptRelaySecrets } from "../relay/relaySecretsCrypto";
@@ -27,7 +26,38 @@ import type { SshExecFn } from "../vpn/sshExec";
 export const SUBSCRIPTION_ACME_NGINX_PATH = "/etc/nginx/conf.d/vpn-manager-acme-subscription.conf";
 export const SUBSCRIPTION_ACME_WEBROOT = "/var/www/acme";
 
+const ACME_WEBROOT_DIR_MODE = 0o755;
+
 const HOSTNAME_RE = /^[a-z0-9.-]+$/i;
+
+function isSafeAcmeWebrootChmodTarget(dir: string): boolean {
+  const normalized = dir.replace(/\/+$/, "") || "/";
+  return normalized !== "/" && normalized !== "/var" && normalized !== "/tmp";
+}
+
+/** Ensure subscription ACME webroot dirs are traversable by nginx (world+group rx). */
+export function ensureSubscriptionAcmeWebroot(
+  webrootPath: string = SUBSCRIPTION_ACME_WEBROOT,
+): void {
+  const wellKnownDir = join(webrootPath, ".well-known");
+  const challengeDir = join(webrootPath, ".well-known", "acme-challenge");
+  const parentPath = dirname(webrootPath);
+  const parentExisted = existsSync(parentPath);
+
+  mkdirSync(challengeDir, { recursive: true, mode: ACME_WEBROOT_DIR_MODE });
+
+  const dirsToChmod: string[] = [webrootPath, wellKnownDir, challengeDir];
+  if (!parentExisted && existsSync(parentPath)) {
+    dirsToChmod.unshift(parentPath);
+  } else if (basename(parentPath) === "www" && existsSync(parentPath)) {
+    dirsToChmod.unshift(parentPath);
+  }
+
+  for (const dir of dirsToChmod) {
+    if (!isSafeAcmeWebrootChmodTarget(dir)) continue;
+    chmodSync(dir, ACME_WEBROOT_DIR_MODE);
+  }
+}
 
 export type CertFileMeta = { fingerprintSha256: string; notAfterSec: number };
 
@@ -489,7 +519,7 @@ export async function maybeFixLocalStandaloneRenewal(subHost: string): Promise<v
   }
 
   const applyVhost = async () => {
-    await mkdir(SUBSCRIPTION_ACME_WEBROOT, { recursive: true });
+    ensureSubscriptionAcmeWebroot();
     await writeFileAtomic(SUBSCRIPTION_ACME_NGINX_PATH, renderAcmeSubscriptionNginxVhost(subHost));
   };
 
@@ -667,6 +697,15 @@ export async function runSubscriptionCertMaintenance(
   if (!local) return;
   const meta = certMetaFromPem(local.certPem);
   if (!meta) return;
+
+  try {
+    ensureSubscriptionAcmeWebroot();
+  } catch (e) {
+    console.warn(
+      "[subscription-cert] ACME webroot permission fix failed",
+      e instanceof Error ? e.message : String(e),
+    );
+  }
 
   try {
     await maybeFixLocalStandaloneRenewal(subHost);

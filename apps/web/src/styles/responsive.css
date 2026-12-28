@@ -18,7 +18,7 @@ pre {
   word-break: break-word;
 }
 
-/* App Shell — banner stacks above grid (full viewport, single scroll) */
+/* App Shell — banner stacks above grid; main column scrolls on desktop */
 .vm-app-shell {
   min-height: 100dvh;
   max-height: 100dvh;
@@ -132,28 +132,30 @@ pre {
   min-height: 0;
   display: grid;
   grid-template-columns: 240px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   background: #e5e7eb;
-  overflow: auto;
+  overflow: hidden;
 }
 
 .vm-sidebar {
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: flex-start;
+  gap: 24px;
+  min-height: 0;
+  height: 100%;
   padding: 24px;
   background: #f9fafb;
   border-right: 1px solid #d1d5db;
-  position: sticky;
-  top: 0;
-  align-self: start;
-  max-height: 100%;
   overflow-y: auto;
 }
 
 .vm-main {
   padding: 24px;
   min-width: 0;
+  min-height: 0;
   max-width: 100%;
+  overflow-y: auto;
 }
 
 .vm-mobile-header,
