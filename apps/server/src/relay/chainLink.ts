@@ -19,6 +19,7 @@ export type ChainRelaySummary = {
   health: RelayHealthSnapshot;
   lastApplyError: string | null;
   lastApplyAt: string | null;
+  stoppedAt: string | null;
   subscriberCount: number;
   cdnFallbackEnabled: boolean;
   cdnProvider: string | null;
@@ -147,6 +148,7 @@ type RelayPairSummaryRow = {
   health_json: string | null;
   last_apply_error: string | null;
   last_apply_at: string | null;
+  stopped_at: string | null;
 };
 
 export function buildChainRelaySummary(
@@ -166,7 +168,7 @@ export function buildChainRelaySummary(
 
   const row = db
     .query<RelayPairSummaryRow, [number, number]>(
-      `SELECT id, name, config_json, apply_status, backbone_active, health_json, last_apply_error, last_apply_at
+      `SELECT id, name, config_json, apply_status, backbone_active, health_json, last_apply_error, last_apply_at, stopped_at
        FROM relay_pairs
        WHERE entry_profile_id = ? AND exit_profile_id = ?`,
     )
@@ -237,6 +239,7 @@ export function buildChainRelaySummary(
     health,
     lastApplyError: row.last_apply_error,
     lastApplyAt: row.last_apply_at,
+    stoppedAt: row.stopped_at,
     subscriberCount: subCountRow?.count ?? 0,
     cdnFallbackEnabled: Boolean(activeCdn),
     cdnProvider: config.cdnFallback?.provider ?? null,

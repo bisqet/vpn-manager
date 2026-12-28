@@ -3,6 +3,7 @@ import type { RelayPairConfig } from "./types";
 import { applyRelayPair } from "./relayApply";
 import type { SshExecFn } from "../vpn/sshExec";
 import type { RelaySubscriberMutation } from "./relaySubscriberDesired";
+import { isRelayPairStopped } from "./relayPairStopGuards";
 
 export function subscriberApplyBlockedReason(input: {
   config: RelayPairConfig;
@@ -31,6 +32,9 @@ export async function applyRelayPairAfterSubscriberChange(opts: {
     .query<{ apply_status: string }, [number]>("SELECT apply_status FROM relay_pairs WHERE id = ?")
     .get(opts.relayPairId);
   if (!row || row.apply_status !== "applied") {
+    return { backupStamp: null, noop: true };
+  }
+  if (isRelayPairStopped(opts.db, opts.relayPairId)) {
     return { backupStamp: null, noop: true };
   }
   return applyRelayPair({

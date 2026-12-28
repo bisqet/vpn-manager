@@ -166,6 +166,7 @@ export type ChainRelaySummary = {
   health: ChainRelayHealth;
   lastApplyError: string | null;
   lastApplyAt: string | null;
+  stoppedAt: string | null;
   subscriberCount: number;
   cdnFallbackEnabled: boolean;
   cdnProvider: string | null;
@@ -222,6 +223,9 @@ export function statusBadgeInfo(relay?: ChainRelaySummary, isApplying?: boolean)
 } {
   if (isApplying || relay?.applyStatus === "applying") {
     return { label: "Applying...", bg: "#eff6ff", fg: "#1d4ed8", border: "#bfdbfe" };
+  }
+  if (relay?.stoppedAt) {
+    return { label: "Stopped", bg: "#f3f4f6", fg: "#4b5563", border: "#9ca3af" };
   }
   if (!relay || relay.applyStatus === "draft") {
     return { label: "Not applied", bg: "#f3f4f6", fg: "#374151", border: "#d1d5db" };
@@ -382,6 +386,51 @@ export function ChainRelayPanel({
     await onChainUpdated();
     return ensured.relayPairId;
   }
+
+  const [stopConfirmOpen, setStopConfirmOpen] = useState(false);
+  const [stopWarnings, setStopWarnings] = useState<string[]>([]);
+  const [stopSharedChains, setStopSharedChains] = useState<string[]>([]);
+
+  const stopMutation = useMutation({
+    mutationFn: async () => {
+      setActionError(null);
+      setActionMessage(null);
+      const pairId = await ensureRelayPairId();
+      return apiFetch<{ warnings?: string[]; sharedChains?: string[] }>(`/api/relay-pairs/${pairId}/stop`, {
+        method: "POST",
+      });
+    },
+    onSuccess: async (res) => {
+      setStopConfirmOpen(false);
+      setStopWarnings(res.warnings ?? []);
+      await onChainUpdated();
+      setActionMessage("Chain stopped. Traffic on owned relay units is disabled.");
+    },
+    onError: (err) => {
+      setStopConfirmOpen(false);
+      setActionError(getErrorMessage(err));
+      void onChainUpdated();
+    },
+  });
+
+  const startMutation = useMutation({
+    mutationFn: async () => {
+      setActionError(null);
+      setActionMessage(null);
+      const pairId = await ensureRelayPairId();
+      return apiFetch(`/api/relay-pairs/${pairId}/start`, { method: "POST" });
+    },
+    onSuccess: async () => {
+      setStopWarnings([]);
+      await onChainUpdated();
+      await queryClient.invalidateQueries({ queryKey: vpnUsersQueryKey });
+      setActionMessage("Chain started and re-applied.");
+    },
+    onError: (err) => {
+      setActionError(getErrorMessage(err));
+      void onChainUpdated();
+    },
+  });
 
   const applyMutation = useMutation({
     mutationFn: async () => {
@@ -789,16 +838,50 @@ export function ChainRelayPanel({
           {relayPairId !== null ? (
             <button
               type="button"
-              disabled={healthMutation.isPending || applyMutation.isPending}
+              disabled={healthMutation.isPending || applyMutation.isPending || stopMutation.isPending || startMutation.isPending}
               onClick={() => healthMutation.mutate()}
               style={secondaryButtonStyle}
             >
               {healthMutation.isPending ? "Checking..." : "Check health"}
             </button>
           ) : null}
+          {relay?.stoppedAt ? (
+            <button
+              type="button"
+              disabled={startMutation.isPending || applyMutation.isPending}
+              onClick={() => startMutation.mutate()}
+              style={primaryButtonStyle}
+            >
+              {startMutation.isPending ? "Starting..." : "Start chain"}
+            </button>
+          ) : relayPairId !== null && relay?.lastApplyAt ? (
+            <button
+              type="button"
+              disabled={stopMutation.isPending || applyMutation.isPending}
+              onClick={() => {
+                setStopSharedChains([]);
+                void (async () => {
+                  try {
+                    const pairId = await ensureRelayPairId();
+                    const preview = await apiFetch<{ sharedChains?: string[] }>(
+                      `/api/relay-pairs/${pairId}?previewSharedChains=1`,
+                    ).catch(() => ({ sharedChains: [] }));
+                    setStopSharedChains(preview.sharedChains ?? []);
+                  } catch {
+                    setStopSharedChains([]);
+                  }
+                  setStopConfirmOpen(true);
+                })();
+              }}
+              style={secondaryButtonStyle}
+            >
+              {stopMutation.isPending ? "Stopping..." : "Stop chain"}
+            </button>
+          ) : null}
           <button
             type="button"
-            disabled={applyMutation.isPending}
+            disabled={applyMutation.isPending || Boolean(relay?.stoppedAt) || stopMutation.isPending || startMutation.isPending}
+            title={relay?.stoppedAt ? "Start the chain before applying changes." : undefined}
             onClick={() => applyMutation.mutate()}
             style={primaryButtonStyle}
           >
@@ -809,6 +892,61 @@ export function ChainRelayPanel({
                 : "Apply chain"}
           </button>
         </div>
+        {relay?.stoppedAt && !applyMutation.isPending ? (
+          <div style={{ fontSize: "12px", color: "#6b7280", marginTop: "6px" }}>
+            Chain is stopped — apply is disabled until you start it again.
+          </div>
+        ) : null}
+        {stopWarnings.length > 0 ? (
+          <div style={{ ...successBoxStyle, color: "#92400e", background: "#fffbeb", border: "1px solid #fde68a" }}>
+            {stopWarnings.map((w) => (
+              <div key={w}>{w}</div>
+            ))}
+          </div>
+        ) : null}
+        {stopConfirmOpen ? (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirm stop chain"
+            style={{
+              position: "fixed",
+              inset: 0,
+              background: "rgba(0,0,0,0.45)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              zIndex: 50,
+              padding: "24px",
+            }}
+          >
+            <div style={{ background: "#fff", borderRadius: "8px", padding: "20px", maxWidth: "420px", width: "100%" }}>
+              <h3 style={{ margin: "0 0 8px", fontSize: "16px" }}>Stop chain?</h3>
+              <p style={{ margin: "0 0 12px", fontSize: "14px", color: "#374151" }}>
+                This disables owned relay units on entry and exit. Nothing is deleted. Subscribers stay configured but
+                will not receive traffic until you start again.
+              </p>
+              {stopSharedChains.length > 0 ? (
+                <p style={{ margin: "0 0 12px", fontSize: "13px", color: "#6b7280" }}>
+                  Also affects chains using this relay pair: {stopSharedChains.join(", ")}.
+                </p>
+              ) : null}
+              <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end" }}>
+                <button type="button" style={secondaryButtonStyle} onClick={() => setStopConfirmOpen(false)}>
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  style={{ ...primaryButtonStyle, background: "#b91c1c" }}
+                  disabled={stopMutation.isPending}
+                  onClick={() => stopMutation.mutate()}
+                >
+                  {stopMutation.isPending ? "Stopping..." : "Stop chain"}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
       </div>
 
       {relay?.lastApplyAt ? (

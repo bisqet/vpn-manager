@@ -493,6 +493,7 @@ export type UserChainRelayArtifactSourceRow = {
   pair_config_json: string | null;
   pair_secrets_ciphertext: Uint8Array | null;
   pair_secrets_nonce: Uint8Array | null;
+  pair_stopped_at: string | null;
 };
 
 export function listUserChainRelayArtifactSources(
@@ -519,7 +520,8 @@ export function listUserChainRelayArtifactSources(
          rp.name AS pair_name,
          rp.config_json AS pair_config_json,
          rp.secrets_ciphertext AS pair_secrets_ciphertext,
-         rp.secrets_nonce AS pair_secrets_nonce
+         rp.secrets_nonce AS pair_secrets_nonce,
+         rp.stopped_at AS pair_stopped_at
        FROM vpn_user_chains vuc
        JOIN chains c ON c.id = vuc.chain_id
        LEFT JOIN relay_subscribers rs ON rs.id = vuc.relay_subscriber_id

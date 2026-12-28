@@ -15,6 +15,7 @@ import {
 import { buildRelayRenderContext } from "./relayRenderContext";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import type { RelayHealthSnapshot } from "./types";
+import { isRelayPairStopped } from "./relayPairStopGuards";
 
 async function profileConn(db: Database, masterKey: Uint8Array, profileId: number) {
   const p = db
@@ -46,11 +47,26 @@ export async function probeRelayPairHealth(opts: {
   sshExec: SshExecFn;
 }): Promise<RelayHealthSnapshot> {
   const row = opts.db
-    .query<{ entry_profile_id: number; exit_profile_id: number; config_json: string }, [number]>(
-      "SELECT entry_profile_id, exit_profile_id, config_json FROM relay_pairs WHERE id = ?",
+    .query<
+      { entry_profile_id: number; exit_profile_id: number; config_json: string; health_json: string | null },
+      [number]
+    >(
+      "SELECT entry_profile_id, exit_profile_id, config_json, health_json FROM relay_pairs WHERE id = ?",
     )
     .get(opts.relayPairId);
   if (!row) throw new Error("not found");
+  if (isRelayPairStopped(opts.db, opts.relayPairId)) {
+    if (row.health_json) {
+      return JSON.parse(row.health_json) as RelayHealthSnapshot;
+    }
+    return {
+      backboneActive: null,
+      backboneV4Healthy: null,
+      backboneV6Healthy: null,
+      lastCheckedAt: null,
+      detail: "chain stopped",
+    };
+  }
   const config = JSON.parse(row.config_json) as import("./types").RelayPairConfig;
   const renderCtx = config.allocatedPorts
     ? buildRelayRenderContext({

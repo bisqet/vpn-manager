@@ -42,6 +42,8 @@ import {
   relayBackupPathsForSide,
 } from "./relayApplyPaths";
 import { buildRelayRenderContext, subsSyncScriptPath } from "./relayRenderContext";
+import { withRelayPairMutationLock } from "./relayPairMutationLock";
+import { isRelayPairStopped } from "./relayPairStopGuards";
 import { activeCdnFallback } from "./cdnFallback/schema";
 import { effectiveCdnSecrets, withEffectiveCdnConfig } from "../cdnEndpoints/effective";
 import { mergeCdnNginxIntoExitDesired } from "./cdnFallback/nginxMerge";
@@ -150,7 +152,7 @@ function restorePersistedBackboneTls(
     );
 }
 
-export async function applyRelayPair(opts: {
+export async function applyRelayPairCore(opts: {
   db: Database;
   masterKey: Uint8Array;
   relayPairId: number;
@@ -178,6 +180,18 @@ export async function applyRelayPair(opts: {
     }
     throw new Error(finalized);
   }
+}
+
+export async function applyRelayPair(opts: {
+  db: Database;
+  masterKey: Uint8Array;
+  relayPairId: number;
+  sshExec: SshExecFn;
+  subscriberApply?: { mutation?: RelaySubscriberMutation };
+  force?: boolean;
+  sftpUpload?: SftpUploadFn;
+}): Promise<{ backupStamp: string | null; noop?: boolean }> {
+  return withRelayPairMutationLock(opts.relayPairId, () => applyRelayPairCore(opts));
 }
 
 async function applyRelayPairInner(
@@ -209,6 +223,10 @@ async function applyRelayPairInner(
     )
     .get(opts.relayPairId);
   if (!row) throw new Error("relay pair not found");
+
+  if (isRelayPairStopped(opts.db, opts.relayPairId)) {
+    throw new Error("chain_stopped");
+  }
 
   if (!isPrimaryPanel(opts.db)) {
     throw new PanelFencedError({

@@ -128,6 +128,7 @@ export async function renderUnifiedUserSubscription(input: {
   for (let idx = 0; idx < rows.length; idx++) {
     const row = rows[idx]!;
     if (row.sub_disabled === 1) continue;
+    if (row.pair_stopped_at) continue;
 
     totalUpload += row.sub_traffic_upload ?? 0;
     totalDownload += row.sub_traffic_download ?? 0;
@@ -229,7 +230,7 @@ export async function renderUnifiedUserSubscription(input: {
         allXrayOutbounds.push(cloned);
         allXrayProxyTags.push(newTag);
       }
-    } else if (row.sub_links_b64) {
+    } else if (row.sub_links_b64 && !row.pair_stopped_at) {
       const lines = decodePlainShareLines(row.sub_links_b64);
       if (lines.length > 0) {
         allShareLines.push(...lines);

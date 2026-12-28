@@ -7,6 +7,8 @@ import type { RelayPairConfig } from "../relay/types";
 import { probeRelayPairHealth } from "../relay/relayHealth";
 import { assertCanMutateProfile } from "../panel/panelRemoteFence";
 import type { SshExecFn } from "../vpn/sshExec";
+import { withRelayPairMutationLock } from "../relay/relayPairMutationLock";
+import { isRelayPairStopped } from "../relay/relayPairStopGuards";
 import { buildRelayRenderContext } from "../relay/relayRenderContext";
 import { listRelaySubscribers } from "../relay/relaySubscriberDb";
 import {
@@ -45,6 +47,17 @@ export async function rollbackRelayPair(opts: {
   side: "entry" | "exit" | "both";
   sshExec: SshExecFn;
 }): Promise<void> {
+  return withRelayPairMutationLock(opts.relayPairId, () => rollbackRelayPairUnlocked(opts));
+}
+
+async function rollbackRelayPairUnlocked(opts: {
+  db: Database;
+  masterKey: Uint8Array;
+  relayPairId: number;
+  stamp: string;
+  side: "entry" | "exit" | "both";
+  sshExec: SshExecFn;
+}): Promise<void> {
   const row = opts.db
     .query<
       {
@@ -60,6 +73,9 @@ export async function rollbackRelayPair(opts: {
     )
     .get(opts.relayPairId);
   if (!row) throw new Error("not found");
+  if (isRelayPairStopped(opts.db, opts.relayPairId)) {
+    throw new Error("chain_stopped");
+  }
   const config = JSON.parse(row.config_json) as RelayPairConfig;
   const secrets = await decryptRelaySecrets(opts.masterKey, row.secrets_ciphertext, row.secrets_nonce);
   const backup = opts.db

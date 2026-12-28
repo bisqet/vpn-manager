@@ -879,7 +879,7 @@ export async function syncAllRelayTrafficStats(opts: {
   }
   const pairs = opts.db
     .query<{ id: number }, []>(
-      "SELECT id FROM relay_pairs WHERE apply_status IN ('applied', 'degraded') ORDER BY id ASC",
+      "SELECT id FROM relay_pairs WHERE apply_status IN ('applied', 'degraded') AND stopped_at IS NULL ORDER BY id ASC",
     )
     .all();
 

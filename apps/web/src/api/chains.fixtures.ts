@@ -19,6 +19,7 @@ export function mockChainRelaySummary(
     },
     lastApplyError: null,
     lastApplyAt: null,
+    stoppedAt: null,
     subscriberCount: 0,
     cdnFallbackEnabled: false,
     cdnProvider: null,

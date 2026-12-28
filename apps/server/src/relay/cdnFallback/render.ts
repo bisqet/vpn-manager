@@ -9,6 +9,7 @@ import {
   type CdnFallbackEndpoint,
 } from "./schema";
 import { cdnProbeScriptPath, cdnQuotaGuardScriptPath, cdnQuotaGuardUnitBase } from "./hostPaths";
+import { cdnStopMarkerPath } from "../relayPairStopShared";
 
 export const CDN_NGINX_CONF_PATH = "/etc/nginx/conf.d/vpn-manager-cdn-origin.conf";
 export const XRAY_CDN_CONFIG_PATH = "/etc/vpn-relay/xray-cdn.json";
@@ -340,6 +341,7 @@ export function renderCdnQuotaGuardScript(opts: {
   const port = Math.trunc(opts.port);
   const stateFile = opts.stateFile ?? "/var/lib/cdn-quota-guard/state.json";
   const nftTable = (opts.nftTable ?? "cdnquota").replace(/[^a-zA-Z0-9_]/g, "_") || "cdnquota";
+  const stopMarker = cdnStopMarkerPath(opts.serviceName);
   return `#!/usr/bin/env python3
 """vpn-manager CDN monthly traffic quota guard (nftables counters)."""
 import datetime
@@ -350,6 +352,7 @@ import subprocess
 STATE = "${stateFile}"
 IFACE = "${iface}"
 SVC = "${svc}"
+STOP_MARKER = "${stopMarker}"
 PORT = ${port}
 NFT_TABLE = "inet ${nftTable}"
 DEF_LIMIT = ${limitBytes}
@@ -425,8 +428,11 @@ def roll(s):
         if s.get("stopped_by_quota"):
             s["stopped_by_quota"] = False
             s["stopped_at"] = None
-            sh("systemctl", "enable", "--now", SVC)
-            log(f"QUOTA: new month, {SVC} re-enabled and started")
+            if not os.path.exists(STOP_MARKER):
+                sh("systemctl", "enable", "--now", SVC)
+                log(f"QUOTA: new month, {SVC} re-enabled and started")
+            else:
+                log(f"QUOTA: new month but {SVC} is chain-stopped (marker present); skip re-enable")
 
 def main():
     s = load()
