@@ -474,117 +474,131 @@ export function renderExitXraySidecarConfig(input: {
     destOverride: ["http", "tls", "quic"],
     routeOnly: true,
   };
-  const enableSniff = exitRoutingActive(input.exitRouting);
-  const inboundSniff = enableSniff ? { sniffing } : {};
+  const withExitRouting = exitRoutingActive(input.exitRouting);
+  const inboundSniff = withExitRouting ? { sniffing } : {};
 
-  const routingRules: Record<string, unknown>[] = [
-    { type: "field", inboundTag: ["api"], outboundTag: "api" },
-    ...exitXrayRoutingRules(input.exitRouting),
-  ];
-
-  return (
-    JSON.stringify(
-      {
-        log: { loglevel: "warning" },
-        stats: {},
-        api: {
-          tag: "api",
-          listen: `127.0.0.1:${xrayStatsPort}`,
-          services: ["StatsService"],
-        },
-        policy: {
-          system: {
-            statsInboundUplink: true,
-            statsInboundDownlink: true,
-          },
-          levels: {
-            "0": {
-              statsUserUplink: true,
-              statsUserDownlink: true,
-              statsUserOnline: true,
-            },
-          },
-        },
-        inbounds: [
-          {
-            tag: "xhttp-h3-in",
-            listen: "127.0.0.1",
-            port: h3Port,
-            protocol: "vless",
-            settings: {
-              clients: baseClients,
-              decryption,
-            },
-            streamSettings: {
-              network: "xhttp",
-              xhttpSettings: { path: "/live/segments", mode: "auto" },
-              security: "tls",
-              tlsSettings: {
-                alpn: ["h3"],
-                certificates: [{ certificateFile: input.certPath, keyFile: input.keyPath }],
-              },
-            },
-            ...inboundSniff,
-          },
-          {
-            tag: "xhttp-selfsteal-in",
-            listen: "127.0.0.1",
-            port: selfstealPort,
-            protocol: "vless",
-            settings: {
-              clients: visionClients,
-              decryption,
-            },
-            streamSettings: {
-              network: "xhttp",
-              xhttpSettings: { path: "/api/v2/sync", mode: "stream-one" },
-              security: "reality",
-              realitySettings: {
-                dest: `127.0.0.1:${selfstealCaddyPort}`,
-                serverNames: [input.tlsName],
-                privateKey: selfsteal.privateKeyB64,
-                shortIds: selfsteal.shortIds,
-              },
-            },
-            ...inboundSniff,
-          },
-          {
-            tag: "xhttp-reality-in",
-            listen: "127.0.0.1",
-            port: xrealityPort,
-            protocol: "vless",
-            settings: {
-              clients: baseClients,
-              decryption: "none",
-            },
-            streamSettings: {
-              network: "xhttp",
-              xhttpSettings: { path: "/assets/chunk", mode: "auto" },
-              security: "reality",
-              realitySettings: {
-                dest: `${DEFAULT_XHTTP_REALITY_SNI}:443`,
-                serverNames: [DEFAULT_XHTTP_REALITY_SNI],
-                privateKey: xhttpRel.privateKeyB64,
-                shortIds: xhttpRel.shortIds,
-              },
-            },
-            ...inboundSniff,
-          },
-        ],
-        outbounds: [
-          { tag: "api", protocol: "api" },
-          { tag: "direct", protocol: "freedom" },
-          { tag: "blocked", protocol: "blackhole" },
-        ],
-        routing: {
-          domainStrategy: "IPIfNonMatch",
-          rules: routingRules,
+  const clientInbounds: Record<string, unknown>[] = [
+    {
+      tag: "xhttp-h3-in",
+      listen: "127.0.0.1",
+      port: h3Port,
+      protocol: "vless",
+      settings: {
+        clients: baseClients,
+        decryption,
+      },
+      streamSettings: {
+        network: "xhttp",
+        xhttpSettings: { path: "/live/segments", mode: "auto" },
+        security: "tls",
+        tlsSettings: {
+          alpn: ["h3"],
+          certificates: [{ certificateFile: input.certPath, keyFile: input.keyPath }],
         },
       },
-      null,
-      2,
-    ) + "\n"
-  );
+      ...inboundSniff,
+    },
+    {
+      tag: "xhttp-selfsteal-in",
+      listen: "127.0.0.1",
+      port: selfstealPort,
+      protocol: "vless",
+      settings: {
+        clients: visionClients,
+        decryption,
+      },
+      streamSettings: {
+        network: "xhttp",
+        xhttpSettings: { path: "/api/v2/sync", mode: "stream-one" },
+        security: "reality",
+        realitySettings: {
+          dest: `127.0.0.1:${selfstealCaddyPort}`,
+          serverNames: [input.tlsName],
+          privateKey: selfsteal.privateKeyB64,
+          shortIds: selfsteal.shortIds,
+        },
+      },
+      ...inboundSniff,
+    },
+    {
+      tag: "xhttp-reality-in",
+      listen: "127.0.0.1",
+      port: xrealityPort,
+      protocol: "vless",
+      settings: {
+        clients: baseClients,
+        decryption: "none",
+      },
+      streamSettings: {
+        network: "xhttp",
+        xhttpSettings: { path: "/assets/chunk", mode: "auto" },
+        security: "reality",
+        realitySettings: {
+          dest: `${DEFAULT_XHTTP_REALITY_SNI}:443`,
+          serverNames: [DEFAULT_XHTTP_REALITY_SNI],
+          privateKey: xhttpRel.privateKeyB64,
+          shortIds: xhttpRel.shortIds,
+        },
+      },
+      ...inboundSniff,
+    },
+  ];
+
+  const baseDoc: Record<string, unknown> = {
+    log: { loglevel: "warning" },
+    stats: {},
+    api: {
+      tag: "api",
+      listen: `127.0.0.1:${xrayStatsPort}`,
+      services: ["StatsService"],
+    },
+    policy: {
+      system: {
+        statsInboundUplink: true,
+        statsInboundDownlink: true,
+      },
+      levels: {
+        "0": {
+          statsUserUplink: true,
+          statsUserDownlink: true,
+          statsUserOnline: true,
+        },
+      },
+    },
+    inbounds: clientInbounds,
+    outbounds: [
+      { tag: "direct", protocol: "freedom" },
+      { tag: "block", protocol: "blackhole" },
+    ],
+  };
+
+  if (withExitRouting) {
+    const apiInboundPort = xrayStatsPort + 1;
+    baseDoc.inbounds = [
+      {
+        tag: "api",
+        listen: "127.0.0.1",
+        port: apiInboundPort,
+        protocol: "dokodemo-door",
+        settings: { address: "127.0.0.1" },
+      },
+      ...clientInbounds,
+    ];
+    baseDoc.outbounds = [
+      { tag: "api", protocol: "api" },
+      { tag: "direct", protocol: "freedom" },
+      { tag: "blocked", protocol: "blackhole" },
+    ];
+    baseDoc.routing = {
+      domainStrategy: "IPIfNonMatch",
+      rules: [
+        { type: "field", inboundTag: ["api"], outboundTag: "api" },
+        ...exitXrayRoutingRules(input.exitRouting),
+      ],
+    };
+  }
+
+  return JSON.stringify(baseDoc, null, 2) + "\n";
 }
 
 export function renderSidecarReloadScript(opts?: {
