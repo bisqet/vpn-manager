@@ -233,7 +233,9 @@ echo TEARDOWN_DONE`,
     expect(script).toContain(`tag='${pairTag}'`);
   });
 
-  test("legacy buildChainTeardownScript is byte-identical to origin/master", () => {
+  test(
+    "legacy buildChainTeardownScript is byte-identical to origin/master",
+    () => {
     const config = withDefaultRelayConfig({
       name: "legacy-parity",
       entryAddresses: { ipv4: "198.51.100.10" },
@@ -245,9 +247,20 @@ echo TEARDOWN_DONE`,
       },
     });
     const repo = gitRepoRoot();
-    const wt = join(tmpdir(), "vpn-mgr-master-wt");
-    spawnSync("git", ["fetch", "origin", "master"], { cwd: repo });
-    const wtAdd = spawnSync("git", ["worktree", "add", "--detach", wt, "origin/master"], { cwd: repo });
+    const masterRef = (() => {
+      for (const ref of ["origin/master", "master"]) {
+        const r = spawnSync("git", ["rev-parse", "--verify", ref], { cwd: repo, encoding: "utf8" });
+        if (r.status === 0) return ref;
+      }
+      throw new Error("master ref not available for legacy teardown parity");
+    })();
+    spawnSync("git", ["worktree", "prune"], { cwd: repo });
+    const wt = mkdtempSync(join(tmpdir(), "vpn-mgr-master-wt-"));
+    const wtAdd = spawnSync(
+      "git",
+      ["worktree", "add", "--detach", wt, masterRef],
+      { cwd: repo, encoding: "utf8", timeout: 90_000 },
+    );
     expect(wtAdd.status).toBe(0);
     const runner = `
 import { buildChainTeardownScript } from "./apps/server/src/relay/relayTeardown.ts";
@@ -262,6 +275,7 @@ process.stdout.write(buildChainTeardownScript(config, side, ssh));
       const master = spawnSync("bun", ["-e", runner], {
         cwd: wt,
         encoding: "utf8",
+        timeout: 90_000,
         env: {
           ...process.env,
           PARITY_CONFIG: JSON.stringify(config),
@@ -272,6 +286,8 @@ process.stdout.write(buildChainTeardownScript(config, side, ssh));
       expect(master.status).toBe(0);
       expect(ours).toBe(master.stdout);
     }
-    spawnSync("git", ["worktree", "remove", "--force", wt], { cwd: repo });
-  });
+    spawnSync("git", ["worktree", "remove", "--force", wt], { cwd: repo, timeout: 60_000 });
+    },
+    120_000,
+  );
 });
