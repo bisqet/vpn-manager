@@ -263,6 +263,13 @@ async function applyRelayPairInner(
     embeddedCdnSecretsGenerated = ensuredCdnSecrets.generated;
   }
 
+  const subscriberTokens = listRelaySubscribers(opts.db, opts.relayPairId).map((s) => s.token);
+  const applyErrorRedaction = (): RelayApplyErrorRedactionContext => ({
+    secrets,
+    subscriberTokens,
+  });
+  backboneTlsTracker.applyErrorRedaction = applyErrorRedaction;
+
   let persistedConfig = storedConfig;
   if (
     !storedConfig.adoption &&
@@ -379,12 +386,6 @@ async function applyRelayPairInner(
   const skipExitSubsPipeline =
     config.adoption?.skipExitSubsPipeline === true || isolatedSkipsPerPairSubsPipeline(config);
   const subscriberApply = opts.subscriberApply;
-  const subscriberTokens = listRelaySubscribers(opts.db, opts.relayPairId).map((s) => s.token);
-  const applyErrorRedaction = (): RelayApplyErrorRedactionContext => ({
-    secrets,
-    subscriberTokens,
-  });
-  backboneTlsTracker.applyErrorRedaction = applyErrorRedaction;
 
   const previousBackboneTls = persistedConfig.backboneTls;
   backboneTlsTracker.previousBackboneTls = previousBackboneTls;
