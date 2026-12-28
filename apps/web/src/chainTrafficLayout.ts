@@ -245,10 +245,11 @@ function sinkHalfHeight(graph: ChainTrafficGraph, sinkId: string): number {
 
 function layoutNarrow(graph: ChainTrafficGraph, width: number): ChainTrafficLayout {
   const hopCenterX = H_MARGIN + HOP_BOX.w / 2;
+  const hopLeft = hopCenterX - HOP_BOX.w / 2;
   const hopRight = hopCenterX + HOP_BOX.w / 2;
   const stacked = narrowUsesStackedSinks(width, hopCenterX);
-  const backboneX = stacked ? 16 : hopCenterX;
-  const continueX = stacked ? 24 : hopCenterX + 36;
+  const backboneX = stacked ? hopLeft + 12 : hopCenterX;
+  const continueX = stacked ? hopLeft + 22 : hopCenterX + 36;
   const sinkCenterX = width - H_MARGIN - SINK_BOX.w / 2;
   const groupMap = groupRoutingLinks(graph.links);
   const hopOrder = orderedHopIdsFromBackbone(graph.links);
@@ -258,7 +259,7 @@ function layoutNarrow(graph: ChainTrafficGraph, width: number): ChainTrafficLayo
   const edgeGroups: EdgeGroupLayout[] = [];
 
   const entryCy = H_MARGIN + ENTRY_PILL.h / 2;
-  const entryX = stacked ? Math.max(backboneX, H_MARGIN + ENTRY_PILL.w / 2) : backboneX;
+  const entryX = stacked ? H_MARGIN + ENTRY_PILL.w / 2 : backboneX;
   positions.set("entry", { x: entryX, y: entryCy });
   const entryBottom = entryCy + ENTRY_PILL.h / 2;
 
@@ -297,17 +298,20 @@ function layoutNarrow(graph: ChainTrafficGraph, width: number): ChainTrafficLayo
 
       let path: [number, number][];
       const outerIndex = sinkIds.length - 1 - sinkIndex;
-      let laneX = stacked
-        ? sinkLeftEdge - 12 - 6 * sinkIndex
-        : hopRight + 8 + 6 * outerIndex;
+      let laneX: number;
+      let labelMarginX: number;
       if (stacked) {
+        const laneBase = Math.min(sinkLeftEdge - 12, hopRight - 12);
+        laneX = laneBase - 8 * sinkIndex;
+        labelMarginX = laneBase;
         path = [
-          [hopRight, hopBottom],
           [laneX, hopBottom],
           [laneX, scy],
           [sinkLeftEdge, scy],
         ];
       } else {
+        laneX = hopRight + 8 + 6 * outerIndex;
+        labelMarginX = hopRight + 26;
         path = [
           [hopRight, cy + hopCyOffset],
           [laneX, cy + hopCyOffset],
@@ -318,7 +322,6 @@ function layoutNarrow(graph: ChainTrafficGraph, width: number): ChainTrafficLayo
 
       const lineCount = groupLabelLineCount(labels.length);
       const labelStartY = scy + half + 12;
-      const labelMarginX = stacked ? sinkLeftEdge - 12 : hopRight + 26;
       const maxW = Math.max(40, width - H_MARGIN - (labelMarginX + 6));
       const labelLines =
         lineCount > 0
@@ -360,10 +363,8 @@ function layoutNarrow(graph: ChainTrafficGraph, width: number): ChainTrafficLayo
           variant: "continue",
           linkIds: contLinks.map((l) => l.id),
           path: [
-            [hopRight, hopBottom],
             [continueX, hopBottom],
             [continueX, nextHopTop],
-            [hopRight, nextHopTop],
           ],
           labels: labelLines,
         });
@@ -470,7 +471,7 @@ function layoutWide(graph: ChainTrafficGraph, width: number): ChainTrafficLayout
     if (first.variant === "continue" && first.targetId.startsWith("hop:")) {
       const hopTop = hopY - HOP_BOX.h / 2;
       const path: [number, number][] = [
-        [s.x + 40, hopBottom],
+        [s.x + 40, hopTop],
         [s.x + 40, continueLaneY],
         [t.x - 40, continueLaneY],
         [t.x - 40, hopTop],
@@ -721,47 +722,185 @@ function boxIntersectsSegment(
   return false;
 }
 
-function labelBoxForGroupLine(line: LinkLabelLine): LayoutBox {
-  return labelLineBox(line);
+/** True when any label collision box hits any routed path segment. */
+export function labelBoxesIntersectEdgeSegments(layout: ChainTrafficLayout): boolean {
+  const { labelBoxes } = collectLayoutCollisionTargets(layout);
+  const segments = collectLayoutPathSegments(layout);
+
+  for (const [ax, ay, bx, by] of segments) {
+    for (const box of labelBoxes) {
+      if (boxIntersectsSegment(box, ax, ay, bx, by, 1)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
-function isLabelFromEdgeGroup(box: LayoutBox, group: EdgeGroupLayout): boolean {
-  for (const line of group.labels) {
-    if (boxesIntersect(box, labelBoxForGroupLine(line), 0)) {
+function shrinkBox(box: LayoutBox, inset: number): LayoutBox {
+  return {
+    x: box.x + inset,
+    y: box.y + inset,
+    w: Math.max(0, box.w - 2 * inset),
+    h: Math.max(0, box.h - 2 * inset),
+  };
+}
+
+function pointInBoxStrictInterior(x: number, y: number, box: LayoutBox): boolean {
+  return x > box.x && x < box.x + box.w && y > box.y && y < box.y + box.h;
+}
+
+export function segmentEntersAnyNodeInterior(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  nodeBoxes: Map<string, LayoutBox>,
+): boolean {
+  const samples = 16;
+  for (let i = 0; i <= samples; i++) {
+    const t = i / samples;
+    const x = ax + (bx - ax) * t;
+    const y = ay + (by - ay) * t;
+    for (const box of nodeBoxes.values()) {
+      const inner = shrinkBox(box, 1);
+      if (inner.w <= 0 || inner.h <= 0) {
+        continue;
+      }
+      if (pointInBoxStrictInterior(x, y, inner)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function segmentRunsAlongNodeBorder(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  box: LayoutBox,
+): boolean {
+  const eps = 1;
+  if (Math.abs(ay - by) <= eps) {
+    const y = (ay + by) / 2;
+    const onTop = Math.abs(y - box.y) <= eps;
+    const onBottom = Math.abs(y - (box.y + box.h)) <= eps;
+    if (!onTop && !onBottom) {
+      return false;
+    }
+    const segMinX = Math.min(ax, bx);
+    const segMaxX = Math.max(ax, bx);
+    const overlap = Math.min(segMaxX, box.x + box.w) - Math.max(segMinX, box.x);
+    return overlap > 1;
+  }
+  if (Math.abs(ax - bx) <= eps) {
+    const x = (ax + bx) / 2;
+    const onLeft = Math.abs(x - box.x) <= eps;
+    const onRight = Math.abs(x - (box.x + box.w)) <= eps;
+    if (!onLeft && !onRight) {
+      return false;
+    }
+    const segMinY = Math.min(ay, by);
+    const segMaxY = Math.max(ay, by);
+    const overlap = Math.min(segMaxY, box.y + box.h) - Math.max(segMinY, box.y);
+    return overlap > 1;
+  }
+  return false;
+}
+
+export function segmentRunsAlongAnyNodeBorder(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  nodeBoxes: Map<string, LayoutBox>,
+): boolean {
+  for (const box of nodeBoxes.values()) {
+    if (segmentRunsAlongNodeBorder(ax, ay, bx, by, box)) {
       return true;
     }
   }
   return false;
 }
 
-/** True when a label not owned by an edge group intersects that group's path segments. */
-export function labelBoxesIntersectEdgeSegments(layout: ChainTrafficLayout): boolean {
-  const { labelBoxes } = collectLayoutCollisionTargets(layout);
+function axisAlignedCollinearOverlap(
+  a1: number,
+  a2: number,
+  b1: number,
+  b2: number,
+): number {
+  return Math.min(Math.max(a1, a2), Math.max(b1, b2)) - Math.max(Math.min(a1, a2), Math.min(b1, b2));
+}
 
-  const segments: [number, number, number, number, EdgeGroupLayout | "backbone"][] = [];
+export function axisAlignedSegmentsOverlap(
+  ax1: number,
+  ay1: number,
+  ax2: number,
+  ay2: number,
+  bx1: number,
+  by1: number,
+  bx2: number,
+  by2: number,
+): boolean {
+  const eps = 1;
+  if (Math.abs(ay1 - ay2) <= eps && Math.abs(by1 - by2) <= eps && Math.abs(ay1 - by1) <= eps) {
+    const overlap = axisAlignedCollinearOverlap(ax1, ax2, bx1, bx2);
+    return overlap > 1;
+  }
+  if (Math.abs(ax1 - ax2) <= eps && Math.abs(bx1 - bx2) <= eps && Math.abs(ax1 - bx1) <= eps) {
+    const overlap = axisAlignedCollinearOverlap(ay1, ay2, by1, by2);
+    return overlap > 1;
+  }
+  return false;
+}
+
+export function collectLayoutPathSegments(layout: ChainTrafficLayout): [number, number, number, number][] {
+  const segments: [number, number, number, number][] = [];
   for (const group of layout.edgeGroups) {
     for (let i = 0; i < group.path.length - 1; i++) {
       const [ax, ay] = group.path[i]!;
       const [bx, by] = group.path[i + 1]!;
-      segments.push([ax, ay, bx, by, group]);
+      segments.push([ax, ay, bx, by]);
     }
   }
   for (const [, path] of layout.backbonePaths) {
     for (let i = 0; i < path.length - 1; i++) {
       const [ax, ay] = path[i]!;
       const [bx, by] = path[i + 1]!;
-      segments.push([ax, ay, bx, by, "backbone"]);
+      segments.push([ax, ay, bx, by]);
     }
   }
+  return segments;
+}
 
-  for (const [ax, ay, bx, by, owner] of segments) {
-    for (const box of labelBoxes) {
-      if (owner !== "backbone" && isLabelFromEdgeGroup(box, owner)) {
-        continue;
-      }
-      if (boxIntersectsSegment(box, ax, ay, bx, by, 1)) {
+export function layoutPathsHaveCollinearOverlap(layout: ChainTrafficLayout): boolean {
+  const segments = collectLayoutPathSegments(layout);
+  for (let i = 0; i < segments.length; i++) {
+    for (let j = i + 1; j < segments.length; j++) {
+      const [ax1, ay1, ax2, ay2] = segments[i]!;
+      const [bx1, by1, bx2, by2] = segments[j]!;
+      if (axisAlignedSegmentsOverlap(ax1, ay1, ax2, ay2, bx1, by1, bx2, by2)) {
         return true;
       }
+    }
+  }
+  return false;
+}
+
+export function pathViolatesNodeInteriorOrBorder(
+  path: [number, number][],
+  nodeBoxes: Map<string, LayoutBox>,
+): boolean {
+  for (let i = 0; i < path.length - 1; i++) {
+    const [ax, ay] = path[i]!;
+    const [bx, by] = path[i + 1]!;
+    if (segmentEntersAnyNodeInterior(ax, ay, bx, by, nodeBoxes)) {
+      return true;
+    }
+    if (segmentRunsAlongAnyNodeBorder(ax, ay, bx, by, nodeBoxes)) {
+      return true;
     }
   }
   return false;

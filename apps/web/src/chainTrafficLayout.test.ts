@@ -10,10 +10,10 @@ import {
   collectLayoutCollisionTargets,
   edgeGroupKey,
   everyRoutingGroupHasPath,
-  allLayoutPathsEndpointOnBorders,
   labelBoxesIntersectEdgeSegments,
   layoutChainTrafficGraph,
-  pathInteriorIntersectsNodeBoxes,
+  layoutPathsHaveCollinearOverlap,
+  pathViolatesNodeInteriorOrBorder,
   wideSinkCentersShareRow,
 } from "./chainTrafficLayout";
 
@@ -62,20 +62,15 @@ function assertLayoutClear(graph: ReturnType<typeof buildChainRoutingGraph>, wid
   }
 
   expect(everyRoutingGroupHasPath(graph, layout)).toBe(true);
-  expect(allLayoutPathsEndpointOnBorders(graph, layout)).toBe(true);
   expect(labelBoxesIntersectEdgeSegments(layout)).toBe(false);
+  expect(layoutPathsHaveCollinearOverlap(layout)).toBe(false);
   expect(wideSinkCentersShareRow(layout)).toBe(true);
 
   for (const group of layout.edgeGroups) {
-    const allowed = new Set([group.sourceId, group.targetId]);
-    expect(pathInteriorIntersectsNodeBoxes(group.path, layout.nodeBoxes, allowed)).toBe(false);
+    expect(pathViolatesNodeInteriorOrBorder(group.path, layout.nodeBoxes)).toBe(false);
   }
   for (const [, path] of layout.backbonePaths) {
-    const entryHop = new Set<string>(["entry"]);
-    for (const hid of graph.nodes.filter((n) => n.kind === "hop").map((n) => n.id)) {
-      entryHop.add(hid);
-    }
-    expect(pathInteriorIntersectsNodeBoxes(path, layout.nodeBoxes, entryHop)).toBe(false);
+    expect(pathViolatesNodeInteriorOrBorder(path, layout.nodeBoxes)).toBe(false);
   }
 
   if (layout.truncatedNote) {
@@ -226,6 +221,31 @@ describe("layoutChainTrafficGraph", () => {
       assertLayoutClear(graph, width);
       expect(graph.nodes.some((n) => n.id === "sink:1:direct")).toBe(true);
       expect(graph.nodes.some((n) => n.id === "sink:1:block")).toBe(true);
+    }
+  });
+
+  test("dual sinks and continue rules at 220 240 250", () => {
+    const hops = [hop(1, 0, "a"), hop(2, 1, "b")];
+    const routing = new Map<number, RoutingProfileInput>();
+    routing.set(1, {
+      chainHopId: 1,
+      defaultAction: "use_chain",
+      rules: [
+        { position: 0, matchKind: "domain", matchValue: "dir.test", action: "direct" },
+        { position: 1, matchKind: "domain", matchValue: "blk.test", action: "block" },
+      ],
+    });
+    routing.set(2, {
+      chainHopId: 2,
+      defaultAction: "direct",
+      rules: [
+        { position: 0, matchKind: "domain", matchValue: "c2.test", action: "use_chain" },
+        { position: 1, matchKind: "domain", matchValue: "b2.test", action: "block" },
+      ],
+    });
+    const graph = buildChainRoutingGraph(hops, routing);
+    for (const width of [220, 240, 250] as const) {
+      assertLayoutClear(graph, width);
     }
   });
 
