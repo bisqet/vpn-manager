@@ -6,9 +6,11 @@ import { join } from "node:path";
 import { withDefaultRelayConfig } from "./defaults";
 import { generateRelayPairSecrets } from "./keys";
 import {
+  renderExitSidecarAuthFiles,
   renderExitXraySidecarConfig,
   renderHy2ServerYaml,
   renderTuicSingboxConfig,
+  renderVlessVisionSingboxConfig,
 } from "./relaySidecarAuth";
 
 const XRAY_BIN =
@@ -162,6 +164,96 @@ describe("relaySidecarAuth exit routing", () => {
         (r) => Array.isArray(r.domain_suffix) && r.domain_suffix.some((s) => s.startsWith(".")),
       ),
     ).toBe(false);
+  });
+
+  test("exit sing-box VLESS Vision injects sniff, domain_suffix, ip_cidr routes and default block", () => {
+    const json = renderVlessVisionSingboxConfig({
+      listenPort: 9443,
+      sni: "yahoo.com",
+      privateKeyB64: "a".repeat(43),
+      shortIds: ["abcd1234"],
+      subscribers: [{ token: "e".repeat(32), disabled: false }],
+      exitRouting: {
+        defaultAction: "block",
+        rules: [
+          { matchKind: "domain", matchValue: ".deny.test", action: "block" },
+          { matchKind: "cidr", matchValue: "192.0.2.0/24", action: "block" },
+          { matchKind: "cidr", matchValue: "198.51.100.0/24", action: "direct" },
+        ],
+      },
+    });
+    const doc = JSON.parse(json) as {
+      route: { final: string; rules: Record<string, unknown>[] };
+    };
+    expect(doc.route.final).toBe("direct");
+    expect(doc.route.rules[0]).toEqual({ action: "sniff" });
+    expect(
+      doc.route.rules.some(
+        (r) =>
+          Array.isArray(r.domain_suffix) &&
+          (r.domain_suffix as string[]).includes("deny.test") &&
+          r.action === "reject",
+      ),
+    ).toBe(true);
+    expect(
+      doc.route.rules.some(
+        (r) =>
+          Array.isArray(r.ip_cidr) &&
+          (r.ip_cidr as string[]).includes("192.0.2.0/24") &&
+          r.action === "reject",
+      ),
+    ).toBe(true);
+    expect(
+      doc.route.rules.some(
+        (r) =>
+          Array.isArray(r.ip_cidr) &&
+          (r.ip_cidr as string[]).includes("198.51.100.0/24") &&
+          r.outbound === "direct",
+      ),
+    ).toBe(true);
+    expect(doc.route.rules.some((r) => r.action === "reject" && !("domain_suffix" in r))).toBe(true);
+  });
+
+  test("exit sing-box VLESS Vision without exit routing keeps default route final only", () => {
+    const json = renderVlessVisionSingboxConfig({
+      listenPort: 9443,
+      sni: "yahoo.com",
+      privateKeyB64: "a".repeat(43),
+      shortIds: ["abcd1234"],
+      subscribers: [{ token: "f".repeat(32), disabled: false }],
+    });
+    const doc = JSON.parse(json) as { route: { final?: string; rules?: unknown[] } };
+    expect(doc.route).toEqual({ final: "direct" });
+  });
+
+  test("renderExitSidecarAuthFiles applies exit routing to vless-vision config.json", async () => {
+    const config = withDefaultRelayConfig({
+      name: "t",
+      entryAddresses: { ipv4: "203.0.113.1" },
+      exitAddresses: { ipv4: "203.0.113.2", tlsName: "exit.test" },
+    });
+    const secrets = await generateRelayPairSecrets();
+    const exitRoutingProfile = {
+      defaultAction: "block" as const,
+      rules: [{ matchKind: "domain" as const, matchValue: ".deny.test", action: "block" as const }],
+    };
+    const files = renderExitSidecarAuthFiles({
+      config,
+      secrets,
+      subscribers: [{ token: "g".repeat(32), disabled: false }],
+      exitRouting: exitRoutingProfile,
+    });
+    const visionCfg = files["/opt/vpn-manager/test-vless-vision/config.json"];
+    expect(visionCfg).toBeDefined();
+    const doc = JSON.parse(visionCfg!) as {
+      route: { rules: { domain_suffix?: string[]; action?: string }[] };
+    };
+    expect(doc.route.rules[0]).toEqual({ action: "sniff" });
+    expect(
+      doc.route.rules.some(
+        (r) => Array.isArray(r.domain_suffix) && r.domain_suffix.includes("deny.test") && r.action === "reject",
+      ),
+    ).toBe(true);
   });
 
   test("exit Hysteria2 prepends acl.inline routing lines", () => {
