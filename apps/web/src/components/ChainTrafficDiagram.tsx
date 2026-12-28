@@ -17,6 +17,7 @@ import {
 import {
   ENTRY_PILL,
   HOP_BOX,
+  draftLayoutUsesNarrow,
   layoutChainTrafficGraph,
   SINK_BOX,
 } from "../chainTrafficLayout";
@@ -77,7 +78,6 @@ function appendLinkLabelLine(
   text.text(line.text.length > maxChars ? `${line.text.slice(0, maxChars - 1)}…` : line.text);
 }
 
-const NARROW_DIAGRAM_MAX_WIDTH = 420;
 
 function drawEntryPill(
   parent: d3.Selection<SVGGElement, unknown, null, undefined>,
@@ -180,7 +180,7 @@ export const ChainTrafficDiagram = forwardRef<
         .text("Add hops to see traffic flow.");
     } else if (!graph && draftLabels && draftLabels.length > 0) {
       const padding = 12;
-      const narrowDraft = width < NARROW_DIAGRAM_MAX_WIDTH;
+      const narrowDraft = draftLayoutUsesNarrow(width, draftLabels.length);
       const hopCenterX = padding + HOP_BOX.w / 2;
       const colW = Math.min(150, (width - 2 * padding) / Math.max(draftLabels.length + 1, 1));
       const hopY = 72;
@@ -285,7 +285,7 @@ export const ChainTrafficDiagram = forwardRef<
         .attr("y", height - 12)
         .attr("fill", COLORS.muted)
         .attr("font-size", 12)
-        .text("Save the chain to load per-hop routing on this diagram.");
+        .text("Save the chain to load routing.");
     } else if (graph && layout) {
       const { positions, height, backbonePaths, edgeGroups, legendItems, truncatedNote } = layout;
       setSvgHeight(height);

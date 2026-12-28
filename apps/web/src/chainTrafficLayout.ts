@@ -197,28 +197,46 @@ function groupRoutingLinks(links: GraphLink[]): Map<string, GraphLink[]> {
   return groups;
 }
 
+function wideColumnWidth(hopOrder: number[], graph: ChainTrafficGraph): number {
+  for (const hid of hopOrder) {
+    const sinks = sinkNodeIds(graph, hid);
+    if (sinks.direct && sinks.block) {
+      return 250;
+    }
+  }
+  return 150;
+}
+
 function wideLayoutFits(width: number, hopOrder: number[], graph: ChainTrafficGraph): boolean {
   const padding = 20;
   const n = hopOrder.length;
   if (n === 0) {
     return true;
   }
-  let colW = 150;
-  let total = padding + colW * (n + 1.5);
-  for (const hid of hopOrder) {
-    const sinks = sinkNodeIds(graph, hid);
-    if (sinks.direct && sinks.block) {
-      colW = Math.max(colW, 210);
-    }
-  }
-  total = padding + colW * (n + 1.5) + padding;
-  return total <= width && width >= NARROW_LAYOUT_BREAKPOINT;
+  const colW = wideColumnWidth(hopOrder, graph);
+  const required = padding + 90 + colW * n + padding;
+  return required <= width && width >= NARROW_LAYOUT_BREAKPOINT;
 }
 
-function narrowTwoColumnsFit(width: number): boolean {
-  const hopRight = H_MARGIN + HOP_BOX.w;
+function narrowUsesStackedSinks(width: number, hopCenterX: number): boolean {
+  const hopRight = hopCenterX + HOP_BOX.w / 2;
   const sinkLeft = width - H_MARGIN - SINK_BOX.w;
-  return sinkLeft >= hopRight + 16;
+  return sinkLeft < hopRight + 24;
+}
+
+function groupLabelLineCount(labelCount: number): number {
+  if (labelCount === 0) {
+    return 0;
+  }
+  return Math.min(labelCount, 3) + (labelCount > 3 ? 1 : 0);
+}
+
+function labelBlockBottom(startY: number, lineCount: number): number {
+  if (lineCount === 0) {
+    return startY;
+  }
+  const lastLineY = startY + (lineCount - 1) * LABEL_LINE_GAP;
+  return lastLineY - 8 + 10;
 }
 
 function sinkHalfHeight(graph: ChainTrafficGraph, sinkId: string): number {
@@ -227,35 +245,35 @@ function sinkHalfHeight(graph: ChainTrafficGraph, sinkId: string): number {
 
 function layoutNarrow(graph: ChainTrafficGraph, width: number): ChainTrafficLayout {
   const hopCenterX = H_MARGIN + HOP_BOX.w / 2;
-  const backboneX = hopCenterX;
-  const continueX = hopCenterX + 36;
-  const twoCol = narrowTwoColumnsFit(width);
+  const hopRight = hopCenterX + HOP_BOX.w / 2;
+  const stacked = narrowUsesStackedSinks(width, hopCenterX);
+  const backboneX = stacked ? 20 : hopCenterX;
+  const continueX = stacked ? 30 : hopCenterX + 36;
   const sinkCenterX = width - H_MARGIN - SINK_BOX.w / 2;
   const groupMap = groupRoutingLinks(graph.links);
-
   const hopOrder = orderedHopIdsFromBackbone(graph.links);
+
   const positions = new Map<string, { x: number; y: number }>();
   const backbonePaths = new Map<string, [number, number][]>();
   const edgeGroups: EdgeGroupLayout[] = [];
 
   const entryCy = H_MARGIN + ENTRY_PILL.h / 2;
-  positions.set("entry", { x: hopCenterX, y: entryCy });
+  const entryX = stacked ? Math.max(backboneX, H_MARGIN + ENTRY_PILL.w / 2) : backboneX;
+  positions.set("entry", { x: entryX, y: entryCy });
   const entryBottom = entryCy + ENTRY_PILL.h / 2;
 
-  type HopSpan = { id: number; top: number; bottom: number; cy: number };
+  type HopSpan = { id: number; top: number; bottom: number };
   const hopSpans: HopSpan[] = [];
   let hopTop = entryBottom + SECTION_PAD;
-  for (const hid of hopOrder) {
-    const top = hopTop;
-    const bottom = hopTop + HOP_BOX.h;
-    hopSpans.push({ id: hid, top, bottom, cy: top + HOP_BOX.h / 2 });
-    hopTop += estimateSectionHeight(graph, hopOrder, hopSpans.length - 1, width, twoCol);
-  }
 
-  for (let i = 0; i < hopSpans.length; i++) {
-    const { id: hid, top, bottom, cy } = hopSpans[i]!;
+  for (let hi = 0; hi < hopOrder.length; hi++) {
+    const hid = hopOrder[hi]!;
+    const cy = hopTop + HOP_BOX.h / 2;
+    const hopBottom = hopTop + HOP_BOX.h;
     positions.set(hopNodeId(hid), { x: hopCenterX, y: cy });
+    hopSpans.push({ id: hid, top: hopTop, bottom: hopBottom });
 
+    let cursor = hopBottom + 12;
     const sinks = sinkNodeIds(graph, hid);
     const sinkIds: string[] = [];
     if (sinks.direct) {
@@ -265,79 +283,56 @@ function layoutNarrow(graph: ChainTrafficGraph, width: number): ChainTrafficLayo
       sinkIds.push(sinks.block);
     }
 
-    if (sinkIds.length > 0) {
-      if (twoCol) {
-        let sinkCursor = top + 2;
-        for (const sid of sinkIds) {
-          const key = edgeGroupKey(hopNodeId(hid), sid);
-          const links = groupMap.get(key) ?? [];
-          const labelCount = links.filter((l) => l.label).length;
-          const lineCount = Math.min(labelCount, 3) + (labelCount > 3 ? 1 : 0);
-          sinkCursor += lineCount > 0 ? lineCount * LABEL_LINE_GAP + 12 : 0;
-          const half = sinkHalfHeight(graph, sid);
-          const scy = sinkCursor + half;
-          positions.set(sid, { x: sinkCenterX, y: scy });
-          sinkCursor += half * 2 + 10;
-        }
-      } else {
-        const stackX = hopCenterX + HOP_BOX.w / 2 + 18 + SINK_BOX.w / 2;
-        let sinkCursor = bottom + 10;
-        for (const sid of sinkIds) {
-          const half = sinkHalfHeight(graph, sid);
-          const scy = sinkCursor + half;
-          positions.set(sid, { x: stackX, y: scy });
-          sinkCursor += half * 2 + 8;
-        }
-      }
-    }
-
+    let sinkIndex = 0;
     for (const sid of sinkIds) {
       const key = edgeGroupKey(hopNodeId(hid), sid);
       const links = groupMap.get(key) ?? [];
+      const labels = links.map((l) => l.label).filter((x): x is string => Boolean(x));
+      const half = sinkHalfHeight(graph, sid);
+      const sinkTop = cursor;
+      const scy = sinkTop + half;
+      positions.set(sid, { x: sinkCenterX, y: scy });
       if (links.length === 0) {
+        cursor = scy + half + 12;
+        sinkIndex += 1;
         continue;
       }
-      const labels = links.map((l) => l.label).filter((x): x is string => Boolean(x));
-      const sinkPos = positions.get(sid)!;
-      const half = sinkHalfHeight(graph, sid);
-      const sinkTop = sinkPos.y - half;
-      const hopRight = hopCenterX + HOP_BOX.w / 2;
-      const hopBottom = cy + HOP_BOX.h / 2;
-      const offset = sid.endsWith(":block") ? 8 : 0;
-      let minRouteY = hopBottom + 4;
-      for (const otherSid of sinkIds) {
-        if (otherSid === sid) {
-          continue;
-        }
-        const otherPos = positions.get(otherSid);
-        if (otherPos && otherPos.y < sinkPos.y) {
-          const otherHalf = sinkHalfHeight(graph, otherSid);
-          minRouteY = Math.max(minRouteY, otherPos.y + otherHalf + 4);
-        }
-      }
-      const routeY = Math.max(minRouteY, sinkTop - 10);
-      const path: [number, number][] = twoCol
-        ? [
-            [hopRight, cy],
-            [hopRight, routeY],
-            [sinkCenterX + offset, routeY],
-            [sinkCenterX + offset, sinkTop],
-          ]
-        : [
-            [hopRight, cy],
-            [hopRight, routeY],
-            [sinkPos.x - SINK_BOX.w / 2, routeY],
-            [sinkPos.x - SINK_BOX.w / 2, sinkTop],
+      const sinkLeftEdge = sinkCenterX - SINK_BOX.w / 2;
+      const hopCyOffset = sinkIndex === 0 ? -6 : 6;
+
+      let path: [number, number][];
+      let laneX = hopRight + 8 + 6 * sinkIndex;
+      if (stacked) {
+        if (sinkLeftEdge <= hopRight - 6) {
+          path = [
+            [sinkLeftEdge + SINK_BOX.w / 2, sinkTop],
+            [sinkLeftEdge + SINK_BOX.w / 2, scy],
           ];
-      const lineCount = Math.min(labels.length, 3) + (labels.length > 3 ? 1 : 0);
-      const labelStartY = sinkTop - 4 - lineCount * LABEL_LINE_GAP;
-      const labelLines = buildGroupLabels(
-        labels,
-        width - H_MARGIN,
-        labelStartY,
-        "end",
-        width - 2 * H_MARGIN,
-      );
+        } else {
+          path = [
+            [hopRight - 6, hopBottom],
+            [hopRight - 6, scy],
+            [sinkLeftEdge, scy],
+          ];
+        }
+        laneX = hopRight - 6;
+      } else {
+        path = [
+          [hopRight, cy + hopCyOffset],
+          [laneX, cy + hopCyOffset],
+          [laneX, scy],
+          [sinkLeftEdge, scy],
+        ];
+      }
+
+      const lineCount = groupLabelLineCount(labels.length);
+      const labelStartY = scy + half + 12;
+      const maxW = Math.max(40, width - H_MARGIN - (laneX + 12));
+      const labelLines =
+        lineCount > 0
+          ? buildGroupLabels(labels, width - H_MARGIN, labelStartY, "end", maxW)
+          : [];
+
       edgeGroups.push({
         groupKey: key,
         sourceId: hopNodeId(hid),
@@ -347,53 +342,42 @@ function layoutNarrow(graph: ChainTrafficGraph, width: number): ChainTrafficLayo
         path,
         labels: labelLines,
       });
-    }
-  }
 
-  const sinkStackBottomForHop = (hopId: number): number => {
-    const sinks = sinkNodeIds(graph, hopId);
-  let maxBottom = 0;
-    for (const sid of [sinks.direct, sinks.block].filter(Boolean) as string[]) {
-      const p = positions.get(sid);
-      if (!p) {
-        continue;
+      cursor = lineCount > 0 ? labelBlockBottom(labelStartY, lineCount) + 12 : scy + half + 12;
+      sinkIndex += 1;
+    }
+
+    const nextHopId = hopOrder[hi + 1];
+    let nextHopTop = hopTop + HOP_BOX.h;
+    if (nextHopId !== undefined) {
+      const contKey = edgeGroupKey(hopNodeId(hid), hopNodeId(nextHopId));
+      const contLinks = groupMap.get(contKey) ?? [];
+      if (contLinks.length > 0) {
+        const contLabels = contLinks.map((l) => l.label).filter((x): x is string => Boolean(x));
+        const labelX = continueX + 8;
+        const maxW = Math.max(40, width - H_MARGIN - labelX);
+        const labelStartY = cursor;
+        const lineCount = groupLabelLineCount(contLabels.length);
+        const labelLines = buildGroupLabels(contLabels, labelX, labelStartY, "start", maxW);
+        cursor = labelBlockBottom(labelStartY, lineCount) + 12;
+        nextHopTop = cursor + 4;
+        edgeGroups.push({
+          groupKey: contKey,
+          sourceId: hopNodeId(hid),
+          targetId: hopNodeId(nextHopId),
+          variant: "continue",
+          linkIds: contLinks.map((l) => l.id),
+          path: [
+            [continueX, hopBottom],
+            [continueX, nextHopTop],
+          ],
+          labels: labelLines,
+        });
+      } else {
+        nextHopTop = cursor + 4;
       }
-      const half = sinkHalfHeight(graph, sid);
-      maxBottom = Math.max(maxBottom, p.y + half);
+      hopTop = nextHopTop;
     }
-    return maxBottom;
-  };
-
-  for (let i = 0; i < hopSpans.length - 1; i++) {
-    const cur = hopSpans[i]!;
-    const next = hopSpans[i + 1]!;
-    const hid = cur.id;
-    const nextHopId = next.id;
-    const key = edgeGroupKey(hopNodeId(hid), hopNodeId(nextHopId));
-    const links = groupMap.get(key) ?? [];
-    if (links.length === 0) {
-      continue;
-    }
-    const labels = links.map((l) => l.label).filter((x): x is string => Boolean(x));
-    const gapStart = Math.max(cur.bottom, sinkStackBottomForHop(hid));
-    const gapEnd = next.top;
-    const gapMid = (gapStart + gapEnd) / 2;
-    const labelX = hopCenterX + HOP_BOX.w / 2 + 10;
-    const sinkColumnLeft = sinkCenterX - SINK_BOX.w / 2;
-    const maxW = Math.max(40, sinkColumnLeft - labelX - 6);
-    const labelLines = buildGroupLabels(labels, labelX, gapMid - 6, "start", maxW);
-    edgeGroups.push({
-      groupKey: key,
-      sourceId: hopNodeId(hid),
-      targetId: hopNodeId(nextHopId),
-      variant: "continue",
-      linkIds: links.map((l) => l.id),
-      path: [
-        [continueX, cur.bottom],
-        [continueX, next.top],
-      ],
-      labels: labelLines,
-    });
   }
 
   if (hopSpans.length > 0) {
@@ -412,101 +396,63 @@ function layoutNarrow(graph: ChainTrafficGraph, width: number): ChainTrafficLayo
   return finalizeLayout(graph, width, true, positions, backbonePaths, edgeGroups);
 }
 
-function estimateSectionHeight(
-  graph: ChainTrafficGraph,
-  hopOrder: number[],
-  index: number,
-  _width: number,
-  twoCol: boolean,
-): number {
-  const hid = hopOrder[index]!;
-  const sinks = sinkNodeIds(graph, hid);
-  const sinkCount = (sinks.direct ? 1 : 0) + (sinks.block ? 1 : 0);
-  let sinkExtra = 0;
-  if (sinkCount > 0) {
-    let labelsExtra = 0;
-    for (const variant of ["direct", "block"] as const) {
-      const sid = sinks[variant];
-      if (!sid) {
-        continue;
-      }
-      const linkCount = graph.links.filter(
-        (l) => l.sourceId === hopNodeId(hid) && l.targetId === sid && l.label,
-      ).length;
-      const lineCount = Math.min(linkCount, 3) + (linkCount > 3 ? 1 : 0);
-      labelsExtra += lineCount > 0 ? lineCount * LABEL_LINE_GAP + 12 : 0;
-    }
-    if (twoCol) {
-      sinkExtra = labelsExtra + sinkCount * (SINK_BOX.hWithHop + 10);
-    } else {
-      sinkExtra = sinkCount * (SINK_BOX.hWithHop + 8) + 12 + labelsExtra;
-    }
-  }
-
-  let continueRows = 0;
-  const nextId = hopOrder[index + 1];
-  if (nextId !== undefined) {
-    const linkCount = graph.links.filter(
-      (l) =>
-        l.sourceId === hopNodeId(hid) &&
-        l.targetId === hopNodeId(nextId) &&
-        l.variant === "continue",
-    ).length;
-    if (linkCount > 0) {
-      continueRows = Math.min(linkCount, 3) + (linkCount > 3 ? 1 : 0);
-    }
-  }
-  const gap = Math.max(sinkExtra, continueRows * LABEL_LINE_GAP + SECTION_PAD * 2, SECTION_PAD + 12);
-  return HOP_BOX.h + gap;
-}
-
 function layoutWide(graph: ChainTrafficGraph, width: number): ChainTrafficLayout {
   const padding = 20;
   const hopOrder = orderedHopIdsFromBackbone(graph.links);
-  const n = hopOrder.length;
-  let colW = 150;
+  const colW = wideColumnWidth(hopOrder, graph);
+  const groupMap = groupRoutingLinks(graph.links);
+
+  let maxContinueLines = 0;
+  for (let i = 0; i < hopOrder.length - 1; i++) {
+    const hid = hopOrder[i]!;
+    const nextId = hopOrder[i + 1]!;
+    const contLinks = groupMap.get(edgeGroupKey(hopNodeId(hid), hopNodeId(nextId))) ?? [];
+    const labelCount = contLinks.filter((l) => l.label).length;
+    maxContinueLines = Math.max(maxContinueLines, groupLabelLineCount(labelCount));
+  }
+
+  const continueLaneY =
+    maxContinueLines > 0
+      ? Math.max(36, 16 + (maxContinueLines - 1) * LABEL_LINE_GAP + 6)
+      : 52;
+  const hopY = continueLaneY + 36;
+
+  let maxSinkLabelLines = 0;
   for (const hid of hopOrder) {
     const sinks = sinkNodeIds(graph, hid);
-    if (sinks.direct && sinks.block) {
-      colW = Math.max(colW, 210);
+    for (const sid of [sinks.direct, sinks.block].filter(Boolean) as string[]) {
+      const labelCount = graph.links.filter(
+        (l) => l.sourceId === hopNodeId(hid) && l.targetId === sid && l.label,
+      ).length;
+      maxSinkLabelLines = Math.max(maxSinkLabelLines, groupLabelLineCount(labelCount));
     }
   }
-  colW = Math.max(colW, Math.min(150, (width - 2 * padding) / Math.max(n + 2, 2)));
 
-  const hopY = 88;
-  const continueLaneY = hopY - 36;
+  const hopBottom = hopY + HOP_BOX.h / 2;
+  const sinkLabelBlock = maxSinkLabelLines > 0 ? maxSinkLabelLines * LABEL_LINE_GAP + 10 : 0;
+  const sinkRowY = hopBottom + 16 + sinkLabelBlock + SINK_BOX.hWithHop / 2;
+
   const positions = new Map<string, { x: number; y: number }>();
   const backbonePaths = new Map<string, [number, number][]>();
   const edgeGroups: EdgeGroupLayout[] = [];
 
-  positions.set("entry", { x: padding + colW * 0.5, y: hopY });
+  const entryX = padding + 45;
+  const hopXForIndex = (i: number): number => padding + 90 + colW * (i + 0.5);
+
+  positions.set("entry", { x: entryX, y: hopY });
   hopOrder.forEach((hid, i) => {
-    positions.set(hopNodeId(hid), { x: padding + colW * (i + 1.5), y: hopY });
+    positions.set(hopNodeId(hid), { x: hopXForIndex(i), y: hopY });
   });
 
-  let sinkRowY = hopY + HOP_BOX.h / 2 + 56;
   for (const hid of hopOrder) {
     const hopPos = positions.get(hopNodeId(hid))!;
     const sinks = sinkNodeIds(graph, hid);
     const hasBoth = Boolean(sinks.direct && sinks.block);
-    let labelReserve = 0;
-    for (const sid of [sinks.direct, sinks.block].filter(Boolean) as string[]) {
-      const linkCount = graph.links.filter(
-        (l) => l.sourceId === hopNodeId(hid) && l.targetId === sid && l.label,
-      ).length;
-      const lineCount = Math.min(linkCount, 3) + (linkCount > 3 ? 1 : 0);
-      labelReserve = Math.max(labelReserve, lineCount > 0 ? lineCount * LABEL_LINE_GAP + 14 : 0);
-    }
-    sinkRowY += labelReserve;
-    const rowY = sinkRowY;
     if (sinks.direct) {
-      positions.set(sinks.direct, { x: hasBoth ? hopPos.x - 66 : hopPos.x, y: rowY });
+      positions.set(sinks.direct, { x: hasBoth ? hopPos.x - 60 : hopPos.x, y: sinkRowY });
     }
     if (sinks.block) {
-      positions.set(sinks.block, { x: hasBoth ? hopPos.x + 66 : hopPos.x, y: rowY });
-    }
-    if (sinks.direct || sinks.block) {
-      sinkRowY += SINK_BOX.hWithHop + 20;
+      positions.set(sinks.block, { x: hasBoth ? hopPos.x + 60 : hopPos.x, y: sinkRowY });
     }
   }
 
@@ -523,7 +469,6 @@ function layoutWide(graph: ChainTrafficGraph, width: number): ChainTrafficLayout
     }
   }
 
-  const groupMap = groupRoutingLinks(graph.links);
   for (const [key, links] of groupMap) {
     const first = links[0]!;
     const s = positions.get(first.sourceId);
@@ -539,8 +484,11 @@ function layoutWide(graph: ChainTrafficGraph, width: number): ChainTrafficLayout
         [t.x - 40, continueLaneY],
         [t.x - 40, t.y],
       ];
+      const lineCount = groupLabelLineCount(labels.length);
+      const lastLineY = continueLaneY - 6;
+      const labelStartY = lastLineY - (lineCount - 1) * LABEL_LINE_GAP;
       const midX = (s.x + 40 + t.x - 40) / 2;
-      const labelLines = buildGroupLabels(labels, midX, continueLaneY - 8, "middle", Math.abs(t.x - s.x));
+      const labelLines = buildGroupLabels(labels, midX, labelStartY, "middle", colW - 12);
       edgeGroups.push({
         groupKey: key,
         sourceId: first.sourceId,
@@ -553,19 +501,27 @@ function layoutWide(graph: ChainTrafficGraph, width: number): ChainTrafficLayout
     } else if (!first.targetId.startsWith("hop:")) {
       const half = sinkHalfHeight(graph, first.targetId);
       const sinkTop = t.y - half;
+      const hopPos = positions.get(first.sourceId)!;
+      const hopId = Number(first.sourceId.slice(4));
+      const hopSinks = sinkNodeIds(graph, hopId);
+      const hasBoth = Boolean(hopSinks.direct && hopSinks.block);
+      const sinkMaxW = hasBoth ? 112 : colW - 12;
+      const exitX =
+        first.targetId.endsWith(":direct") && hasBoth
+          ? hopPos.x - 20
+          : first.targetId.endsWith(":block") && hasBoth
+            ? hopPos.x + 20
+            : hopPos.x;
+      const routeY = hopBottom + (sinkRowY - hopBottom) / 2;
       const path: [number, number][] = [
-        [s.x, s.y + HOP_BOX.h / 2],
+        [exitX, hopBottom],
+        [exitX, routeY],
+        [t.x, routeY],
         [t.x, sinkTop],
       ];
-      const lineCount = Math.min(labels.length, 3) + (labels.length > 3 ? 1 : 0);
+      const lineCount = groupLabelLineCount(labels.length);
       const labelStartY = sinkTop - 4 - lineCount * LABEL_LINE_GAP;
-      const labelLines = buildGroupLabels(
-        labels,
-        t.x,
-        labelStartY,
-        "middle",
-        SINK_BOX.w + 40,
-      );
+      const labelLines = buildGroupLabels(labels, t.x, labelStartY, "middle", sinkMaxW);
       edgeGroups.push({
         groupKey: key,
         sourceId: first.sourceId,
@@ -623,11 +579,11 @@ function finalizeLayout(
     ["Block", "block"],
   ];
   const itemPitch = narrow ? 72 : 88;
-  let ly = contentBottom + 16;
+  let ly = contentBottom + 28;
   let lx = H_MARGIN;
   const legendMaxX = width - H_MARGIN;
   for (const [label, colorKey] of items) {
-    if (narrow && lx + itemPitch > legendMaxX) {
+    if (lx + itemPitch > legendMaxX) {
       lx = H_MARGIN;
       ly += 18;
     }
@@ -640,15 +596,15 @@ function finalizeLayout(
   let truncatedNote: ChainTrafficLayout["truncatedNote"];
   if (truncatedHopIds.length > 0) {
     const total = truncatedHopIds.reduce((a, k) => a + (graph.truncatedRuleCountByHopId[Number(k)] ?? 0), 0);
-    const noteY = narrow ? legendBottom + 10 : ly + 4;
+    const noteY = legendBottom + 10;
     const text = narrow
       ? `+${total} more rule(s) — Routing page`
       : `+${total} more rule(s) — edit on Routing page`;
     truncatedNote = {
-      x: narrow ? H_MARGIN : width - H_MARGIN,
+      x: H_MARGIN,
       y: noteY,
       text,
-      textAnchor: narrow ? "start" : "end",
+      textAnchor: "start",
     };
     labelBoxes.push(textBox(truncatedNote.x, truncatedNote.y, text, truncatedNote.textAnchor));
   }
@@ -753,4 +709,85 @@ export function everyRoutingGroupHasPath(
     }
   }
   return true;
+}
+
+function boxIntersectsSegment(
+  box: LayoutBox,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  margin: number,
+): boolean {
+  const samples = 12;
+  for (let i = 0; i <= samples; i++) {
+    const t = i / samples;
+    const x = ax + (bx - ax) * t;
+    const y = ay + (by - ay) * t;
+    if (pointInBox(x, y, box, margin)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** True when a non-continue-group label box hits a continue-edge lane segment. */
+export function labelBoxesIntersectContinueLanes(
+  layout: ChainTrafficLayout,
+): boolean {
+  const { labelBoxes } = collectLayoutCollisionTargets(layout);
+  const continueGroups = layout.edgeGroups.filter((g) => g.variant === "continue");
+  const isContinueGroupLabel = (box: LayoutBox): boolean => {
+    for (const group of continueGroups) {
+      for (const line of group.labels) {
+        if (boxesIntersect(box, labelLineBox(line), 0)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  for (const group of continueGroups) {
+    for (let i = 0; i < group.path.length - 1; i++) {
+      const [ax, ay] = group.path[i]!;
+      const [bx, by] = group.path[i + 1]!;
+      for (const box of labelBoxes) {
+        if (isContinueGroupLabel(box)) {
+          continue;
+        }
+        if (boxIntersectsSegment(box, ax, ay, bx, by, 1)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+export function wideSinkCentersShareRow(layout: ChainTrafficLayout): boolean {
+  if (layout.narrow) {
+    return true;
+  }
+  const sinkYs: number[] = [];
+  for (const [id, pos] of layout.positions) {
+    if (id.startsWith("sink:")) {
+      sinkYs.push(pos.y);
+    }
+  }
+  if (sinkYs.length === 0) {
+    return true;
+  }
+  const first = sinkYs[0]!;
+  return sinkYs.every((y) => Math.abs(y - first) < 0.01);
+}
+
+export const WIDE_ENTRY_COLUMN_W = 90;
+export const WIDE_HOP_COLUMN_W_DEFAULT = 150;
+export const WIDE_HOP_COLUMN_W_DUAL_SINK = 250;
+
+export function draftLayoutUsesNarrow(width: number, hopCount: number): boolean {
+  const padding = 12;
+  const colW = Math.min(150, (width - 2 * padding) / Math.max(hopCount + 1, 1));
+  return colW < 120;
 }

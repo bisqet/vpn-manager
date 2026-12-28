@@ -10,8 +10,10 @@ import {
   collectLayoutCollisionTargets,
   edgeGroupKey,
   everyRoutingGroupHasPath,
+  labelBoxesIntersectContinueLanes,
   layoutChainTrafficGraph,
   pathInteriorIntersectsNodeBoxes,
+  wideSinkCentersShareRow,
 } from "./chainTrafficLayout";
 
 function hop(
@@ -23,7 +25,11 @@ function hop(
   return { id, position, vpnProfileId, label };
 }
 
-const WIDTHS = [280, 300, 360, 480, 1000] as const;
+const WIDTHS = [220, 280, 300, 360, 480, 640, 1000, 1400] as const;
+
+function longLabel(prefix: string, index: number): string {
+  return `${prefix}-very-long-rule-label-number-${index}.example`;
+}
 
 function assertLayoutClear(graph: ReturnType<typeof buildChainRoutingGraph>, width: number): void {
   const layout = layoutChainTrafficGraph(graph, width);
@@ -55,6 +61,8 @@ function assertLayoutClear(graph: ReturnType<typeof buildChainRoutingGraph>, wid
   }
 
   expect(everyRoutingGroupHasPath(graph, layout)).toBe(true);
+  expect(labelBoxesIntersectContinueLanes(layout)).toBe(false);
+  expect(wideSinkCentersShareRow(layout)).toBe(true);
 
   for (const group of layout.edgeGroups) {
     const allowed = new Set([group.sourceId, group.targetId]);
@@ -113,6 +121,46 @@ describe("layoutChainTrafficGraph", () => {
     for (const width of WIDTHS) {
       assertLayoutClear(graph, width);
     }
+  });
+
+  test("many long rules on first hop of two-hop chain", () => {
+    const hops = [hop(1, 0, "rules-a"), hop(2, 1, "rules-b")];
+    const routing = new Map<number, RoutingProfileInput>();
+    routing.set(1, {
+      chainHopId: 1,
+      defaultAction: "use_chain",
+      rules: [
+        ...Array.from({ length: 4 }, (_, i) => ({
+          position: i,
+          matchKind: "domain" as const,
+          matchValue: longLabel("continue", i),
+          action: "use_chain" as const,
+        })),
+        ...Array.from({ length: 4 }, (_, i) => ({
+          position: i + 4,
+          matchKind: "domain" as const,
+          matchValue: longLabel("direct", i),
+          action: "direct" as const,
+        })),
+        ...Array.from({ length: 4 }, (_, i) => ({
+          position: i + 8,
+          matchKind: "domain" as const,
+          matchValue: longLabel("block", i),
+          action: "block" as const,
+        })),
+      ],
+    });
+    routing.set(2, { chainHopId: 2, defaultAction: "direct", rules: [] });
+    const graph = buildChainRoutingGraph(hops, routing);
+    for (const width of WIDTHS) {
+      assertLayoutClear(graph, width);
+    }
+    const wide = layoutChainTrafficGraph(graph, 1000);
+    expect(wide.narrow).toBe(false);
+    const sinkYs = [...wide.positions.entries()]
+      .filter(([id]) => id.startsWith("sink:"))
+      .map(([, p]) => p.y);
+    expect(new Set(sinkYs).size).toBeLessThanOrEqual(1);
   });
 
   test("eight long rule labels stack in groups", () => {
