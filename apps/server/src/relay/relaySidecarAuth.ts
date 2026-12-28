@@ -573,28 +573,13 @@ export function renderExitXraySidecarConfig(input: {
   };
 
   if (withExitRouting) {
-    const apiInboundPort = xrayStatsPort + 1;
-    baseDoc.inbounds = [
-      {
-        tag: "api",
-        listen: "127.0.0.1",
-        port: apiInboundPort,
-        protocol: "dokodemo-door",
-        settings: { address: "127.0.0.1" },
-      },
-      ...clientInbounds,
-    ];
     baseDoc.outbounds = [
-      { tag: "api", protocol: "api" },
       { tag: "direct", protocol: "freedom" },
       { tag: "blocked", protocol: "blackhole" },
     ];
     baseDoc.routing = {
       domainStrategy: "IPIfNonMatch",
-      rules: [
-        { type: "field", inboundTag: ["api"], outboundTag: "api" },
-        ...exitXrayRoutingRules(input.exitRouting),
-      ],
+      rules: exitXrayRoutingRules(input.exitRouting),
     };
   }
 
