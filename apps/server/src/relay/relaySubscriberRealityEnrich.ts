@@ -482,12 +482,23 @@ export function enrichRelaySubscriberArtifacts(
       .filter((o) => o.protocol !== "freedom" && o.protocol !== "blackhole" && o.tag !== "direct")
       .map((o) => String(o.tag));
     const routing = xray.routing as { balancers?: Record<string, unknown>[] } | undefined;
-    if (routing && proxyTags.length > 0) {
-      routing.balancers = [buildXrayLeastLoadBalancer(proxyTags)];
+    if (routing) {
+      if (proxyTags.length > 0) {
+        routing.balancers = [buildXrayLeastLoadBalancer(proxyTags)];
+      } else {
+        delete routing.balancers;
+        if (Array.isArray(routing.rules)) {
+          routing.rules = routing.rules.filter((r) => !("balancerTag" in r));
+        }
+      }
     }
     const obs = xray.observatory as { subjectSelector?: string[] } | undefined;
-    if (obs && proxyTags.length > 0) {
-      obs.subjectSelector = proxyTags;
+    if (obs) {
+      if (proxyTags.length > 0) {
+        obs.subjectSelector = proxyTags;
+      } else {
+        delete obs.subjectSelector;
+      }
     }
   }
 

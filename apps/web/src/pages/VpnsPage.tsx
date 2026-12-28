@@ -199,6 +199,7 @@ function getErrorMessage(error: unknown) {
 function validateFormValues(
   values: ProfileFormValues,
   mode: ModalState["mode"],
+  storedAuthMethod?: SshAuthMethodForm,
 ): { error: string } | { payload: ValidatedProfilePayload } {
   const label = values.label.trim();
   const host = values.host.trim();
@@ -228,6 +229,13 @@ function validateFormValues(
     }
     if (values.sshAuthMethod === "key" && !values.sshPrivateKey.trim()) {
       return { error: "SSH private key is required." };
+    }
+  } else if (storedAuthMethod != null && values.sshAuthMethod !== storedAuthMethod) {
+    if (values.sshAuthMethod === "password" && !values.sshPassword) {
+      return { error: "Enter a new SSH password when switching from private key." };
+    }
+    if (values.sshAuthMethod === "key" && !values.sshPrivateKey.trim()) {
+      return { error: "Enter a new private key when switching from password." };
     }
   } else if (values.sshAuthMethod === "password" && values.sshPassword) {
     /* optional update */
@@ -719,7 +727,9 @@ export default function VpnsPage() {
       return;
     }
 
-    const validated = validateFormValues(formValues, modalState.mode);
+    const storedAuthMethod =
+      modalState.mode === "edit" ? modalState.profile.sshAuthMethod ?? "password" : undefined;
+    const validated = validateFormValues(formValues, modalState.mode, storedAuthMethod);
     if (hasValidationError(validated)) {
       setFormError(validated.error);
       return;

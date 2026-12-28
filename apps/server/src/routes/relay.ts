@@ -1454,7 +1454,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       host: exitEp.host,
       port: exitEp.port,
       user: exitProfile.ssh_user,
-      password,
+      credential,
       timeoutMs: 45_000,
       remoteScript: (() => {
         const probePath = cdnProbeRemotePath(config).replace(/'/g, "'\\''");

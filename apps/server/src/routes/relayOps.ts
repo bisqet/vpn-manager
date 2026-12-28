@@ -36,7 +36,13 @@ async function profileConn(db: Database, masterKey: Uint8Array, profileId: numbe
   const credential = await decryptSshCredential(masterKey, p.ssh_password_ciphertext, p.ssh_password_nonce);
   const endpoint = await resolveProfileSshEndpoint(db, profileId, { host: p.host, port: p.ssh_port });
   const profileLabel = p.label?.trim() || p.host;
-  return { host: endpoint.host, port: endpoint.port, user: p.ssh_user, password, profileLabel };
+  return {
+    host: endpoint.host,
+    port: endpoint.port,
+    user: p.ssh_user,
+    credential,
+    profileLabel,
+  };
 }
 
 export async function rollbackRelayPair(opts: {

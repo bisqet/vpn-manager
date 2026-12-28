@@ -101,22 +101,25 @@ export function rewriteRenewalConfToWebroot(renewalConf: string, subHost: string
     return renewalConf;
   }
   const lines = renewalConf.split(/\r?\n/);
+  const renewalParamsIdx = lines.findIndex((l) => l.trim() === "[renewalparams]");
+  if (renewalParamsIdx < 0) return renewalConf;
+
   let inRenewalParams = false;
   let authenticatorLine = -1;
   let webrootPathLine = -1;
-  let firstDoubleSubsection = -1;
+  let firstDoubleSubsectionAfterRenewal = -1;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
-    if (line.trim() === "[renewalparams]") {
+    if (i === renewalParamsIdx) {
       inRenewalParams = true;
       continue;
     }
-    if (/^\[\[/.test(line)) {
-      if (firstDoubleSubsection < 0) firstDoubleSubsection = i;
+    if (i > renewalParamsIdx && /^\[\[/.test(line)) {
+      if (firstDoubleSubsectionAfterRenewal < 0) firstDoubleSubsectionAfterRenewal = i;
       inRenewalParams = false;
     } else if (/^\[[^[]/.test(line)) {
-      inRenewalParams = line.trim() === "[renewalparams]";
+      inRenewalParams = false;
     }
     if (inRenewalParams) {
       if (/^authenticator\s*=/.test(line)) authenticatorLine = i;
@@ -127,8 +130,11 @@ export function rewriteRenewalConfToWebroot(renewalConf: string, subHost: string
   if (authenticatorLine >= 0) {
     lines[authenticatorLine] = "authenticator = webroot";
   } else {
-    const rp = lines.findIndex((l) => l.trim() === "[renewalparams]");
-    if (rp >= 0) lines.splice(rp + 1, 0, "authenticator = webroot");
+    lines.splice(renewalParamsIdx + 1, 0, "authenticator = webroot");
+    if (webrootPathLine >= renewalParamsIdx + 1) webrootPathLine += 1;
+    if (firstDoubleSubsectionAfterRenewal >= renewalParamsIdx + 1) {
+      firstDoubleSubsectionAfterRenewal += 1;
+    }
   }
 
   const webrootLine = `webroot_path = ${SUBSCRIPTION_ACME_WEBROOT},`;
@@ -136,25 +142,36 @@ export function rewriteRenewalConfToWebroot(renewalConf: string, subHost: string
     lines[webrootPathLine] = webrootLine;
   } else {
     const insertAt =
-      firstDoubleSubsection >= 0
-        ? firstDoubleSubsection
-        : lines.findIndex((l) => l.trim() === "[renewalparams]") + 1;
-    if (insertAt > 0) lines.splice(insertAt, 0, webrootLine);
-    else lines.push(webrootLine);
+      firstDoubleSubsectionAfterRenewal >= 0
+        ? firstDoubleSubsectionAfterRenewal
+        : renewalParamsIdx + 1;
+    lines.splice(insertAt, 0, webrootLine);
   }
 
-  let mapStart = lines.findIndex((l) => l.trim() === "[[webroot_map]]");
+  let mapStart = -1;
+  for (let i = renewalParamsIdx + 1; i < lines.length; i++) {
+    if (lines[i]!.trim() === "[[webroot_map]]") {
+      mapStart = i;
+      break;
+    }
+    if (/^\[\[/.test(lines[i]!) && lines[i]!.trim() !== "[[webroot_map]]") {
+      break;
+    }
+  }
   const mapEntry = `${subHost} = ${SUBSCRIPTION_ACME_WEBROOT}`;
   if (mapStart < 0) {
     lines.push("", "[[webroot_map]]", mapEntry);
   } else {
-    let mapEnd = mapStart + 1;
-    while (mapEnd < lines.length && lines[mapEnd]!.trim() !== "" && !/^\[\[/.test(lines[mapEnd]!)) {
-      mapEnd++;
+    const hostRe = new RegExp(`^${subHost.replace(/\./g, "\\.")}\\s*=`);
+    let hostLine = -1;
+    for (let i = mapStart + 1; i < lines.length; i++) {
+      const trimmed = lines[i]!.trim();
+      if (trimmed === "" || /^\[\[/.test(trimmed)) break;
+      if (hostRe.test(trimmed)) {
+        hostLine = i;
+        break;
+      }
     }
-    const hostLine = lines.findIndex(
-      (l, idx) => idx > mapStart && new RegExp(`^${subHost.replace(/\./g, "\\.")}\\s*=`).test(l.trim()),
-    );
     if (hostLine >= 0) {
       lines[hostLine] = mapEntry;
     } else {
@@ -219,12 +236,23 @@ export function shouldReplaceRemoteCert(input: {
   local: CertFileMeta;
   remoteFingerprintSha256: string | null;
   remoteNotAfterSec: number | null;
+  probeSucceeded?: boolean;
 }): boolean {
   const { local, remoteFingerprintSha256, remoteNotAfterSec } = input;
-  if (!remoteFingerprintSha256 || remoteNotAfterSec === null) return true;
+  if (input.probeSucceeded === false) return false;
+  if (!remoteFingerprintSha256 || remoteNotAfterSec === null) return false;
   if (remoteFingerprintSha256 === local.fingerprintSha256) return false;
   if (remoteNotAfterSec >= local.notAfterSec) return false;
   return true;
+}
+
+export function splitFullChainPem(fullchainPem: string): { leafPem: string; chainPem: string } {
+  const blocks = [
+    ...fullchainPem.matchAll(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g),
+  ].map((m) => m[0]);
+  const leafPem = blocks[0] ?? fullchainPem;
+  const chainPem = blocks.length > 1 ? blocks.slice(1).join("\n") : "";
+  return { leafPem, chainPem };
 }
 
 export function collectSubscriptionCertSyncTargets(
@@ -316,6 +344,8 @@ export function renderRemoteCertInstallScript(input: {
   keyPath: string;
   certBodyB64: string;
   keyBodyB64: string;
+  leafBodyB64: string;
+  chainBodyB64: string;
   expectedFp: string;
 }): string {
   const certEsc = input.certPath.replace(/'/g, `'\\''`);
@@ -324,40 +354,58 @@ export function renderRemoteCertInstallScript(input: {
 CERT='${certEsc}'
 KEY='${keyEsc}'
 EXPECTED_FP='${input.expectedFp}'
-REAL_CERT=$(readlink -f "$CERT")
-REAL_KEY=$(readlink -f "$KEY")
-CERT_DIR=$(dirname "$REAL_CERT")
+LIVE_DIR=$(dirname "$CERT")
 _meta_cert=$(mktemp)
 _meta_key=$(mktemp)
+_tmp_cert=$(mktemp)
+_tmp_key=$(mktemp)
+_tmp_leaf=$(mktemp)
+_tmp_chain=$(mktemp)
+trap 'rm -f "$_meta_cert" "$_meta_key" "$_tmp_cert" "$_tmp_key" "$_tmp_leaf" "$_tmp_chain"' EXIT
+REAL_CERT=$(readlink -f "$CERT")
+REAL_KEY=$(readlink -f "$KEY")
 if [ -f "$REAL_CERT" ]; then stat -c '%a %u %g' "$REAL_CERT" > "$_meta_cert"; else echo "644 0 0" > "$_meta_cert"; fi
 if [ -f "$REAL_KEY" ]; then stat -c '%a %u %g' "$REAL_KEY" > "$_meta_key"; else echo "600 0 0" > "$_meta_key"; fi
 read -r CERT_MODE CERT_UID CERT_GID < "$_meta_cert"
 read -r KEY_MODE KEY_UID KEY_GID < "$_meta_key"
-_tmp_cert=$(mktemp "$CERT_DIR/.vpnmgr-cert.XXXXXX")
-_tmp_key=$(mktemp "$(dirname "$REAL_KEY")/.vpnmgr-key.XXXXXX")
 echo '${input.certBodyB64}' | base64 -d > "$_tmp_cert"
 echo '${input.keyBodyB64}' | base64 -d > "$_tmp_key"
+echo '${input.leafBodyB64}' | base64 -d > "$_tmp_leaf"
+echo '${input.chainBodyB64}' | base64 -d > "$_tmp_chain"
 NEW_FP=$(openssl x509 -in "$_tmp_cert" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr '[:upper:]' '[:lower:]')
 if [ "$NEW_FP" != "$EXPECTED_FP" ]; then
-  rm -f "$_tmp_cert" "$_tmp_key"
   echo INSTALL_FAIL=fp_mismatch
   exit 1
 fi
-chmod "$CERT_MODE" "$_tmp_cert"
-chmod "\${KEY_MODE:-600}" "$_tmp_key"
-chown "$CERT_UID:$CERT_GID" "$_tmp_cert" 2>/dev/null || true
-chown "$KEY_UID:$KEY_GID" "$_tmp_key" 2>/dev/null || true
-mv -f "$_tmp_cert" "$REAL_CERT"
-mv -f "$_tmp_key" "$REAL_KEY"
-if [ -f "$CERT_DIR/cert.pem" ]; then
-  _cp=$(mktemp "$CERT_DIR/.vpnmgr-certpem.XXXXXX")
-  openssl x509 -in "$REAL_CERT" -out "$_cp"
-  mv -f "$_cp" "$CERT_DIR/cert.pem"
+CERT_PUB=$(openssl x509 -in "$_tmp_cert" -pubkey -noout | openssl pkey -pubin -outform der 2>/dev/null | openssl dgst -sha256 | awk '{print $NF}')
+KEY_PUB=$(openssl pkey -in "$_tmp_key" -pubout -outform der 2>/dev/null | openssl dgst -sha256 | awk '{print $NF}')
+if [ -z "$CERT_PUB" ] || [ -z "$KEY_PUB" ] || [ "$CERT_PUB" != "$KEY_PUB" ]; then
+  echo INSTALL_FAIL=key_mismatch
+  exit 1
 fi
-if [ -f "$CERT_DIR/chain.pem" ]; then
-  _ch=$(mktemp "$CERT_DIR/.vpnmgr-chain.XXXXXX")
-  openssl x509 -in "$REAL_CERT" -out "$_ch"
-  mv -f "$_ch" "$CERT_DIR/chain.pem"
+_swap_cert() {
+  local src="$1" dest="$2"
+  local dir mode uid gid tmp
+  dir=$(dirname "$dest")
+  if [ -f "$dest" ]; then
+    read -r mode uid gid < <(stat -c '%a %u %g' "$dest")
+  else
+    mode=644; uid=0; gid=0
+  fi
+  tmp=$(mktemp "$dir/.vpnmgr-cert.XXXXXX")
+  cp -f "$src" "$tmp"
+  chmod "$mode" "$tmp"
+  chown "$uid:$gid" "$tmp" 2>/dev/null || true
+  mv -f "$tmp" "$dest"
+}
+_swap_cert "$_tmp_cert" "$REAL_CERT"
+_swap_cert "$_tmp_key" "$REAL_KEY"
+chmod "\${KEY_MODE:-600}" "$REAL_KEY"
+if [ -f "$LIVE_DIR/cert.pem" ]; then
+  _swap_cert "$_tmp_leaf" "$(readlink -f "$LIVE_DIR/cert.pem")"
+fi
+if [ -f "$LIVE_DIR/chain.pem" ] && [ -s "$_tmp_chain" ]; then
+  _swap_cert "$_tmp_chain" "$(readlink -f "$LIVE_DIR/chain.pem")"
 fi
 echo INSTALL_OK=1
 `;
@@ -454,11 +502,13 @@ export async function maybeFixLocalStandaloneRenewal(subHost: string): Promise<v
       );
       return;
     }
+    let nginxReloadOk = true;
     if (spawnSync("systemctl", ["is-active", "nginx"], { encoding: "utf8" }).stdout.trim() === "active") {
-      spawnSync("systemctl", ["reload", "nginx"], { encoding: "utf8" });
+      const reload = spawnSync("systemctl", ["reload", "nginx"], { encoding: "utf8" });
+      nginxReloadOk = reload.status === 0;
     }
 
-    if (needsStandaloneFix) {
+    if (needsStandaloneFix && nginxReloadOk) {
       const backupPath = `${renewalPath}.vpn-manager.bak`;
       await copyFile(renewalPath, backupPath);
       const nextConf = rewriteRenewalConfToWebroot(originalConf, subHost);
@@ -526,20 +576,32 @@ async function syncCertToTarget(
     timeoutMs: 60_000,
   });
   const remote = parseRemoteCertProbe(probe.stdout);
-  if (!shouldReplaceRemoteCert({ local: local.meta, remoteFingerprintSha256: remote.fingerprintSha256, remoteNotAfterSec: remote.notAfterSec })) {
+  if (
+    !shouldReplaceRemoteCert({
+      local: local.meta,
+      remoteFingerprintSha256: remote.fingerprintSha256,
+      remoteNotAfterSec: remote.notAfterSec,
+      probeSucceeded: probe.code === 0,
+    })
+  ) {
     return;
   }
 
   const runInstall = async () => {
     await assertCanMutateProfile(deps.db, deps.masterKey, deps.sshExec, target.profileId);
+    const { leafPem, chainPem } = splitFullChainPem(local.certPem);
     const certB64 = Buffer.from(local.certPem, "utf8").toString("base64");
     const keyB64 = Buffer.from(local.keyPem, "utf8").toString("base64");
+    const leafB64 = Buffer.from(leafPem, "utf8").toString("base64");
+    const chainB64 = Buffer.from(chainPem, "utf8").toString("base64");
     const install = await execSshWithMgmtTunnelFallback(deps.sshExec, ssh, {
       remoteScript: renderRemoteCertInstallScript({
         certPath: target.certPath,
         keyPath: target.keyPath,
         certBodyB64: certB64,
         keyBodyB64: keyB64,
+        leafBodyB64: leafB64,
+        chainBodyB64: chainB64,
         expectedFp: local.meta.fingerprintSha256,
       }),
       timeoutMs: 120_000,
@@ -558,13 +620,12 @@ async function syncCertToTarget(
         .get(target.relayPairId!);
       if (!status || !["applied", "degraded"].includes(status.apply_status)) return;
       await runInstall();
-      if (status.stopped_at) return;
       const units = await loadPairStopExitUnits(deps.db, deps.masterKey, target.relayPairId!);
       await execSshWithMgmtTunnelFallback(deps.sshExec, ssh, {
         remoteScript: renderRelayExitPostCertReloadScript({
           certPath: target.certPath,
           systemdUnits: units,
-          pairStopped: false,
+          pairStopped: status.stopped_at != null,
         }),
         timeoutMs: 120_000,
       });

@@ -1,5 +1,9 @@
-import { afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { execSync } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import * as child_process from "node:child_process";
 import { Database } from "bun:sqlite";
 import { getAppSettings } from "../db/appSettings";
 import { migrateTestDatabase, testMasterKey } from "../db/testDatabase";
@@ -24,7 +28,9 @@ import {
   renewalConfHasWebrootAcme,
   resolveSubscriptionCertHost,
   runSubscriptionCertMaintenance,
+  maybeFixLocalStandaloneRenewal,
   shouldReplaceRemoteCert,
+  splitFullChainPem,
   SUBSCRIPTION_ACME_NGINX_PATH,
   SUBSCRIPTION_ACME_WEBROOT,
   stopSubscriptionCertMaintenanceScheduler,
@@ -34,6 +40,7 @@ import {
 
 let TEST_CERT_PEM = "";
 let TEST_KEY_PEM = "";
+let certTempDir = "";
 
 const masterKey = testMasterKey();
 
@@ -135,8 +142,20 @@ function sshExecForMaintenance(
 }
 
 beforeAll(async () => {
-  TEST_CERT_PEM = await readFile("/tmp/submaint-cert.pem", "utf8");
-  TEST_KEY_PEM = await readFile("/tmp/submaint-key.pem", "utf8");
+  certTempDir = await mkdtemp(join(tmpdir(), "submaint-cert-"));
+  const certPath = join(certTempDir, "cert.pem");
+  const keyPath = join(certTempDir, "key.pem");
+  execSync(
+    `openssl req -x509 -newkey rsa:2048 -nodes -keyout "${keyPath}" -out "${certPath}" -days 2 -subj '/CN=sub.example.test'`,
+  );
+  TEST_CERT_PEM = await readFile(certPath, "utf8");
+  TEST_KEY_PEM = await readFile(keyPath, "utf8");
+});
+
+afterAll(async () => {
+  if (certTempDir) {
+    await rm(certTempDir, { recursive: true, force: true });
+  }
 });
 
 afterEach(() => {
@@ -198,6 +217,21 @@ describe("subscriptionCertMaintenance helpers", () => {
         remoteNotAfterSec: local.notAfterSec - 100,
       }),
     ).toBe(true);
+    expect(
+      shouldReplaceRemoteCert({
+        local,
+        remoteFingerprintSha256: null,
+        remoteNotAfterSec: null,
+      }),
+    ).toBe(false);
+    expect(
+      shouldReplaceRemoteCert({
+        local,
+        remoteFingerprintSha256: "aa",
+        remoteNotAfterSec: local.notAfterSec - 100,
+        probeSucceeded: false,
+      }),
+    ).toBe(false);
   });
 
   test("parseRemoteCertProbe reads fingerprint and end date", () => {
@@ -209,11 +243,14 @@ describe("subscriptionCertMaintenance helpers", () => {
   });
 
   test("install script never embeds raw PEM lines", () => {
+    const { leafPem, chainPem } = splitFullChainPem(TEST_CERT_PEM);
     const script = renderRemoteCertInstallScript({
       certPath: "/etc/ssl/fullchain.pem",
       keyPath: "/etc/ssl/privkey.pem",
       certBodyB64: Buffer.from(TEST_CERT_PEM).toString("base64"),
       keyBodyB64: Buffer.from(TEST_KEY_PEM).toString("base64"),
+      leafBodyB64: Buffer.from(leafPem, "utf8").toString("base64"),
+      chainBodyB64: Buffer.from(chainPem, "utf8").toString("base64"),
       expectedFp: "abc123",
     });
     expect(script).not.toContain("BEGIN CERTIFICATE");
@@ -419,5 +456,84 @@ describe("runSubscriptionCertMaintenance sync", () => {
     const standbyReload = scripts.find((s) => s.includes("systemctl reload nginx"));
     expect(standbyReload).toBeDefined();
     expect(standbyReload).not.toContain("try-restart");
+  });
+
+  test("failed remote probe does not install", async () => {
+    const db = createDb();
+    await seedProfiles(db);
+    await seedRelayPair(db, 30);
+    const scripts: string[] = [];
+    const sshExec = sshExecForMaintenance(db, (remoteScript) => {
+      scripts.push(remoteScript);
+      if (remoteScript.includes("REMOTE_FP=")) {
+        return { code: 1, stdout: "", stderr: "probe failed" };
+      }
+      return null;
+    });
+    await runSubscriptionCertMaintenance({
+      db,
+      masterKey,
+      sshExec,
+      readLocalPems: localPems(),
+    });
+    expect(scripts.some((s) => s.includes("base64 -d"))).toBe(false);
+  });
+});
+
+describe("maybeFixLocalStandaloneRenewal", () => {
+  test("rolls back ACME vhost when nginx -t fails", async () => {
+    const spawnSpy = spyOn(child_process, "spawnSync").mockImplementation((cmd, args) => {
+      if (cmd === "ss") {
+        return {
+          status: 0,
+          stdout: 'users:(("nginx",pid=1,fd=1))\n',
+          stderr: "",
+          pid: 0,
+          output: [null, 'users:(("nginx")', ""],
+        } as ReturnType<typeof child_process.spawnSync>;
+      }
+      if (cmd === "nginx" && args?.[0] === "-t") {
+        return {
+          status: 1,
+          stdout: "",
+          stderr: "syntax error",
+          pid: 0,
+          output: [null, "", "syntax error"],
+        } as ReturnType<typeof child_process.spawnSync>;
+      }
+      return child_process.spawnSync(cmd, args ?? []);
+    });
+    const fs = await import("node:fs");
+    const existsSpy = spyOn(fs, "existsSync").mockImplementation((p) => {
+      const path = String(p);
+      if (path.includes("/renewal/sub.example.test.conf")) return true;
+      if (path === SUBSCRIPTION_ACME_NGINX_PATH) return false;
+      return existsSpy.mock.original?.call(fs, p) ?? false;
+    });
+    const fsp = await import("node:fs/promises");
+    const readSpy = spyOn(fsp, "readFile").mockImplementation(async (p) => {
+      if (String(p).includes("/renewal/sub.example.test.conf")) return SAMPLE_RENEWAL;
+      throw new Error("unexpected read");
+    });
+    let renewalRewritten = false;
+    const copySpy = spyOn(fsp, "copyFile").mockImplementation(async (src) => {
+      if (String(src).includes("/renewal/sub.example.test.conf")) renewalRewritten = true;
+    });
+    const writeSpy = spyOn(fsp, "writeFile").mockImplementation(async () => {});
+    const renameSpy = spyOn(fsp, "rename").mockImplementation(async () => {});
+    const unlinkSpy = spyOn(fsp, "unlink").mockImplementation(async () => {});
+    const mkdirSpy = spyOn(fsp, "mkdir").mockImplementation(async () => {});
+
+    await maybeFixLocalStandaloneRenewal("sub.example.test");
+
+    expect(renewalRewritten).toBe(false);
+    spawnSpy.mockRestore();
+    existsSpy.mockRestore();
+    readSpy.mockRestore();
+    copySpy.mockRestore();
+    writeSpy.mockRestore();
+    renameSpy.mockRestore();
+    unlinkSpy.mockRestore();
+    mkdirSpy.mockRestore();
   });
 });

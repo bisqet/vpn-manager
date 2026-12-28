@@ -179,6 +179,25 @@ describe("enrichRelaySubscriberArtifacts profileKindFilter", () => {
     expect(xrayTags.every((t) => t === "cdn" || t === "cdn-hc-delay")).toBe(true);
   });
 
+  test("tuic-only filter removes dangling Xray balancer rule", async () => {
+    const fixture = await verifiedEnrichFixture();
+    const config = withDefaultRelayConfig({
+      ...fixture.config,
+      name: "tuic-only",
+    });
+    const input = {
+      displayName: fixture.displayName,
+      token: fixture.token,
+      profileKindFilter: new Set<RelayProfileKind>(["tuic"]),
+    };
+    const built = buildRelaySubscriberArtifacts(config, fixture.secrets, input);
+    const art = enrichRelaySubscriberArtifacts(config, fixture.secrets, input, built);
+    const xray = art.xray as Record<string, unknown>;
+    const routing = xray.routing as { balancers?: unknown[]; rules?: Record<string, unknown>[] };
+    expect(routing.balancers).toBeUndefined();
+    expect(routing.rules?.some((r) => "balancerTag" in r)).toBe(false);
+  });
+
   test("unified Xray subscription omits disabled tcpReality", async () => {
     const fixture = await verifiedEnrichFixture();
     const db = new Database(":memory:");

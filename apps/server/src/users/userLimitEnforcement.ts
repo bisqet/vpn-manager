@@ -1,11 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { isPrimaryPanel } from "../panel/controlPlaneDb";
 import type { SshExecFn } from "../vpn/sshExec";
-import {
-  findRelayPairForChain,
-  scheduleBackgroundChainSync,
-  syncRelayPairMutation,
-} from "./userProvisioning";
+import { findRelayPairForChain, syncRelayPairMutation } from "./userProvisioning";
 
 export type UserLimitRow = {
   id: string;
@@ -80,6 +76,15 @@ function applyUserLimitTransitions(db: Database, rows: UserLimitRow[], nowSec: n
       ).run(desiredBlocked ? 1 : 0, user.id);
 
       if (user.enabled === 1) {
+        const linkedSubs = db
+          .query<{ id: number }, [string]>(
+            `SELECT relay_subscriber_id AS id FROM vpn_user_chains
+             WHERE user_id = ? AND relay_subscriber_id IS NOT NULL`,
+          )
+          .all(user.id);
+        for (const sub of linkedSubs) {
+          deployBackoffUntil.delete(sub.id);
+        }
         db.query(
           `UPDATE relay_subscribers
            SET disabled = ?, limit_sync_pending = 1, updated_at = datetime('now')
@@ -152,9 +157,10 @@ async function deployPendingLimitSyncs(input: {
 
     if (result.status === "synced") {
       deployBackoffUntil.delete(row.sub_id);
+      const deployedDisabled = enabled ? 0 : 1;
       db.query(
-        "UPDATE relay_subscribers SET limit_sync_pending = 0, updated_at = datetime('now') WHERE id = ?",
-      ).run(row.sub_id);
+        "UPDATE relay_subscribers SET limit_sync_pending = 0, updated_at = datetime('now') WHERE id = ? AND disabled = ?",
+      ).run(row.sub_id, deployedDisabled);
     } else if (result.status === "error") {
       deployBackoffUntil.set(row.sub_id, now + DEPLOY_BACKOFF_MS);
     }
@@ -180,12 +186,10 @@ function runReconcileInner(input: {
   const deploy = () => deployPendingLimitSyncs({ db, masterKey, sshExec, userId });
 
   if (deferRelayApply) {
-    scheduleBackgroundChainSync(
-      userId ? `reconcile-limits user=${userId}` : "reconcile-limits",
-      async () => {
-        await deploy();
-        return { chainId: 0, chainName: "", relayPairId: null, status: "synced" as const };
-      },
+    const chained = reconcileMutex.then(() => deploy(), () => deploy());
+    reconcileMutex = chained.then(
+      () => {},
+      () => {},
     );
     return Promise.resolve();
   }

@@ -54,13 +54,13 @@ describe("sshCredential envelope", () => {
     expect(opts.password).toBeUndefined();
   });
 
-  test("validation rejects public keys and prefix misuse", () => {
+  test("validation rejects public keys and prefix misuse", async () => {
     expect(() =>
       validateSshPrivateKey("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAA"),
     ).toThrow(SshCredentialError);
-    expect(() => prepareProfileSshStorage({ auth: "password", password: SSH_KEY_ENVELOPE_PREFIX + "x" })).rejects.toBeInstanceOf(
-      SshCredentialError,
-    );
+    await expect(
+      prepareProfileSshStorage({ auth: "password", password: SSH_KEY_ENVELOPE_PREFIX + "x" }),
+    ).rejects.toBeInstanceOf(SshCredentialError);
   });
 
   test("decryptSshCredential never exposes envelope in password mode via API DTO path", async () => {
