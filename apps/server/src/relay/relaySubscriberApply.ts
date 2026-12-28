@@ -37,11 +37,18 @@ export async function applyRelayPairAfterSubscriberChange(opts: {
   if (isRelayPairStopped(opts.db, opts.relayPairId)) {
     return { backupStamp: null, noop: true };
   }
-  return applyRelayPair({
-    db: opts.db,
-    masterKey: opts.masterKey,
-    relayPairId: opts.relayPairId,
-    sshExec: opts.sshExec,
-    subscriberApply: { mutation: opts.mutation },
-  });
+  try {
+    return await applyRelayPair({
+      db: opts.db,
+      masterKey: opts.masterKey,
+      relayPairId: opts.relayPairId,
+      sshExec: opts.sshExec,
+      subscriberApply: { mutation: opts.mutation },
+    });
+  } catch (e) {
+    if (e instanceof Error && e.message === "chain_stopped") {
+      return { backupStamp: null, noop: true };
+    }
+    throw e;
+  }
 }

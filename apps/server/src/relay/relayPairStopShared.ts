@@ -47,6 +47,15 @@ export function cdnServiceInUseByOthers(
   return endpoints.length > 0;
 }
 
+export function exitProfileHasCdnEndpoint(db: Database, exitProfileId: number): boolean {
+  const row = db
+    .query<{ ok: number }, [number]>(
+      "SELECT 1 AS ok FROM cdn_endpoints WHERE origin_profile_id = ? LIMIT 1",
+    )
+    .get(exitProfileId);
+  return row != null;
+}
+
 export function otherExitPairHasActiveCdn(
   db: Database,
   exitProfileId: number,

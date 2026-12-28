@@ -614,12 +614,6 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     return withRelayPairMutationLock(id, async () => {
     if (opts.sshExec) {
       try {
-      await removeRelayPairCdnMarkerIfPresent({
-        db,
-        masterKey: opts.masterKey,
-        relayPairId: id,
-        sshExec: opts.sshExec,
-      });
       const entryProfile = db
         .query<{ host: string; ssh_port: number; ssh_user: string; ssh_password_ciphertext: Uint8Array; ssh_password_nonce: Uint8Array }, [number]>(
           "SELECT host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce FROM vpn_profiles WHERE id = ?",
@@ -668,6 +662,12 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
         for (const profileId of new Set([row.entry_profile_id, row.exit_profile_id])) {
           await assertCanMutateProfile(db, opts.masterKey, opts.sshExec, profileId);
         }
+        await removeRelayPairCdnMarkerIfPresent({
+          db,
+          masterKey: opts.masterKey,
+          relayPairId: id,
+          sshExec: opts.sshExec,
+        });
         await opts.sshExec({
           ...entrySsh,
           remoteScript: buildChainTeardownScript(config, "entry", entryProfile.ssh_port, scope),
@@ -1184,6 +1184,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     const id = parseId(c.req.param("id"));
     const subId = parseId(c.req.param("subId"));
     if (id === null || subId === null) return c.json({ error: "invalid id" }, 400);
+    if (isRelayPairStopped(db, id)) return relayChainStoppedJson(c);
     const row = getRelaySubscriberRowById(db, subId);
     if (!row || row.relay_pair_id !== id) return c.json({ error: "not found" }, 404);
     return c.json({ config: row[RELAY_SUBSCRIBER_AMNEZIA_FIELD] });
@@ -1193,7 +1194,6 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     const id = parseId(c.req.param("id"));
     const subId = parseId(c.req.param("subId"));
     if (id === null || subId === null) return c.json({ error: "invalid id" }, 400);
-    if (isRelayPairStopped(db, id)) return relayChainStoppedJson(c);
     const body = await readJson(c);
     const config = (body as { config?: string | null })?.config ?? null;
     const existingSub = getRelaySubscriberRowById(db, subId);

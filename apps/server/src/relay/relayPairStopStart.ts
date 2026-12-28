@@ -143,21 +143,31 @@ export async function removeRelayPairCdnMarkerIfPresent(opts: {
   relayPairId: number;
   sshExec: SshExecFn;
 }): Promise<void> {
-  const row = opts.db
-    .query<{ exit_profile_id: number; stopped_units_json: string | null }, [number]>(
-      "SELECT exit_profile_id, stopped_units_json FROM relay_pairs WHERE id = ?",
-    )
-    .get(opts.relayPairId);
-  if (!row) return;
-  const snap = parseStoppedUnitsJson(row.stopped_units_json);
-  if (!snap?.cdnMarkerService) return;
-  const exitConn = await profileTarget(opts.db, opts.masterKey, row.exit_profile_id);
-  await runRemote(
-    opts.sshExec,
-    exitConn.target,
-    buildCdnMarkerRemoveScript(cdnStopMarkerPath(snap.cdnMarkerService)),
-    60_000,
-  );
+  try {
+    const row = opts.db
+      .query<{ exit_profile_id: number; stopped_units_json: string | null }, [number]>(
+        "SELECT exit_profile_id, stopped_units_json FROM relay_pairs WHERE id = ?",
+      )
+      .get(opts.relayPairId);
+    if (!row) return;
+    const snap = parseStoppedUnitsJson(row.stopped_units_json);
+    if (!snap?.cdnMarkerService) return;
+    const exitConn = await profileTarget(opts.db, opts.masterKey, row.exit_profile_id);
+    const result = await runRemote(
+      opts.sshExec,
+      exitConn.target,
+      buildCdnMarkerRemoveScript(cdnStopMarkerPath(snap.cdnMarkerService)),
+      60_000,
+    );
+    if (result.code !== 0) {
+      console.warn(
+        `relay pair ${opts.relayPairId}: CDN marker removal failed (exit ${result.code})`,
+      );
+    }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    console.warn(`relay pair ${opts.relayPairId}: CDN marker removal error: ${msg}`);
+  }
 }
 
 async function recordSideUnits(
@@ -268,7 +278,12 @@ export async function stopRelayPair(opts: {
       applyStatus: row.apply_status,
       lastApplyAt: row.last_apply_at,
     });
-    if (block && !(row.stopped_at && existingSnapshot && !existingSnapshot.complete)) {
+    const isIncompleteRetry =
+      row.stopped_at != null && existingSnapshot != null && !existingSnapshot.complete;
+    if (block === "applying" || block === "tearing_down" || block === "removed") {
+      throw new RelayPairStopStartError(`cannot stop relay pair (${block})`, { code: block });
+    }
+    if (block && !isIncompleteRetry) {
       throw new RelayPairStopStartError(`cannot stop relay pair (${block})`, { code: block });
     }
 
@@ -289,11 +304,8 @@ export async function stopRelayPair(opts: {
 
     const plan = await buildStopPlanForPair(opts.db, row, config, secrets);
     const warnings = [...plan.warnings];
-    if (warnings.length === 0 && plan.cdnMarkerService == null && config.cdnFallback?.enabled) {
-      /* no-op */
-    }
 
-    const isRetry = row.stopped_at != null && existingSnapshot != null;
+    const isRetry = isIncompleteRetry;
 
     for (const profileId of new Set([row.entry_profile_id, row.exit_profile_id])) {
       await assertCanMutateProfile(opts.db, opts.masterKey, opts.sshExec, profileId);
@@ -378,12 +390,28 @@ export async function stopRelayPair(opts: {
   });
 }
 
+function mergeSnapshotWithPlanUnits(
+  snapshot: StoppedUnitsSnapshot,
+  plan: RelayStopPlan,
+): StoppedUnitsSnapshot {
+  const entryKnown = new Set(snapshot.entry.map((r) => r.unit));
+  const exitKnown = new Set(snapshot.exit.map((r) => r.unit));
+  const entry = [...snapshot.entry];
+  const exit = [...snapshot.exit];
+  const added = { unit: "", enabled: true, active: true } as StoppedUnitRecord;
+  for (const u of plan.entry) {
+    if (!entryKnown.has(u)) entry.push({ ...added, unit: u });
+  }
+  for (const u of plan.exit) {
+    if (!exitKnown.has(u)) exit.push({ ...added, unit: u });
+  }
+  return { ...snapshot, entry, exit };
+}
+
 async function restopAfterFailedStart(opts: {
   db: Database;
   masterKey: Uint8Array;
   row: PairRow;
-  config: RelayPairConfig;
-  secrets: ReturnType<typeof effectiveCdnSecrets>;
   sshExec: SshExecFn;
   snapshot: StoppedUnitsSnapshot;
   redaction: RelayApplyErrorRedactionContext;
@@ -392,37 +420,44 @@ async function restopAfterFailedStart(opts: {
 }): Promise<string | null> {
   let restopError: string | null = null;
   try {
-    const plan = await buildStopPlanForPair(opts.db, opts.row, opts.config, opts.secrets);
-    const mergedEntry = uniqueUnitNames([
-      ...unitNamesFromSnapshot(opts.snapshot, "entry"),
-      ...plan.entry,
-    ]);
-    const mergedExit = uniqueUnitNames([
-      ...unitNamesFromSnapshot(opts.snapshot, "exit"),
-      ...plan.exit,
-    ]);
-    const markerService = opts.snapshot.cdnMarkerService ?? plan.cdnMarkerService;
+    const freshRow = opts.db.query<PairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(opts.row.id);
+    if (!freshRow) return "relay pair missing during re-stop";
+    const config = relayPairConfigSchema.parse(JSON.parse(freshRow.config_json));
+    const secrets = effectiveCdnSecrets(
+      opts.db,
+      config,
+      await decryptRelaySecrets(opts.masterKey, freshRow.secrets_ciphertext, freshRow.secrets_nonce),
+    );
+    const plan = await buildStopPlanForPair(opts.db, freshRow, config, secrets);
+    const mergedSnapshot = mergeSnapshotWithPlanUnits(opts.snapshot, plan);
+    const markerService = mergedSnapshot.cdnMarkerService ?? plan.cdnMarkerService;
 
     try {
       await stopSideUnits(
         { sshExec: opts.sshExec, redaction: opts.redaction },
         opts.entryConn,
         "entry",
-        mergedEntry,
+        unitNamesFromSnapshot(mergedSnapshot, "entry"),
       );
     } catch (e) {
       restopError = e instanceof Error ? e.message : String(e);
     }
 
     if (markerService) {
-      const markerWrite = await runRemote(
-        opts.sshExec,
-        opts.exitConn.target,
-        buildCdnMarkerWriteScript(cdnStopMarkerPath(markerService)),
-        60_000,
-      );
-      if (markerWrite.code !== 0 && !restopError) {
-        restopError = "CDN marker rewrite failed after failed start";
+      try {
+        const markerWrite = await runRemote(
+          opts.sshExec,
+          opts.exitConn.target,
+          buildCdnMarkerWriteScript(cdnStopMarkerPath(markerService)),
+          60_000,
+        );
+        if (markerWrite.code !== 0) {
+          const msg = "CDN marker rewrite failed after failed start";
+          restopError = restopError ? `${restopError}; ${msg}` : msg;
+        }
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : "CDN marker rewrite failed after failed start";
+        restopError = restopError ? `${restopError}; ${msg}` : msg;
       }
     }
 
@@ -431,7 +466,7 @@ async function restopAfterFailedStart(opts: {
         { sshExec: opts.sshExec, redaction: opts.redaction },
         opts.exitConn,
         "exit",
-        mergedExit,
+        unitNamesFromSnapshot(mergedSnapshot, "exit"),
       );
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -439,7 +474,7 @@ async function restopAfterFailedStart(opts: {
     }
 
     const incomplete: StoppedUnitsSnapshot = {
-      ...opts.snapshot,
+      ...mergedSnapshot,
       complete: restopError == null,
       cdnMarkerService: markerService,
     };
@@ -455,10 +490,6 @@ async function restopAfterFailedStart(opts: {
     return msg;
   }
   return restopError;
-}
-
-function uniqueUnitNames(units: string[]): string[] {
-  return [...new Set(units)];
 }
 
 export async function startRelayPair(opts: {
@@ -516,11 +547,28 @@ export async function startRelayPair(opts: {
       clearRelayPairStoppedState(opts.db, opts.relayPairId);
     };
 
+    const emptySnapshot: StoppedUnitsSnapshot = {
+      entry: [],
+      exit: [],
+      complete: false,
+      cdnMarkerService: null,
+    };
+
     if (!snapshot) {
       try {
         await runApply();
         return { warnings: [] };
       } catch (e) {
+        await restopAfterFailedStart({
+          db: opts.db,
+          masterKey: opts.masterKey,
+          row,
+          sshExec: opts.sshExec,
+          snapshot: emptySnapshot,
+          redaction,
+          entryConn,
+          exitConn,
+        });
         throw e;
       }
     }
@@ -596,8 +644,6 @@ export async function startRelayPair(opts: {
         db: opts.db,
         masterKey: opts.masterKey,
         row,
-        config,
-        secrets,
         sshExec: opts.sshExec,
         snapshot,
         redaction,

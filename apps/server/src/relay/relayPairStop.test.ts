@@ -212,23 +212,4 @@ describe("relay pair stop/start", () => {
     expect(r.status).toBe(0);
   });
 
-  test("shell stub systemctl exits nonzero for inactive", () => {
-    const stub = `#!/usr/bin/env bash
-case "$1" in
-  show)
-    if [ "$3" = "LoadState" ]; then echo "not-found"; fi
-    ;;
-  is-active) exit 3 ;;
-  is-enabled) echo "disabled" ;;
-esac
-exit 0
-`;
-    const record = buildRecordUnitStatesScript(["vpn-relay.service"]);
-    const r = spawnSync("bash", ["-c", record], {
-      encoding: "utf8",
-      env: { ...process.env, PATH: "/usr/bin:/bin" },
-    });
-    expect(r.status).toBe(0);
-    void stub;
-  });
 });

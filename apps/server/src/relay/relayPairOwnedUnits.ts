@@ -3,8 +3,6 @@ import { effectiveCdnFallback, effectiveCdnSecrets, withEffectiveCdnConfig } fro
 import { ensureRelaySecretsForRender } from "./relayDesiredState";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
 import { buildRelayRenderContext, type RelayRenderContext } from "./relayRenderContext";
-import { resolvePairEffectiveBackboneMode } from "./resolvePairBackboneMode";
-import { isIsolatedRelayPair } from "./isolatedRelay";
 import {
   entryRelayUnitNamesForContext,
   exitRelayUnitNamesForContext,
@@ -15,6 +13,7 @@ import type { CdnFallbackEndpoint } from "./cdnFallback/schema";
 import { cdnQuotaGuardUnitBase } from "./cdnFallback/hostPaths";
 import {
   cdnServiceInUseByOthers,
+  exitProfileHasCdnEndpoint,
   otherExitPairHasActiveCdn,
 } from "./relayPairStopShared";
 
@@ -41,7 +40,7 @@ function isFirewallUnit(unit: string, ctx?: RelayRenderContext): boolean {
 
 function isNeverStopUnit(unit: string, ctx?: RelayRenderContext): boolean {
   if (isFirewallUnit(unit, ctx)) return true;
-  if (PROTECTED.has(unit) && unit !== "xray-cdn.service") return true;
+  if (PROTECTED.has(unit)) return true;
   const lower = unit.toLowerCase();
   for (const frag of NEVER_STOP_UNIT_SUBSTRINGS) {
     if (lower.includes(frag)) return true;
@@ -86,15 +85,31 @@ function uniqueSorted(units: string[]): string[] {
   return [...new Set(units)].sort();
 }
 
-function cdnUnitsToPreserve(serviceName: string, cf: CdnFallbackEndpoint): string[] {
-  const base = cdnQuotaGuardUnitBase(serviceName, cf);
-  return [
-    `${serviceName}.service`,
-    `${base}.service`,
-    `${base}.timer`,
-    "cdn-hc-delay.service",
-    "cdn-hc-delay-xray.service",
-  ];
+function stripExitCdnCandidates(exit: string[], cdnServiceName: string | null): string[] {
+  return exit.filter((u) => {
+    if (u.startsWith("cdn-hc-delay")) return false;
+    if (u.includes("cdn-quota-guard")) return false;
+    if (cdnServiceName && u === `${cdnServiceName}.service`) return false;
+    return true;
+  });
+}
+
+function appendOwnCdnStopUnits(
+  exit: string[],
+  db: Database,
+  opts: { pairId: number; exitProfileId: number; cdn: CdnFallbackEndpoint },
+): string[] {
+  const add: string[] = [`${opts.cdn.serviceName}.service`];
+  const base = cdnQuotaGuardUnitBase(opts.cdn.serviceName, opts.cdn);
+  add.push(`${base}.service`, `${base}.timer`);
+  const hcDelayOk =
+    opts.cdn.hcDelayEnabled &&
+    !otherExitPairHasActiveCdn(db, opts.exitProfileId, opts.pairId) &&
+    !exitProfileHasCdnEndpoint(db, opts.exitProfileId);
+  if (hcDelayOk) {
+    add.push("cdn-hc-delay.service", "cdn-hc-delay-xray.service");
+  }
+  return uniqueSorted([...exit, ...add]);
 }
 
 export type RelayStopPlan = {
@@ -121,6 +136,13 @@ export function decideCdnStopBehavior(
 ): CdnStopDecision {
   const warnings: string[] = [];
   const serviceName = opts.cdn.serviceName.trim();
+  const unit = `${serviceName}.service`;
+
+  if (PROTECTED.has(unit)) {
+    warnings.push(`Protected CDN unit ${unit} was left running.`);
+    return { stopCdnService: false, cdnMarkerService: null, warnings };
+  }
+
   if (opts.config.cdnEndpointId != null && opts.config.cdnEndpointId > 0) {
     warnings.push(
       `CDN is bound to a shared endpoint; ${serviceName}.service was left running.`,
@@ -143,16 +165,6 @@ export function decideCdnStopBehavior(
     );
     return { stopCdnService: false, cdnMarkerService: null, warnings };
   }
-  const unit = `${serviceName}.service`;
-  if (PROTECTED.has(unit) && serviceName === "xray-cdn" && opts.cdn.skipNginxOrigin) {
-    warnings.push(
-      "Manual xray-cdn.service is protected; it was left running (skipNginxOrigin).",
-    );
-    return { stopCdnService: false, cdnMarkerService: null, warnings };
-  }
-  if (PROTECTED.has(unit) && !opts.cdn.skipNginxOrigin) {
-    return { stopCdnService: true, cdnMarkerService: serviceName, warnings };
-  }
   return { stopCdnService: true, cdnMarkerService: serviceName, warnings };
 }
 
@@ -170,13 +182,6 @@ export async function resolveRelayStopPlan(opts: {
     config,
     effectiveCdnSecrets(opts.db, config, opts.secrets),
   );
-  const effectiveBackboneMode = resolvePairEffectiveBackboneMode(
-    opts.db,
-    opts.entryProfileId,
-    opts.exitProfileId,
-    config,
-  );
-  void effectiveBackboneMode;
 
   const renderCtx: RelayRenderContext | undefined = config.allocatedPorts
     ? buildRelayRenderContext({
@@ -215,9 +220,10 @@ export async function resolveRelayStopPlan(opts: {
 
   const warnings: string[] = [];
   const cdn = effectiveCdnFallback(opts.db, config);
-  let cdnMarkerService: string | null = null;
-  let stopCdnService = true;
+  const cdnServiceName = cdn?.serviceName?.trim() ?? null;
+  exit = stripExitCdnCandidates(exit, cdnServiceName);
 
+  let cdnMarkerService: string | null = null;
   if (cdn) {
     const decision = decideCdnStopBehavior(opts.db, {
       relayPairId: opts.pairId,
@@ -226,19 +232,13 @@ export async function resolveRelayStopPlan(opts: {
       cdn,
     });
     warnings.push(...decision.warnings);
-    stopCdnService = decision.stopCdnService;
     cdnMarkerService = decision.cdnMarkerService;
-    if (!stopCdnService) {
-      const preserve = new Set(cdnUnitsToPreserve(cdn.serviceName, cdn));
-      exit = exit.filter((u) => !preserve.has(u));
-      if (
-        cdn.hcDelayEnabled &&
-        otherExitPairHasActiveCdn(opts.db, opts.exitProfileId, opts.pairId)
-      ) {
-        exit = exit.filter((u) => !u.startsWith("cdn-hc-delay"));
-      }
-    } else if (!cdn.hcDelayEnabled) {
-      exit = exit.filter((u) => !u.startsWith("cdn-hc-delay"));
+    if (decision.stopCdnService) {
+      exit = appendOwnCdnStopUnits(exit, opts.db, {
+        pairId: opts.pairId,
+        exitProfileId: opts.exitProfileId,
+        cdn,
+      });
     }
   }
 
@@ -246,9 +246,6 @@ export async function resolveRelayStopPlan(opts: {
     const shared = renderCtx ? sharedBackboneUnits(renderCtx) : legacySharedBackboneUnits();
     entry = entry.filter((u) => !shared.has(u));
     exit = exit.filter((u) => !shared.has(u));
-    if (renderCtx && isIsolatedRelayPair(config)) {
-      /* backbone set already exact */
-    }
   }
 
   return { entry, exit, cdnMarkerService, warnings };

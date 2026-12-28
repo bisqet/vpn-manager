@@ -74,7 +74,7 @@ for u in ${quoted}; do
     *) en=0 ;;
   esac
   case "$active" in
-    active|activating) act=1 ;;
+    active|activating|reloading) act=1 ;;
     *) act=0 ;;
   esac
   line="$u|$en|$act"

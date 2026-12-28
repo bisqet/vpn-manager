@@ -434,4 +434,228 @@ describe("ChainRelayPanel", () => {
       expect(h.patches.at(-1).sidecarTls).toMatchObject({ domain: "vpn2.example.com", certPath: "/srv/tls/fc.pem", keyPath: "/srv/tls/pk.pem", entryCertPath: "/srv/tls/efc.pem", entryKeyPath: "/srv/tls/epk.pem" });
     } finally { h.cleanup(); }
   });
+
+  function appliedRelay(overrides: Partial<ChainRelaySummary> = {}): ChainRelaySummary {
+    return {
+      relayPairId: 42,
+      name: "ru-to-eu",
+      applyStatus: "applied",
+      backboneActive: "v4",
+      health: {
+        backboneActive: "v4",
+        backboneV4Healthy: true,
+        backboneV6Healthy: null,
+        lastCheckedAt: null,
+        detail: null,
+      },
+      lastApplyError: null,
+      lastApplyAt: "2026-12-20 12:00:00",
+      stoppedAt: null,
+      stopIncomplete: false,
+      subscriberCount: 0,
+      cdnFallbackEnabled: false,
+      cdnProvider: null,
+      cdnDeliveryDomain: null,
+      cdnXhttpPath: null,
+      cdnEndpointId: null,
+      protocols: ["Hysteria2"],
+      ...overrides,
+    };
+  }
+
+  async function renderStopStartPanel(
+    relay: ChainRelaySummary,
+    fetchImpl: typeof fetch,
+  ): Promise<{ container: HTMLDivElement; clicks: (label: string) => Promise<void>; cleanup: () => void }> {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = fetchImpl as typeof fetch;
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = ReactDOM.createRoot(container);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <ChainRelayPanel
+              hopCount={2}
+              chainId={1}
+              chainName="ru-to-eu"
+              entryLabel="ru-node"
+              exitLabel="eu-node"
+              relay={relay}
+              onChainUpdated={() => {}}
+            />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    const clicks = async (label: string) => {
+      const btn = Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.includes(label));
+      if (!btn) throw new Error(`button not found: ${label}`);
+      await act(async () => {
+        btn.click();
+        await new Promise((r) => setTimeout(r, 30));
+      });
+    };
+    const clickLast = async (label: string) => {
+      const buttons = Array.from(container.querySelectorAll("button")).filter((b) =>
+        b.textContent?.includes(label),
+      );
+      const btn = buttons.at(-1);
+      if (!btn) throw new Error(`button not found: ${label}`);
+      await act(async () => {
+        btn.click();
+        await new Promise((r) => setTimeout(r, 30));
+      });
+    };
+    return {
+      container,
+      clicks,
+      clickLast,
+      cleanup: () => {
+        root.unmount();
+        container.remove();
+        globalThis.fetch = origFetch;
+      },
+    };
+  }
+
+  test("Stop chain opens the confirmation and confirming calls /stop", async () => {
+    const posts: string[] = [];
+    const h = await renderStopStartPanel(appliedRelay(), async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (init?.method === "POST" && url.includes("/stop")) posts.push(url);
+      if (url.includes("previewSharedChains")) {
+        return new Response(JSON.stringify({ sharedChains: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (init?.method === "POST" && url.includes("/stop")) {
+        return new Response(
+          JSON.stringify({ relayPair: appliedRelay({ stoppedAt: "2026-12-28T00:00:00.000Z" }), warnings: [] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/cdn-endpoints")) {
+        return new Response(JSON.stringify({ endpoints: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ relayPair: appliedRelay() }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    try {
+      expect(h.container.textContent).toContain("Stop chain");
+      await h.clicks("Stop chain");
+      expect(h.container.textContent).toContain("Stop chain?");
+      await h.clickLast("Stop chain");
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 50));
+      });
+      expect(posts.some((u) => u.includes("/api/relay-pairs/42/stop"))).toBe(true);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  test("Start chain calls /start", async () => {
+    const posts: string[] = [];
+    const h = await renderStopStartPanel(
+      appliedRelay({ stoppedAt: "2026-12-28T00:00:00.000Z" }),
+      async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (init?.method === "POST" && url.includes("/start")) posts.push(url);
+        if (url.includes("/api/cdn-endpoints")) {
+          return new Response(JSON.stringify({ endpoints: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    );
+    try {
+      await h.clicks("Start chain");
+      expect(posts.some((u) => u.includes("/api/relay-pairs/42/start"))).toBe(true);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  test("Retry stop appears when stopIncomplete", async () => {
+    const h = await renderStopStartPanel(
+      appliedRelay({
+        stoppedAt: "2026-12-28T00:00:00.000Z",
+        stopIncomplete: true,
+      }),
+      async (input) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes("/api/cdn-endpoints")) {
+          return new Response(JSON.stringify({ endpoints: [] }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      },
+    );
+    try {
+      expect(h.container.textContent).toContain("Retry stop");
+      expect(h.container.textContent).toContain("Stop did not finish");
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  test("a failed stop shows the error", async () => {
+    const h = await renderStopStartPanel(appliedRelay(), async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("previewSharedChains")) {
+        return new Response(JSON.stringify({ sharedChains: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (init?.method === "POST" && url.includes("/stop")) {
+        return new Response(JSON.stringify({ error: "SSH failed on entry" }), {
+          status: 500,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/api/cdn-endpoints")) {
+        return new Response(JSON.stringify({ endpoints: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    try {
+      await h.clicks("Stop chain");
+      await h.clickLast("Stop chain");
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 80));
+      });
+      expect(h.container.textContent).toContain("SSH failed on entry");
+    } finally {
+      h.cleanup();
+    }
+  });
 });
