@@ -25,6 +25,7 @@ import {
 import { mapPanelFenceError } from "../panel/panelFenceHttp";
 import { assertCanMutateProfile } from "../panel/panelRemoteFence";
 import { buildSshExecUsingSpawn, type SshExecFn } from "../vpn/sshExec";
+import { withRelayPairMutationLock } from "../relay/relayPairMutationLock";
 import {
   getProfileMgmtTunnel,
   listAllProfileMgmtTunnels,
@@ -370,6 +371,15 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
       return c.json({ ok: true, dryRun: true, plan });
     }
 
+    const relayPairIds = db
+      .query<{ id: number }, [number, number]>(
+        `SELECT id FROM relay_pairs
+         WHERE entry_profile_id = ? OR exit_profile_id = ?
+         ORDER BY id ASC`,
+      )
+      .all(id, id)
+      .map((r) => r.id);
+
     const password = await decryptVpnPassword(
       env.masterKey,
       existing.ssh_password_ciphertext,
@@ -383,6 +393,8 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
       host: existing.host,
       port: existing.ssh_port,
     });
+
+    const runClear = async () => {
     try {
       await assertCanMutateProfile(db, env.masterKey, sshExec, existing.id);
       const result = await runHostTeardown({
@@ -413,6 +425,13 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
       if (fenced) return fenced;
       throw e;
     }
+    };
+
+    const lockRelayPairs = async (index: number): Promise<Response> => {
+      if (index >= relayPairIds.length) return runClear();
+      return withRelayPairMutationLock(relayPairIds[index]!, () => lockRelayPairs(index + 1));
+    };
+  return lockRelayPairs(0);
   });
 
   app.patch("/:id", async (c) => {

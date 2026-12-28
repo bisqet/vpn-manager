@@ -42,6 +42,8 @@ import {
   relayBackupPathsForSide,
 } from "./relayApplyPaths";
 import { buildRelayRenderContext, subsSyncScriptPath } from "./relayRenderContext";
+import { withRelayPairMutationLock } from "./relayPairMutationLock";
+import { isRelayPairStopped } from "./relayPairStopGuards";
 import { activeCdnFallback } from "./cdnFallback/schema";
 import { effectiveCdnSecrets, withEffectiveCdnConfig } from "../cdnEndpoints/effective";
 import { mergeCdnNginxIntoExitDesired } from "./cdnFallback/nginxMerge";
@@ -155,13 +157,14 @@ function restorePersistedBackboneTls(
     );
 }
 
-export async function applyRelayPair(opts: {
+export async function applyRelayPairCore(opts: {
   db: Database;
   masterKey: Uint8Array;
   relayPairId: number;
   sshExec: SshExecFn;
   subscriberApply?: { mutation?: RelaySubscriberMutation };
   force?: boolean;
+  allowStopped?: boolean;
   sftpUpload?: SftpUploadFn;
 }): Promise<{ backupStamp: string | null; noop?: boolean }> {
   const backboneTlsTracker: BackboneTlsApplyTracker = { persisted: false };
@@ -185,6 +188,18 @@ export async function applyRelayPair(opts: {
   }
 }
 
+export async function applyRelayPair(opts: {
+  db: Database;
+  masterKey: Uint8Array;
+  relayPairId: number;
+  sshExec: SshExecFn;
+  subscriberApply?: { mutation?: RelaySubscriberMutation };
+  force?: boolean;
+  sftpUpload?: SftpUploadFn;
+}): Promise<{ backupStamp: string | null; noop?: boolean }> {
+  return withRelayPairMutationLock(opts.relayPairId, () => applyRelayPairCore(opts));
+}
+
 async function applyRelayPairInner(
   opts: {
     db: Database;
@@ -193,6 +208,7 @@ async function applyRelayPairInner(
     sshExec: SshExecFn;
     subscriberApply?: { mutation?: RelaySubscriberMutation };
     force?: boolean;
+    allowStopped?: boolean;
     sftpUpload?: SftpUploadFn;
   },
   backboneTlsTracker: BackboneTlsApplyTracker,
@@ -214,6 +230,10 @@ async function applyRelayPairInner(
     )
     .get(opts.relayPairId);
   if (!row) throw new Error("relay pair not found");
+
+  if (!opts.allowStopped && isRelayPairStopped(opts.db, opts.relayPairId)) {
+    throw new Error("chain_stopped");
+  }
 
   if (!isPrimaryPanel(opts.db)) {
     throw new PanelFencedError({
@@ -1175,6 +1195,7 @@ fi
     masterKey: opts.masterKey,
     relayPairId: opts.relayPairId,
     sshExec: opts.sshExec,
+    allowStopped: opts.allowStopped,
   });
   assertRelayApplyHealthOrThrow(health, {
     xrayTieredBackbone,
