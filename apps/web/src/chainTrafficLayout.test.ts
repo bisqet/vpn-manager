@@ -8,7 +8,10 @@ import {
   boxInsideSvg,
   boxesIntersect,
   collectLayoutCollisionTargets,
+  edgeGroupKey,
+  everyRoutingGroupHasPath,
   layoutChainTrafficGraph,
+  pathInteriorIntersectsNodeBoxes,
 } from "./chainTrafficLayout";
 
 function hop(
@@ -20,10 +23,9 @@ function hop(
   return { id, position, vpnProfileId, label };
 }
 
-function assertLayoutClearAtWidth(
-  graph: ReturnType<typeof buildChainRoutingGraph>,
-  width: number,
-): void {
+const WIDTHS = [280, 300, 360, 480, 1000] as const;
+
+function assertLayoutClear(graph: ReturnType<typeof buildChainRoutingGraph>, width: number): void {
   const layout = layoutChainTrafficGraph(graph, width);
   const { nodeBoxes, labelBoxes } = collectLayoutCollisionTargets(layout);
 
@@ -51,52 +53,88 @@ function assertLayoutClearAtWidth(
       expect(boxesIntersect(labelBox, other, 1)).toBe(false);
     }
   }
+
+  expect(everyRoutingGroupHasPath(graph, layout)).toBe(true);
+
+  for (const group of layout.edgeGroups) {
+    const allowed = new Set([group.sourceId, group.targetId]);
+    expect(pathInteriorIntersectsNodeBoxes(group.path, layout.nodeBoxes, allowed)).toBe(false);
+  }
+  for (const [, path] of layout.backbonePaths) {
+    const entryHop = new Set<string>(["entry"]);
+    for (const hid of graph.nodes.filter((n) => n.kind === "hop").map((n) => n.id)) {
+      entryHop.add(hid);
+    }
+    expect(pathInteriorIntersectsNodeBoxes(path, layout.nodeBoxes, entryHop)).toBe(false);
+  }
+
+  if (layout.truncatedNote) {
+    expect(layout.truncatedNote.y + 8).toBeLessThanOrEqual(layout.height);
+  }
 }
 
 describe("layoutChainTrafficGraph", () => {
-  test("two-hop: first continues, last direct — no box overlaps at 300, 360, 1000", () => {
+  test("two-hop continue then direct at all widths", () => {
     const hops = [hop(1, 0, "alpha-hop"), hop(2, 1, "beta-hop")];
     const routing = new Map<number, RoutingProfileInput>();
     routing.set(1, { chainHopId: 1, defaultAction: "use_chain", rules: [] });
     routing.set(2, { chainHopId: 2, defaultAction: "direct", rules: [] });
     const graph = buildChainRoutingGraph(hops, routing);
-
-    for (const width of [300, 360, 1000] as const) {
-      assertLayoutClearAtWidth(graph, width);
+    for (const width of WIDTHS) {
+      assertLayoutClear(graph, width);
     }
   });
 
-  test("both hops have Direct and Block sinks — no box overlaps at 300, 360, 1000", () => {
-    const hops = [hop(10, 0, "hop-a"), hop(11, 1, "hop-b")];
+  test("three hops with continue, direct and block rules on every hop", () => {
+    const hops = [hop(1, 0, "h1"), hop(2, 1, "h2"), hop(3, 2, "h3")];
     const routing = new Map<number, RoutingProfileInput>();
-    routing.set(10, {
-      chainHopId: 10,
+    routing.set(1, {
+      chainHopId: 1,
       defaultAction: "use_chain",
-      rules: [{ position: 0, matchKind: "domain", matchValue: "x.test", action: "direct" }],
+      rules: [
+        { position: 0, matchKind: "domain", matchValue: "a.test", action: "direct" },
+        { position: 1, matchKind: "cidr", matchValue: "10.0.0.0/8", action: "block" },
+      ],
     });
-    routing.set(11, {
-      chainHopId: 11,
+    routing.set(2, {
+      chainHopId: 2,
+      defaultAction: "direct",
+      rules: [
+        { position: 0, matchKind: "domain", matchValue: "b.test", action: "use_chain" },
+        { position: 1, matchKind: "domain", matchValue: "c.test", action: "block" },
+      ],
+    });
+    routing.set(3, {
+      chainHopId: 3,
       defaultAction: "block",
-      rules: [{ position: 0, matchKind: "cidr", matchValue: "10.0.0.0/8", action: "direct" }],
+      rules: [{ position: 0, matchKind: "domain", matchValue: "d.test", action: "direct" }],
     });
     const graph = buildChainRoutingGraph(hops, routing);
-
-    for (const width of [300, 360, 1000] as const) {
-      assertLayoutClearAtWidth(graph, width);
+    for (const width of WIDTHS) {
+      assertLayoutClear(graph, width);
     }
   });
 
-  test("svg height grows beyond fixed 240 for tall narrow stacks", () => {
-    const hops = [hop(1, 0, "one"), hop(2, 1, "two")];
+  test("eight long rule labels stack in groups", () => {
+    const hops = [hop(9, 0, "rules-hop")];
+    const rules = Array.from({ length: 8 }, (_, i) => ({
+      position: i,
+      matchKind: "domain" as const,
+      matchValue: `very-long-rule-label-number-${i}.example`,
+      action: "block" as const,
+    }));
     const routing = new Map<number, RoutingProfileInput>();
-    routing.set(1, { chainHopId: 1, defaultAction: "use_chain", rules: [] });
-    routing.set(2, { chainHopId: 2, defaultAction: "direct", rules: [] });
+    routing.set(9, { chainHopId: 9, defaultAction: "direct", rules });
     const graph = buildChainRoutingGraph(hops, routing);
+    for (const width of WIDTHS) {
+      assertLayoutClear(graph, width);
+    }
     const layout = layoutChainTrafficGraph(graph, 360);
-    expect(layout.height).toBeGreaterThan(260);
+    const blockGroup = layout.edgeGroups.find((g) => g.variant === "block");
+    expect(blockGroup?.labels.some((l) => l.text.includes("+"))).toBe(true);
   });
 
-  test("reserves truncated-rules note space on narrow layout", () => {
+  test("more than eight rules shows truncated note inside svg", () => {
     const hops = [hop(5, 0, "only")];
     const rules = Array.from({ length: 12 }, (_, i) => ({
       position: i,
@@ -107,8 +145,38 @@ describe("layoutChainTrafficGraph", () => {
     const routing = new Map<number, RoutingProfileInput>();
     routing.set(5, { chainHopId: 5, defaultAction: "direct", rules });
     const graph = buildChainRoutingGraph(hops, routing);
-    const narrow = layoutChainTrafficGraph(graph, 360);
-    const wide = layoutChainTrafficGraph(graph, 1000);
-    expect(narrow.height).toBeGreaterThan(wide.height - 10);
+    const layout = layoutChainTrafficGraph(graph, 360);
+    expect(layout.truncatedNote).toBeDefined();
+    assertLayoutClear(graph, 360);
+  });
+
+  test("narrow layout left-aligns hop column", () => {
+    const hops = [hop(1, 0, "a"), hop(2, 1, "b")];
+    const routing = new Map<number, RoutingProfileInput>([
+      [1, { chainHopId: 1, defaultAction: "use_chain", rules: [] }],
+      [2, { chainHopId: 2, defaultAction: "direct", rules: [] }],
+    ]);
+    const graph = buildChainRoutingGraph(hops, routing);
+    const layout = layoutChainTrafficGraph(graph, 360);
+    expect(layout.narrow).toBe(true);
+    expect(layout.positions.get("entry")!.x).toBe(layout.positions.get("hop:1")!.x);
+    expect(layout.positions.get("hop:1")!.x).toBe(12 + 116 / 2);
+  });
+
+  test("groups collapse duplicate targets", () => {
+    const hops = [hop(1, 0, "a")];
+    const routing = new Map<number, RoutingProfileInput>();
+    routing.set(1, {
+      chainHopId: 1,
+      defaultAction: "direct",
+      rules: [
+        { position: 0, matchKind: "domain", matchValue: "x.test", action: "block" },
+        { position: 1, matchKind: "domain", matchValue: "y.test", action: "block" },
+      ],
+    });
+    const graph = buildChainRoutingGraph(hops, routing);
+    const key = edgeGroupKey("hop:1", "sink:1:block");
+    const layout = layoutChainTrafficGraph(graph, 480);
+    expect(layout.edgeGroups.filter((g) => g.groupKey === key).length).toBe(1);
   });
 });
