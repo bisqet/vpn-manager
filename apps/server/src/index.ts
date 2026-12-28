@@ -36,6 +36,7 @@ import { isPrimaryPanel } from "./panel/controlPlaneDb";
 import { defaultPanelTransferDeps } from "./panel/panelTransfer";
 import { buildCopyFileToRemoteViaSsh } from "./panel/panelTransferCopy";
 import { startPanelFenceScheduler } from "./panel/panelFenceScheduler";
+import { prunePreSwapDbBackups } from "./panel/panelDbSwap";
 import { startStandbySyncScheduler } from "./panel/standbySync";
 import { buildSshExecUsingSpawn } from "./vpn/sshExec";
 import type { SshExecFn } from "./vpn/sshExec";
@@ -220,6 +221,7 @@ function getServerState() {
 
   const env = loadEnv();
   const db = openDatabase(env.databasePath, env.masterKey);
+  prunePreSwapDbBackups(env.databasePath);
   ensureAutoWebBasePath(db);
   const appSettings = getAppSettings(db);
   const security = resolveSecurityConfig(db);
