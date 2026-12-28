@@ -263,7 +263,7 @@ export function enrichRelaySubscriberArtifacts(
     displayName: input.displayName,
     token: input.token,
     host,
-    hy2bPort: obfsB ? hy2bPort : undefined,
+    hy2bPort: obfsB && includeRelayProfileKind(filter, "hysteria2b") ? hy2bPort : undefined,
     hy2bObfsPassword: obfsB,
     hy2Port,
     tuicPort,
@@ -301,7 +301,7 @@ export function enrichRelaySubscriberArtifacts(
     else outbounds.push(ob);
   };
 
-  if (vision) {
+  if (vision && includeRelayProfileKind(filter, "vision")) {
     const visionOb = outbounds?.find((o) => o.tag === "vision");
     if (visionOb) {
       visionOb.streamSettings = {
@@ -331,7 +331,7 @@ export function enrichRelaySubscriberArtifacts(
     }
   }
 
-  if (exitXrayEnabled && selfsteal && vlessenc) {
+  if (exitXrayEnabled && selfsteal && vlessenc && includeRelayProfileKind(filter, "xhttpSelfsteal")) {
     insertXrayBeforeDirect({
       tag: "xhttp-selfsteal",
       protocol: "vless",
@@ -362,7 +362,7 @@ export function enrichRelaySubscriberArtifacts(
       },
     });
   }
-  if (exitXrayEnabled && xhttpRel) {
+  if (exitXrayEnabled && xhttpRel && includeRelayProfileKind(filter, "xhttpReality")) {
     insertXrayBeforeDirect({
       tag: "xhttp-reality",
       protocol: "vless",
@@ -392,7 +392,7 @@ export function enrichRelaySubscriberArtifacts(
       },
     });
   }
-  if (exitXrayEnabled && tcpRel) {
+  if (exitXrayEnabled && tcpRel && includeRelayProfileKind(filter, "tcpReality")) {
     insertXrayBeforeDirect({
       tag: "tcp-reality",
       protocol: "vless",
@@ -449,7 +449,7 @@ export function enrichRelaySubscriberArtifacts(
       }
     }
   }
-  if (panelXhttp) {
+  if (panelXhttp && includeRelayProfileKind(filter, "xhttp")) {
     insertXrayBeforeDirect({
       tag: "xhttp",
       protocol: "vless",
