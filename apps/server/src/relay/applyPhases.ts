@@ -531,16 +531,20 @@ fi
     }
   }
   if (hasChanged(opts, (p) => p.includes("nginx") && p.endsWith(".conf"))) {
-    const desired = opts.desiredPaths ?? new Set<string>();
-    const staleNginxDeletes = [...(opts.changedPaths ?? [])]
-      .filter((p) => p.includes("nginx") && p.endsWith(".conf") && !desired.has(p))
-      .map((p) => `'${p.replace(/'/g, `'\\''`)}'`)
-      .join(" ");
+    const desired = opts.desiredPaths;
+    const staleNginxDeletes =
+      desired != null
+        ? [...(opts.changedPaths ?? [])]
+            .filter((p) => p.includes("nginx") && p.endsWith(".conf") && !desired.has(p))
+            .map((p) => `'${p.replace(/'/g, `'\\''`)}'`)
+            .join(" ")
+        : "";
     const isolatedNginxScript =
       staleNginxDeletes.length > 0
         ? `for f in ${staleNginxDeletes}; do rm -f "$f"; done\n`
         : "";
-    const wantsNginxConf = [...desired].some((p) => p.includes("nginx") && p.endsWith(".conf"));
+    const wantsNginxConf =
+      desired != null && [...desired].some((p) => p.includes("nginx") && p.endsWith(".conf"));
     phases.push({
       id: "nginx_validate_reload",
       title: tieredIsolated ? "Validate and reload nginx" : "Validate and reload nginx (CDN origin)",

@@ -10,6 +10,11 @@ import { buildRelayRenderContext } from "./relayRenderContext";
 import { encryptRelaySecrets } from "./relaySecretsCrypto";
 import { defaultSslipDomainForExit } from "./xrayTieredBackbone/tier2Domain";
 import { backboneLayout } from "./relayBackboneLayout";
+import { resolvePairEffectiveBackboneMode } from "./resolvePairBackboneMode";
+import {
+  renderXrayTieredEntryFiles,
+  renderXrayTieredExitFiles,
+} from "./xrayTieredBackbone/renderBundle";
 import { applyRelayPair } from "./relayApply";
 import type { SftpUploadFile } from "../vpn/sshSftp";
 import type { SshExecFn } from "../vpn/sshExec";
@@ -165,6 +170,9 @@ describe("isolated relay fix-6c", () => {
   });
 
   test("applyRelayPair succeeds without RELAY_E2E_LOCAL_XRAY", async () => {
+    const prevLocalXray = process.env.RELAY_E2E_LOCAL_XRAY;
+    delete process.env.RELAY_E2E_LOCAL_XRAY;
+    try {
     const pairId = 801;
     const { db, entry, exit, config, secrets } = await preparePairDb(pairId);
     const recorded: string[] = [];
@@ -226,13 +234,31 @@ describe("isolated relay fix-6c", () => {
 
     const entryXray = uploads.flat().find((f) => f.remotePath === layout.xrayConfigPath)?.content;
     const exitXray = uploads.flat().find((f) => f.remotePath === layout.xrayExitConfigPath)?.content;
-    const combinedXray = `${entryXray ?? ""}\n${exitXray ?? ""}`;
+    expect(entryXray).toBeTruthy();
+    expect(exitXray).toBeTruthy();
+    const mode = resolvePairEffectiveBackboneMode(db, entry, exit, cfg);
+    const expectedEntry = renderXrayTieredEntryFiles(cfg, secrets, ctx, { effectiveBackboneMode: mode })[
+      layout.xrayConfigPath
+    ]!;
+    const expectedExit = renderXrayTieredExitFiles(cfg, secrets, ctx, { effectiveBackboneMode: mode })[
+      layout.xrayExitConfigPath
+    ]!;
     for (const tier of ladderTiers) {
-      expect(combinedXray).toContain(tier);
+      if (expectedEntry.includes(tier)) {
+        expect(entryXray).toContain(tier);
+      }
+      if (expectedExit.includes(tier)) {
+        expect(exitXray).toContain(tier);
+      }
+      expect(expectedEntry.includes(tier) || expectedExit.includes(tier)).toBe(true);
     }
 
     for (const script of recorded) {
       if (script.trim()) bashN(script);
+    }
+    } finally {
+      if (prevLocalXray === undefined) delete process.env.RELAY_E2E_LOCAL_XRAY;
+      else process.env.RELAY_E2E_LOCAL_XRAY = prevLocalXray;
     }
   });
 
@@ -243,7 +269,14 @@ describe("isolated relay fix-6c", () => {
     try {
       const { db, secrets } = await preparePairDb(pairId);
       const recorded: string[] = [];
-      const sshExec = buildMockSsh({ secrets, recorded });
+      let tlsProvisioned = false;
+      const sshExec = buildMockSsh({
+        secrets,
+        recorded,
+        onTls: () => {
+          tlsProvisioned = true;
+        },
+      });
       let uploaded = false;
       const sftpUpload = async (
         _conn: { host: string; port: number; user: string; password: string },
@@ -266,10 +299,9 @@ describe("isolated relay fix-6c", () => {
         errMsg = e instanceof Error ? e.message : String(e);
       }
       expect(uploaded).toBe(true);
+      expect(tlsProvisioned).toBe(true);
       expect(errMsg).not.toContain(secrets.subscriptionSyncKey);
-      expect(recorded.some((s) => s.includes("rollback") || s.includes("/var/backups/vpn-manager-relay"))).toBe(
-        true,
-      );
+      expect(recorded.some((s) => s.includes("stop_disable_created_unit"))).toBe(true);
       const cfg = JSON.parse(
         db.query<{ config_json: string }, [number]>("SELECT config_json FROM relay_pairs WHERE id = ?").get(pairId)!
           .config_json,

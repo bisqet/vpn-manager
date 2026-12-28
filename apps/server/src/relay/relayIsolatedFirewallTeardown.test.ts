@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync, chmodSync, readFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  writeFileSync,
+  chmodSync,
+  readFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Database } from "bun:sqlite";
@@ -9,6 +16,7 @@ import { allocatePortsForPair, getPurposeSpec } from "./portAllocator";
 import { buildRelayRenderContext } from "./relayRenderContext";
 import {
   renderIsolatedEntryFirewallScript,
+  renderShellUfwUntaggedAllowPresentFunction,
   renderUfwSyncTaggedAllowsShell,
 } from "./isolatedRelayFirewall";
 import { backboneLayout } from "./relayBackboneLayout";
@@ -160,7 +168,7 @@ describe("isolated firewall and teardown stub execution", () => {
     const tag = "vpn-manager-p8-entry";
     writeFileSync(
       ufwStatusPath,
-      `Status: active\n     [ 1] 4000/tcp                     ALLOW IN    Anywhere\n     [ 2] 4001/tcp                     ALLOW IN    Anywhere # ${tag}\n`,
+      `Status: active\n4000/tcp                     ALLOW       Anywhere\n     [ 2] 4001/tcp                     ALLOW IN    Anywhere # ${tag}\n`,
     );
     writeStub(
       stubDir,
@@ -189,6 +197,68 @@ exit 0
     const after = readFileSync(ufwStatusPath, "utf8");
     expect(after).toContain("4000/tcp");
     expect(after).not.toContain("4001/tcp");
+  });
+
+  test("ufw untagged allow detection ignores false positives and honors plain ALLOW Anywhere", () => {
+    const stubDir = mkdtempSync(join(tmpdir(), "ufw-allow-check-"));
+    const ufwPath = join(stubDir, "ufw");
+    const statusPath = join(stubDir, "ufw-status.txt");
+    const tag = "vpn-mgr-ufw-test";
+    writeFileSync(
+      statusPath,
+      `Status: active
+22/tcp                     DENY        Anywhere
+80/tcp                     ALLOW OUT   Anywhere
+443/tcp                    ALLOW FWD   Anywhere
+8080/tcp                   ALLOW       203.0.113.0
+9090/tcp                   ALLOW       Anywhere # note 80/tcp bogus
+8080/tcp (v6)              ALLOW       Anywhere
+7777/tcp                   ALLOW       Anywhere
+`,
+    );
+    writeFileSync(
+      ufwPath,
+      `#!/usr/bin/env bash
+if [ "$1" = status ] && [ "\${2:-}" != "numbered" ]; then cat "${statusPath}"; exit 0; fi
+if [ "$1" = status ]; then cat "${statusPath}"; exit 0; fi
+if [ "$1" = allow ]; then echo "UFW_SYNC:allow $*" >> "${stubDir}/allows.log"; exit 0; fi
+exit 0
+`,
+    );
+    chmodSync(ufwPath, 0o755);
+    const probe = `#!/usr/bin/env bash
+set -euo pipefail
+${renderShellUfwUntaggedAllowPresentFunction()}
+check() { ufw_untagged_allow_present "$1" "$2"; }
+check 80 tcp && echo BAD80 || true
+check 22 tcp && echo BAD22 || true
+check 8080 tcp && echo BAD8080 || true
+check 7777 tcp && echo OK7777
+`;
+    const probePath = join(stubDir, "probe.sh");
+    writeFileSync(probePath, probe);
+    chmodSync(probePath, 0o755);
+    const pr = spawnSync("bash", [probePath], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${stubDir}:/usr/bin:/bin` },
+    });
+    expect(pr.stdout).toContain("OK7777");
+    expect(pr.stdout).not.toContain("BAD80");
+    expect(pr.stdout).not.toContain("BAD22");
+    expect(pr.stdout).not.toContain("BAD8080");
+
+    writeFileSync(statusPath, `Status: active\n8888/tcp                     ALLOW       Anywhere\n`);
+    const sync = renderUfwSyncTaggedAllowsShell(tag, [{ port: 8888, proto: "tcp" }]);
+    const syncPath = join(stubDir, "sync.sh");
+    writeFileSync(syncPath, sync);
+    chmodSync(syncPath, 0o755);
+    const sr = spawnSync("bash", [syncPath], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${stubDir}:/usr/bin:/bin` },
+    });
+    expect(sr.status).toBe(0);
+    expect(sr.stdout).not.toContain("UFW_SYNC:allow");
+    expect(existsSync(join(stubDir, "allows.log"))).toBe(false);
   });
 
   test("teardown order, TEARDOWN_DONE, and nginx failure exits nonzero after firewall", () => {

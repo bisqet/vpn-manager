@@ -71,6 +71,16 @@ export function resolveTier2TlsPlan(
   }
 
   const sslip = defaultSslipDomainForExit(exitIp);
+  if (isolated && sidecarCertOverride) {
+    return {
+      domain: sslip,
+      certDir: `${certsBase}/${sslip}`,
+      certPath: sidecar!.certPath!.trim(),
+      keyPath: sidecar!.keyPath!.trim(),
+      source: "custom-cert",
+      exitIpPinned: exitIp,
+    };
+  }
   return {
     domain: sslip,
     certDir: `${certsBase}/${sslip}`,

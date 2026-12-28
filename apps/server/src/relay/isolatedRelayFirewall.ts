@@ -135,6 +135,37 @@ if command -v ip6tables >/dev/null 2>&1; then
 fi`;
 }
 
+/** Shell function: exit 0 when plain `ufw status` shows an untagged ALLOW/LIMIT from Anywhere for port/proto (ipv4). */
+export function renderShellUfwUntaggedAllowPresentFunction(): string {
+  return `ufw_untagged_allow_present() {
+  local port="$1" proto="$2"
+  ufw status 2>/dev/null | awk -v port="$port" -v proto="$proto" '
+    function trim_comment(line) {
+      sub(/[[:space:]]+#.*$/, "", line)
+      return line
+    }
+    BEGIN { found = 0 }
+    {
+      line = trim_comment($0)
+      if (line ~ /\\(v6\\)/) next
+      n = split(line, f, /[[:space:]]+/)
+      if (n < 3) next
+      spec = f[1]
+      if (spec != port "/" proto) next
+      act = f[2]
+      if (act != "ALLOW" && act != "LIMIT") next
+      if (f[3] == "OUT" || f[3] == "FWD") next
+      if (f[3] == "IN") fromi = 4
+      else fromi = 3
+      if (fromi > n || f[fromi] != "Anywhere") next
+      found = 1
+      exit 0
+    }
+    END { exit !found }
+  '
+}`;
+}
+
 /** Sync UFW allow rules with an exact comment tag; untagged allows on the same port are left alone. */
 export function renderUfwSyncTaggedAllowsShell(
   tag: string,
@@ -143,6 +174,7 @@ export function renderUfwSyncTaggedAllowsShell(
   const tagQ = tag.replace(/'/g, `'\\''`);
   const desiredList = rules.map((r) => `${r.proto}/${r.port}`).join(" ");
   return `if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi '^Status: active'; then
+${renderShellUfwUntaggedAllowPresentFunction()}
   UFW_TAG='${tagQ}'
   DESIRED="${desiredList}"
   while :; do
@@ -183,7 +215,7 @@ export function renderUfwSyncTaggedAllowsShell(
     [ -n "$spec" ] || continue
     proto="\${spec%%/*}"
     port="\${spec##*/}"
-    if ufw status 2>/dev/null | grep -qE "(^|[[:space:]])\${port}/\${proto}([[:space:]]|$)"; then
+    if ufw_untagged_allow_present "$port" "$proto"; then
       continue
     fi
     if ufw status numbered 2>/dev/null | grep -qE "[[:space:]]\${port}/\${proto}[[:space:]].*# $UFW_TAG\$"; then

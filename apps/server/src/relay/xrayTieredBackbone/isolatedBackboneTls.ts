@@ -1,4 +1,8 @@
-import { isolatedAcmeUfwTag, renderIsolatedUfwDeleteByExactTagShell } from "../isolatedRelayFirewall";
+import {
+  isolatedAcmeUfwTag,
+  renderIsolatedUfwDeleteByExactTagShell,
+  renderShellUfwUntaggedAllowPresentFunction,
+} from "../isolatedRelayFirewall";
 import { backboneLayout } from "../relayBackboneLayout";
 import type { RelayRenderContext } from "../relayRenderContext";
 import type { RelayPairConfig } from "../types";
@@ -124,9 +128,8 @@ export function renderIsolatedBackboneTlsProvisionScript(
   const acmeVhost = `/etc/nginx/conf.d/vpn-manager-acme-${ctx.bbNs}.conf`;
   const renewalConf = `/etc/letsencrypt/renewal/${domain}.conf`;
   const xrayUnit = layout.xrayExitUnit;
-  const customBoth =
-    Boolean(config.sidecarTls?.certPath?.trim()) && Boolean(config.sidecarTls?.keyPath?.trim());
   const esc = (s: string) => s.replace(/'/g, `'\\''`);
+  const customCertMode = plan.source === "custom-cert" ? "1" : "0";
   return `#!/bin/bash
 set -euo pipefail
 MUST_HAVE=${mustHave}
@@ -145,7 +148,7 @@ ACME_VHOST_ADDED=0
 UFW_80_ADDED=0
 NGINX_INSTALLED_HERE=0
 ISSUED_STANDALONE=0
-CUSTOM_CERT_MODE=${customBoth ? "1" : "0"}
+CUSTOM_CERT_MODE=${customCertMode}
 mkdir -p "$(dirname "$CERT_PLAN")"
 
 cert_ok() {
@@ -168,8 +171,9 @@ nginx_listens_80() {
   ss -H -ltnp '( sport = :80 )' 2>/dev/null | grep -q 'nginx'
 }
 
+${renderShellUfwUntaggedAllowPresentFunction()}
 ufw_already_allows_80() {
-  ufw status 2>/dev/null | grep -qE '(^|[[:space:]])80/tcp'
+  ufw_untagged_allow_present 80 tcp
 }
 
 tls_fail() {

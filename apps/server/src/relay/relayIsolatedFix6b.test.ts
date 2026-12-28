@@ -160,7 +160,7 @@ describe("isolated relay fix-6b firewall and teardown", () => {
     const stubDir = mkdtempSync(join(tmpdir(), "ufw6b-skip-"));
     const statusFile = join(stubDir, "ufw.status");
     const tag = "vpn-manager-p-skip";
-    writeFileSync(statusFile, `Status: active\n     [ 1] 6000/tcp ALLOW IN Anywhere\n`);
+    writeFileSync(statusFile, `Status: active\n6000/tcp                     ALLOW       Anywhere\n`);
     writeRenumberingUfwStub(stubDir, statusFile);
     const sync = renderUfwSyncTaggedAllowsShell(tag, [{ port: 6000, proto: "tcp" }]);
     const r = bashRun(sync, stubDir);
