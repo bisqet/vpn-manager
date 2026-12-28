@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { Hono } from "hono";
+import { effectiveCdnFallback } from "../cdnEndpoints/effective";
 import { decryptSshCredential } from "../vpn/sshCredential";
 import { resolveProfileSshEndpoint } from "../vpn/mgmtTunnelTransport";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "../relay/renderRelayBundle";
@@ -20,7 +21,7 @@ import {
 } from "../relay/types";
 import { ensureChainForRelayPair } from "../relay/chainLink";
 import { provisionPendingRelaySubscribersForChain } from "../users/userProvisioning";
-import { withDefaultRelayConfig } from "../relay/defaults";
+import { DEFAULT_RATHOLE_SERVICES, withDefaultRelayConfig } from "../relay/defaults";
 import { redactRelayConfigForApi } from "../relay/relayDto";
 import { cdnFallbackEndpointSchema } from "../relay/cdnFallback/schema";
 import { buildCdnProviderInstructions, cdnProbeRemotePath } from "../relay/cdnFallback/instructions";
@@ -34,7 +35,9 @@ import {
 } from "../relay/cdnFallback/routePersist";
 import { pickSubscriptionFormat, SUBSCRIPTION_FORMAT_FILES } from "../relay/subscriptionUa";
 import { buildEntryRelayApplyPhases, buildExitRelayApplyPhases } from "../relay/applyPhases";
-import { releasePortsForPair } from "../relay/portAllocator";
+import { releasePortsForPair, rotatePublicPortsForPair } from "../relay/portAllocator";
+import { resolvePairEffectiveBackboneMode } from "../relay/resolvePairBackboneMode";
+import { DEFAULT_RATHOLE_SERVICES } from "../relay/defaults";
 import {
   buildEmbeddedCdnTeardownPlan,
   renderManagedCdnTeardownShellForExit,
@@ -532,6 +535,54 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
           relayPairStopStartHttpStatus(e.code),
         );
       }
+      const msg = e instanceof Error ? e.message : String(e);
+      return c.json({ error: msg }, 500);
+    }
+  });
+
+  app.post("/:id/rotate-ports", async (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) return c.json({ error: "invalid id" }, 400);
+    const row = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id);
+    if (!row) return c.json({ error: "not found" }, 404);
+    const config = parseConfig(row.config_json);
+    if (!isIsolatedRelayPair(config)) {
+      return c.json(
+        {
+          error:
+            "Port rotation is only supported for isolated relay pairs with allocatedPorts. Legacy pairs must be migrated before rotating ports.",
+        },
+        400,
+      );
+    }
+    try {
+      const body = (await readJson(c)) as { rotateSharedBackbone?: boolean } | null;
+      const shareBackbone = config.shareBackbone ?? true;
+      const services = config.ratholeServices ?? DEFAULT_RATHOLE_SERVICES;
+      const cdn = effectiveCdnFallback(db, config);
+      const allocatedPorts = rotatePublicPortsForPair(db, {
+        pairId: id,
+        entryProfileId: row.entry_profile_id,
+        exitProfileId: row.exit_profile_id,
+        shareBackbone,
+        yahooEnabled: services.some((s) => s.name === "yahoo"),
+        yahooSlitokEnabled: services.some((s) => s.name === "yahoo_slitok"),
+        cdnFallbackEnabled: Boolean(cdn),
+        effectiveBackboneMode: resolvePairEffectiveBackboneMode(
+          db,
+          row.entry_profile_id,
+          row.exit_profile_id,
+          config,
+        ),
+        rotateSharedBackbone: Boolean(body?.rotateSharedBackbone),
+      });
+      const updatedConfig = relayPairConfigSchema.parse({ ...config, allocatedPorts });
+      db.query(`UPDATE relay_pairs SET config_json = ?, updated_at = datetime('now') WHERE id = ?`).run(
+        JSON.stringify(updatedConfig),
+        id,
+      );
+      return c.json({ allocatedPorts });
+    } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       return c.json({ error: msg }, 500);
     }
