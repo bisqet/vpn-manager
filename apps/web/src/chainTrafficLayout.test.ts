@@ -10,7 +10,8 @@ import {
   collectLayoutCollisionTargets,
   edgeGroupKey,
   everyRoutingGroupHasPath,
-  labelBoxesIntersectContinueLanes,
+  allLayoutPathsEndpointOnBorders,
+  labelBoxesIntersectEdgeSegments,
   layoutChainTrafficGraph,
   pathInteriorIntersectsNodeBoxes,
   wideSinkCentersShareRow,
@@ -61,7 +62,8 @@ function assertLayoutClear(graph: ReturnType<typeof buildChainRoutingGraph>, wid
   }
 
   expect(everyRoutingGroupHasPath(graph, layout)).toBe(true);
-  expect(labelBoxesIntersectContinueLanes(layout)).toBe(false);
+  expect(allLayoutPathsEndpointOnBorders(graph, layout)).toBe(true);
+  expect(labelBoxesIntersectEdgeSegments(layout)).toBe(false);
   expect(wideSinkCentersShareRow(layout)).toBe(true);
 
   for (const group of layout.edgeGroups) {
@@ -209,6 +211,22 @@ describe("layoutChainTrafficGraph", () => {
     expect(layout.narrow).toBe(true);
     expect(layout.positions.get("entry")!.x).toBe(layout.positions.get("hop:1")!.x);
     expect(layout.positions.get("hop:1")!.x).toBe(12 + 116 / 2);
+  });
+
+  test("two sinks at tight narrow widths", () => {
+    const hops = [hop(1, 0, "dual")];
+    const routing = new Map<number, RoutingProfileInput>();
+    routing.set(1, {
+      chainHopId: 1,
+      defaultAction: "direct",
+      rules: [{ position: 0, matchKind: "domain", matchValue: "x.test", action: "block" }],
+    });
+    const graph = buildChainRoutingGraph(hops, routing);
+    for (const width of [220, 240] as const) {
+      assertLayoutClear(graph, width);
+      expect(graph.nodes.some((n) => n.id === "sink:1:direct")).toBe(true);
+      expect(graph.nodes.some((n) => n.id === "sink:1:block")).toBe(true);
+    }
   });
 
   test("groups collapse duplicate targets", () => {

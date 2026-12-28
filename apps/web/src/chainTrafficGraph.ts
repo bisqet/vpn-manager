@@ -85,18 +85,22 @@ function variantForAction(action: RuleAction): GraphLinkVariant {
   return "block";
 }
 
+function visibleRulesForHop(routing: RoutingProfileInput): RoutingRuleInput[] {
+  return [...routing.rules].sort((a, b) => a.position - b.position).slice(0, MAX_RULES_PER_HOP);
+}
+
 function hopNeedsDirectSink(routing: RoutingProfileInput): boolean {
   if (routing.defaultAction === "direct") {
     return true;
   }
-  return routing.rules.some((rule) => rule.action === "direct");
+  return visibleRulesForHop(routing).some((rule) => rule.action === "direct");
 }
 
 function hopNeedsBlockSink(routing: RoutingProfileInput): boolean {
   if (routing.defaultAction === "block") {
     return true;
   }
-  return routing.rules.some((rule) => rule.action === "block");
+  return visibleRulesForHop(routing).some((rule) => rule.action === "block");
 }
 
 function targetForAction(
@@ -223,7 +227,7 @@ export function buildChainRoutingGraph(
     }
 
     const sortedRules = [...routing.rules].sort((a, b) => a.position - b.position);
-    const visibleRules = sortedRules.slice(0, MAX_RULES_PER_HOP);
+    const visibleRules = visibleRulesForHop(routing);
     const omitted = sortedRules.length - visibleRules.length;
     if (omitted > 0) {
       truncatedRuleCountByHopId[h.id] = omitted;

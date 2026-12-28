@@ -247,8 +247,8 @@ function layoutNarrow(graph: ChainTrafficGraph, width: number): ChainTrafficLayo
   const hopCenterX = H_MARGIN + HOP_BOX.w / 2;
   const hopRight = hopCenterX + HOP_BOX.w / 2;
   const stacked = narrowUsesStackedSinks(width, hopCenterX);
-  const backboneX = stacked ? 20 : hopCenterX;
-  const continueX = stacked ? 30 : hopCenterX + 36;
+  const backboneX = stacked ? 16 : hopCenterX;
+  const continueX = stacked ? 24 : hopCenterX + 36;
   const sinkCenterX = width - H_MARGIN - SINK_BOX.w / 2;
   const groupMap = groupRoutingLinks(graph.links);
   const hopOrder = orderedHopIdsFromBackbone(graph.links);
@@ -292,30 +292,21 @@ function layoutNarrow(graph: ChainTrafficGraph, width: number): ChainTrafficLayo
       const sinkTop = cursor;
       const scy = sinkTop + half;
       positions.set(sid, { x: sinkCenterX, y: scy });
-      if (links.length === 0) {
-        cursor = scy + half + 12;
-        sinkIndex += 1;
-        continue;
-      }
       const sinkLeftEdge = sinkCenterX - SINK_BOX.w / 2;
       const hopCyOffset = sinkIndex === 0 ? -6 : 6;
 
       let path: [number, number][];
-      let laneX = hopRight + 8 + 6 * sinkIndex;
+      const outerIndex = sinkIds.length - 1 - sinkIndex;
+      let laneX = stacked
+        ? sinkLeftEdge - 12 - 6 * sinkIndex
+        : hopRight + 8 + 6 * outerIndex;
       if (stacked) {
-        if (sinkLeftEdge <= hopRight - 6) {
-          path = [
-            [sinkLeftEdge + SINK_BOX.w / 2, sinkTop],
-            [sinkLeftEdge + SINK_BOX.w / 2, scy],
-          ];
-        } else {
-          path = [
-            [hopRight - 6, hopBottom],
-            [hopRight - 6, scy],
-            [sinkLeftEdge, scy],
-          ];
-        }
-        laneX = hopRight - 6;
+        path = [
+          [hopRight, hopBottom],
+          [laneX, hopBottom],
+          [laneX, scy],
+          [sinkLeftEdge, scy],
+        ];
       } else {
         path = [
           [hopRight, cy + hopCyOffset],
@@ -327,7 +318,8 @@ function layoutNarrow(graph: ChainTrafficGraph, width: number): ChainTrafficLayo
 
       const lineCount = groupLabelLineCount(labels.length);
       const labelStartY = scy + half + 12;
-      const maxW = Math.max(40, width - H_MARGIN - (laneX + 12));
+      const labelMarginX = stacked ? sinkLeftEdge - 12 : hopRight + 26;
+      const maxW = Math.max(40, width - H_MARGIN - (labelMarginX + 6));
       const labelLines =
         lineCount > 0
           ? buildGroupLabels(labels, width - H_MARGIN, labelStartY, "end", maxW)
@@ -356,7 +348,7 @@ function layoutNarrow(graph: ChainTrafficGraph, width: number): ChainTrafficLayo
         const contLabels = contLinks.map((l) => l.label).filter((x): x is string => Boolean(x));
         const labelX = continueX + 8;
         const maxW = Math.max(40, width - H_MARGIN - labelX);
-        const labelStartY = cursor;
+        const labelStartY = cursor + 6;
         const lineCount = groupLabelLineCount(contLabels.length);
         const labelLines = buildGroupLabels(contLabels, labelX, labelStartY, "start", maxW);
         cursor = labelBlockBottom(labelStartY, lineCount) + 12;
@@ -368,8 +360,10 @@ function layoutNarrow(graph: ChainTrafficGraph, width: number): ChainTrafficLayo
           variant: "continue",
           linkIds: contLinks.map((l) => l.id),
           path: [
+            [hopRight, hopBottom],
             [continueX, hopBottom],
             [continueX, nextHopTop],
+            [hopRight, nextHopTop],
           ],
           labels: labelLines,
         });
@@ -417,20 +411,9 @@ function layoutWide(graph: ChainTrafficGraph, width: number): ChainTrafficLayout
       : 52;
   const hopY = continueLaneY + 36;
 
-  let maxSinkLabelLines = 0;
-  for (const hid of hopOrder) {
-    const sinks = sinkNodeIds(graph, hid);
-    for (const sid of [sinks.direct, sinks.block].filter(Boolean) as string[]) {
-      const labelCount = graph.links.filter(
-        (l) => l.sourceId === hopNodeId(hid) && l.targetId === sid && l.label,
-      ).length;
-      maxSinkLabelLines = Math.max(maxSinkLabelLines, groupLabelLineCount(labelCount));
-    }
-  }
-
   const hopBottom = hopY + HOP_BOX.h / 2;
-  const sinkLabelBlock = maxSinkLabelLines > 0 ? maxSinkLabelLines * LABEL_LINE_GAP + 10 : 0;
-  const sinkRowY = hopBottom + 16 + sinkLabelBlock + SINK_BOX.hWithHop / 2;
+  const sinkRowY = hopBottom + 32 + SINK_BOX.hWithHop / 2;
+  const routeY = hopBottom + 16;
 
   const positions = new Map<string, { x: number; y: number }>();
   const backbonePaths = new Map<string, [number, number][]>();
@@ -461,10 +444,17 @@ function layoutWide(graph: ChainTrafficGraph, width: number): ChainTrafficLayout
       const s = positions.get(link.sourceId);
       const t = positions.get(link.targetId);
       if (s && t) {
-        backbonePaths.set(link.id, [
-          [s.x, s.y],
-          [t.x, t.y],
-        ]);
+        if (link.sourceId === "entry") {
+          backbonePaths.set(link.id, [
+            [s.x + ENTRY_PILL.w / 2, s.y],
+            [t.x - HOP_BOX.w / 2, t.y],
+          ]);
+        } else {
+          backbonePaths.set(link.id, [
+            [s.x + HOP_BOX.w / 2, s.y],
+            [t.x - HOP_BOX.w / 2, t.y],
+          ]);
+        }
       }
     }
   }
@@ -478,11 +468,12 @@ function layoutWide(graph: ChainTrafficGraph, width: number): ChainTrafficLayout
     }
     const labels = links.map((l) => l.label).filter((x): x is string => Boolean(x));
     if (first.variant === "continue" && first.targetId.startsWith("hop:")) {
+      const hopTop = hopY - HOP_BOX.h / 2;
       const path: [number, number][] = [
-        [s.x + 40, s.y],
+        [s.x + 40, hopBottom],
         [s.x + 40, continueLaneY],
         [t.x - 40, continueLaneY],
-        [t.x - 40, t.y],
+        [t.x - 40, hopTop],
       ];
       const lineCount = groupLabelLineCount(labels.length);
       const lastLineY = continueLaneY - 6;
@@ -512,15 +503,14 @@ function layoutWide(graph: ChainTrafficGraph, width: number): ChainTrafficLayout
           : first.targetId.endsWith(":block") && hasBoth
             ? hopPos.x + 20
             : hopPos.x;
-      const routeY = hopBottom + (sinkRowY - hopBottom) / 2;
       const path: [number, number][] = [
         [exitX, hopBottom],
         [exitX, routeY],
         [t.x, routeY],
         [t.x, sinkTop],
       ];
-      const lineCount = groupLabelLineCount(labels.length);
-      const labelStartY = sinkTop - 4 - lineCount * LABEL_LINE_GAP;
+      const sinkBottom = t.y + half;
+      const labelStartY = sinkBottom + 14;
       const labelLines = buildGroupLabels(labels, t.x, labelStartY, "middle", sinkMaxW);
       edgeGroups.push({
         groupKey: key,
@@ -731,38 +721,123 @@ function boxIntersectsSegment(
   return false;
 }
 
-/** True when a non-continue-group label box hits a continue-edge lane segment. */
-export function labelBoxesIntersectContinueLanes(
-  layout: ChainTrafficLayout,
-): boolean {
-  const { labelBoxes } = collectLayoutCollisionTargets(layout);
-  const continueGroups = layout.edgeGroups.filter((g) => g.variant === "continue");
-  const isContinueGroupLabel = (box: LayoutBox): boolean => {
-    for (const group of continueGroups) {
-      for (const line of group.labels) {
-        if (boxesIntersect(box, labelLineBox(line), 0)) {
-          return true;
-        }
-      }
-    }
-    return false;
-  };
+function labelBoxForGroupLine(line: LinkLabelLine): LayoutBox {
+  return labelLineBox(line);
+}
 
-  for (const group of continueGroups) {
+function isLabelFromEdgeGroup(box: LayoutBox, group: EdgeGroupLayout): boolean {
+  for (const line of group.labels) {
+    if (boxesIntersect(box, labelBoxForGroupLine(line), 0)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** True when a label not owned by an edge group intersects that group's path segments. */
+export function labelBoxesIntersectEdgeSegments(layout: ChainTrafficLayout): boolean {
+  const { labelBoxes } = collectLayoutCollisionTargets(layout);
+
+  const segments: [number, number, number, number, EdgeGroupLayout | "backbone"][] = [];
+  for (const group of layout.edgeGroups) {
     for (let i = 0; i < group.path.length - 1; i++) {
       const [ax, ay] = group.path[i]!;
       const [bx, by] = group.path[i + 1]!;
-      for (const box of labelBoxes) {
-        if (isContinueGroupLabel(box)) {
-          continue;
-        }
-        if (boxIntersectsSegment(box, ax, ay, bx, by, 1)) {
-          return true;
-        }
+      segments.push([ax, ay, bx, by, group]);
+    }
+  }
+  for (const [, path] of layout.backbonePaths) {
+    for (let i = 0; i < path.length - 1; i++) {
+      const [ax, ay] = path[i]!;
+      const [bx, by] = path[i + 1]!;
+      segments.push([ax, ay, bx, by, "backbone"]);
+    }
+  }
+
+  for (const [ax, ay, bx, by, owner] of segments) {
+    for (const box of labelBoxes) {
+      if (owner !== "backbone" && isLabelFromEdgeGroup(box, owner)) {
+        continue;
+      }
+      if (boxIntersectsSegment(box, ax, ay, bx, by, 1)) {
+        return true;
       }
     }
   }
   return false;
+}
+
+/** @deprecated Use labelBoxesIntersectEdgeSegments */
+export function labelBoxesIntersectContinueLanes(layout: ChainTrafficLayout): boolean {
+  return labelBoxesIntersectEdgeSegments(layout);
+}
+
+export function pointOnNodeBorder(
+  x: number,
+  y: number,
+  box: LayoutBox,
+  epsilon = 2,
+): boolean {
+  const onLeft = Math.abs(x - box.x) <= epsilon;
+  const onRight = Math.abs(x - (box.x + box.w)) <= epsilon;
+  const onTop = Math.abs(y - box.y) <= epsilon;
+  const onBottom = Math.abs(y - (box.y + box.h)) <= epsilon;
+  const inX = x >= box.x - epsilon && x <= box.x + box.w + epsilon;
+  const inY = y >= box.y - epsilon && y <= box.y + box.h + epsilon;
+  return (onLeft && inY) || (onRight && inY) || (onTop && inX) || (onBottom && inX);
+}
+
+export function pathEndpointsOnNodeBorders(
+  path: [number, number][],
+  sourceId: string,
+  targetId: string,
+  nodeBoxes: Map<string, LayoutBox>,
+  epsilon = 2,
+): boolean {
+  if (path.length < 2) {
+    return false;
+  }
+  const sourceBox = nodeBoxes.get(sourceId);
+  const targetBox = nodeBoxes.get(targetId);
+  if (!sourceBox || !targetBox) {
+    return false;
+  }
+  const [sx, sy] = path[0]!;
+  const [ex, ey] = path[path.length - 1]!;
+  return (
+    pointOnNodeBorder(sx, sy, sourceBox, epsilon) && pointOnNodeBorder(ex, ey, targetBox, epsilon)
+  );
+}
+
+export function allLayoutPathsEndpointOnBorders(
+  graph: ChainTrafficGraph,
+  layout: ChainTrafficLayout,
+): boolean {
+  for (const group of layout.edgeGroups) {
+    if (
+      !pathEndpointsOnNodeBorders(
+        group.path,
+        group.sourceId,
+        group.targetId,
+        layout.nodeBoxes,
+      )
+    ) {
+      return false;
+    }
+  }
+  for (const link of graph.links) {
+    if (link.variant !== "backbone") {
+      continue;
+    }
+    const path = layout.backbonePaths.get(link.id);
+    if (!path) {
+      continue;
+    }
+    if (!pathEndpointsOnNodeBorders(path, link.sourceId, link.targetId, layout.nodeBoxes)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function wideSinkCentersShareRow(layout: ChainTrafficLayout): boolean {
