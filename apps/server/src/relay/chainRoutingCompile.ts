@@ -6,6 +6,11 @@ export type ChainRoutingRule = {
   action: "direct" | "use_chain" | "block";
 };
 
+/** Strip leading dots from stored domain suffix rules (`.example.com` → `example.com`). */
+export function normalizeDomainSuffix(value: string): string {
+  return value.trim().replace(/^\.+/, "");
+}
+
 export type HopRoutingProfile = {
   defaultAction: "use_chain" | "direct" | "block";
   rules: ChainRoutingRule[];
@@ -208,7 +213,7 @@ export function applyChainRoutingToXray(
     if (rule.matchKind === "domain") {
       return {
         type: "field",
-        domain: [`domain:${rule.matchValue}`],
+        domain: [`domain:${normalizeDomainSuffix(rule.matchValue)}`],
         ...target,
       };
     }
@@ -278,13 +283,17 @@ export function applyChainRoutingToSingbox(
   const custom = entryRouting.rules.map((rule) => {
     if (rule.action === "block") {
       if (rule.matchKind === "domain") {
-        return { domain_suffix: [rule.matchValue], action: "reject" };
+        return { domain_suffix: [normalizeDomainSuffix(rule.matchValue)], action: "reject" };
       }
       return { ip_cidr: [rule.matchValue], action: "reject" };
     }
     const outbound = rule.action === "direct" ? "direct" : proxyTag;
     if (rule.matchKind === "domain") {
-      return { domain_suffix: [rule.matchValue], action: "route", outbound };
+      return {
+        domain_suffix: [normalizeDomainSuffix(rule.matchValue)],
+        action: "route",
+        outbound,
+      };
     }
     return { ip_cidr: [rule.matchValue], action: "route", outbound };
   });
@@ -309,6 +318,20 @@ function findClashMatchIndex(rules: string[]): number {
   return rules.findIndex((r) => r.startsWith("MATCH,"));
 }
 
+function findClashRuDirectInsertIndex(rules: string[]): number {
+  const ruDirectMarkers = [
+    "DOMAIN-SUFFIX,ru,DIRECT",
+    "GEOSITE,category-ru,DIRECT",
+    "GEOIP,RU,DIRECT",
+  ];
+  for (const marker of ruDirectMarkers) {
+    const idx = rules.findIndex((r) => r === marker);
+    if (idx >= 0) return idx;
+  }
+  const matchIdx = findClashMatchIndex(rules);
+  return matchIdx >= 0 ? matchIdx : rules.length;
+}
+
 function resolveClashMatchTarget(rules: string[]): string {
   const match = rules.find((r) => r.startsWith("MATCH,"));
   if (!match) return "PROXY";
@@ -327,13 +350,12 @@ export function applyChainRoutingToClash(
   const c = deepClone(clash) as { rules: string[] };
   c.rules ??= [];
   const matchTarget = resolveClashMatchTarget(c.rules);
-  const insertAt = findClashMatchIndex(c.rules);
-  const at = insertAt >= 0 ? insertAt : c.rules.length;
+  const at = findClashRuDirectInsertIndex(c.rules);
 
   const custom = entryRouting.rules.map((rule) => {
     const target = clashMatchTarget(rule.action, matchTarget);
     if (rule.matchKind === "domain") {
-      return `DOMAIN-SUFFIX,${rule.matchValue},${target}`;
+      return `DOMAIN-SUFFIX,${normalizeDomainSuffix(rule.matchValue)},${target}`;
     }
     return `IP-CIDR,${rule.matchValue},${target},no-resolve`;
   });
