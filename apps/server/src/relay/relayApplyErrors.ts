@@ -59,9 +59,11 @@ export function finalizeRelayApplyErrorMessage(
 ): string {
   const redacted = redactRelayApplyErrorMessage(message, redaction);
   if (redacted.length <= RELAY_APPLY_ERROR_MAX_LEN) return redacted;
-  const firstLine = redacted.split("\n")[0] ?? "";
-  const tail = redacted.slice(-RELAY_APPLY_ERROR_MAX_LEN);
-  return `${firstLine}\n…\n${tail}`;
+  const firstLine = (redacted.split("\n")[0] ?? "").slice(0, 500);
+  const ellipsis = "\n…\n";
+  const tailBudget = Math.max(0, RELAY_APPLY_ERROR_MAX_LEN - firstLine.length - ellipsis.length);
+  const tail = redacted.slice(-tailBudget);
+  return `${firstLine}${ellipsis}${tail}`;
 }
 
 export type RelayApplyErrorRedactionContext = {

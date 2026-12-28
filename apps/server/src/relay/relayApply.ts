@@ -69,9 +69,11 @@ import {
   wrapPhaseScriptWithErrTrap,
 } from "./relayApplyErrors";
 
+type SftpUploadFn = ReturnType<typeof buildSftpUploadFn>;
+
 const e2eXrayConfigPath = "/usr/local/etc/xray/e2e-config.json";
 
-const sftpUpload = buildSftpUploadFn();
+const defaultSftpUpload = buildSftpUploadFn();
 
 const sftpFileMode = effectiveRelaySftpFileMode;
 
@@ -124,6 +126,7 @@ type BackboneTlsApplyTracker = {
   previousBackboneTls?: RelayPairConfig["backboneTls"];
   persistedConfig?: RelayPairConfig;
   configForRender?: RelayPairConfig;
+  applyErrorRedaction?: () => RelayApplyErrorRedactionContext;
 };
 
 function restorePersistedBackboneTls(
@@ -148,14 +151,26 @@ export async function applyRelayPair(opts: {
   sshExec: SshExecFn;
   subscriberApply?: { mutation?: RelaySubscriberMutation };
   force?: boolean;
+  sftpUpload?: SftpUploadFn;
 }): Promise<{ backupStamp: string | null; noop?: boolean }> {
   const backboneTlsTracker: BackboneTlsApplyTracker = { persisted: false };
   try {
     return await applyRelayPairInner(opts, backboneTlsTracker);
   } catch (err) {
-    restorePersistedBackboneTls(opts.db, opts.relayPairId, backboneTlsTracker);
+    try {
+      restorePersistedBackboneTls(opts.db, opts.relayPairId, backboneTlsTracker);
+    } catch {
+      /* keep original apply error */
+    }
     if (err instanceof PanelFencedError) throw err;
-    throw err;
+    const redaction = backboneTlsTracker.applyErrorRedaction?.();
+    const raw = err instanceof Error ? err.message : String(err);
+    const finalized = finalizeRelayApplyErrorMessage(raw, redaction);
+    if (err instanceof Error) {
+      err.message = finalized;
+      throw err;
+    }
+    throw new Error(finalized);
   }
 }
 
@@ -167,9 +182,11 @@ async function applyRelayPairInner(
     sshExec: SshExecFn;
     subscriberApply?: { mutation?: RelaySubscriberMutation };
     force?: boolean;
+    sftpUpload?: SftpUploadFn;
   },
   backboneTlsTracker: BackboneTlsApplyTracker,
 ): Promise<{ backupStamp: string | null; noop?: boolean }> {
+  const sftpUpload = opts.sftpUpload ?? defaultSftpUpload;
   const row = opts.db
     .query<
       {
@@ -327,6 +344,7 @@ async function applyRelayPairInner(
     secrets,
     subscriberTokens,
   });
+  backboneTlsTracker.applyErrorRedaction = applyErrorRedaction;
 
   const previousBackboneTls = persistedConfig.backboneTls;
   backboneTlsTracker.previousBackboneTls = previousBackboneTls;
