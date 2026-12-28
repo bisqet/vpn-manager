@@ -54,7 +54,7 @@ describe("serverReachabilityProbe", () => {
       host: "198.51.100.10",
       port: 2222,
       user: "root",
-      password: "s3cr3t",
+      credential: { kind: "password", password: "s3cr3t" },
     });
 
     const row = db
@@ -126,7 +126,7 @@ describe("serverReachabilityProbe", () => {
       host: "127.0.0.1",
       port: 1,
       user: "root",
-      password: "pw",
+      credential: { kind: "password", password: "pw" },
       timeoutMs: 1500,
     });
     expect(outcome.reachable).toBe(false);

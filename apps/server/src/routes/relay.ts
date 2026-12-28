@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { Hono } from "hono";
-import { decryptVpnPassword } from "../crypto/vpnSecret";
+import { decryptSshCredential } from "../vpn/sshCredential";
 import { resolveProfileSshEndpoint } from "../vpn/mgmtTunnelTransport";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "../relay/renderRelayBundle";
 import { ensureVisionRealityMaterial, generateRelayPairSecrets, randomToken } from "../relay/keys";
@@ -627,12 +627,12 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       if (entryProfile && exitProfile) {
         const config = parseConfig(row.config_json);
         const scope = pairTeardownScope(db, id, row.entry_profile_id, row.exit_profile_id, config);
-        const entryPass = await decryptVpnPassword(
+        const entryCred = await decryptSshCredential(
           opts.masterKey,
           entryProfile.ssh_password_ciphertext,
           entryProfile.ssh_password_nonce,
         );
-        const exitPass = await decryptVpnPassword(
+        const exitCred = await decryptSshCredential(
           opts.masterKey,
           exitProfile.ssh_password_ciphertext,
           exitProfile.ssh_password_nonce,
@@ -651,13 +651,13 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
           host: entryEp.host,
           port: entryEp.port,
           user: entryProfile.ssh_user,
-          password: entryPass,
+          credential: entryCred,
         };
         const exitSsh = {
           host: exitEp.host,
           port: exitEp.port,
           user: exitProfile.ssh_user,
-          password: exitPass,
+          credential: exitCred,
         };
         for (const profileId of new Set([row.entry_profile_id, row.exit_profile_id])) {
           await assertCanMutateProfile(db, opts.masterKey, opts.sshExec, profileId);
@@ -1441,7 +1441,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       )
       .get(row.exit_profile_id);
     if (!exitProfile) return c.json({ error: "exit profile not found" }, 404);
-    const password = await decryptVpnPassword(
+    const credential = await decryptSshCredential(
       opts.masterKey,
       exitProfile.ssh_password_ciphertext,
       exitProfile.ssh_password_nonce,
@@ -1454,7 +1454,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       host: exitEp.host,
       port: exitEp.port,
       user: exitProfile.ssh_user,
-      password,
+      credential,
       timeoutMs: 45_000,
       remoteScript: (() => {
         const probePath = cdnProbeRemotePath(config).replace(/'/g, "'\\''");

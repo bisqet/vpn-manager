@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { decryptVpnPassword } from "../crypto/vpnSecret";
+import { decryptSshCredential } from "../vpn/sshCredential";
 import {
   buildProfileSshTarget,
   execSshWithMgmtTunnelFallback,
@@ -67,7 +67,7 @@ export async function syncChainHopOnChainLogs(
       .get(hop.vpn_profile_id);
     if (!row) continue;
 
-    const password = await decryptVpnPassword(
+    const credential = await decryptSshCredential(
       masterKey,
       row.ssh_password_ciphertext,
       row.ssh_password_nonce,
@@ -80,7 +80,7 @@ export async function syncChainHopOnChainLogs(
       host: row.host,
       port: row.ssh_port,
       user: row.ssh_user,
-      password,
+      credential,
     });
 
     const sectionKey = `onchain_chain_${hop.chain_id}_hop_${hop.position}`;

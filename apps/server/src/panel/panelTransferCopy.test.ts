@@ -10,7 +10,7 @@ const sshTarget: ProfileSshTarget = {
   host: "198.51.100.44",
   port: 22,
   user: "root",
-  password: "pw",
+  credential: { kind: "password", password: "pw" },
   viaTunnel: false,
   direct: { host: "198.51.100.44", port: 22 },
 };
@@ -25,7 +25,7 @@ const sftpUploadMock = mock(
       host: "198.51.100.44",
       port: 22,
       user: "root",
-      password: "pw",
+      credential: { kind: "password", password: "pw" },
       remoteScript: "sha256 verify stub",
       timeoutMs: 60_000,
     });

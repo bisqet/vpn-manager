@@ -19,11 +19,12 @@ import {
 import { ENTRY_IMPORT_PATHS, EXIT_IMPORT_PATHS } from "../../apps/server/src/relay/liveImportPaths";
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
 import type { SshExecFn } from "../../apps/server/src/vpn/sshExec";
+import { E2E_ENTRY_DOCKER_SSH, E2E_EXIT_DOCKER_SSH } from "./e2eSsh";
 import { e2eRelayConfig } from "./render-fixtures";
 
 const ROOT = join(import.meta.dir, "../..");
-const ENTRY = { host: "127.0.0.1", port: 10022, user: "root", password: "e2e" };
-const EXIT = { host: "127.0.0.1", port: 10023, user: "root", password: "e2e" };
+const ENTRY = E2E_ENTRY_DOCKER_SSH;
+const EXIT = E2E_EXIT_DOCKER_SSH;
 
 const IMPORT_READY_PATH = "/etc/vpn-relay/rathole-client.v4.toml";
 

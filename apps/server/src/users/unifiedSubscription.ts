@@ -16,6 +16,7 @@ import {
   resolveEffectiveRelayProfileKinds,
 } from "../relay/chainEnabledRelayProfiles";
 import { relayPairConfigSchema, type RelayPairConfig } from "../relay/types";
+import { userLimitBlockReason } from "./userLimitEnforcement";
 
 export type UnifiedSubscriptionFormat = SubscriptionFormat | "raw";
 
@@ -102,6 +103,9 @@ export async function renderUnifiedUserSubscription(input: {
   const user = getVpnUserWithTokenBySubscriptionToken(db, token);
 
   if (!user || user.enabled !== 1) {
+    return null;
+  }
+  if (userLimitBlockReason(user) !== null) {
     return null;
   }
 

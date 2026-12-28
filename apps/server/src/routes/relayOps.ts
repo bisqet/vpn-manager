@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { decryptVpnPassword } from "../crypto/vpnSecret";
+import { decryptSshCredential } from "../vpn/sshCredential";
 import { resolveProfileSshEndpoint } from "../vpn/mgmtTunnelTransport";
 import { buildRelayRollbackScript } from "../relay/relayRollback";
 import { decryptRelaySecrets } from "../relay/relaySecretsCrypto";
@@ -33,10 +33,16 @@ async function profileConn(db: Database, masterKey: Uint8Array, profileId: numbe
       "SELECT label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce FROM vpn_profiles WHERE id = ?",
     )
     .get(profileId)!;
-  const password = await decryptVpnPassword(masterKey, p.ssh_password_ciphertext, p.ssh_password_nonce);
+  const credential = await decryptSshCredential(masterKey, p.ssh_password_ciphertext, p.ssh_password_nonce);
   const endpoint = await resolveProfileSshEndpoint(db, profileId, { host: p.host, port: p.ssh_port });
   const profileLabel = p.label?.trim() || p.host;
-  return { host: endpoint.host, port: endpoint.port, user: p.ssh_user, password, profileLabel };
+  return {
+    host: endpoint.host,
+    port: endpoint.port,
+    user: p.ssh_user,
+    credential,
+    profileLabel,
+  };
 }
 
 export async function rollbackRelayPair(opts: {
@@ -108,7 +114,7 @@ async function rollbackRelayPairUnlocked(opts: {
       host: conn.host,
       port: conn.port,
       user: conn.user,
-      password: conn.password,
+      credential: conn.credential,
       remoteScript: buildRelayRollbackScript(opts.stamp, side, config, secrets, {
         renderCtx,
         xrayTieredBackbone,

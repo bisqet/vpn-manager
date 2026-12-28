@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { PanelFencedError } from "../panel/ownerFence";
 import { isPrimaryPanel } from "../panel/controlPlaneDb";
 import { assertCanMutateProfile } from "../panel/panelRemoteFence";
-import { decryptVpnPassword } from "../crypto/vpnSecret";
+import { decryptSshCredential } from "../vpn/sshCredential";
 import {
   buildProfileSshTarget,
   execSshWithMgmtTunnelFallback,
@@ -316,12 +316,12 @@ async function applyRelayPairInner(
   const exitProfile = loadProfile(row.exit_profile_id);
   const entryProfileLabel = entryProfile.label?.trim() || entryProfile.host;
   const exitProfileLabel = exitProfile.label?.trim() || exitProfile.host;
-  const entryPass = await decryptVpnPassword(
+  const entryCred = await decryptSshCredential(
     opts.masterKey,
     entryProfile.ssh_password_ciphertext,
     entryProfile.ssh_password_nonce,
   );
-  const exitPass = await decryptVpnPassword(
+  const exitCred = await decryptSshCredential(
     opts.masterKey,
     exitProfile.ssh_password_ciphertext,
     exitProfile.ssh_password_nonce,
@@ -345,7 +345,7 @@ async function applyRelayPairInner(
       host: entryProfile.host,
       port: entryProfile.ssh_port,
       user: entryProfile.ssh_user,
-      password: entryPass,
+      credential: entryCred,
     },
     { timeoutMs: sshTimeoutMs },
   );
@@ -355,7 +355,7 @@ async function applyRelayPairInner(
       host: exitProfile.host,
       port: exitProfile.ssh_port,
       user: exitProfile.ssh_user,
-      password: exitPass,
+      credential: exitCred,
     },
     { timeoutMs: sshTimeoutMs },
   );
@@ -363,14 +363,14 @@ async function applyRelayPairInner(
     host: entryTarget.host,
     port: entryTarget.port,
     user: entryTarget.user,
-    password: entryTarget.password,
+    credential: entryTarget.credential,
     timeoutMs: sshTimeoutMs,
   };
   const exitConn = {
     host: exitTarget.host,
     port: exitTarget.port,
     user: exitTarget.user,
-    password: exitTarget.password,
+    credential: exitTarget.credential,
     timeoutMs: sshTimeoutMs,
   };
 

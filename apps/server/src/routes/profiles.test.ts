@@ -210,4 +210,78 @@ describe("profiles routes", () => {
     });
     expect(forceRes.status).toBe(200);
   });
+
+  test("SSH key create/update rules and DTO omits secrets", async () => {
+    const TEST_ED25519_PRIVATE_KEY = `-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
+QyNTUxOQAAACADvDQpFkLoaKpdDOwPMPBc34eFkGHv+RvciBbVy6x5LwAAAJA0IPS0NCD0
+tAAAAAtzc2gtZWQyNTUxOQAAACADvDQpFkLoaKpdDOwPMPBc34eFkGHv+RvciBbVy6x5Lw
+AAAEDMrBF/N9y+2HZMNENAewXqelRfidA/oIg71Susc955zgO8NCkWQuhoql0M7A8w8Fzf
+h4WQYe/5G9yIFtXLrHkvAAAADXVidW50dUBjdXJzb3I=
+-----END OPENSSH PRIVATE KEY-----
+`;
+
+    const { app, cookie } = await setupAuthedApp();
+
+    const bothRes = await app.request("/api/profiles", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookie },
+      body: JSON.stringify({
+        label: "Both",
+        host: "198.51.100.60",
+        sshPort: 22,
+        sshUser: "root",
+        sshPassword: "pw",
+        sshPrivateKey: TEST_ED25519_PRIVATE_KEY,
+      }),
+    });
+    expect(bothRes.status).toBe(400);
+
+    const createKeyRes = await app.request("/api/profiles", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookie },
+      body: JSON.stringify({
+        label: "Key host",
+        host: "198.51.100.61",
+        sshPort: 22,
+        sshUser: "root",
+        sshPrivateKey: TEST_ED25519_PRIVATE_KEY,
+      }),
+    });
+    expect(createKeyRes.status).toBe(201);
+    const created = (await createKeyRes.json()) as Record<string, unknown>;
+    expect(created.sshAuthMethod).toBe("key");
+    expect(created).not.toHaveProperty("sshPassword");
+    expect(created).not.toHaveProperty("sshPrivateKey");
+
+    const id = created.id as number;
+
+    const keepRes = await app.request(`/api/profiles/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Cookie: cookie },
+      body: JSON.stringify({ label: "Key host renamed" }),
+    });
+    expect(keepRes.status).toBe(200);
+
+    const pwCreateRes = await app.request("/api/profiles", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Cookie: cookie },
+      body: JSON.stringify({
+        label: "Pw host",
+        host: "198.51.100.62",
+        sshPort: 22,
+        sshUser: "root",
+        sshPassword: "secret-password",
+      }),
+    });
+    const pwProfile = (await pwCreateRes.json()) as { id: number };
+    const switchKeyRes = await app.request(`/api/profiles/${pwProfile.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Cookie: cookie },
+      body: JSON.stringify({ sshPrivateKey: TEST_ED25519_PRIVATE_KEY }),
+    });
+    expect(switchKeyRes.status).toBe(200);
+    const switched = (await switchKeyRes.json()) as { sshAuthMethod: string };
+    expect(switched.sshAuthMethod).toBe("key");
+  });
 });

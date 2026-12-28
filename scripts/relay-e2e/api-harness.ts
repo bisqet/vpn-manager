@@ -15,6 +15,7 @@ import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
 import { decryptRelaySecrets } from "../../apps/server/src/relay/relaySecretsCrypto";
 import { refreshRelaySubscriberArtifactsInDb } from "../../apps/server/src/relay/relaySubscriberSync";
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
+import { E2E_DOCKER_SSH_CREDENTIAL } from "./e2eSsh";
 import { e2eRelayConfig } from "./render-fixtures";
 
 const ROOT = join(import.meta.dir, "../..");
@@ -162,7 +163,7 @@ async function main() {
       host: ENTRY_SSH_HOST,
       port: ENTRY_SSH_PORT,
       user: "root",
-      password: "e2e",
+      credential: E2E_DOCKER_SSH_CREDENTIAL,
       remoteScript: "/usr/local/bin/vpn-subs-sync",
       timeoutMs: 120_000,
     });

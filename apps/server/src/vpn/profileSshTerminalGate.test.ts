@@ -79,7 +79,7 @@ describe("resolveProfileSshTerminal", () => {
     expect(r.ok).toBe(true);
     if (r.ok) {
       expect(r.row.host).toBe("10.0.0.5");
-      expect(r.sshPassword).toBe("secret");
+      expect(r.sshCredential).toEqual({ kind: "password", password: "secret" });
     }
   });
 });

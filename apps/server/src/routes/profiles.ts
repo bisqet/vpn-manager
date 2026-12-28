@@ -6,7 +6,13 @@ import { getCookie } from "hono/cookie";
 import type { UpgradeWebSocket } from "hono/ws";
 import { SESSION_COOKIE } from "../auth/cookie";
 import { getSessionUserId } from "../auth/session";
-import { decryptVpnPassword, encryptVpnPassword } from "../crypto/vpnSecret";
+import { encryptVpnPassword } from "../crypto/vpnSecret";
+import {
+  decryptSshCredential,
+  prepareProfileSshStorage,
+  SshCredentialError,
+  type SshAuthMethod,
+} from "../vpn/sshCredential";
 import {
   buildClearServerPlan,
   buildClearServerScript,
@@ -55,6 +61,7 @@ type VpnProfileRow = {
   network_environment: string;
   country_code: string | null;
   network_environment_user_set: number;
+  ssh_auth_method: string;
   created_at: string;
   updated_at: string;
 };
@@ -88,6 +95,7 @@ function toProfileDto(row: VpnProfileRow, mgmtTunnel: ProfileMgmtTunnelSummary |
     networkEnvironment: row.network_environment as NetworkEnvironment,
     countryCode: row.country_code ?? null,
     networkEnvironmentUserSet: Boolean(row.network_environment_user_set),
+    sshAuthMethod: row.ssh_auth_method as SshAuthMethod,
     mgmtTunnel,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -139,6 +147,7 @@ function getProfileById(db: Database, id: number): VpnProfileSecretRow | null {
           network_environment,
           country_code,
           network_environment_user_set,
+          ssh_auth_method,
           ssh_password_ciphertext,
           ssh_password_nonce,
           created_at,
@@ -166,6 +175,7 @@ function listAllProfiles(db: Database): VpnProfileRow[] {
         network_environment,
         country_code,
         network_environment_user_set,
+        ssh_auth_method,
         created_at,
         updated_at
       FROM vpn_profiles
@@ -208,9 +218,37 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
       return c.json({ error: "Invalid VPN profile payload", details: parsed.error.flatten() }, 400);
     }
 
-    const { label, host, sshPort, sshUser, sshPassword, networkEnvironment } = parsed.data;
+    const {
+      label,
+      host,
+      sshPort,
+      sshUser,
+      sshPassword,
+      sshPrivateKey,
+      sshKeyPassphrase,
+      networkEnvironment,
+    } = parsed.data;
     const hostTrimmed = host.trim();
-    const { ciphertext, nonce } = await encryptVpnPassword(env.masterKey, sshPassword);
+
+    let storedPlain: { plaintext: string; sshAuthMethod: SshAuthMethod };
+    try {
+      storedPlain = await prepareProfileSshStorage(
+        sshPrivateKey
+          ? { auth: "key", privateKey: sshPrivateKey, passphrase: sshKeyPassphrase }
+          : { auth: "password", password: sshPassword! },
+      );
+    } catch (e) {
+      if (e instanceof SshCredentialError) {
+        const field = sshPrivateKey ? "sshPrivateKey" : "sshPassword";
+        return c.json(
+          { error: "Invalid VPN profile payload", details: { fieldErrors: { [field]: [e.message] } } },
+          400,
+        );
+      }
+      throw e;
+    }
+
+    const { ciphertext, nonce } = await encryptVpnPassword(env.masterKey, storedPlain.plaintext);
     const countryCode = await lookupCountryCodeForHost(hostTrimmed);
     const { env: netEnv, userSet } = initialNetworkEnvironmentOnCreate(networkEnvironment, countryCode);
 
@@ -223,6 +261,7 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
           ssh_user,
           ssh_password_ciphertext,
           ssh_password_nonce,
+          ssh_auth_method,
           panel_hostname,
           server_status,
           server_latency_ms,
@@ -231,7 +270,7 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
           network_environment,
           country_code,
           network_environment_user_set
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'unknown', NULL, NULL, NULL, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unknown', NULL, NULL, NULL, ?, ?, ?)`,
       )
       .run(
         label.trim(),
@@ -240,6 +279,7 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
         sshUser.trim(),
         ciphertext,
         nonce,
+        storedPlain.sshAuthMethod,
         hostTrimmed,
         netEnv,
         countryCode,
@@ -380,7 +420,7 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
       .all(id, id)
       .map((r) => r.id);
 
-    const password = await decryptVpnPassword(
+    const credential = await decryptSshCredential(
       env.masterKey,
       existing.ssh_password_ciphertext,
       existing.ssh_password_nonce,
@@ -405,7 +445,7 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
           sshPort: clearEndpoint.port,
           sshUser: existing.ssh_user,
         },
-        password,
+        credential,
         script,
         sshExec,
         knownHostsFile,
@@ -449,8 +489,10 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
     const body =
       rawBody && typeof rawBody === "object" && !Array.isArray(rawBody) ? { ...rawBody } : rawBody;
 
-    if (body && typeof body === "object" && body.sshPassword === "") {
-      delete body.sshPassword;
+    if (body && typeof body === "object") {
+      if (body.sshPassword === "") delete body.sshPassword;
+      if (body.sshPrivateKey === "") delete body.sshPrivateKey;
+      if (body.sshKeyPassphrase === "") delete body.sshKeyPassphrase;
     }
 
     const parsed = vpnProfileUpdate.safeParse(body);
@@ -458,7 +500,16 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
       return c.json({ error: "Invalid VPN profile payload", details: parsed.error.flatten() }, 400);
     }
 
-    const { label, host, sshPort, sshUser, sshPassword, networkEnvironment } = parsed.data;
+    const {
+      label,
+      host,
+      sshPort,
+      sshUser,
+      sshPassword,
+      sshPrivateKey,
+      sshKeyPassphrase,
+      networkEnvironment,
+    } = parsed.data;
     const mergedLabel = (label ?? existing.label).trim();
     const mergedHost = (host ?? existing.host).trim();
     const mergedPort = sshPort ?? existing.ssh_port;
@@ -466,17 +517,40 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
 
     let ciphertext = existing.ssh_password_ciphertext;
     let nonce = existing.ssh_password_nonce;
-    if (sshPassword) {
-      const encrypted = await encryptVpnPassword(env.masterKey, sshPassword);
+    let sshAuthMethod = existing.ssh_auth_method as SshAuthMethod;
+    const credentialUpdate = sshPassword !== undefined || sshPrivateKey !== undefined;
+    if (credentialUpdate) {
+      let storedPlain: { plaintext: string; sshAuthMethod: SshAuthMethod };
+      try {
+        storedPlain = await prepareProfileSshStorage(
+          sshPrivateKey !== undefined
+            ? { auth: "key", privateKey: sshPrivateKey, passphrase: sshKeyPassphrase }
+            : { auth: "password", password: sshPassword! },
+        );
+      } catch (e) {
+        if (e instanceof SshCredentialError) {
+          const field = sshPrivateKey !== undefined ? "sshPrivateKey" : "sshPassword";
+          return c.json(
+            {
+              error: "Invalid VPN profile payload",
+              details: { fieldErrors: { [field]: [e.message] } },
+            },
+            400,
+          );
+        }
+        throw e;
+      }
+      const encrypted = await encryptVpnPassword(env.masterKey, storedPlain.plaintext);
       ciphertext = encrypted.ciphertext;
       nonce = encrypted.nonce;
+      sshAuthMethod = storedPlain.sshAuthMethod;
     }
 
     const sshChanged =
       mergedHost !== existing.host ||
       mergedPort !== existing.ssh_port ||
       mergedUser !== existing.ssh_user ||
-      Boolean(sshPassword);
+      credentialUpdate;
 
     const resetStatusClause = sshChanged
       ? `,
@@ -501,9 +575,20 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
         ssh_user = ?,
         ssh_password_ciphertext = ?,
         ssh_password_nonce = ?,
+        ssh_auth_method = ?,
         updated_at = datetime('now')${resetStatusClause}${netEnvClause}
       WHERE id = ?`,
-    ).run(mergedLabel, mergedHost, mergedPort, mergedUser, ciphertext, nonce, ...netEnvParams, id);
+    ).run(
+      mergedLabel,
+      mergedHost,
+      mergedPort,
+      mergedUser,
+      ciphertext,
+      nonce,
+      sshAuthMethod,
+      ...netEnvParams,
+      id,
+    );
 
     if (host && host.trim() !== existing.host) {
       void detectAndPersistProfileCountry(db, id, mergedHost);
@@ -646,7 +731,7 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
       const appSettings = getAppSettings(db);
       return createProfileSshWebSocketHandlers({
         row: gate.row,
-        sshPassword: gate.sshPassword,
+        sshCredential: gate.sshCredential,
         env: { sshKnownHostsFile: appSettings.sshKnownHostsFile ?? undefined },
       });
     }),

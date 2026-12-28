@@ -48,8 +48,16 @@ function runSshpass(
 }
 
 /** E2E SSH via sshpass + OpenSSH (real remote bash execution). */
+function passwordFromSshExecArgs(args: SshExecArgs): string {
+  if (args.credential.kind !== "password") {
+    throw new Error("panel-transfer e2e sshpass expects a password SSH credential");
+  }
+  return args.credential.password;
+}
+
 export function buildSshExecUsingSshpass(sshpassBin = requireSshpass()): SshExecFn {
   return async (args: SshExecArgs): Promise<SshExecResult> => {
+    const password = passwordFromSshExecArgs(args);
     const sshArgs = [
       "ssh",
       "-o",
@@ -71,7 +79,7 @@ export function buildSshExecUsingSshpass(sshpassBin = requireSshpass()): SshExec
     return new Promise((resolve, reject) => {
       const child = spawn(sshpassBin, ["-e", ...sshArgs], {
         stdio: ["pipe", "pipe", "pipe"],
-        env: { ...process.env, SSHPASS: args.password },
+        env: { ...process.env, SSHPASS: password },
       });
       let stdout = "";
       let stderr = "";

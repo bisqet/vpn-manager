@@ -23,7 +23,7 @@ describe("fetchRemoteFiles", () => {
     };
     const files = await fetchRemoteFiles(
       sshExec,
-      { host: "h", port: 22, user: "u", password: "p" },
+      { host: "h", port: 22, user: "u", credential: { kind: "password", password: "p" } },
       ["/big/file"],
     );
     expect(files["/big/file"]?.length).toBe(1_100_000);
@@ -36,7 +36,7 @@ describe("fetchRemoteFiles", () => {
       stderr: "",
     });
     await expect(
-      fetchRemoteFiles(sshExec, { host: "h", port: 22, user: "u", password: "p" }, ["/partial"]),
+      fetchRemoteFiles(sshExec, { host: "h", port: 22, user: "u", credential: { kind: "password", password: "p" } }, ["/partial"]),
     ).rejects.toThrow(/missing ___END___/);
   });
 
@@ -50,7 +50,7 @@ describe("fetchRemoteFiles", () => {
     });
     const files = await fetchRemoteFiles(
       sshExec,
-      { host: "h", port: 22, user: "u", password: "p" },
+      { host: "h", port: 22, user: "u", credential: { kind: "password", password: "p" } },
       ["/decoy.txt", "/etc/vpn-relay/fast.json"],
     );
     expect(files["/etc/vpn-relay/fast.json"]).toBe(realBody);
@@ -67,7 +67,7 @@ describe("fetchRemoteFiles", () => {
     });
     const files = await fetchRemoteFiles(
       sshExec,
-      { host: "h", port: 22, user: "u", password: "p" },
+      { host: "h", port: 22, user: "u", credential: { kind: "password", password: "p" } },
       ["/crlf"],
       120_000,
       { requirePaths: ["/crlf"] },
@@ -82,7 +82,7 @@ describe("fetchRemoteFiles", () => {
       stderr: "permission denied",
     });
     await expect(
-      fetchRemoteFiles(sshExec, { host: "h", port: 22, user: "u", password: "p" }, ["/x"]),
+      fetchRemoteFiles(sshExec, { host: "h", port: 22, user: "u", credential: { kind: "password", password: "p" } }, ["/x"]),
     ).rejects.toThrow(/SSH exit 1/);
   });
 
@@ -93,7 +93,7 @@ describe("fetchRemoteFiles", () => {
       stderr: "",
     });
     await expect(
-      fetchRemoteFiles(sshExec, { host: "h", port: 22, user: "u", password: "p" }, ["/x"]),
+      fetchRemoteFiles(sshExec, { host: "h", port: 22, user: "u", credential: { kind: "password", password: "p" } }, ["/x"]),
     ).rejects.toThrow(/FETCH_DONE/);
   });
 
@@ -106,7 +106,7 @@ describe("fetchRemoteFiles", () => {
     await expect(
       fetchRemoteFiles(
         sshExec,
-        { host: "h", port: 22, user: "u", password: "p" },
+        { host: "h", port: 22, user: "u", credential: { kind: "password", password: "p" } },
         ["/bad"],
         120_000,
         { requirePaths: ["/bad"] },

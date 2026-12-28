@@ -21,7 +21,8 @@ import {
 import { enrichRelaySubscriberArtifacts } from "../relay/relaySubscriberRealityEnrich";
 import { relayPairConfigSchema, type RelayPairConfig } from "../relay/types";
 import type { SshExecFn } from "../vpn/sshExec";
-import { mapVpnUserRowWithToken } from "../db/vpnUserTokens";
+import { getVpnUserWithTokenById, mapVpnUserRowWithToken } from "../db/vpnUserTokens";
+import { userLimitBlockReason } from "./userLimitEnforcement";
 
 export type ChainSyncResult = {
   chainId: number;
@@ -322,10 +323,26 @@ export async function grantUserChainAccess(input: {
     if (!stillExists) subId = null;
   }
 
+  const userLimits = db
+    .query<
+      {
+        upload_bytes: number;
+        download_bytes: number;
+        traffic_limit_bytes: number;
+        expire_at: number;
+      },
+      [string]
+    >(
+      `SELECT upload_bytes, download_bytes, traffic_limit_bytes, expire_at FROM vpn_users WHERE id = ?`,
+    )
+    .get(userId);
+  const limitBlockedNow = userLimits ? userLimitBlockReason(userLimits) !== null : false;
+
   let mutation: RelaySubscriberMutation;
   if (subId === null) {
     const subToken = pickAvailableSubscriberToken(db, userSubscriptionToken);
     const artifacts = await buildArtifactsForPair(db, masterKey, pair, userName, subToken);
+    const subscriberEnabled = userEnabled && !limitBlockedNow;
     subId = insertRelaySubscriber(db, {
       relayPairId: pair.pair_id,
       displayName: userName,
@@ -334,8 +351,20 @@ export async function grantUserChainAccess(input: {
       xrayJson: artifacts.xrayJson,
       singboxJson: artifacts.singboxJson,
       clashJson: artifacts.clashJson,
-      disabled: userEnabled ? 0 : 1,
+      disabled: subscriberEnabled ? 0 : 1,
     });
+    if (userLimits) {
+      db.query(
+        `UPDATE relay_subscribers
+         SET traffic_total = ?, traffic_expire = ?, updated_at = datetime('now')
+         WHERE id = ?`,
+      ).run(userLimits.traffic_limit_bytes, userLimits.expire_at, subId);
+    }
+    if (limitBlockedNow) {
+      db.query(
+        "UPDATE vpn_users SET limit_blocked = 1, updated_at = datetime('now') WHERE id = ?",
+      ).run(userId);
+    }
     db.query(
       `INSERT INTO vpn_user_chains (user_id, chain_id, relay_subscriber_id)
        VALUES (?, ?, ?)
@@ -396,6 +425,7 @@ export async function provisionPendingRelaySubscribersForChain(input: {
         last_seen_at: null,
         online_connections: 0,
         stats_updated_at: null,
+        limit_blocked: 0,
         created_at: "",
         updated_at: "",
       });
@@ -514,12 +544,21 @@ export async function updateUserEnabledOnChains(input: {
     )
     .all(userId);
 
+  const userRow = getVpnUserWithTokenById(db, userId);
+  const limitBlocked = userRow ? userLimitBlockReason(userRow) !== null : false;
+  if (enabled && limitBlocked) {
+    db.query(
+      "UPDATE vpn_users SET limit_blocked = 1, updated_at = datetime('now') WHERE id = ?",
+    ).run(userId);
+  }
+
   const results: ChainSyncResult[] = [];
   for (const link of links) {
     if (!link.relay_subscriber_id) continue;
+    const subscriberDisabled = enabled && !limitBlocked ? 0 : 1;
     db.query(
       "UPDATE relay_subscribers SET disabled = ?, updated_at = datetime('now') WHERE id = ?",
-    ).run(enabled ? 0 : 1, link.relay_subscriber_id);
+    ).run(subscriberDisabled, link.relay_subscriber_id);
     const pair = findRelayPairForChain(db, link.chain_id);
     if (!pair) continue;
     results.push(
@@ -528,7 +567,11 @@ export async function updateUserEnabledOnChains(input: {
         masterKey,
         sshExec,
         pair,
-        mutation: { kind: "disable", subId: link.relay_subscriber_id, enabled },
+        mutation: {
+          kind: "disable",
+          subId: link.relay_subscriber_id,
+          enabled: subscriberDisabled === 0,
+        },
         deferRelayApply,
         context: `toggle user=${userId} chain=${link.chain_id}`,
       }),

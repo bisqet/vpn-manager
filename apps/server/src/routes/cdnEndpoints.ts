@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { Hono } from "hono";
-import { decryptVpnPassword } from "../crypto/vpnSecret";
+import { decryptSshCredential } from "../vpn/sshCredential";
 import {
   configureOriginLocalPlan,
   type ConfigureOriginResult,
@@ -119,7 +119,7 @@ export function cdnEndpointsRoutes(db: Database, opts: CdnEndpointsRoutesOptions
       } satisfies ConfigureOriginResult);
     }
 
-    const password = await decryptVpnPassword(
+    const credential = await decryptSshCredential(
       opts.masterKey,
       profile.ssh_password_ciphertext,
       profile.ssh_password_nonce,
@@ -139,7 +139,7 @@ export function cdnEndpointsRoutes(db: Database, opts: CdnEndpointsRoutesOptions
       host: endpoint.host,
       port: endpoint.port,
       user: profile.ssh_user,
-      password,
+      credential,
       timeoutMs: 300_000,
       remoteScript: plan.script,
     });
@@ -167,7 +167,12 @@ export function cdnEndpointsRoutes(db: Database, opts: CdnEndpointsRoutesOptions
     const row = getCdnEndpointRow(db, id);
     if (!row) return c.json({ error: "not found" }, 404);
 
-    let sshTarget: { host: string; port: number; user: string; password: string } | null = null;
+    let sshTarget: {
+      host: string;
+      port: number;
+      user: string;
+      credential: import("../vpn/sshCredential").DecodedSshCredential;
+    } | null = null;
     if (opts.sshExec) {
       const profile = db
         .query<
@@ -184,7 +189,7 @@ export function cdnEndpointsRoutes(db: Database, opts: CdnEndpointsRoutesOptions
         )
         .get(row.origin_profile_id);
       if (profile) {
-        const password = await decryptVpnPassword(
+        const credential = await decryptSshCredential(
           opts.masterKey,
           profile.ssh_password_ciphertext,
           profile.ssh_password_nonce,
@@ -197,7 +202,7 @@ export function cdnEndpointsRoutes(db: Database, opts: CdnEndpointsRoutesOptions
           host: ep.host,
           port: ep.port,
           user: profile.ssh_user,
-          password,
+          credential,
         };
       }
     }

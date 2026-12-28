@@ -8,7 +8,7 @@ export type RemoteFileMeta = { mode: number; owner: string };
 
 export async function fetchRemoteFileMeta(
   sshExec: SshExecFn,
-  conn: { host: string; port: number; user: string; password: string },
+  conn: { host: string; port: number; user: string; credential: import("../vpn/sshCredential").DecodedSshCredential },
   paths: readonly string[],
   timeoutMs = 60_000,
 ): Promise<Record<string, RemoteFileMeta>> {

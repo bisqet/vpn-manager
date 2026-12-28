@@ -204,7 +204,7 @@ describe("panelTransfer", () => {
         host: "",
         port: 0,
         user: "",
-        password: "",
+        credential: { kind: "password", password: "" },
         timeoutMs: 30_000,
       });
     };
@@ -228,7 +228,7 @@ describe("panelTransfer", () => {
         host: "",
         port: 0,
         user: "",
-        password: "",
+        credential: { kind: "password", password: "" },
         timeoutMs: 30_000,
       });
     };
@@ -252,7 +252,7 @@ describe("panelTransfer", () => {
         host: "",
         port: 0,
         user: "",
-        password: "",
+        credential: { kind: "password", password: "" },
         timeoutMs: 30_000,
       });
     };
@@ -294,7 +294,7 @@ describe("panelTransfer", () => {
         host: "",
         port: 0,
         user: "",
-        password: "",
+        credential: { kind: "password", password: "" },
         timeoutMs: 30_000,
       });
     };

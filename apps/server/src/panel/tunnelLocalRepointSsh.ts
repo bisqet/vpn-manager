@@ -1,11 +1,27 @@
 import type { SshExecFn, SshExecResult } from "../vpn/sshExec";
 import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
 import { execSshWithMgmtTunnelFallback } from "../vpn/mgmtTunnelTransport";
+import {
+  decodeSshCredential,
+  encodeSshKeyCredential,
+  type DecodedSshCredential,
+} from "../vpn/sshCredential";
 
 export type TunnelNodeCredentials = {
   user: string;
+  /** Decrypted DB plaintext (password or key envelope string). */
   password: string;
 };
+
+export function storedPlaintextFromCredential(credential: DecodedSshCredential): string {
+  if (credential.kind === "password") {
+    return credential.password;
+  }
+  return encodeSshKeyCredential({
+    privateKey: credential.privateKey,
+    passphrase: credential.passphrase,
+  });
+}
 
 export const REPOINT_BANNER_WAIT_MS = 60_000;
 export const REPOINT_ACK_POLL_MS = 130_000;
@@ -25,7 +41,7 @@ export async function execSshOnTunnelLocalPort(
     host: "127.0.0.1",
     port: tunnelLocalPort,
     user: creds.user,
-    password: creds.password,
+    credential: decodeSshCredential(creds.password),
     remoteScript,
     timeoutMs,
   });

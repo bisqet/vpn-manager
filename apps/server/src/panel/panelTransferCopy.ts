@@ -26,7 +26,7 @@ export function buildCopyFileToRemoteViaSsh(sshExec: SshExecFn): CopyFileToRemot
         host,
         port,
         user: target.user,
-        password: target.password,
+        credential: target.credential,
         timeoutMs: 600_000,
         knownHostsFile: target.knownHostsFile,
       });
@@ -44,7 +44,7 @@ export function buildCopyFileToRemoteViaSsh(sshExec: SshExecFn): CopyFileToRemot
                 host: ssh.direct.host,
                 port: ssh.direct.port,
                 user: ssh.user,
-                password: ssh.password,
+                credential: ssh.credential,
                 knownHostsFile: ssh.knownHostsFile,
                 remoteScript: args.remoteScript,
                 timeoutMs: args.timeoutMs,

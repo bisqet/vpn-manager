@@ -14,6 +14,7 @@ import {
 import { clientEntryPort, XHTTP_H3_PORT } from "./relayProfilePorts";
 import { buildUserSubscriptionBundle, encodeSubTxtBody } from "./subscriptionBuild";
 import { applyCdnFallbackToSubscriberArtifacts } from "./cdnFallback/subscription";
+import { activeCdnFallback } from "./cdnFallback/schema";
 import { DEFAULT_TCP_REALITY_SNI, DEFAULT_XHTTP_REALITY_SNI } from "./relaySidecarAuth";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { includeRelayProfileKind } from "./chainEnabledRelayProfiles";
@@ -28,6 +29,20 @@ import { needsSidecarCertPin } from "./sidecarCertPin";
 
 export const E2E_STUB_RU_DOMAIN = "stub-ru.e2e";
 export const E2E_STUB_FOREIGN_DOMAIN = "stub-foreign.e2e";
+
+/** Outbounds added by {@link applyCdnFallbackToSubscriberArtifacts}, not enrich-managed exit profiles. */
+const CDN_FALLBACK_OUTBOUND_TAGS = new Set(["cdn", "cdn-hc-delay"]);
+
+function cdnFallbackWillApply(
+  config: RelayPairConfig,
+  secrets: RelayPairSecrets,
+  filter?: ReadonlySet<RelayProfileKind>,
+): boolean {
+  const cf = activeCdnFallback(config);
+  if (!cf || !includeRelayProfileKind(filter, "cdn")) return false;
+  if (cf.vlessencEnabled && !secrets.cdnVlessencClientEncryption) return false;
+  return true;
+}
 
 const SELFSTEAL_XMUX_EXTRA = {
   xmux: {
@@ -263,7 +278,7 @@ export function enrichRelaySubscriberArtifacts(
     displayName: input.displayName,
     token: input.token,
     host,
-    hy2bPort: obfsB ? hy2bPort : undefined,
+    hy2bPort: obfsB && includeRelayProfileKind(filter, "hysteria2b") ? hy2bPort : undefined,
     hy2bObfsPassword: obfsB,
     hy2Port,
     tuicPort,
@@ -301,7 +316,7 @@ export function enrichRelaySubscriberArtifacts(
     else outbounds.push(ob);
   };
 
-  if (vision) {
+  if (vision && includeRelayProfileKind(filter, "vision")) {
     const visionOb = outbounds?.find((o) => o.tag === "vision");
     if (visionOb) {
       visionOb.streamSettings = {
@@ -331,7 +346,7 @@ export function enrichRelaySubscriberArtifacts(
     }
   }
 
-  if (exitXrayEnabled && selfsteal && vlessenc) {
+  if (exitXrayEnabled && selfsteal && vlessenc && includeRelayProfileKind(filter, "xhttpSelfsteal")) {
     insertXrayBeforeDirect({
       tag: "xhttp-selfsteal",
       protocol: "vless",
@@ -362,7 +377,7 @@ export function enrichRelaySubscriberArtifacts(
       },
     });
   }
-  if (exitXrayEnabled && xhttpRel) {
+  if (exitXrayEnabled && xhttpRel && includeRelayProfileKind(filter, "xhttpReality")) {
     insertXrayBeforeDirect({
       tag: "xhttp-reality",
       protocol: "vless",
@@ -392,7 +407,7 @@ export function enrichRelaySubscriberArtifacts(
       },
     });
   }
-  if (exitXrayEnabled && tcpRel) {
+  if (exitXrayEnabled && tcpRel && includeRelayProfileKind(filter, "tcpReality")) {
     insertXrayBeforeDirect({
       tag: "tcp-reality",
       protocol: "vless",
@@ -449,7 +464,7 @@ export function enrichRelaySubscriberArtifacts(
       }
     }
   }
-  if (panelXhttp) {
+  if (panelXhttp && includeRelayProfileKind(filter, "xhttp")) {
     insertXrayBeforeDirect({
       tag: "xhttp",
       protocol: "vless",
@@ -480,14 +495,34 @@ export function enrichRelaySubscriberArtifacts(
   if (outbounds) {
     const proxyTags = outbounds
       .filter((o) => o.protocol !== "freedom" && o.protocol !== "blackhole" && o.tag !== "direct")
-      .map((o) => String(o.tag));
-    const routing = xray.routing as { balancers?: Record<string, unknown>[] } | undefined;
-    if (routing && proxyTags.length > 0) {
-      routing.balancers = [buildXrayLeastLoadBalancer(proxyTags)];
+      .map((o) => String(o.tag))
+      .filter((tag) => !CDN_FALLBACK_OUTBOUND_TAGS.has(tag));
+    const routing = xray.routing as
+      | { balancers?: Record<string, unknown>[]; rules?: Record<string, unknown>[] }
+      | undefined;
+    const cdnOnlyBalancer =
+      proxyTags.length === 0 && cdnFallbackWillApply(config, secrets, filter);
+    if (routing) {
+      if (proxyTags.length > 0) {
+        routing.balancers = [buildXrayLeastLoadBalancer(proxyTags)];
+      } else if (cdnOnlyBalancer) {
+        routing.balancers = [buildXrayLeastLoadBalancer(["cdn"])];
+      } else {
+        delete routing.balancers;
+        if (Array.isArray(routing.rules)) {
+          routing.rules = routing.rules.filter((r) => !("balancerTag" in r));
+        }
+      }
     }
     const obs = xray.observatory as { subjectSelector?: string[] } | undefined;
-    if (obs && proxyTags.length > 0) {
-      obs.subjectSelector = proxyTags;
+    if (obs) {
+      if (proxyTags.length > 0) {
+        obs.subjectSelector = proxyTags;
+      } else if (cdnOnlyBalancer) {
+        obs.subjectSelector = ["cdn"];
+      } else {
+        delete obs.subjectSelector;
+      }
     }
   }
 

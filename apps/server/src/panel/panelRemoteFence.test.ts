@@ -22,7 +22,7 @@ describe("panelRemoteFence", () => {
     host: "198.51.100.44",
     port: 22,
     user: "root",
-    password: "pw",
+    credential: { kind: "password", password: "pw" },
     viaTunnel: false,
     direct: { host: "198.51.100.44", port: 22 },
   };

@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { Hono } from "hono";
-import { decryptVpnPassword } from "../crypto/vpnSecret";
+import { decryptSshCredential } from "../vpn/sshCredential";
 import { resolveProfileSshEndpoint } from "../vpn/mgmtTunnelTransport";
 import { decryptXuiSecretsJson } from "../crypto/xuiSecrets";
 import { decryptRelaySecrets, encryptRelaySecrets } from "../relay/relaySecretsCrypto";
@@ -572,7 +572,7 @@ export function chainsRoutes(
           if (!sshRow?.ssh_password_ciphertext || !sshRow.ssh_password_nonce) {
             throw new Error("VPN profile SSH password is not available.");
           }
-          const password = await decryptVpnPassword(
+          const credential = await decryptSshCredential(
             env.masterKey,
             sshRow.ssh_password_ciphertext,
             sshRow.ssh_password_nonce,
@@ -585,7 +585,7 @@ export function chainsRoutes(
             host: ep.host,
             port: ep.port,
             user: sshRow.ssh_user,
-            password,
+            credential,
             knownHostsFile: appSettings.sshKnownHostsFile,
             sshExec,
             timeoutMs: 60_000,
@@ -1018,11 +1018,11 @@ export function chainsRoutes(
         teardownScope,
       );
       tasks.push(
-        decryptVpnPassword(
+        decryptSshCredential(
           env.masterKey,
           entryHop.ssh_password_ciphertext,
           entryHop.ssh_password_nonce,
-        ).then((password) =>
+        ).then((credential) =>
           runHostTeardown({
             profile: {
               id: entryHop.id,
@@ -1031,7 +1031,7 @@ export function chainsRoutes(
               sshPort: entryHop.ssh_port,
               sshUser: entryHop.ssh_user,
             },
-            password,
+            credential,
             script: entryScript,
             side: "entry",
             sshExec,
@@ -1066,11 +1066,11 @@ export function chainsRoutes(
         { exitAppendShell: cdnExitShell, skipNginxPaths },
       );
       tasks.push(
-        decryptVpnPassword(
+        decryptSshCredential(
           env.masterKey,
           exitHop.ssh_password_ciphertext,
           exitHop.ssh_password_nonce,
-        ).then((password) =>
+        ).then((credential) =>
           runHostTeardown({
             profile: {
               id: exitHop.id,
@@ -1079,7 +1079,7 @@ export function chainsRoutes(
               sshPort: exitHop.ssh_port,
               sshUser: exitHop.ssh_user,
             },
-            password,
+            credential,
             script: exitScript,
             side: "exit",
             sshExec,

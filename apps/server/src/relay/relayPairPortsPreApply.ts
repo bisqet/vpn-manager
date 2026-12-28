@@ -5,7 +5,7 @@ import {
   execSshWithMgmtTunnelFallback,
   resolveProfileSshEndpoint,
 } from "../vpn/mgmtTunnelTransport";
-import { decryptVpnPassword } from "../crypto/vpnSecret";
+import { decryptSshCredential } from "../vpn/sshCredential";
 import { effectiveCdnFallback } from "../cdnEndpoints/effective";
 import { relayPairConfigSchema } from "./types";
 import {
@@ -185,12 +185,12 @@ export async function ensureRelayPairPortsOnApply(opts: {
 
   const entryProfile = loadProfile(opts.entryProfileId);
   const exitProfile = loadProfile(opts.exitProfileId);
-  const entryPass = await decryptVpnPassword(
+  const entryCred = await decryptSshCredential(
     opts.masterKey,
     entryProfile.ssh_password_ciphertext,
     entryProfile.ssh_password_nonce,
   );
-  const exitPass = await decryptVpnPassword(
+  const exitCred = await decryptSshCredential(
     opts.masterKey,
     exitProfile.ssh_password_ciphertext,
     exitProfile.ssh_password_nonce,
@@ -213,7 +213,7 @@ export async function ensureRelayPairPortsOnApply(opts: {
       host: entryProfile.host,
       port: entryProfile.ssh_port,
       user: entryProfile.ssh_user,
-      password: entryPass,
+      credential: entryCred,
     },
     { timeoutMs: 120_000 },
   );
@@ -223,7 +223,7 @@ export async function ensureRelayPairPortsOnApply(opts: {
       host: exitProfile.host,
       port: exitProfile.ssh_port,
       user: exitProfile.ssh_user,
-      password: exitPass,
+      credential: exitCred,
     },
     { timeoutMs: 120_000 },
   );

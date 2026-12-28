@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { createConnection } from "node:net";
 import { getProfileMgmtTunnel } from "./mgmtTunnelDb";
+import type { DecodedSshCredential } from "./sshCredential";
 import type { SshExecArgs, SshExecFn, SshExecResult } from "./sshExec";
 import {
   formatSshErrorMessage,
@@ -89,7 +90,7 @@ export type ProfileSshTarget = {
   host: string;
   port: number;
   user: string;
-  password: string;
+  credential: DecodedSshCredential;
   timeoutMs?: number;
   knownHostsFile?: string;
   viaTunnel: boolean;
@@ -98,14 +99,14 @@ export type ProfileSshTarget = {
 
 export function buildProfileSshTarget(
   endpoint: ResolvedSshEndpoint,
-  creds: { host: string; port: number; user: string; password: string },
+  creds: { host: string; port: number; user: string; credential: DecodedSshCredential },
   extras?: { timeoutMs?: number; knownHostsFile?: string },
 ): ProfileSshTarget {
   return {
     host: endpoint.host,
     port: endpoint.port,
     user: creds.user,
-    password: creds.password,
+    credential: creds.credential,
     timeoutMs: extras?.timeoutMs,
     knownHostsFile: extras?.knownHostsFile,
     viaTunnel: endpoint.viaTunnel,
@@ -138,7 +139,7 @@ function connFromTarget(
     host,
     port,
     user: target.user,
-    password: target.password,
+    credential: target.credential,
     knownHostsFile: target.knownHostsFile,
     timeoutMs: partial.timeoutMs ?? target.timeoutMs ?? 60_000,
     readyTimeoutMs: partial.readyTimeoutMs,

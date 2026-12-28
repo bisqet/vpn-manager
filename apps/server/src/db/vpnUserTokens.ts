@@ -20,6 +20,7 @@ export type VpnUserWithTokenRow = {
   last_seen_at: string | null;
   online_connections: number;
   stats_updated_at: string | null;
+  limit_blocked: number;
   created_at: string;
   updated_at: string;
 };
@@ -96,7 +97,7 @@ export function getVpnUserWithTokenById(db: Database, userId: string): VpnUserWi
     .query<VpnUserStoredRow, [string]>(
       `SELECT id, name, subscription_token, enabled,
               upload_bytes, download_bytes, traffic_limit_bytes, expire_at,
-              last_seen_at, online_connections, stats_updated_at,
+              last_seen_at, online_connections, stats_updated_at, limit_blocked,
               created_at, updated_at
        FROM vpn_users WHERE id = ?`,
     )

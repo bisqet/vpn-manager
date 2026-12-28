@@ -11,7 +11,7 @@ describe("sshExec capture limits", () => {
           host: "127.0.0.1",
           port: 22,
           user: "u",
-          password: "p",
+          credential: { kind: "password", password: "p" },
           timeoutMs: 1_000,
           remoteScript: 'python3 -c "print(\\\"x\\\" * 20000)"',
         }),

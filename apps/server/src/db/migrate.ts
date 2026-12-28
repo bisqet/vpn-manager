@@ -9,6 +9,7 @@ import { migrateVpnProfileOperationalStatusIfNeeded } from "./migrateVpnProfileO
 import { migrateRelayTopologyIfNeeded } from "./migrateRelayTopology";
 import { migrateVpnUsersIfNeeded } from "./migrateVpnUsers";
 import { migrateUserTrafficStatsIfNeeded } from "./migrateUserTrafficStats";
+import { migrateUserLimitEnforcementIfNeeded } from "./migrateUserLimitEnforcement";
 import { migrateSecurityHardeningIfNeeded } from "./migrateSecurityHardening";
 import { migrateDiscordMonitoringIfNeeded } from "./migrateDiscordMonitoring";
 import { migrateMgmtTunnelsIfNeeded } from "./migrateMgmtTunnels";
@@ -21,6 +22,7 @@ import { migrateVpnProfileNetworkEnvironmentIfNeeded } from "./migrateVpnProfile
 import { migratePanelControlPlaneIfNeeded } from "./migratePanelControlPlane";
 import { migratePanelStandbySyncIfNeeded } from "./migratePanelStandbySync";
 import { migratePanelHardeningIfNeeded } from "./migratePanelHardening";
+import { migrateVpnProfileSshAuthMethodIfNeeded } from "./migrateVpnProfileSshAuthMethod";
 import schema from "./schema.sql" with { type: "text" };
 
 export function migrate(db: Database): void {
@@ -29,6 +31,7 @@ export function migrate(db: Database): void {
   migrateRelayTopologyIfNeeded(db);
   migrateVpnUsersIfNeeded(db);
   migrateUserTrafficStatsIfNeeded(db);
+  migrateUserLimitEnforcementIfNeeded(db);
   migratePerHopRoutingIfNeeded(db);
   migrateRoutingDefaultActionsIfNeeded(db);
   migrateVpnProfileOperationalStatusIfNeeded(db);
@@ -47,4 +50,5 @@ export function migrate(db: Database): void {
   migratePanelControlPlaneIfNeeded(db);
   migratePanelStandbySyncIfNeeded(db);
   migratePanelHardeningIfNeeded(db);
+  migrateVpnProfileSshAuthMethodIfNeeded(db);
 }
