@@ -37,6 +37,8 @@ export type BackboneLayout = {
   free2VlessTlsPort: number | undefined;
   free5VlessGrpcPort: number | undefined;
   xrayApiPort: number;
+  xrayApiInPort: number;
+  tier5PortalInPort: number;
   activeProbePort: number;
   tierProbePorts: Partial<Record<1 | 2 | 3 | 4 | 5 | 6 | 7 | 8, number>>;
   ruHubSocksPort: number;
@@ -81,6 +83,12 @@ export function backboneLayout(ctx: RelayRenderContext): BackboneLayout {
     free2VlessTlsPort: portOnSideOptional(ctx, "exit", "bb_free2_vless_tls"),
     free5VlessGrpcPort: portOnSideOptional(ctx, "exit", "bb_free5_vless_grpc"),
     xrayApiPort: portOnSide(ctx, "entry", "bb_xray_api"),
+    xrayApiInPort:
+      portOnSideOptional(ctx, "entry", "bb_xray_api_in") ??
+      portOnSide(ctx, "entry", "bb_xray_api") + 1,
+    tier5PortalInPort:
+      portOnSideOptional(ctx, "entry", "bb_tier5_portal_in") ??
+      portOnSide(ctx, "entry", "bb_xray_api") + 2,
     activeProbePort: portOnSide(ctx, "entry", "bb_active_probe_socks"),
     tierProbePorts: Object.fromEntries(
       ([1, 2, 3, 4, 5, 6, 7, 8] as const)

@@ -1,5 +1,6 @@
 import { ipToSslipIo } from "../chainLink";
-import { entryPairEtc, type RelayRenderContext } from "../relayRenderContext";
+import { backboneExitEtc, entryPairEtc, type RelayRenderContext } from "../relayRenderContext";
+import { isTieredIsolatedPair } from "../isolatedRelay";
 import type { RelayPairConfig } from "../types";
 import { RELAY_ETC_DIR } from "../defaults";
 
@@ -16,7 +17,10 @@ export function defaultSslipDomainForExit(exitIpv4: string): string {
   return ipToSslipIo(exitIpv4);
 }
 
-function certsRoot(ctx?: RelayRenderContext): string {
+function certsRoot(ctx?: RelayRenderContext, config?: RelayPairConfig): string {
+  if (ctx && config && isTieredIsolatedPair(config)) {
+    return `${backboneExitEtc(ctx)}/certs`;
+  }
   return ctx ? `${entryPairEtc(ctx)}/certs` : `${RELAY_ETC_DIR}/certs`;
 }
 
@@ -28,7 +32,7 @@ export function resolveTier2TlsPlan(
   const sidecar = config.sidecarTls;
   const tlsName = config.exitAddresses.tlsName?.trim();
   const customDomain = sidecar?.verified && sidecar.domain?.trim() ? sidecar.domain.trim() : tlsName;
-  const certsBase = certsRoot(ctx);
+  const certsBase = certsRoot(ctx, config);
 
   if (customDomain && !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(customDomain)) {
     const certPath =

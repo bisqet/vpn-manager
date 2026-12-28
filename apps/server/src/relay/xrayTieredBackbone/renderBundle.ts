@@ -1,5 +1,6 @@
 import { DEFAULT_RATHOLE_SERVICES } from "../defaults";
-import { isIsolatedRelayPair } from "../isolatedRelay";
+import { isIsolatedRelayPair, isTieredIsolatedPair } from "../isolatedRelay";
+import { backboneTlsLadderOpts } from "./isolatedBackboneTls";
 import type { RelayRenderContext } from "../relayRenderContext";
 import { backboneLayout } from "../relayBackboneLayout";
 import { configWithSyncedRatholePorts } from "../relayRenderContext";
@@ -38,11 +39,17 @@ export function renderXrayTieredEntryFiles(
     ? (synced.ratholeServices ?? DEFAULT_RATHOLE_SERVICES).filter((s) => s.name !== "subs")
     : (synced.ratholeServices ?? DEFAULT_RATHOLE_SERVICES);
   const tier2Plan = resolveTier2TlsPlan(synced, ctx);
-  const tier2Included = Boolean(tier2Plan) && (userSuppliedCustomTier2Domain(synced) || true);
+  const ladderTls = isTieredIsolatedPair(synced)
+    ? backboneTlsLadderOpts(synced)
+    : {
+        tier2Enabled: Boolean(tier2Plan) && (userSuppliedCustomTier2Domain(synced) || true),
+        freeTlsTiersEnabled: true,
+      };
+  const tier2Included = ladderTls.tier2Enabled;
   const effectiveMode = opts?.effectiveBackboneMode;
   const ladder =
     effectiveMode != null
-      ? buildBackboneLadderForMode(synced, effectiveMode, { tier2Enabled: tier2Included })
+      ? buildBackboneLadderForMode(synced, effectiveMode, ladderTls)
       : buildDefaultBackboneLadder(synced, { tier2Enabled: tier2Included });
   const ladderJson = renderBackboneLadderFile(synced, tier2Included, services, effectiveMode);
   const ladderDoc = parseBackboneLadderDoc(ladderJson);
@@ -53,6 +60,7 @@ export function renderXrayTieredEntryFiles(
       tier2: tier2Included ? tier2Plan : null,
       activeTier,
       effectiveBackboneMode: effectiveMode,
+      freeTlsTiersEnabled: ladderTls.freeTlsTiersEnabled,
     }),
     [layout.xrayActiveRoutingPath]: renderBackboneActiveRoutingJson(activeTier, ladderDoc),
     [layout.udpBridgePath]: renderBackboneUdpBridgeJson(synced, secrets, ctx),
@@ -77,7 +85,10 @@ export function renderXrayTieredExitFiles(
   const synced = isIsolatedRelayPair(config) ? configWithSyncedRatholePorts(ctx, config) : config;
   const services = (isIsolatedRelayPair(synced) ? (synced.ratholeServices ?? DEFAULT_RATHOLE_SERVICES).filter((s) => s.name !== "subs") : synced.ratholeServices ?? DEFAULT_RATHOLE_SERVICES);
   const tier2Plan = resolveTier2TlsPlan(synced, ctx);
-  const tier2Included = Boolean(tier2Plan);
+  const ladderTls = isTieredIsolatedPair(synced)
+    ? backboneTlsLadderOpts(synced)
+    : { tier2Enabled: Boolean(tier2Plan), freeTlsTiersEnabled: true };
+  const tier2Included = ladderTls.tier2Enabled;
   const tier2CertScript = isIsolatedRelayPair(synced)
     ? `/usr/local/sbin/vpn-backbone-tier2-cert-${ctx.bbNs}.sh`
     : "/usr/local/sbin/vpn-backbone-tier2-cert.sh";
@@ -86,6 +97,7 @@ export function renderXrayTieredExitFiles(
     [layout.xrayExitConfigPath]: renderExitBackboneXray(synced, secrets, services, ctx, {
       tier2: tier2Included ? tier2Plan : null,
       effectiveBackboneMode: opts?.effectiveBackboneMode,
+      freeTlsTiersEnabled: ladderTls.freeTlsTiersEnabled,
     }),
     [layout.udpExitPath]: renderBackboneUdpExitJson(synced, secrets, ctx),
     [layout.exitLadderPath]: renderBackboneLadderFile(
@@ -96,17 +108,15 @@ export function renderXrayTieredExitFiles(
     ),
   };
 
-  if (tier2Plan) {
+  if (tier2Included && tier2Plan) {
     files[layout.tier2NginxConfPath] = renderExitTier2NginxVhost(tier2Plan, ctx);
-    files[tier2CertScript] = renderTier2CertProvisionScript(
-      tier2Plan,
-      synced,
-      ctx,
-    );
     if (layout.tier2NginxConfPath.endsWith("/tier2-nginx.conf")) {
       files["/etc/nginx/conf.d/vpn-manager-backbone-tier2.conf"] =
         `include ${layout.tier2NginxConfPath};\n`;
     }
+  }
+  if (tier2Plan && !isTieredIsolatedPair(synced)) {
+    files[tier2CertScript] = renderTier2CertProvisionScript(tier2Plan, synced, ctx);
   }
 
   Object.assign(files, renderXrayTieredExitSystemdUnits(ctx));

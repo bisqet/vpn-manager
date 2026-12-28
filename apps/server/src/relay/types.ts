@@ -213,6 +213,14 @@ export const relayPairConfigSchema = z.object({
   backboneNetworkMode: z.enum(["inherit", "auto", "free", "censored"]).default("inherit").optional(),
   /** Persisted per-pair port plan from {@link allocatePortsForPair} (PR2+ apply consumes this). */
   allocatedPorts: pairAllocatedPortsSchema.optional(),
+  /** Last isolated backbone TLS probe on exit (tier2 / free TLS tiers). */
+  backboneTls: z
+    .object({
+      domain: z.string().min(1),
+      available: z.boolean(),
+      checkedAt: z.string().min(1),
+    })
+    .optional(),
 });
 
 export type RelayPairConfig = z.infer<typeof relayPairConfigSchema>;

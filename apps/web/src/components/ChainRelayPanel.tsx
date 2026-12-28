@@ -200,6 +200,8 @@ type ChainRelayPanelProps = {
   exitLabel: string;
   relay?: ChainRelaySummary;
   onChainUpdated: () => Promise<void> | void;
+  /** Chain detail view: header already shows last apply error. */
+  viewMode?: boolean;
 };
 
 function getErrorMessage(error: unknown): string {
@@ -259,6 +261,7 @@ export function ChainRelayPanel({
   exitLabel,
   relay,
   onChainUpdated,
+  viewMode = false,
 }: ChainRelayPanelProps) {
   const queryClient = useQueryClient();
   const relayPairId = relay?.relayPairId ?? null;
@@ -804,10 +807,12 @@ export function ChainRelayPanel({
         <div style={metaTextStyle}>Last applied: {relay.lastApplyAt}</div>
       ) : null}
 
-      {relay?.lastApplyError ? (
+      {relay?.lastApplyError && !(viewMode && relay.applyStatus === "error") ? (
         <div style={errorBoxStyle}>Last apply error: {relay.lastApplyError}</div>
       ) : null}
-      {actionError ? <div style={errorBoxStyle}>{actionError}</div> : null}
+      {actionError && actionError !== relay?.lastApplyError ? (
+        <div style={errorBoxStyle}>{actionError}</div>
+      ) : null}
       {actionMessage ? <div style={successBoxStyle}>{actionMessage}</div> : null}
 
       <div style={dividerStyle} />

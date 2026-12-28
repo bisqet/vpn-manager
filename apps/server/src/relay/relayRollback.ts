@@ -70,7 +70,10 @@ export function buildRelayRollbackScript(
     side === "entry"
       ? entryRelayUnitNamesForContext(renderCtx)
       : exitRelayUnitNamesForContext(renderCtx, config);
-  const nginxReload = side === "entry" && entryNginxPathsChanged(changed);
+  const nginxReload =
+    side === "entry"
+      ? entryNginxPathsChanged(changed) || manualIsolatedRollback
+      : manualIsolatedRollback;
   return buildRollbackScript(stamp, paths, units, {
     createdPaths: opts?.createdPaths,
     unitNames,

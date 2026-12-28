@@ -28,6 +28,7 @@ import {
 import { activeCdnFallback } from "./cdnFallback/schema";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { shellSystemctlWithJournal } from "./relayApplyErrors";
+import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import { tieredIsolatedSkipsRuexit } from "./isolatedRelay";
 
 const SYSTEMD_UNIT_DIR = "/etc/systemd/system";
@@ -291,15 +292,32 @@ export function relayBackupPathsForSide(
   pairIds?: Partial<RelayRenderPairIds>,
 ): string[] {
   const paths = renderedRelayRemotePaths(config, secrets, ctx, pairIds)[side];
-  if (side === "exit") {
+  if (
+    side === "exit" &&
+    !(ctx && usesXrayTieredBackbone(config))
+  ) {
     return [...new Set([...paths, ...EXIT_DEPLOY_ACTIVE_PATHS])].sort();
+  }
+  if (side === "exit" && ctx && usesXrayTieredBackbone(config)) {
+    const layout = backboneLayout(ctx);
+    return [...new Set([...paths, layout.tier2NginxConfPath])].sort();
   }
   return paths;
 }
 
-export function buildBackupScript(stamp: string, paths: string[], unitNames: string[] = []): string {
+export function buildBackupScript(
+  stamp: string,
+  paths: string[],
+  unitNames: string[] = [],
+  opts?: { compactUnitEnablement?: boolean },
+): string {
   const quoted = paths.map((p) => `'${p.replace(/'/g, "'\\''")}'`).join(" ");
   const units = unitNames.map((u) => `'${u.replace(/'/g, "'\\''")}'`).join(" ");
+  const unitEnableLines = opts?.compactUnitEnablement
+    ? `    enabled=$(systemctl is-enabled "$u" 2>/dev/null | head -n 1 || echo "not-found")
+    echo "$u $enabled" >> "$state"`
+    : `    enabled=$(systemctl is-enabled "$u" 2>/dev/null || echo "unknown")
+    echo "$u $enabled" >> "$state"`;
   return `set -euo pipefail
 stamp='${stamp.replace(/'/g, "'\\''")}'
 base="/var/backups/vpn-manager-relay/$stamp"
@@ -320,8 +338,7 @@ if [ -n "${units}" ]; then
   state="$base/unit-enablement.txt"
   : > "$state"
   for u in ${units}; do
-    enabled=$(systemctl is-enabled "$u" 2>/dev/null || echo "unknown")
-    echo "$u $enabled" >> "$state"
+${unitEnableLines}
   done
 fi
 `;
@@ -452,23 +469,12 @@ done < "$manifest"
 fi
 `
       : "";
-  const stopManagedUnits =
-    units.length > 0
-      ? `for u in ${units}; do
-  systemctl stop "$u" 2>/dev/null || true
-  systemctl disable "$u" 2>/dev/null || true
-  systemctl reset-failed "$u" 2>/dev/null || true
-  rm -f "/etc/systemd/system/timers.target.wants/$u" "/etc/systemd/system/multi-user.target.wants/$u"
-done
-`
-      : "";
-
   return `set -euo pipefail
 base="/var/backups/vpn-manager-relay/${stamp.replace(/'/g, "'\\''")}"
 manifest="$base/MANIFEST"
 test -d "$base" || { echo "missing backup dir: $base" >&2; exit 1; }
 test -f "$manifest" || { echo "missing backup manifest: $manifest" >&2; exit 1; }
-${stopBeforeRemoveHelper}${stopManagedUnits}for f in ${quoted}; do
+${stopBeforeRemoveHelper}for f in ${quoted}; do
   src="$base$f"
   [ -f "$src" ] || continue
   mkdir -p "$(dirname "$f")"
@@ -592,12 +598,15 @@ export function filterChangedFiles(
 
 function changedUsesXrayBackbone(changed: Set<string>, renderCtx?: RelayRenderContext): boolean {
   const ac = relayApplyPathContext(renderCtx);
+  const exitBb = renderCtx ? backboneLayout(renderCtx) : null;
   return (
     changed.has(ac.xrayConfigPath) ||
     changed.has(ac.xrayActiveRoutingPath) ||
     changed.has(ac.udpBridgePath) ||
     changed.has(ac.udpExitPath) ||
     changed.has(ac.ladderPath) ||
+    (exitBb != null &&
+      (changed.has(exitBb.xrayExitConfigPath) || changed.has(exitBb.exitLadderPath))) ||
     changed.has(XRAY_BACKBONE_CONFIG_PATH) ||
     changed.has(XRAY_BACKBONE_ACTIVE_ROUTING_PATH) ||
     changed.has(XRAY_BACKBONE_UDP_BRIDGE_PATH) ||
@@ -662,7 +671,7 @@ export function entryRestartUnitsForChangedPaths(
       add(ac.backboneWatchdogUnit);
     }
     if (p === "/usr/local/sbin/vpn-relay-fw.sh" || p === ac.entryFwScriptPath) {
-      if (!renderCtx) add(ac.entryRelayFwUnit);
+      add(ac.entryRelayFwUnit);
     }
     if (p.includes("vpn-subs") && !(p.includes("nginx") && p.endsWith(".conf"))) {
       add(ac.entrySubsHttpUnit);

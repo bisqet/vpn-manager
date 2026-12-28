@@ -128,6 +128,8 @@ export const BACKBONE_PORT_SPECS: PortPurposeSpec[] = [
   { purpose: "bb_free2_vless_tls", protocol: "tcp", bindScope: "public", basePort: 23_900, side: "exit", category: "backbone" },
   { purpose: "bb_free5_vless_grpc", protocol: "tcp", bindScope: "public", basePort: 24_300, side: "exit", category: "backbone" },
   { purpose: "bb_xray_api", protocol: "tcp", bindScope: "loopback", basePort: 10_100, side: "entry", category: "backbone" },
+  { purpose: "bb_xray_api_in", protocol: "tcp", bindScope: "loopback", basePort: 10_300, side: "entry", category: "backbone" },
+  { purpose: "bb_tier5_portal_in", protocol: "tcp", bindScope: "loopback", basePort: 10_500, side: "entry", category: "backbone" },
   {
     purpose: "bb_active_probe_socks",
     protocol: "tcp",

@@ -49,7 +49,14 @@ import { assertRelayApplyHealthOrThrow } from "./healthProbe";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { compensatePanelMutations, type PanelMutationLedgerEntry } from "../xui/panelClientCompensate";
-import { isolatedSkipsPerPairSubsPipeline, pairStaysLegacyOnApply } from "./isolatedRelay";
+import { isTieredIsolatedPair, isolatedSkipsPerPairSubsPipeline, pairStaysLegacyOnApply } from "./isolatedRelay";
+import {
+  parseIsolatedBackboneTlsStdout,
+  renderIsolatedBackboneTlsProvisionScript,
+  shouldSkipIsolatedBackboneTlsProvision,
+  validateBackboneTlsDomain,
+} from "./xrayTieredBackbone/isolatedBackboneTls";
+import { resolveTier2TlsPlan } from "./xrayTieredBackbone/tier2Domain";
 import { sidecarReloadScriptPath } from "./relayRenderContext";
 import { ensureRelayPairPortsOnApply } from "./relayPairPortsPreApply";
 import {
@@ -275,10 +282,72 @@ export async function applyRelayPair(opts: {
     subscriberTokens,
   });
 
+  const previousBackboneTls = persistedConfig.backboneTls;
+  let configForRender = config;
+  const renderCtxEarly = config.allocatedPorts
+    ? buildRelayRenderContext({
+        pairId: opts.relayPairId,
+        entryProfileId: row.entry_profile_id,
+        exitProfileId: row.exit_profile_id,
+        config,
+      })
+    : undefined;
+  if (
+    renderCtxEarly &&
+    isTieredIsolatedPair(config) &&
+    !shouldSkipIsolatedBackboneTlsProvision({
+      config,
+      force: opts.force,
+      subscriberApply: Boolean(subscriberApply),
+    })
+  ) {
+    const tier2Plan = resolveTier2TlsPlan(config, renderCtxEarly);
+    if (tier2Plan) {
+      validateBackboneTlsDomain(tier2Plan.domain);
+      const script = renderIsolatedBackboneTlsProvisionScript(tier2Plan, config, renderCtxEarly);
+      const tlsRes = await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
+        remoteScript: script,
+        timeoutMs: sshTimeoutMs,
+      });
+      if (tlsRes.code !== 0) {
+        const message = formatRelayApplyPhaseError({
+          side: "exit",
+          profileLabel: exitProfileLabel,
+          phaseTitle: "Provision backbone TLS",
+          stdout: tlsRes.stdout,
+          stderr: tlsRes.stderr,
+          exitCode: tlsRes.code,
+          redaction: applyErrorRedaction(),
+        });
+        throw new Error(finalizeRelayApplyErrorMessage(message, applyErrorRedaction()));
+      }
+      const parsed = parseIsolatedBackboneTlsStdout(tlsRes.stdout);
+      if (parsed.unexpected) {
+        throw new Error(
+          finalizeRelayApplyErrorMessage(
+            `Exit server ${exitProfileLabel}: Provision backbone TLS failed. unexpected script output`,
+            applyErrorRedaction(),
+          ),
+        );
+      }
+      configForRender = {
+        ...config,
+        backboneTls: {
+          domain: tier2Plan.domain,
+          available: parsed.available,
+          checkedAt: new Date().toISOString(),
+        },
+      };
+      opts.db
+        .query(`UPDATE relay_pairs SET config_json = ?, updated_at = datetime('now') WHERE id = ?`)
+        .run(JSON.stringify({ ...persistedConfig, backboneTls: configForRender.backboneTls }), opts.relayPairId);
+    }
+  }
+
   const desiredState = await buildRelayDesiredState({
     db: opts.db,
     relayPairId: opts.relayPairId,
-    config,
+    config: configForRender,
     secrets,
     sshExec: opts.sshExec,
     entryConn,
@@ -293,12 +362,12 @@ export async function applyRelayPair(opts: {
   const entryActual = desiredState.entryActual;
   const exitActual = desiredState.exitActual;
   const backboneActive = desiredState.backboneActive;
-  const renderCtx = config.allocatedPorts
+  const renderCtx = configForRender.allocatedPorts
     ? buildRelayRenderContext({
         pairId: opts.relayPairId,
         entryProfileId: row.entry_profile_id,
         exitProfileId: row.exit_profile_id,
-        config,
+        config: configForRender,
       })
     : undefined;
   const pairIds = {
@@ -338,7 +407,7 @@ export async function applyRelayPair(opts: {
     : undefined;
   const xrayTieredBackbone = usesXrayTieredBackbone(config);
   const phaseOpts = {
-    config,
+    config: configForRender,
     renderCtx,
     skipSidecarInstall: config.adoption?.skipSidecarInstallScript === true,
     skipExitSubsPipeline,
@@ -467,7 +536,7 @@ done
             {
               id: "rollback",
               title: "Rollback entry",
-              script: buildRelayRollbackScript(stamp, "entry", config, secrets, {
+              script: buildRelayRollbackScript(stamp, "entry", configForRender, secrets, {
                 createdPaths: entryCreated,
                 dockerE2e,
                 changedPaths: entryChangedSet,
@@ -490,7 +559,7 @@ done
             {
               id: "rollback",
               title: "Rollback exit",
-              script: buildRelayRollbackScript(stamp, "exit", config, secrets, {
+              script: buildRelayRollbackScript(stamp, "exit", configForRender, secrets, {
                 createdPaths: exitCreated,
                 dockerE2e,
                 changedPaths: exitChangedSet,
@@ -506,6 +575,12 @@ done
         );
       }
     } catch (rollbackErr) {
+      if (phaseErr instanceof PanelFencedError) throw phaseErr;
+      if (previousBackboneTls !== configForRender.backboneTls) {
+        opts.db
+          .query(`UPDATE relay_pairs SET config_json = ?, updated_at = datetime('now') WHERE id = ?`)
+          .run(JSON.stringify({ ...persistedConfig, backboneTls: previousBackboneTls }), opts.relayPairId);
+      }
       const applyMsg = phaseErr instanceof Error ? phaseErr.message : String(phaseErr);
       const rollbackMsg = rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr);
       const redaction = applyErrorRedaction();

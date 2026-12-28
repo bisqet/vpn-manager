@@ -26,6 +26,7 @@ import {
   parseSsListeningSockets,
   reconcileBusyPorts,
 } from "./portProbe";
+import { DEFAULT_RATHOLE_SERVICES } from "./defaults";
 import type { RelayPairConfig } from "./types";
 
 const SS_LISTEN_SCRIPT = `set -euo pipefail
@@ -88,8 +89,9 @@ export async function ensureRelayPairPortsOnApply(opts: {
   const pairNs = pairNamespace(opts.relayPairId);
 
   const cdn = effectiveCdnFallback(opts.db, opts.config);
-  const yahoo = (opts.config.ratholeServices ?? []).some((s) => s.name === "yahoo");
-  const yahooSlitok = (opts.config.ratholeServices ?? []).some((s) => s.name === "yahoo_slitok");
+  const services = opts.config.ratholeServices ?? DEFAULT_RATHOLE_SERVICES;
+  const yahoo = services.some((s) => s.name === "yahoo");
+  const yahooSlitok = services.some((s) => s.name === "yahoo_slitok");
 
   const hadAllocated = Boolean(opts.config.allocatedPorts);
   const previousEntryOwn = hadAllocated

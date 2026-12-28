@@ -173,7 +173,7 @@ export async function buildRelayDesiredState(opts: {
     ...renderExitRelayFiles(
       opts.config,
       secrets,
-      { skipVisionSidecar: exitHasWorkingPanel },
+      { skipVisionSidecar: isolatedPair ? false : exitHasWorkingPanel },
       renderCtx,
       pairIds,
       effectiveBackboneMode,
@@ -219,7 +219,7 @@ export async function buildRelayDesiredState(opts: {
       config: opts.config,
       secrets,
       subscribers: sidecarSubs,
-      skipVisionSidecar: exitHasWorkingPanel,
+      skipVisionSidecar: false,
       ctx: renderCtx,
     });
     exitDesired = { ...exitDesired, ...sidecarFiles };

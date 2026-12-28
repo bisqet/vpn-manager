@@ -7,8 +7,17 @@ const LONG_HEX_RE = /\b[0-9a-f]{24,}\b/gi;
 const LONG_TOKEN_RE = /\b[A-Za-z0-9+/=_-]{32,}\b/g;
 
 function looksLikeFilesystemPath(match: string): boolean {
-  if (match.startsWith("/")) return true;
-  return /^[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*)+$/i.test(match);
+  if (!match.startsWith("/")) {
+    return /^[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*)+$/.test(match);
+  }
+  if (match.includes("+") || match.includes("=")) return false;
+  return match.split("/").filter(Boolean).length >= 2;
+}
+
+function isLowercaseIdentifierToken(match: string): boolean {
+  const parts = match.split(/[-_]/);
+  if (parts.length < 3) return false;
+  return parts.every((seg) => seg.length > 0 && seg.length <= 16 && /^[a-z0-9]+$/.test(seg));
 }
 
 export function wrapPhaseScriptWithErrTrap(script: string): string {
@@ -50,7 +59,9 @@ export function finalizeRelayApplyErrorMessage(
 ): string {
   const redacted = redactRelayApplyErrorMessage(message, redaction);
   if (redacted.length <= RELAY_APPLY_ERROR_MAX_LEN) return redacted;
-  return redacted.slice(-RELAY_APPLY_ERROR_MAX_LEN);
+  const firstLine = redacted.split("\n")[0] ?? "";
+  const tail = redacted.slice(-RELAY_APPLY_ERROR_MAX_LEN);
+  return `${firstLine}\n…\n${tail}`;
 }
 
 export type RelayApplyErrorRedactionContext = {
@@ -140,8 +151,10 @@ export function redactRelayApplyErrorMessage(
   }
   out = out.replace(UUID_RE, "[redacted]");
   out = out.replace(LONG_HEX_RE, "[redacted]");
-  out = out.replace(LONG_TOKEN_RE, (match) =>
-    looksLikeFilesystemPath(match) ? match : "[redacted]",
-  );
+  out = out.replace(LONG_TOKEN_RE, (match) => {
+    if (looksLikeFilesystemPath(match)) return match;
+    if (isLowercaseIdentifierToken(match)) return match;
+    return "[redacted]";
+  });
   return out;
 }

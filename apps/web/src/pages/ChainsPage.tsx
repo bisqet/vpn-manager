@@ -1210,6 +1210,7 @@ export default function ChainsPage() {
           entryLabel={sortedHopsForDiagram[0]?.label ?? "Entry"}
           exitLabel={sortedHopsForDiagram[1]?.label ?? "Exit"}
           relay={selectedChain.relay}
+          viewMode={isViewMode}
           onChainUpdated={async () => {
             await queryClient.invalidateQueries({ queryKey: chainsQueryKey });
           }}

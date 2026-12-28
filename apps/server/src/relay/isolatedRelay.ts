@@ -1,6 +1,11 @@
 import type { RelayPairConfig } from "./types";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 
+/** Xray-tiered pair with per-pair allocation (excludes legacy global paths). */
+export function isTieredIsolatedPair(config: RelayPairConfig): boolean {
+  return Boolean(config.allocatedPorts) && usesXrayTieredBackbone(config);
+}
+
 /** Pair uses per-pair ports, paths, and systemd names (`config.allocatedPorts`). */
 export function isIsolatedRelayPair(config: RelayPairConfig): boolean {
   if (config.relayE2eDockerMode && config.allocatedPorts) {

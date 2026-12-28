@@ -134,7 +134,11 @@ export function enrichRelaySubscriberArtifacts(
   const tuicPort = clientEntryPort(config, "tuic", TUIC_PORT);
   const visionPort = clientEntryPort(config, "vision", VISION_PORT);
   const selfstealPort = clientEntryPort(config, "selfsteal", XHTTP_SELFSTEAL_PORT);
-  const xhttpRealityPort = clientEntryPort(config, "xreality", XHTTP_REALITY_PORT);
+  const xhttpRealityPort = clientEntryPort(
+    config,
+    "xreality",
+    config.ratholeServices?.find((s) => s.name === "xreality")?.entryBindPort ?? XHTTP_REALITY_PORT,
+  );
   const tcpRealityPort = clientEntryPort(config, "yahoo", TCP_REALITY_PORT);
   const panelXhttpPort = clientEntryPort(config, "yahoo_slitok", 42801);
 
