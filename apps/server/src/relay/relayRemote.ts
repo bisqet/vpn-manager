@@ -109,6 +109,36 @@ echo "___FETCH_DONE___"`;
   return parseFetchedFileMap(res.stdout, paths, opts);
 }
 
+/** Lists a shell glob on the remote host and fetches each regular file. */
+export async function fetchRemoteGlobFiles(
+  sshExec: SshExecFn,
+  conn: { host: string; port: number; user: string; password: string },
+  globPattern: string,
+  timeoutMs = 120_000,
+  opts?: { sshTarget?: ProfileSshTarget },
+): Promise<Record<string, string>> {
+  const listScript = `set -euo pipefail
+shopt -s nullglob
+files=( ${globPattern} )
+for p in "\${files[@]}"; do
+  echo "$p"
+done
+echo "___LIST_DONE___"`;
+  const listExec = { remoteScript: listScript, timeoutMs, stdoutLimit: 0 as const };
+  const listRes = opts?.sshTarget
+    ? await execSshWithMgmtTunnelFallback(sshExec, opts.sshTarget, listExec)
+    : await sshExec({ ...conn, ...listExec });
+  if (listRes.code !== 0) {
+    throw new Error(`remote glob list SSH exit ${listRes.code}`);
+  }
+  const paths = listRes.stdout
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && l !== "___LIST_DONE___" && l.startsWith("/"));
+  if (paths.length === 0) return {};
+  return fetchRemoteFiles(sshExec, conn, paths, timeoutMs, opts);
+}
+
 /** Per-path SSH fetch results for relay docker e2e diagnostics. */
 export async function diagnoseRemoteFileFetches(
   sshExec: SshExecFn,

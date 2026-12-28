@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { cdnEndpointsQueryKey, fetchCdnEndpoints } from "../api/cdnEndpoints";
 import { ApiError, apiFetch } from "../api/client";
+import { CdnBypassChainEditor } from "./CdnBypassChainEditor";
 import { ChainSegmentTunnelPanel, DistributedProfileStatsPanel } from "./ChainObservabilityPanels";
 import {
   createVpnUser,
@@ -198,6 +199,9 @@ type ChainRelayPanelProps = {
   hopCount: number;
   entryLabel: string;
   exitLabel: string;
+  entryProfileId?: number | null;
+  exitProfileId?: number | null;
+  exitHost?: string;
   relay?: ChainRelaySummary;
   onChainUpdated: () => Promise<void> | void;
   /** Chain detail view: header already shows last apply error. */
@@ -259,6 +263,9 @@ export function ChainRelayPanel({
   hopCount,
   entryLabel,
   exitLabel,
+  entryProfileId = null,
+  exitProfileId = null,
+  exitHost = "",
   relay,
   onChainUpdated,
   viewMode = false,
@@ -560,6 +567,7 @@ export function ChainRelayPanel({
     },
     onSuccess: async () => {
       await onChainUpdated();
+      await queryClient.invalidateQueries({ queryKey: ["cdn-domains"] });
       setActionMessage(
         cdnEnabled
           ? "Whitelist / CDN bypass saved. Click Apply to update servers and subscriptions."
@@ -1103,26 +1111,6 @@ export function ChainRelayPanel({
               </>
             ) : null}
 
-            {cdnEnabled ? (
-              <details data-testid="cdn-setup-guide" style={{ fontSize: "13px", color: "#374151", background: "#f9fafb", border: "1px solid #e5e7eb", borderRadius: "10px", padding: "10px 12px" }}>
-                <summary style={{ cursor: "pointer", fontWeight: 600 }}>Where to get these values?</summary>
-                <ol style={{ margin: "8px 0 0", paddingLeft: "20px", display: "grid", gap: "6px" }}>
-                  <li>
-                    Create a CDN resource whose origin is your exit server on HTTPS 443, then copy its
-                    delivery domain (e.g. cdn.example.com) into <strong>Delivery domain</strong>.
-                  </li>
-                  <li>
-                    Use the same <strong>XHTTP path</strong> (e.g. /assets/v2/app) as the nginx
-                    location on the exit server and the Xray XHTTP inbound.
-                  </li>
-                  <li>
-                    Click <strong>Save CDN settings</strong>, then <strong>Apply chain</strong> so the
-                    whitelist bypass profile is included in subscriptions.
-                  </li>
-                </ol>
-              </details>
-            ) : null}
-
             <div style={{ display: "flex", justifyContent: "flex-end" }}>
               <button
                 type="button"
@@ -1190,76 +1178,28 @@ export function ChainRelayPanel({
             </label>
 
             {cdnEnabled && cdnEndpointId === "" ? (
-              <div style={cdnFieldsGridStyle}>
-                <label style={fieldLabelStyle}>
-                  Delivery domain
-                  <span style={{ fontSize: "12px", color: "#6b7280", fontWeight: 400 }}>
-                    HTTPS domain pointing to your CDN resource (e.g. cdn.example.com). Copy it from
-                    your CDN provider's resource / CNAME settings (Yandex Cloud CDN, Cloudflare, Gcore).
-                  </span>
-                  <input
-                    type="text"
-                    placeholder="cdn.example.com"
-                    value={cdnDomain}
-                    onChange={(e) => setCdnDomain(e.target.value)}
-                    style={inputStyle}
-                  />
-                </label>
-                <label style={fieldLabelStyle}>
-                  Provider
-                  <span style={{ fontSize: "12px", color: "#6b7280", fontWeight: 400 }}>
-                    Which CDN sits in front of your exit server's nginx. Determines provider-specific
-                    setup tips.
-                  </span>
-                  <select
-                    value={cdnProvider}
-                    onChange={(e) => setCdnProvider(e.target.value as "yandex-cdn" | "vk-cdn" | "custom")}
-                    style={inputStyle}
-                  >
-                    <option value="vk-cdn">VK CDN</option>
-                    <option value="yandex-cdn">Yandex CDN</option>
-                    <option value="custom">Custom CDN</option>
-                  </select>
-                </label>
-                <label style={fieldLabelStyle}>
-                  XHTTP path
-                  <span style={{ fontSize: "12px", color: "#6b7280", fontWeight: 400 }}>
-                    Secret URL path (e.g. /assets/v2/app). Must match the nginx location path on your
-                    exit server and the Xray XHTTP inbound (xray-cdn / custom CDN unit).
-                  </span>
-                  <input
-                    type="text"
-                    placeholder="/assets/v2/app"
-                    value={cdnPath}
-                    onChange={(e) => setCdnPath(e.target.value)}
-                    style={inputStyle}
-                  />
-                </label>
-              </div>
+              <CdnBypassChainEditor
+                entryProfileId={entryProfileId}
+                exitProfileId={exitProfileId}
+                exitLabel={exitLabel}
+                originHost={exitHost}
+                provider={cdnProvider}
+                onProviderChange={setCdnProvider}
+                deliveryDomain={cdnDomain}
+                onDeliveryDomainChange={setCdnDomain}
+                xhttpPath={cdnPath}
+                onXhttpPathChange={setCdnPath}
+                relayPairId={relayPairId}
+                showEdgeTokenReveal={Boolean(relay?.cdnFallbackEnabled)}
+                onAttachCdnEndpoint={(id) => {
+                  setCdnEndpointId(id);
+                  setCdnEnabled(true);
+                }}
+              />
             ) : !cdnEnabled ? (
               <p style={{ margin: 0, fontSize: "13px", color: "#6b7280" }}>
                 Off. Enable to add a whitelist bypass profile (VLESS XHTTP via CDN) to subscriptions.
               </p>
-            ) : null}
-
-            {cdnEnabled && cdnEndpointId === "" ? (
-              <details data-testid="cdn-setup-guide" style={{ fontSize: "13px", color: "#374151", background: "#f9fafb", border: "1px solid #e5e7eb", borderRadius: "10px", padding: "10px 12px" }}>
-                <summary style={{ cursor: "pointer", fontWeight: 600 }}>Where to get these values?</summary>
-                <ol style={{ margin: "8px 0 0", paddingLeft: "20px", display: "grid", gap: "6px" }}>
-                  <li>
-                    Create a CDN resource whose origin is your exit server on HTTPS 443, then copy its
-                    delivery domain (e.g. cdn.example.com) into <strong>Delivery domain</strong>.
-                  </li>
-                  <li>
-                    Use the same <strong>XHTTP path</strong> (e.g. /assets/v2/app) as the nginx
-                    location on the exit server and the Xray XHTTP inbound.
-                  </li>
-                  <li>
-                    Click <strong>Save CDN settings</strong>, then <strong>Apply chain</strong> so the
-                    whitelist bypass profile is included in subscriptions.
-                  </li>
-                </ol>
-              </details>
             ) : null}
 
             {cdnEnabled && cdnEndpointId !== "" ? (

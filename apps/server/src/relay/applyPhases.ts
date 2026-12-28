@@ -24,6 +24,7 @@ import {
   BACKBONE_LADDER_PATH,
   XRAY_BACKBONE_EXIT_SYSTEMD_UNIT,
 } from "./xrayTieredBackbone/constants";
+import { buildCdnNginxDeletionShell } from "./cdnFallback/nginxMerge";
 
 export type RelayApplyPhase = {
   id: string;
@@ -46,6 +47,7 @@ export type RelayApplyPhaseOpts = {
   dockerE2e?: boolean;
   changedPaths?: Set<string>;
   desiredPaths?: Set<string>;
+  deletedPaths?: Set<string>;
   backboneActive?: "v4" | "v6";
   healthProbe?: { entryIpv4: string; entryIpv6?: string; controlPort: number };
   cdnPrereqs?: CdnApplyPrereqs;
@@ -163,6 +165,11 @@ ${wantNft ? "command -v nft >/dev/null" : ""}
 }
 
 function hasChanged(opts: RelayApplyPhaseOpts, matchers: (p: string) => boolean): boolean {
+  if (opts.deletedPaths) {
+    for (const p of opts.deletedPaths) {
+      if (matchers(p)) return true;
+    }
+  }
   if (!opts.changedPaths || opts.changedPaths.size === 0) return true;
   for (const p of opts.changedPaths) {
     if (matchers(p)) return true;
@@ -512,6 +519,16 @@ if [ -x /usr/local/bin/vpn-subs-build-exit ]; then
 fi
 `,
     });
+  }
+  if (opts.deletedPaths && opts.deletedPaths.size > 0) {
+    const delScript = buildCdnNginxDeletionShell([...opts.deletedPaths]);
+    if (delScript.trim()) {
+      phases.push({
+        id: "cdn_nginx_delete",
+        title: "Remove stale managed CDN nginx configs",
+        script: delScript,
+      });
+    }
   }
   if (hasChanged(opts, (p) => p.includes("nginx") && p.endsWith(".conf"))) {
     const desired = opts.desiredPaths ?? new Set<string>();

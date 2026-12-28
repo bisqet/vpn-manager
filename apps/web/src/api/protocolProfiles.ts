@@ -7,7 +7,12 @@ export type ProtocolProfileCatalogEntry = {
   transport: string;
   defaultPorts: number[];
   role: string;
-  chains: Array<{ id: number; name: string }>;
+  chains: Array<{
+    id: number;
+    name: string;
+    cdnDeliveryDomain?: string | null;
+    cdnProviderLabel?: string | null;
+  }>;
   health: {
     probeOk24h: number;
     probeFail24h: number;

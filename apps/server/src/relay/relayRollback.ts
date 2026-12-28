@@ -3,10 +3,13 @@ import {
   buildRollbackScript,
   entryNginxPathsChanged,
   exitNginxPathsChanged,
+  relayNginxConfPathsChanged,
+  entryRelayUnitNames,
   entryRelayUnitNamesForContext,
-  entryRestartUnitsForChangedPaths,
-  exitRelayUnitNamesForContext,
+  exitRelayUnitNames,
   exitRestartUnitsForChangedPaths,
+  exitRelayUnitNamesForContext,
+  entryRestartUnitsForChangedPaths,
   relayBackupPathsForSide,
   rollbackStackRestartUnits,
 } from "./relayApplyPaths";
@@ -27,6 +30,8 @@ export function buildRelayRollbackScript(
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
   opts?: {
+    /** Paths backed up for this apply (includes CDN nginx); overrides default relayBackupPathsForSide list. */
+    backupPaths?: string[];
     createdPaths?: string[];
     dockerE2e?: boolean;
     changedPaths?: Set<string>;
@@ -37,7 +42,10 @@ export function buildRelayRollbackScript(
   },
 ): string {
   const renderCtx = opts?.renderCtx;
-  const paths = relayBackupPathsForSide(side, config, secrets, renderCtx);
+  const paths =
+    opts?.backupPaths && opts.backupPaths.length > 0
+      ? [...new Set(opts.backupPaths)]
+      : relayBackupPathsForSide(side, config, secrets, renderCtx);
   const dockerE2e = opts?.dockerE2e ?? config.relayE2eDockerMode === true;
   const changed = opts?.changedPaths ?? new Set<string>();
   const xrayTieredBackbone = opts?.xrayTieredBackbone ?? usesXrayTieredBackbone(config);
@@ -75,15 +83,23 @@ export function buildRelayRollbackScript(
     : buildRestartUnitsShell(restarted, { daemonReload: false, skipMissingUnits: true });
   const unitNames =
     side === "entry"
-      ? entryRelayUnitNamesForContext(renderCtx)
-      : exitRelayUnitNamesForContext(renderCtx, config);
-  const nginxReload =
-    side === "entry"
-      ? entryNginxPathsChanged(changed) || manualIsolatedRollback
-      : manualIsolatedRollback ||
-        (renderCtx && isTieredIsolatedPair(config)
-          ? exitNginxPathsChanged(changed)
-          : false);
+      ? renderCtx
+        ? entryRelayUnitNamesForContext(renderCtx)
+        : entryRelayUnitNames()
+      : renderCtx
+        ? exitRelayUnitNamesForContext(renderCtx, config)
+        : exitRelayUnitNames();
+  const manualRollback = opts == null || !("changedPaths" in opts);
+  const nginxReload: boolean | "manifest" =
+    manualRollback || manualIsolatedRollback
+      ? "manifest"
+      : side === "entry"
+        ? entryNginxPathsChanged(changed)
+        : relayNginxConfPathsChanged(changed) ||
+          paths.some(
+            (p) => p.startsWith("/etc/nginx/conf.d/vpn-manager-cdn") && p.endsWith(".conf"),
+          ) ||
+          (renderCtx && isTieredIsolatedPair(config) ? exitNginxPathsChanged(changed) : false);
   let script = buildRollbackScript(stamp, paths, units, {
     createdPaths: opts?.createdPaths,
     unitNames,

@@ -50,6 +50,7 @@ import { renderBootstrapDepsScript, renderStageCodeFromArchiveScript } from "./p
 import { resolveProfileSshConnection } from "./profileSshConn";
 import { execSshWithMgmtTunnelFallback } from "../vpn/mgmtTunnelTransport";
 import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
+import { formatSshErrorMessage, isTransientSshTransportError } from "../vpn/sshTransportErrors";
 import { panelTransferJobBusy } from "./panelTransferJobs";
 
 const DEFAULT_APP_PORT = 3000;
@@ -71,6 +72,43 @@ async function remoteExec(
 ) {
   const res = await execSshWithMgmtTunnelFallback(deps.sshExec, ssh, { remoteScript, timeoutMs });
   return { exitCode: res.code, stdout: res.stdout, stderr: res.stderr };
+}
+
+const STANDBY_SYNC_MACHINE_ID_TIMEOUT_MS = 15_000;
+const STANDBY_SYNC_MACHINE_ID_ATTEMPTS = 3;
+const STANDBY_SYNC_MACHINE_ID_BACKOFF_MS = 400;
+
+async function sleepMs(ms: number): Promise<void> {
+  await new Promise<void>((r) => setTimeout(r, ms));
+}
+
+async function remoteExecMachineIdWithRetry(
+  deps: PanelTransferDeps,
+  ssh: ProfileSshTarget,
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  const remoteScript = `cat /etc/machine-id 2>/dev/null || echo`;
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= STANDBY_SYNC_MACHINE_ID_ATTEMPTS; attempt++) {
+    try {
+      return await remoteExec(deps, ssh, remoteScript, STANDBY_SYNC_MACHINE_ID_TIMEOUT_MS);
+    } catch (err) {
+      lastErr = err;
+      const msg = formatSshErrorMessage(err);
+      const retry = attempt < STANDBY_SYNC_MACHINE_ID_ATTEMPTS && isTransientSshTransportError(msg);
+      if (!retry) throw err;
+      await sleepMs(STANDBY_SYNC_MACHINE_ID_BACKOFF_MS * attempt);
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error(formatSshErrorMessage(lastErr));
+}
+
+/** Milliseconds to wait after the last sync attempt before running another scheduled sync. */
+export function standbySyncCooldownMs(row: ReturnType<typeof getPanelControlPlane>): number {
+  const intervalMin = row.standby_sync_interval_min ?? 15;
+  if (row.last_standby_sync_status === "error") {
+    return Math.min(5, intervalMin) * 60_000;
+  }
+  return intervalMin * 60_000;
 }
 
 export type StandbySyncDeps = PanelTransferDeps;
@@ -394,7 +432,7 @@ export async function syncStandbySnapshotOnce(
 
   try {
     const ssh = await resolveProfileSshConnection(db, deps.masterKey, row.standby_target_profile_id);
-    const localMachine = await remoteExec(deps, ssh, `cat /etc/machine-id 2>/dev/null || echo`, 15_000);
+    const localMachine = await remoteExecMachineIdWithRetry(deps, ssh);
     const localIdRes = await deps.localExec({ cmd: ["cat", "/etc/machine-id"], timeoutMs: 5_000 });
     if (
       localMachine.stdout.trim() &&
@@ -732,10 +770,10 @@ export function startStandbySyncScheduler(db: Database, deps: StandbySyncDeps): 
     if (!isPrimaryPanel(db)) return;
     const row = getPanelControlPlane(db);
     if (row.standby_target_profile_id == null) return;
-    const intervalMin = row.standby_sync_interval_min ?? 15;
+    const cooldownMs = standbySyncCooldownMs(row);
     if (row.last_standby_sync_at) {
       const last = Date.parse(row.last_standby_sync_at.endsWith("Z") ? row.last_standby_sync_at : `${row.last_standby_sync_at}Z`);
-      if (Number.isFinite(last) && Date.now() - last < intervalMin * 60_000) {
+      if (Number.isFinite(last) && Date.now() - last < cooldownMs) {
         return;
       }
     }

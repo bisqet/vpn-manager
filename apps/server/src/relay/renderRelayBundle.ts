@@ -218,7 +218,10 @@ export function renderExitRelayFiles(
   files[exitSyncKey] = `${secrets.subscriptionSyncKey}\n`;
   Object.assign(
     files,
-    filterSkippedPaths(config, renderExitProvisionExtras(config, secrets, [], opts, pathCtx)),
+    filterSkippedPaths(
+      config,
+      renderExitProvisionExtras(config, secrets, [], opts, pathCtx),
+    ),
   );
   return { files };
 }

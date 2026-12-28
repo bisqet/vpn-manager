@@ -25,6 +25,7 @@ import { startStabilityMonitor } from "./monitoring/stabilityMonitor";
 import { startTrafficStatsCollector } from "./relay/relayTrafficCollector";
 import { relayRoutes } from "./routes/relay";
 import { cdnEndpointsRoutes } from "./routes/cdnEndpoints";
+import { cdnDomainsRoutes } from "./routes/cdnDomains";
 import { observabilityRoutes } from "./routes/observability";
 import { protocolProfilesRoutes } from "./routes/protocolProfiles";
 import { startChainSegmentCollector } from "./observability/chainSegmentCollector";
@@ -35,6 +36,7 @@ import { isPrimaryPanel } from "./panel/controlPlaneDb";
 import { defaultPanelTransferDeps } from "./panel/panelTransfer";
 import { buildCopyFileToRemoteViaSsh } from "./panel/panelTransferCopy";
 import { startPanelFenceScheduler } from "./panel/panelFenceScheduler";
+import { prunePreSwapDbBackups } from "./panel/panelDbSwap";
 import { startStandbySyncScheduler } from "./panel/standbySync";
 import { buildSshExecUsingSpawn } from "./vpn/sshExec";
 import type { SshExecFn } from "./vpn/sshExec";
@@ -121,6 +123,7 @@ export function createApp(
       sshExec: options?.relay?.sshExec,
     }),
   );
+  authed.route("/cdn-domains", cdnDomainsRoutes(db));
   authed.route(
     "/users",
     usersRoutes(db, {
@@ -218,6 +221,7 @@ function getServerState() {
 
   const env = loadEnv();
   const db = openDatabase(env.databasePath, env.masterKey);
+  prunePreSwapDbBackups(env.databasePath);
   ensureAutoWebBasePath(db);
   const appSettings = getAppSettings(db);
   const security = resolveSecurityConfig(db);

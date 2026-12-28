@@ -10,6 +10,10 @@ import {
   type ChainWritePayload,
 } from "../api/chains";
 import {
+  CdnBypassChainEditor,
+  newRandomCdnXhttpPath,
+} from "../components/CdnBypassChainEditor";
+import {
   ChainRelayPanel,
   statusBadgeInfo,
 } from "../components/ChainRelayPanel";
@@ -160,6 +164,7 @@ function deleteChain(id: number, cleanupServers: boolean) {
 function ensureChainRelay(
   chainId: number,
   body: {
+    cdnEndpointId?: number | null;
     cdnFallback?: {
       enabled: boolean;
       provider?: "yandex-cdn" | "vk-cdn" | "custom";
@@ -292,15 +297,19 @@ export default function ChainsPage() {
   const [chainName, setChainName] = useState("");
   const [hopRows, setHopRows] = useState<HopRow[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
+  const [relayPanelAlert, setRelayPanelAlert] = useState<string | null>(null);
   const userRequestedCreateRef = useRef(false);
   const hasInitializedSelectionRef = useRef(false);
   const editorLoadedTargetRef = useRef<string | null>(null);
   const createHopsUserEditedRef = useRef(false);
   const kindsUserTouchedRef = useRef(false);
   const [createCdnEnabled, setCreateCdnEnabled] = useState(false);
-  const [createCdnProvider, setCreateCdnProvider] = useState<"yandex-cdn" | "vk-cdn" | "custom">("vk-cdn");
+  const [createCdnProvider, setCreateCdnProvider] = useState<"yandex-cdn" | "vk-cdn" | "custom">(
+    "yandex-cdn",
+  );
   const [createCdnDomain, setCreateCdnDomain] = useState("");
-  const [createCdnPath, setCreateCdnPath] = useState("/assets/v2/feed");
+  const [createCdnPath, setCreateCdnPath] = useState(() => newRandomCdnXhttpPath());
+  const [createCdnEndpointId, setCreateCdnEndpointId] = useState<number | null>(null);
 
   const profiles = profilesQuery.data ?? EMPTY_VPN_PROFILES;
   const chains = chainsQuery.data ?? EMPTY_CHAINS;
@@ -308,6 +317,24 @@ export default function ChainsPage() {
     editorState.mode === "view" || editorState.mode === "edit"
       ? chains.find((chain) => chain.id === editorState.chainId) ?? null
       : null;
+
+  const createHopProfileIds = useMemo(() => {
+    if (hopRows.length !== 2) {
+      return { entryProfileId: null as number | null, exitProfileId: null as number | null };
+    }
+    const entryId = Number(hopRows[0]?.vpnProfileId);
+    const exitId = Number(hopRows[1]?.vpnProfileId);
+    return {
+      entryProfileId: Number.isInteger(entryId) && entryId > 0 ? entryId : null,
+      exitProfileId: Number.isInteger(exitId) && exitId > 0 ? exitId : null,
+    };
+  }, [hopRows]);
+
+  const createExitHost = useMemo(() => {
+    const exitId = createHopProfileIds.exitProfileId;
+    if (exitId == null) return "";
+    return profiles.find((p) => p.id === exitId)?.host ?? "";
+  }, [createHopProfileIds.exitProfileId, profiles]);
 
   const syncChainQueryParam = useCallback(
     (chainId: number | null) => {
@@ -650,6 +677,7 @@ export default function ChainsPage() {
     userRequestedCreateRef.current = false;
     setEditorState({ mode: "view", chainId: chain.id });
     syncChainQueryParam(chain.id);
+    setRelayPanelAlert(null);
   }
 
   function handleChainCardBackgroundClick(chain: Chain) {
@@ -765,6 +793,7 @@ export default function ChainsPage() {
     setHopRows(chainHopRowsFromChain(chain));
     applyDraftEnabledKindsForChain(chain);
     setFormError(null);
+    setRelayPanelAlert(null);
   }
 
   function fillDefaultCreateHopRows() {
@@ -805,7 +834,9 @@ export default function ChainsPage() {
     setChainName("");
     setCreateCdnEnabled(false);
     setCreateCdnDomain("");
-    setCreateCdnPath("/assets/v2/feed");
+    setCreateCdnProvider("yandex-cdn");
+    setCreateCdnPath(newRandomCdnXhttpPath());
+    setCreateCdnEndpointId(null);
     if (catalogKindIds.length > 0) {
       setDraftEnabledKinds(new Set(catalogKindIds));
     } else {
@@ -837,9 +868,12 @@ export default function ChainsPage() {
     resetCreateDraftKinds();
     setEditorState({ mode: "create" });
     syncChainQueryParam(null);
+    setRelayPanelAlert(null);
     setCreateCdnEnabled(false);
     setCreateCdnDomain("");
-    setCreateCdnPath("/assets/v2/feed");
+    setCreateCdnProvider("yandex-cdn");
+    setCreateCdnPath(newRandomCdnXhttpPath());
+    setCreateCdnEndpointId(null);
   }
 
   function markCreateHopsEdited() {
@@ -886,6 +920,7 @@ export default function ChainsPage() {
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setFormError(null);
+    setRelayPanelAlert(null);
 
     const result = validateChain(chainName, hopRows);
     if (hasValidationError(result)) {
@@ -908,28 +943,45 @@ export default function ChainsPage() {
     };
 
     if (editorState.mode === "create") {
-      if (result.payload.vpnProfileIds.length === 2 && createCdnEnabled && !createCdnDomain.trim()) {
+      if (
+        result.payload.vpnProfileIds.length === 2 &&
+        createCdnEnabled &&
+        createCdnEndpointId == null &&
+        !createCdnDomain.trim()
+      ) {
         setFormError("Delivery domain is required when Whitelist / CDN bypass is enabled.");
         return;
       }
       const created = await createMutation.mutateAsync(savePayload);
       let nextChain = created;
       if (result.payload.vpnProfileIds.length === 2) {
-        const ensured = await ensureChainRelay(
-          created.id,
-          createCdnEnabled
-            ? {
-                cdnFallback: {
-                  enabled: true,
-                  provider: createCdnProvider,
-                  deliveryDomain: createCdnDomain.trim(),
-                  xhttpPath: createCdnPath.trim() || "/assets/v2/feed",
-                },
-              }
-            : {},
-        );
-        nextChain = ensured.chain;
-        await queryClient.invalidateQueries({ queryKey: chainsQueryKey });
+        const relayBody =
+          createCdnEndpointId != null
+            ? { cdnEndpointId: createCdnEndpointId, cdnFallback: { enabled: false as const } }
+            : createCdnEnabled
+              ? {
+                  cdnFallback: {
+                    enabled: true as const,
+                    provider: createCdnProvider,
+                    deliveryDomain: createCdnDomain.trim(),
+                    xhttpPath: createCdnPath.trim() || newRandomCdnXhttpPath(),
+                  },
+                }
+              : {};
+        try {
+          const ensured = await ensureChainRelay(created.id, relayBody);
+          nextChain = ensured.chain;
+          await queryClient.invalidateQueries({ queryKey: chainsQueryKey });
+          await queryClient.invalidateQueries({ queryKey: ["cdn-domains"] });
+        } catch (err) {
+          await queryClient.invalidateQueries({ queryKey: chainsQueryKey });
+          userRequestedCreateRef.current = false;
+          loadChainIntoEditor(created);
+          setRelayPanelAlert(
+            `Chain created, but CDN settings were not saved: ${getErrorMessage(err)}`,
+          );
+          return;
+        }
       }
       userRequestedCreateRef.current = false;
       openChainInViewAfterSave(nextChain);
@@ -1191,6 +1243,12 @@ export default function ChainsPage() {
         )}
       </section>
 
+      {relayPanelAlert ? (
+        <div style={{ ...errorStyle, marginBottom: "12px" }} role="alert" data-testid="relay-panel-alert">
+          {relayPanelAlert}
+        </div>
+      ) : null}
+
       {isViewMode && selectedChain ? (
         <ChainDetailsHeader
           chain={selectedChain}
@@ -1209,6 +1267,11 @@ export default function ChainsPage() {
           hopCount={selectedChain.hops.length}
           entryLabel={sortedHopsForDiagram[0]?.label ?? "Entry"}
           exitLabel={sortedHopsForDiagram[1]?.label ?? "Exit"}
+          entryProfileId={sortedHopsForDiagram[0]?.vpnProfileId ?? null}
+          exitProfileId={sortedHopsForDiagram[1]?.vpnProfileId ?? null}
+          exitHost={
+            profiles.find((p) => p.id === sortedHopsForDiagram[1]?.vpnProfileId)?.host ?? ""
+          }
           relay={selectedChain.relay}
           viewMode={isViewMode}
           onChainUpdated={async () => {
@@ -1376,48 +1439,29 @@ export default function ChainsPage() {
                 Whitelist / CDN bypass — optional
               </label>
               {createCdnEnabled ? (
-                <div
-                  style={{
-                    display: "grid",
-                    gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
-                    gap: "10px",
+                <CdnBypassChainEditor
+                  entryProfileId={createHopProfileIds.entryProfileId}
+                  exitProfileId={createHopProfileIds.exitProfileId}
+                  exitLabel={
+                    profiles.find((p) => p.id === createHopProfileIds.exitProfileId)?.label ??
+                    "this exit"
+                  }
+                  originHost={createExitHost}
+                  provider={createCdnProvider}
+                  onProviderChange={setCreateCdnProvider}
+                  deliveryDomain={createCdnDomain}
+                  onDeliveryDomainChange={setCreateCdnDomain}
+                  xhttpPath={createCdnPath}
+                  onXhttpPathChange={setCreateCdnPath}
+                  createFormMode
+                  attachedCdnEndpointId={createCdnEndpointId}
+                  onAttachCdnEndpoint={(id) => {
+                    setCreateCdnEndpointId(id);
+                    setCreateCdnEnabled(true);
                   }}
-                >
-                  <label style={labelStyle}>
-                    Delivery domain
-                    <input
-                      type="text"
-                      placeholder="cdn.example.com"
-                      value={createCdnDomain}
-                      onChange={(e) => setCreateCdnDomain(e.target.value)}
-                      style={inputStyle}
-                    />
-                  </label>
-                  <label style={labelStyle}>
-                    Provider
-                    <select
-                      value={createCdnProvider}
-                      onChange={(e) =>
-                        setCreateCdnProvider(e.target.value as "yandex-cdn" | "vk-cdn" | "custom")
-                      }
-                      style={selectStyle}
-                    >
-                      <option value="vk-cdn">VK CDN</option>
-                      <option value="yandex-cdn">Yandex CDN</option>
-                      <option value="custom">Custom CDN</option>
-                    </select>
-                  </label>
-                  <label style={labelStyle}>
-                    XHTTP path
-                    <input
-                      type="text"
-                      placeholder="/assets/v2/feed"
-                      value={createCdnPath}
-                      onChange={(e) => setCreateCdnPath(e.target.value)}
-                      style={inputStyle}
-                    />
-                  </label>
-                </div>
+                  onClearCdnEndpoint={() => setCreateCdnEndpointId(null)}
+                  disabled={isSaving}
+                />
               ) : null}
             </div>
           ) : null}

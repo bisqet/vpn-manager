@@ -111,6 +111,52 @@ describe("relay API", () => {
     expect(exitSystemd?.script).toContain("systemctl stop 'vpn-fast.service'");
   });
 
+  test("PATCH cdn-fallback with null disables CDN", async () => {
+    const app = createApp(db, { masterKey, staticDir: null });
+    const row = db.query<{ id: number }, []>("SELECT id FROM relay_pairs LIMIT 1").get();
+    if (!row) throw new Error("expected relay pair from prior test");
+    const enableRes = await app.request(`/api/relay-pairs/${row.id}/cdn-fallback`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: `${SESSION_COOKIE}=session-token`,
+      },
+      body: JSON.stringify({
+        cdnFallback: {
+          enabled: true,
+          deliveryDomain: "cdn-disable-test.example",
+          xhttpPath: "/assets/v2/abcd1234",
+          provider: "yandex-cdn",
+        },
+      }),
+    });
+    expect(enableRes.status).toBe(200);
+    const afterEnable = db
+      .query<{ config_json: string }, [number]>("SELECT config_json FROM relay_pairs WHERE id = ?")
+      .get(row.id)!;
+    expect(
+      (JSON.parse(afterEnable.config_json) as { cdnFallback?: { enabled: boolean } }).cdnFallback
+        ?.enabled,
+    ).toBe(true);
+
+    const patchRes = await app.request(`/api/relay-pairs/${row.id}/cdn-fallback`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: `${SESSION_COOKIE}=session-token`,
+      },
+      body: JSON.stringify({ cdnFallback: null }),
+    });
+    expect(patchRes.status).toBe(200);
+    const stored = db
+      .query<{ config_json: string }, [number]>("SELECT config_json FROM relay_pairs WHERE id = ?")
+      .get(row.id)!;
+    const storedConfig = JSON.parse(stored.config_json) as {
+      cdnFallback?: { enabled: boolean };
+    };
+    expect(storedConfig.cdnFallback?.enabled).toBe(false);
+  });
+
   test("exit-panel-credentials stores panel secrets after login", async () => {
     const origFetch = globalThis.fetch;
     globalThis.fetch = async (input, init) => {

@@ -33,6 +33,8 @@ export const cdnFallbackEndpointSchema = z.object({
   nginxConfName: z.string().regex(/^[a-zA-Z0-9_.-]+$/).default("vpn-manager-cdn-origin.conf"),
   skipNginxOrigin: z.boolean().default(false),
   skipXrayService: z.boolean().default(false),
+  /** When true, probe/quota paths are per-service (second+ CDN pair on an exit). */
+  scopedHostFiles: z.boolean().optional(),
 });
 
 export type CdnFallbackEndpoint = z.infer<typeof cdnFallbackEndpointSchema>;

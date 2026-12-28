@@ -791,6 +791,13 @@ export type ChainTeardownScriptExtras = {
 /**
  * Generates an idempotent bash script to tear down ONLY one chain's Entry or Exit artifacts.
  */
+export type ChainTeardownScriptExtras = {
+  /** Inserted on exit side before nginx cleanup (e.g. managed CDN nginx rewrite). */
+  exitAppendShell?: string;
+  /** Nginx conf paths handled by exitAppendShell — omit from generic nginx cleanup. */
+  skipNginxPaths?: string[];
+};
+
 export function buildChainTeardownScript(
   config: RelayPairConfig | null | undefined,
   side: TeardownSide,
