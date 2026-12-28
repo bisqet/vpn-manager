@@ -34,6 +34,7 @@ const FREE_VLESS_GRPC_SERVICE = "vpnmgr-backbone-grpc";
 
 type BackboneRenderOpts = {
   tier2?: Tier2TlsPlan | null;
+  freeTls?: Tier2TlsPlan | null;
   activeTier?: BackboneTierId;
   effectiveBackboneMode?: EffectiveBackboneNetworkMode;
   freeTlsTiersEnabled?: boolean;
@@ -319,7 +320,8 @@ export function renderEntryBackboneXray(
   const ssPassword = backboneSs2022PasswordFromSyncKey(secrets.subscriptionSyncKey);
   const reality = secrets.panelRealityByTag?.[REALITY_BACKBONE_TAG];
   const ladder = resolveBackboneLadder(config, opts);
-  const freeTlsName = freeVlessTlsServerName(config, opts.tier2 ?? null);
+  const freeTlsPlan = opts.freeTls ?? opts.tier2 ?? null;
+  const freeTlsName = freeVlessTlsServerName(config, freeTlsPlan);
 
   const needsReality =
     ladderHas(ladder, "tier1-reality") ||
@@ -378,12 +380,13 @@ export function renderEntryBackboneXray(
   const probeInbounds = probeTiers.flatMap((tier) => {
     const num = tierProbeNumber(tier);
     const inbound = probeInboundTag(tier);
-    if (num == null || !inbound) return [];
+    const probePort = num != null ? layout.tierProbePorts[num as TierProbePort] : undefined;
+    if (num == null || !inbound || probePort == null) return [];
     return [
       {
         tag: inbound,
         listen: "127.0.0.1",
-        port: layout.tierProbePorts[num as TierProbePort],
+        port: probePort,
         protocol: "socks",
         settings: { auth: "noauth", udp: true },
       },
@@ -495,10 +498,11 @@ export function renderExitBackboneXray(
   const ssPassword = backboneSs2022PasswordFromSyncKey(secrets.subscriptionSyncKey);
   const reality = secrets.panelRealityByTag?.[REALITY_BACKBONE_TAG];
   const tier2Plan = opts.tier2;
+  const freeTlsPlan = opts.freeTls ?? opts.tier2 ?? null;
   const ladder = resolveBackboneLadder(config, opts);
   const tier5Enabled = ladderHas(ladder, "tier5-reverse");
-  const freeTlsName = freeVlessTlsServerName(config, tier2Plan ?? null);
-  const freeTlsCerts = freeVlessTlsCertFiles(tier2Plan ?? null, layout.exitEtc);
+  const freeTlsName = freeVlessTlsServerName(config, freeTlsPlan);
+  const freeTlsCerts = freeVlessTlsCertFiles(freeTlsPlan, layout.exitEtc);
 
   const needsReality =
     ladderHas(ladder, "tier1-reality") ||

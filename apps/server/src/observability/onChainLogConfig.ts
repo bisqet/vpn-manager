@@ -1,5 +1,5 @@
 /**
- * Embed stdout access/error logging for on-chain observability (journald only, no extra files).
+ * Embed stdout access/error logging for on-chain observability (journald via empty paths).
  */
 
 export function mergeXrayOnChainObservabilityLog(xray: Record<string, unknown>): Record<string, unknown> {
@@ -10,9 +10,8 @@ export function mergeXrayOnChainObservabilityLog(xray: Record<string, unknown>):
       : {};
   next.log = {
     ...existing,
-    // "-" is stdout/stderr plumbing compatible with `xray run -test` and systemd journal.
-    access: "-",
-    error: "-",
+    access: "",
+    error: "",
     loglevel: typeof existing.loglevel === "string" ? existing.loglevel : "warning",
   };
   return next;
