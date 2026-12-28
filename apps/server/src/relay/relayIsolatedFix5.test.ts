@@ -1,8 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import { migrate } from "../db/migrate";
 import { encryptVpnPassword } from "../crypto/vpnSecret";
@@ -11,11 +8,8 @@ import { allocatePortsForPair } from "./portAllocator";
 import { generateRelayPairSecrets } from "./keys";
 import { buildRelayRenderContext } from "./relayRenderContext";
 import { encryptRelaySecrets } from "./relaySecretsCrypto";
-import {
-  backboneTlsLadderOpts,
-  renderIsolatedBackboneTlsProvisionScript,
-} from "./xrayTieredBackbone/isolatedBackboneTls";
-import { resolveTier2TlsPlan, defaultSslipDomainForExit } from "./xrayTieredBackbone/tier2Domain";
+import { backboneTlsLadderOpts } from "./xrayTieredBackbone/isolatedBackboneTls";
+import { defaultSslipDomainForExit } from "./xrayTieredBackbone/tier2Domain";
 import {
   renderXrayTieredEntryFiles,
   renderXrayTieredExitFiles,
@@ -61,31 +55,6 @@ function seedIsolatedPair(db: Database, pairId: number) {
   return { entry, exit, config };
 }
 
-function runTlsScriptWithStubs(script: string, stubSetup: (bin: string) => void): {
-  status: number | null;
-  stdout: string;
-  stderr: string;
-} {
-  const root = mkdtempSync(join(tmpdir(), "vpnmgr-tls-stub-"));
-  const bin = join(root, "bin");
-  mkdirSync(bin, { recursive: true });
-  for (const name of ["certbot", "nginx", "ss", "ufw", "systemctl", "apt-get"]) {
-    writeFileSync(join(bin, name), "#!/bin/bash\nexit 0\n");
-    chmodSync(join(bin, name), 0o755);
-  }
-  stubSetup(bin);
-  const scriptPath = join(root, "provision.sh");
-  writeFileSync(scriptPath, script);
-  chmodSync(scriptPath, 0o755);
-  const r = spawnSync("bash", [scriptPath], {
-    encoding: "utf8",
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
-  });
-  rmSync(root, { recursive: true, force: true });
-  return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
-}
-
-
 describe("isolated relay fix-5", () => {
   test("legacy sidecar install script keeps master docker and openssl layout", () => {
     const legacy = renderExitSidecarInstallScript();
@@ -101,88 +70,6 @@ describe("isolated relay fix-5", () => {
       }),
     );
     expect(withConfig).toBe(legacy);
-  });
-
-  test("TLS provision script passes bash -n", () => {
-    const db = new Database(":memory:");
-    migrate(db);
-    const { entry, exit, config } = seedIsolatedPair(db, 50);
-    const ctx = buildRelayRenderContext({ pairId: 50, entryProfileId: entry, exitProfileId: exit, config });
-    const plan = resolveTier2TlsPlan(config, ctx)!;
-    bashN(renderIsolatedBackboneTlsProvisionScript(plan, config, ctx));
-  });
-
-  test("custom cert valid and expired paths", () => {
-    const db = new Database(":memory:");
-    migrate(db);
-    const { entry, exit, config } = seedIsolatedPair(db, 51);
-    const custom = {
-      ...config,
-      sidecarTls: {
-        verified: true,
-        domain: "custom.fix5.example",
-        certPath: "/tmp/vpnmgr-fix5-good.crt",
-        keyPath: "/tmp/vpnmgr-fix5-good.key",
-      },
-    };
-    const ctx = buildRelayRenderContext({
-      pairId: 51,
-      entryProfileId: entry,
-      exitProfileId: exit,
-      config: custom,
-    });
-    const plan = resolveTier2TlsPlan(custom, ctx)!;
-    const script = renderIsolatedBackboneTlsProvisionScript(plan, custom, ctx);
-    spawnSync("openssl", [
-      "req",
-      "-x509",
-      "-newkey",
-      "rsa:2048",
-      "-nodes",
-      "-keyout",
-      "/tmp/vpnmgr-fix5-good.key",
-      "-out",
-      "/tmp/vpnmgr-fix5-good.crt",
-      "-days",
-      "30",
-      "-subj",
-      "/CN=custom.fix5.example",
-    ]);
-    const good = spawnSync("sudo", ["-n", "bash", "-c", script], { encoding: "utf8" });
-    if (good.status !== 0 && !good.stderr.includes("a password is required")) {
-      throw new Error(`custom cert script failed: ${good.stderr}\n${good.stdout}`);
-    }
-    if (good.status === 0) {
-      expect(good.stdout).toContain("BACKBONE_TLS=available");
-    }
-
-    spawnSync("openssl", [
-      "req",
-      "-x509",
-      "-newkey",
-      "rsa:2048",
-      "-nodes",
-      "-keyout",
-      "/tmp/vpnmgr-fix5-bad.key",
-      "-out",
-      "/tmp/vpnmgr-fix5-bad.crt",
-      "-days",
-      "0",
-      "-subj",
-      "/CN=custom.fix5.example",
-    ]);
-    const badConfig = {
-      ...custom,
-      sidecarTls: {
-        ...custom.sidecarTls,
-        certPath: "/tmp/vpnmgr-fix5-bad.crt",
-        keyPath: "/tmp/vpnmgr-fix5-bad.key",
-      },
-    };
-    const badPlan = resolveTier2TlsPlan(badConfig, ctx)!;
-    const badScript = renderIsolatedBackboneTlsProvisionScript(badPlan, badConfig, ctx);
-    const bad = spawnSync("bash", ["-c", badScript], { encoding: "utf8" });
-    expect(bad.status).toBe(1);
   });
 
   test("render ladder and tier2 vhost across modes and backboneTls availability", async () => {

@@ -11,6 +11,7 @@ import {
 import { renderTransactionalNginxSnippetRemoveScript } from "./relayNginxTransactional";
 import {
   backboneUfwCommentTag,
+  isolatedAcmeUfwTag,
   renderIsolatedUfwDeleteByExactTagShell,
 } from "./isolatedRelayFirewall";
 import { isIsolatedRelayPair, tieredIsolatedSkipsRuexit } from "./isolatedRelay";
@@ -375,7 +376,10 @@ function isolatedPlanForSide(
           `Flush isolated iptables chain ${paths.iptablesChain}`,
           `Remove UFW rules tagged ${paths.ufwCommentTag}`,
           ...(scope.includeSharedBackbone
-            ? [`Remove UFW rules tagged ${backboneUfwCommentTag(bbNs, "exit")}`]
+            ? [
+                `Remove UFW rules tagged ${backboneUfwCommentTag(bbNs, "exit")}`,
+                `Remove UFW rules tagged ${isolatedAcmeUfwTag(bbNs)}`,
+              ]
             : []),
           ...(isolatedPorts.length > 0
             ? [`Close allocated exit ports: ${isolatedPorts.map((p) => `${p.port}/${p.proto}`).join(", ")}`]
@@ -633,6 +637,7 @@ function buildIsolatedFirewallCleanupShell(opts: {
   if (includeBb) {
     const bbTag = backboneUfwCommentTag(bbNs, opts.side);
     if (bbTag !== paths.ufwCommentTag) ufwTags.push(bbTag);
+    if (opts.side === "exit") ufwTags.push(isolatedAcmeUfwTag(bbNs));
   }
 
   if (opts.side === "exit") {

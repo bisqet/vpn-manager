@@ -61,7 +61,7 @@ describe("isolated relay fix-4", () => {
       config,
     });
     const plan = resolveTier2TlsPlan(config, ctx)!;
-    bashN(renderIsolatedBackboneTlsProvisionScript(plan, config, ctx));
+    bashN(renderIsolatedBackboneTlsProvisionScript(plan, config, ctx, { effectiveBackboneMode: "censored" }));
   });
 
   test("parse backbone TLS stdout markers", () => {

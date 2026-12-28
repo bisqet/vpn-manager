@@ -1,7 +1,9 @@
+import { isolatedAcmeUfwTag, renderIsolatedUfwDeleteByExactTagShell } from "../isolatedRelayFirewall";
 import { backboneLayout } from "../relayBackboneLayout";
 import type { RelayRenderContext } from "../relayRenderContext";
 import type { RelayPairConfig } from "../types";
-import { buildDefaultBackboneLadder } from "./ladder";
+import type { EffectiveBackboneNetworkMode } from "../../vpn/networkEnvironment";
+import { buildBackboneLadderForMode } from "./ladder";
 import {
   defaultSslipDomainForExit,
   resolveTier2TlsPlan,
@@ -91,9 +93,15 @@ export function shouldPersistBackboneTlsState(
   return false;
 }
 
-/** Effective ladder (censored default) includes tier2-xhttp-tls when TLS-backed tiers are enabled. */
-export function isolatedBackboneTlsNginxNeeded(config: RelayPairConfig): boolean {
-  const ladder = buildDefaultBackboneLadder(config, backboneTlsLadderOpts(config));
+/** Nginx is required when the effective ladder includes tier2-xhttp-tls (TLS tiers forced on). */
+export function isolatedBackboneTlsNginxNeeded(
+  config: RelayPairConfig,
+  mode: EffectiveBackboneNetworkMode,
+): boolean {
+  const ladder = buildBackboneLadderForMode(config, mode, {
+    tier2Enabled: true,
+    freeTlsTiersEnabled: true,
+  });
   return ladder.includes("tier2-xhttp-tls");
 }
 
@@ -101,11 +109,14 @@ export function renderIsolatedBackboneTlsProvisionScript(
   plan: Tier2TlsPlan,
   config: RelayPairConfig,
   ctx: RelayRenderContext,
+  opts: { effectiveBackboneMode: EffectiveBackboneNetworkMode },
 ): string {
   const layout = backboneLayout(ctx);
   const domain = validateBackboneTlsDomain(plan.domain);
   const mustHave = isBackboneTlsCertificateRequired(config) ? "1" : "0";
-  const nginxNeeded = isolatedBackboneTlsNginxNeeded(config) ? "1" : "0";
+  const nginxNeeded = isolatedBackboneTlsNginxNeeded(config, opts.effectiveBackboneMode) ? "1" : "0";
+  const acmeTag = isolatedAcmeUfwTag(ctx.bbNs);
+  const ufwFailCleanup = renderIsolatedUfwDeleteByExactTagShell(acmeTag);
   const liveCert = `/etc/letsencrypt/live/${domain}/fullchain.pem`;
   const liveKey = `/etc/letsencrypt/live/${domain}/privkey.pem`;
   const liveLineage = `/etc/letsencrypt/live/${domain}`;
@@ -127,7 +138,8 @@ LIVE_CERT='${liveCert}'
 LIVE_KEY='${liveKey}'
 LIVE_LINEAGE='${liveLineage}'
 ACME_VHOST='${acmeVhost}'
-UFW_ACME_TAG='vpn-manager-acme-${ctx.bbNs}'
+RENEWAL_CONF='${renewalConf}'
+UFW_ACME_TAG='${acmeTag}'
 ISSUE_LOG=""
 ACME_VHOST_ADDED=0
 UFW_80_ADDED=0
@@ -151,7 +163,13 @@ port80_listener() {
 }
 
 nginx_listens_80() {
-  command -v nginx >/dev/null 2>&1 && systemctl is-active --quiet nginx 2>/dev/null && port80_listener | grep -q .
+  command -v nginx >/dev/null 2>&1 || return 1
+  systemctl is-active --quiet nginx 2>/dev/null || return 1
+  ss -H -ltnp '( sport = :80 )' 2>/dev/null | grep -q 'nginx'
+}
+
+ufw_already_allows_80() {
+  ufw status 2>/dev/null | grep -qE '(^|[[:space:]])80/tcp'
 }
 
 tls_fail() {
@@ -164,12 +182,8 @@ tls_fail() {
       nginx -t >/dev/null 2>&1 && systemctl reload nginx || true
     fi
   fi
-  if [ "$UFW_80_ADDED" = "1" ] && command -v ufw >/dev/null 2>&1; then
-    while ufw status numbered 2>/dev/null | grep -q "vpn-manager-acme-${ctx.bbNs}"; do
-      n=$(ufw status numbered 2>/dev/null | grep "vpn-manager-acme-${ctx.bbNs}" | head -n 1 | sed -n 's/^\\[\\([0-9]*\\)\\].*/\\1/p')
-      [ -n "$n" ] || break
-      ufw --force delete "$n" >/dev/null 2>&1 || break
-    done
+  if [ "$UFW_80_ADDED" = "1" ]; then
+${ufwFailCleanup.split("\n").map((l) => `  ${l}`).join("\n")}
   fi
   if [ "$MUST_HAVE" = "1" ]; then exit 1; fi
   echo BACKBONE_TLS=unavailable
@@ -179,12 +193,13 @@ tls_fail() {
 ensure_acme_ufw() {
   command -v ufw >/dev/null 2>&1 || return 0
   ufw status 2>/dev/null | grep -qi "Status: active" || return 0
-  if ufw status numbered 2>/dev/null | grep -q "vpn-manager-acme-${ctx.bbNs}"; then return 0; fi
-  if ufw allow 80/tcp comment "vpn-manager-acme-${ctx.bbNs}" >/dev/null 2>&1; then UFW_80_ADDED=1; fi
+  if ufw_already_allows_80; then return 0; fi
+  if ufw status numbered 2>/dev/null | grep -q "# $UFW_ACME_TAG$"; then return 0; fi
+  if ufw allow 80/tcp comment "$UFW_ACME_TAG" >/dev/null 2>&1; then UFW_80_ADDED=1; fi
 }
 
 write_acme_vhost() {
-  mkdir -p /var/www/acme
+  mkdir -p /var/www/acme "$(dirname "$ACME_VHOST")"
   cat > "$ACME_VHOST" <<NGINX
 server {
   listen 80;
@@ -220,6 +235,7 @@ HOOK
   systemctl start certbot.timer 2>/dev/null || true
   if [ "$NGINX_NEEDED" = "1" ]; then
     if ! command -v nginx >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; then
+      apt-get update -qq
       DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nginx
       NGINX_INSTALLED_HERE=1
     fi
@@ -227,13 +243,12 @@ HOOK
       echo "backbone TLS: nginx required for tier2 but not installed" >&2
       exit 1
     fi
+    if [ "$NGINX_INSTALLED_HERE" = "1" ] && [ -f /etc/nginx/sites-enabled/default ]; then
+      rm -f /etc/nginx/sites-enabled/default
+    fi
     systemctl enable nginx 2>/dev/null || true
     if ! systemctl is-active --quiet nginx 2>/dev/null; then
       systemctl start nginx || { echo "nginx failed to start" >&2; exit 1; }
-    fi
-    if [ "$NGINX_INSTALLED_HERE" = "1" ] && [ "$ISSUED_STANDALONE" = "1" ] && [ -f /etc/nginx/sites-enabled/default ]; then
-      rm -f /etc/nginx/sites-enabled/default
-      nginx -t && systemctl reload nginx
     fi
     if [ -f "$RENEWAL_CONF" ] && nginx_listens_80; then
       if grep -q 'authenticator = standalone' "$RENEWAL_CONF" 2>/dev/null; then
@@ -249,11 +264,6 @@ HOOK
   fi
   echo BACKBONE_TLS=available
 }
-
-if [ -f "$CERT_PLAN" ] && [ -f "$KEY_PLAN" ] && cert_ok "$CERT_PLAN" "$KEY_PLAN"; then
-  finalize_tls
-  exit 0
-fi
 
 if [ "$CUSTOM_CERT_MODE" = "1" ]; then
   if [ ! -f "$CERT_PLAN" ] || [ ! -f "$KEY_PLAN" ] || ! cert_ok "$CERT_PLAN" "$KEY_PLAN"; then

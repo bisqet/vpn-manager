@@ -28,6 +28,11 @@ const TIER_PUBLIC_BB_PURPOSE: Partial<Record<BackboneTierId, { purpose: string; 
   "free5-vless-grpc": { purpose: "bb_free5_vless_grpc", side: "exit" },
 };
 
+/** UFW comment for isolated backbone TLS ACME (HTTP-01) on the exit. */
+export function isolatedAcmeUfwTag(bbNs: string): string {
+  return `vpn-manager-acme-${bbNs}`;
+}
+
 export function backboneUfwCommentTag(bbNs: string, side: "entry" | "exit"): string {
   return `vpn-manager-${bbNs}-${side}`;
 }

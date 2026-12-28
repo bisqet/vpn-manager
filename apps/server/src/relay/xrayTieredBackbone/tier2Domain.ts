@@ -40,18 +40,32 @@ export function resolveTier2TlsPlan(
   const certsBase = certsRoot(ctx, config);
 
   if (customDomain && !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(customDomain)) {
-    const certPath = sidecarCertOverride
-      ? sidecar!.certPath!.trim()
-      : (sidecar?.certPath?.trim() ?? `${certsBase}/${customDomain}/fullchain.pem`);
-    const keyPath = sidecarCertOverride
-      ? sidecar!.keyPath!.trim()
-      : (sidecar?.keyPath?.trim() ?? `${certsBase}/${customDomain}/privkey.pem`);
+    let certPath: string;
+    let keyPath: string;
+    if (isolated) {
+      if (sidecarCertOverride) {
+        certPath = sidecar!.certPath!.trim();
+        keyPath = sidecar!.keyPath!.trim();
+      } else {
+        certPath = `${certsBase}/${customDomain}/fullchain.pem`;
+        keyPath = `${certsBase}/${customDomain}/privkey.pem`;
+      }
+    } else {
+      certPath = sidecar?.certPath?.trim() ?? `${certsBase}/${customDomain}/fullchain.pem`;
+      keyPath = sidecar?.keyPath?.trim() ?? `${certsBase}/${customDomain}/privkey.pem`;
+    }
+    const source =
+      isolated && sidecarCertOverride
+        ? "custom-cert"
+        : !isolated && sidecar?.certPath?.trim()
+          ? "custom-cert"
+          : "custom-domain";
     return {
       domain: customDomain,
       certDir: `${certsBase}/${customDomain}`,
       certPath,
       keyPath,
-      source: sidecar?.certPath ? "custom-cert" : "custom-domain",
+      source,
       exitIpPinned: exitIp,
     };
   }

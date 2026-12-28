@@ -51,14 +51,13 @@ import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { compensatePanelMutations, type PanelMutationLedgerEntry } from "../xui/panelClientCompensate";
 import { isTieredIsolatedPair, isolatedSkipsPerPairSubsPipeline, pairStaysLegacyOnApply } from "./isolatedRelay";
 import {
-  backboneTlsLadderOpts,
   parseIsolatedBackboneTlsStdout,
   renderIsolatedBackboneTlsProvisionScript,
   shouldPersistBackboneTlsState,
   shouldSkipIsolatedBackboneTlsProvision,
   validateBackboneTlsDomain,
 } from "./xrayTieredBackbone/isolatedBackboneTls";
-import { buildDefaultBackboneLadder } from "./xrayTieredBackbone/ladder";
+import { resolvePairEffectiveBackboneMode } from "./resolvePairBackboneMode";
 import { backboneLayout } from "./relayBackboneLayout";
 import { resolveTier2TlsPlan } from "./xrayTieredBackbone/tier2Domain";
 import { sidecarReloadScriptPath } from "./relayRenderContext";
@@ -353,7 +352,15 @@ async function applyRelayPairInner(
     const tier2Plan = resolveTier2TlsPlan(config, renderCtxEarly);
     if (tier2Plan) {
       validateBackboneTlsDomain(tier2Plan.domain);
-      const script = renderIsolatedBackboneTlsProvisionScript(tier2Plan, config, renderCtxEarly);
+      const effectiveBackboneMode = resolvePairEffectiveBackboneMode(
+        opts.db,
+        row.entry_profile_id,
+        row.exit_profile_id,
+        config,
+      );
+      const script = renderIsolatedBackboneTlsProvisionScript(tier2Plan, config, renderCtxEarly, {
+        effectiveBackboneMode,
+      });
       const tlsRes = await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
         remoteScript: script,
         timeoutMs: sshTimeoutMs,
@@ -444,8 +451,10 @@ async function applyRelayPairInner(
   for (const p of exitActiveDrift) exitChangedSet.add(p);
   if (renderCtx && isTieredIsolatedPair(configForRender)) {
     const layout = backboneLayout(renderCtx);
-    const ladder = buildDefaultBackboneLadder(configForRender, backboneTlsLadderOpts(configForRender));
-    if (!ladder.includes("tier2-xhttp-tls") && exitActual[layout.tier2NginxConfPath] !== undefined) {
+    if (
+      exitActual[layout.tier2NginxConfPath] !== undefined &&
+      exitDesired[layout.tier2NginxConfPath] === undefined
+    ) {
       exitChangedSet.add(layout.tier2NginxConfPath);
     }
   }

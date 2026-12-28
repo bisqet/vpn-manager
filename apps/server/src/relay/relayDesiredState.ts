@@ -1,7 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
 import { buildExitSubsSftpFiles } from "./relayExitSubsDeploy";
-import { isIsolatedRelayPair } from "./isolatedRelay";
+import { isIsolatedRelayPair, isTieredIsolatedPair } from "./isolatedRelay";
+import { backboneLayout } from "./relayBackboneLayout";
 import { buildRelayRenderContext } from "./relayRenderContext";
 import { renderExitSidecarAuthFiles } from "./relaySidecarAuth";
 import { fetchRemoteFiles } from "./relayRemote";
@@ -135,10 +136,14 @@ export async function buildRelayDesiredState(opts: {
   const entryActual = await fetchRemoteFiles(opts.sshExec, opts.entryConn, pathLists.entry, 120_000, {
     sshTarget: opts.entryTarget,
   });
+  const exitFetchPaths = [...new Set([...pathLists.exit, ...EXIT_DEPLOY_ACTIVE_PATHS, e2eXrayPath])];
+  if (renderCtx && isTieredIsolatedPair(opts.config)) {
+    exitFetchPaths.push(backboneLayout(renderCtx).tier2NginxConfPath);
+  }
   const exitActual = await fetchRemoteFiles(
     opts.sshExec,
     opts.exitConn,
-    [...new Set([...pathLists.exit, ...EXIT_DEPLOY_ACTIVE_PATHS, e2eXrayPath])],
+    [...new Set(exitFetchPaths)],
     120_000,
     { sshTarget: opts.exitTarget },
   );
