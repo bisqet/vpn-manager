@@ -1,0 +1,349 @@
+import type { Database } from "bun:sqlite";
+
+export type ChainRoutingRule = {
+  matchKind: "domain" | "cidr";
+  matchValue: string;
+  action: "direct" | "use_chain" | "block";
+};
+
+export type HopRoutingProfile = {
+  defaultAction: "use_chain" | "direct" | "block";
+  rules: ChainRoutingRule[];
+};
+
+export type CompiledChainRouting = {
+  entry: HopRoutingProfile | null;
+  exit: HopRoutingProfile | null;
+};
+
+type HopRow = {
+  hop_id: number;
+  position: number;
+  default_action: "use_chain" | "direct" | "block" | null;
+  match_kind: "domain" | "cidr" | null;
+  match_value: string | null;
+  rule_action: "direct" | "use_chain" | "block" | null;
+  rule_position: number | null;
+};
+
+function mapHopProfile(
+  rows: HopRow[],
+  defaultWhenMissing: HopRoutingProfile["defaultAction"] = "use_chain",
+): HopRoutingProfile | null {
+  if (rows.length === 0) return null;
+  const defaultAction = rows[0]!.default_action ?? defaultWhenMissing;
+  const rules: ChainRoutingRule[] = [];
+  for (const row of rows) {
+    if (
+      row.match_kind === null ||
+      row.match_value === null ||
+      row.rule_action === null ||
+      row.rule_position === null
+    ) {
+      continue;
+    }
+    rules.push({
+      matchKind: row.match_kind,
+      matchValue: row.match_value,
+      action: row.rule_action,
+    });
+  }
+  return { defaultAction, rules };
+}
+
+export function loadChainRoutingForRelayPair(db: Database, relayPairId: number): CompiledChainRouting {
+  const row = db
+    .query<{ chain_id: number }, [number]>(
+      `SELECT h0.chain_id
+       FROM relay_pairs rp
+       JOIN chain_hops h0 ON h0.position = 0 AND h0.vpn_profile_id = rp.entry_profile_id
+       JOIN chain_hops h1 ON h1.chain_id = h0.chain_id AND h1.position = 1 AND h1.vpn_profile_id = rp.exit_profile_id
+       WHERE rp.id = ?
+         AND (SELECT COUNT(*) FROM chain_hops hx WHERE hx.chain_id = h0.chain_id) = 2
+       LIMIT 1`,
+    )
+    .get(relayPairId);
+  if (!row) {
+    return { entry: null, exit: null };
+  }
+  return loadChainRouting(db, row.chain_id);
+}
+
+export function loadChainRouting(db: Database, chainId: number): CompiledChainRouting {
+  const rows = db
+    .query<HopRow & { position: number }, [number]>(
+      `SELECT
+         ch.id AS hop_id,
+         ch.position,
+         rp.default_action,
+         r.match_kind,
+         r.match_value,
+         r.action AS rule_action,
+         r.position AS rule_position
+       FROM chain_hops ch
+       LEFT JOIN routing_profiles rp ON rp.chain_hop_id = ch.id
+       LEFT JOIN rules r ON r.routing_profile_id = rp.id
+       WHERE ch.chain_id = ?
+       ORDER BY ch.position ASC, r.position ASC, r.id ASC`,
+    )
+    .all(chainId);
+
+  if (rows.length === 0) {
+    return { entry: null, exit: null };
+  }
+
+  const hopPositions = [...new Set(rows.map((r) => r.position))].sort((a, b) => a - b);
+  const byPosition = new Map<number, HopRow[]>();
+  for (const row of rows) {
+    const list = byPosition.get(row.position) ?? [];
+    list.push(row);
+    byPosition.set(row.position, list);
+  }
+
+  if (hopPositions.length === 1) {
+    const only = mapHopProfile(byPosition.get(hopPositions[0]!) ?? []);
+    return { entry: null, exit: only };
+  }
+
+  const firstPos = hopPositions[0]!;
+  const lastPos = hopPositions[hopPositions.length - 1]!;
+  return {
+    entry: mapHopProfile(byPosition.get(firstPos) ?? []),
+    exit: mapHopProfile(byPosition.get(lastPos) ?? [], "direct"),
+  };
+}
+
+export function hopRoutingHasSubscriptionEffect(profile: HopRoutingProfile | null): boolean {
+  if (!profile) return false;
+  if (profile.defaultAction !== "use_chain") return true;
+  return profile.rules.length > 0;
+}
+
+function deepClone<T>(v: T): T {
+  return structuredClone(v);
+}
+
+function resolveXrayProxyTarget(xray: {
+  routing: { rules: Record<string, unknown>[] };
+  outbounds?: { tag?: string; protocol?: string }[];
+}): { balancerTag?: string; outboundTag?: string } {
+  const rules = xray.routing.rules;
+  const balancerRule = rules.find((r) => "balancerTag" in r && r.balancerTag);
+  if (balancerRule && typeof balancerRule.balancerTag === "string") {
+    return { balancerTag: balancerRule.balancerTag };
+  }
+  const outbounds = xray.outbounds ?? [];
+  const proxy = outbounds.find(
+    (o) => o.tag && o.tag !== "direct" && o.protocol !== "freedom" && o.protocol !== "blackhole",
+  );
+  if (proxy?.tag) {
+    return { outboundTag: proxy.tag };
+  }
+  return { outboundTag: "proxy" };
+}
+
+function xrayRuleTarget(
+  action: ChainRoutingRule["action"],
+  proxyTarget: { balancerTag?: string; outboundTag?: string },
+): Record<string, unknown> {
+  if (action === "direct") return { outboundTag: "direct" };
+  if (action === "block") return { outboundTag: "block" };
+  if (proxyTarget.balancerTag) return { balancerTag: proxyTarget.balancerTag };
+  return { outboundTag: proxyTarget.outboundTag ?? "proxy" };
+}
+
+function findRuDirectInsertIndex(rules: Record<string, unknown>[]): number {
+  const ruDnsIdx = rules.findIndex(
+    (r) =>
+      r.outboundTag === "direct" &&
+      Array.isArray(r.ip) &&
+      (r.ip as string[]).some((ip) => ip.startsWith("77.88.")),
+  );
+  if (ruDnsIdx >= 0) return ruDnsIdx;
+  const balancerIdx = rules.findIndex((r) => "balancerTag" in r);
+  return balancerIdx >= 0 ? balancerIdx : rules.length;
+}
+
+function findFinalCatchAllIndex(rules: Record<string, unknown>[]): number {
+  const balancerIdx = rules.findIndex((r) => "balancerTag" in r);
+  if (balancerIdx >= 0) return balancerIdx;
+  for (let i = rules.length - 1; i >= 0; i--) {
+    const r = rules[i]!;
+    if (r.type === "field" && (r.network === "tcp,udp" || r.network === "tcp,udp,")) {
+      return i;
+    }
+  }
+  return rules.length - 1;
+}
+
+export function applyChainRoutingToXray(
+  xray: Record<string, unknown>,
+  entryRouting: HopRoutingProfile | null,
+): Record<string, unknown> {
+  if (!entryRouting || (entryRouting.rules.length === 0 && entryRouting.defaultAction === "use_chain")) {
+    return deepClone(xray);
+  }
+
+  const x = deepClone(xray) as {
+    routing: { domainStrategy?: string; rules: Record<string, unknown>[] };
+    outbounds?: { tag?: string; protocol?: string }[];
+  };
+  x.routing ??= { rules: [] };
+  x.routing.rules ??= [];
+  const rules = x.routing.rules;
+
+  const needsBlock =
+    entryRouting.defaultAction === "block" || entryRouting.rules.some((r) => r.action === "block");
+  if (needsBlock) {
+    x.outbounds ??= [];
+    if (!x.outbounds.some((o) => o.tag === "block" && o.protocol === "blackhole")) {
+      x.outbounds.push({ tag: "block", protocol: "blackhole" });
+    }
+  }
+
+  const proxyTarget = resolveXrayProxyTarget(x);
+  const insertAt = findRuDirectInsertIndex(rules);
+  const customRules = entryRouting.rules.map((rule) => {
+    const target = xrayRuleTarget(rule.action, proxyTarget);
+    if (rule.matchKind === "domain") {
+      return {
+        type: "field",
+        domain: [`domain:${rule.matchValue}`],
+        ...target,
+      };
+    }
+    return {
+      type: "field",
+      ip: [rule.matchValue],
+      ...target,
+    };
+  });
+  rules.splice(insertAt, 0, ...customRules);
+
+  if (entryRouting.defaultAction === "direct" || entryRouting.defaultAction === "block") {
+    const finalIdx = findFinalCatchAllIndex(rules);
+    const outboundTag = entryRouting.defaultAction === "direct" ? "direct" : "block";
+    rules[finalIdx] = { type: "field", network: "tcp,udp", outboundTag };
+  }
+
+  return x as Record<string, unknown>;
+}
+
+function resolveSingboxProxyTag(singbox: {
+  outbounds?: { tag?: string; type?: string }[];
+  route?: { final?: string };
+}): string {
+  const tags = new Set((singbox.outbounds ?? []).map((o) => o.tag).filter((t): t is string => Boolean(t)));
+  if (tags.has("select")) return "select";
+  if (tags.has("auto")) return "auto";
+  const final = singbox.route?.final;
+  if (final && tags.has(final) && final !== "direct") return final;
+  for (const ob of singbox.outbounds ?? []) {
+    const type = ob.type ?? "";
+    const tag = ob.tag ?? "";
+    if (tag && type !== "direct" && type !== "block" && type !== "dns") return tag;
+  }
+  return "select";
+}
+
+function findSingboxRuDirectInsertIndex(rules: Record<string, unknown>[]): number {
+  const ruIdx = rules.findIndex(
+    (r) =>
+      r.outbound === "direct" &&
+      Array.isArray(r.rule_set) &&
+      (r.rule_set as unknown[]).includes("ru-domains"),
+  );
+  if (ruIdx >= 0) return ruIdx;
+  const privateIdx = rules.findIndex((r) => r.ip_is_private === true);
+  return privateIdx >= 0 ? privateIdx + 1 : rules.length;
+}
+
+export function applyChainRoutingToSingbox(
+  singbox: Record<string, unknown>,
+  entryRouting: HopRoutingProfile | null,
+): Record<string, unknown> {
+  if (!entryRouting || (entryRouting.rules.length === 0 && entryRouting.defaultAction === "use_chain")) {
+    return deepClone(singbox);
+  }
+
+  const s = deepClone(singbox) as {
+    route: { rules: Record<string, unknown>[]; final?: string };
+    outbounds?: { tag?: string; type?: string }[];
+  };
+  s.route ??= { rules: [] };
+  s.route.rules ??= [];
+  const proxyTag = resolveSingboxProxyTag(s);
+  const insertAt = findSingboxRuDirectInsertIndex(s.route.rules);
+
+  const custom = entryRouting.rules.map((rule) => {
+    if (rule.action === "block") {
+      if (rule.matchKind === "domain") {
+        return { domain_suffix: [rule.matchValue], action: "reject" };
+      }
+      return { ip_cidr: [rule.matchValue], action: "reject" };
+    }
+    const outbound = rule.action === "direct" ? "direct" : proxyTag;
+    if (rule.matchKind === "domain") {
+      return { domain_suffix: [rule.matchValue], action: "route", outbound };
+    }
+    return { ip_cidr: [rule.matchValue], action: "route", outbound };
+  });
+  s.route.rules.splice(insertAt, 0, ...custom);
+
+  if (entryRouting.defaultAction === "direct") {
+    s.route.final = "direct";
+  } else if (entryRouting.defaultAction === "block") {
+    s.route.rules.push({ action: "reject" });
+  }
+
+  return s as Record<string, unknown>;
+}
+
+function clashMatchTarget(action: ChainRoutingRule["action"], matchTarget: string): string {
+  if (action === "direct") return "DIRECT";
+  if (action === "block") return "REJECT";
+  return matchTarget;
+}
+
+function findClashMatchIndex(rules: string[]): number {
+  return rules.findIndex((r) => r.startsWith("MATCH,"));
+}
+
+function resolveClashMatchTarget(rules: string[]): string {
+  const match = rules.find((r) => r.startsWith("MATCH,"));
+  if (!match) return "PROXY";
+  const parts = match.split(",");
+  return parts[1]?.trim() || "PROXY";
+}
+
+export function applyChainRoutingToClash(
+  clash: Record<string, unknown>,
+  entryRouting: HopRoutingProfile | null,
+): Record<string, unknown> {
+  if (!entryRouting || (entryRouting.rules.length === 0 && entryRouting.defaultAction === "use_chain")) {
+    return deepClone(clash);
+  }
+
+  const c = deepClone(clash) as { rules: string[] };
+  c.rules ??= [];
+  const matchTarget = resolveClashMatchTarget(c.rules);
+  const insertAt = findClashMatchIndex(c.rules);
+  const at = insertAt >= 0 ? insertAt : c.rules.length;
+
+  const custom = entryRouting.rules.map((rule) => {
+    const target = clashMatchTarget(rule.action, matchTarget);
+    if (rule.matchKind === "domain") {
+      return `DOMAIN-SUFFIX,${rule.matchValue},${target}`;
+    }
+    return `IP-CIDR,${rule.matchValue},${target},no-resolve`;
+  });
+  c.rules.splice(at, 0, ...custom);
+
+  const matchIdx = findClashMatchIndex(c.rules);
+  if (matchIdx >= 0 && entryRouting.defaultAction !== "use_chain") {
+    const finalTarget = entryRouting.defaultAction === "direct" ? "DIRECT" : "REJECT";
+    c.rules[matchIdx] = `MATCH,${finalTarget}`;
+  }
+
+  return c as Record<string, unknown>;
+}

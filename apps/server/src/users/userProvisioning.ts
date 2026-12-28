@@ -7,6 +7,7 @@ import {
   updateRelaySubscriberToken,
 } from "../db/relaySubscriberSecrets";
 import { ensureVisionRealityMaterial } from "../relay/keys";
+import { loadChainRouting } from "../relay/chainRoutingCompile";
 import { buildRelaySubscriberArtifacts } from "../relay/relayExitSubscriptionBuild";
 import { decryptRelaySecrets, encryptRelaySecrets } from "../relay/relaySecretsCrypto";
 import {
@@ -128,7 +129,8 @@ async function buildArtifactsForPair(
     config: pairConfig,
     secrets: pairSecrets,
   });
-  const subscriberInput = { displayName, token, profileKindFilter };
+  const entryRouting = loadChainRouting(db, pair.chain_id).entry;
+  const subscriberInput = { displayName, token, profileKindFilter, entryRouting };
   const built = enrichRelaySubscriberArtifacts(
     pairConfig,
     pairSecrets,

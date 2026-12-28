@@ -361,4 +361,49 @@ describe("routingRoutes", () => {
     const body = (await res.json()) as { defaultAction: string };
     expect(body.defaultAction).toBe("use_chain");
   });
+
+  test("POST apply returns subscriptions_only without linked relay pair", async () => {
+    const app = createApp(db, env);
+    const vpnProfileId0 = seedVpnProfile();
+    const vpnProfileId1 = seedVpnProfile();
+    const chainId = seedChain();
+    const hop0 = seedHop(chainId, 0, vpnProfileId0);
+    const hop1 = seedHop(chainId, 1, vpnProfileId1);
+    seedRoutingProfileForHop(hop0);
+    const terminalRoutingProfileId = seedRoutingProfileForHop(hop1, "direct");
+
+    const res = await app.request(`/api/routing/${terminalRoutingProfileId}/apply`, {
+      method: "POST",
+      headers: authHeaders(),
+    });
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      ok: true,
+      appliedTo: "subscriptions_only",
+      message:
+        "Subscription rules are active immediately; no managed relay exit sidecars to reload.",
+    });
+  });
+
+  test("POST apply rejects entry-hop routing profile", async () => {
+    const app = createApp(db, env);
+    const vpnProfileId0 = seedVpnProfile();
+    const vpnProfileId1 = seedVpnProfile();
+    const chainId = seedChain();
+    const hop0 = seedHop(chainId, 0, vpnProfileId0);
+    const hop1 = seedHop(chainId, 1, vpnProfileId1);
+    const entryRoutingProfileId = seedRoutingProfileForHop(hop0);
+    seedRoutingProfileForHop(hop1);
+
+    const res = await app.request(`/api/routing/${entryRoutingProfileId}/apply`, {
+      method: "POST",
+      headers: authHeaders(),
+    });
+
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({
+      error: "Apply to servers is only available for the exit (terminal) hop routing profile.",
+    });
+  });
 });
