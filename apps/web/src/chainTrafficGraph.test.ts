@@ -81,6 +81,29 @@ describe("buildChainRoutingGraph", () => {
     expect(graph.truncatedRuleCountByHopId[9]).toBe(2);
   });
 
+  test("does not create Blocked sink when only block rules are past the visible limit", () => {
+    const hops = [hop(3, 0, "Only")];
+    const rules = [
+      ...Array.from({ length: 8 }, (_, i) => ({
+        position: i,
+        matchKind: "domain" as const,
+        matchValue: `.direct-${i}.test`,
+        action: "direct" as const,
+      })),
+      {
+        position: 8,
+        matchKind: "cidr" as const,
+        matchValue: "10.0.0.0/8",
+        action: "block" as const,
+      },
+    ];
+    const routing = new Map<number, RoutingProfileInput>();
+    routing.set(3, { chainHopId: 3, defaultAction: "use_chain", rules });
+    const graph = buildChainRoutingGraph(hops, routing);
+    expect(graph.nodes.some((n) => n.id === "sink:3:block")).toBe(false);
+    expect(graph.truncatedRuleCountByHopId[3]).toBe(1);
+  });
+
   test("per-hop sinks: second hop block uses sink on that hop only", () => {
     const hops = [hop(1, 0, "A"), hop(2, 1, "B")];
     const routing = new Map<number, RoutingProfileInput>();
