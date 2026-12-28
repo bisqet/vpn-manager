@@ -26,7 +26,7 @@ describe("assertRelayApplyHealthOrThrow", () => {
       detail: "entry_relay:1 entry_fast:1; relay:1 fast:1 probes:v6=0,v4=0 tiered=0",
       backboneV4Healthy: false,
     });
-    expect(() => assertRelayApplyHealthOrThrow(health)).toThrow("v4 backbone");
+    expect(() => assertRelayApplyHealthOrThrow(health)).toThrow("Post-apply health probe");
   });
 
   test("xrayTieredBackbone option skips legacy backbone probe enforcement", () => {

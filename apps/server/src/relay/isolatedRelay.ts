@@ -18,3 +18,8 @@ export function pairStaysLegacyOnApply(config: RelayPairConfig, lastApplyAt: str
 export function isolatedSkipsPerPairSubsPipeline(config: RelayPairConfig): boolean {
   return isIsolatedRelayPair(config);
 }
+
+/** Xray-tiered isolated pairs have no awg-ru dokodemo-door; omit ruexit firewall artifacts. */
+export function tieredIsolatedSkipsRuexit(config: RelayPairConfig): boolean {
+  return Boolean(config.allocatedPorts) && usesXrayTieredBackbone(config);
+}

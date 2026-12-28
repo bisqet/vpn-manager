@@ -13,7 +13,15 @@ export function renderBackboneUdpExitJson(
   const layout = backboneLayout(ctx);
   const uuid = backboneVlessUuidFromSyncKey(secrets.subscriptionSyncKey);
   const obfs = requireHy2ObfsSecrets(secrets, config, "hy2");
-  const { certPath, keyPath } = requireTuicTlsPaths(secrets, config);
+  const tlsOverride =
+    config.sidecarTls?.certPath?.trim() && config.sidecarTls?.keyPath?.trim()
+      ? { certPath: config.sidecarTls.certPath.trim(), keyPath: config.sidecarTls.keyPath.trim() }
+      : null;
+  const { certPath, keyPath } =
+    tlsOverride ??
+    (config.allocatedPorts
+      ? { certPath: `${layout.exitEtc}/udp-tls.crt`, keyPath: `${layout.exitEtc}/udp-tls.key` }
+      : requireTuicTlsPaths(secrets, config, ctx));
   const tlsName = config.exitAddresses.tlsName?.trim() || "example.com";
 
   const doc = {

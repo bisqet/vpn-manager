@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import {
   formatRelayApplyPhaseError,
   redactRelayApplyErrorMessage,
+  shellSystemctlWithJournal,
   wrapPhaseScriptWithErrTrap,
-  wrapSystemctlRestartWithJournal,
 } from "./relayApplyErrors";
 import type { RelayPairSecrets } from "./types";
 
@@ -18,10 +18,11 @@ missing_file
     expect(script).toContain("test -f");
   });
 
-  test("systemctl restart failure includes journalctl snippet", () => {
-    const wrapped = wrapSystemctlRestartWithJournal("systemctl restart 'vpn-relay-p9-entry.service'");
+  test("systemctl restart helper includes journalctl snippet", () => {
+    const wrapped = shellSystemctlWithJournal("restart", "'vpn-relay-p9-entry.service'");
     expect(wrapped).toContain("journalctl -u 'vpn-relay-p9-entry.service'");
     expect(wrapped).toContain("exit 1");
+    expect(wrapped).not.toMatch(/if ! if !/);
   });
 
   test("formatted message names side, label, and step title", () => {

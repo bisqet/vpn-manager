@@ -29,6 +29,10 @@ import {
 } from "./relaySidecarAuth";
 import { renderExitSidecarInstallScript } from "./relaySidecarInstall";
 import { RU_HUB_SOCKS_PORT } from "./xrayTieredBackbone/constants";
+import { tieredIsolatedSkipsRuexit } from "./isolatedRelay";
+
+/** Dokodemo-door redirect port for awg-ru (distinct from ru-hub SOCKS 10881). */
+const AWG_RU_DOKODEMO_PORT = 10882;
 import {
   renderExitSubsBuildScript,
   renderExitSubsHttpServerPy,
@@ -125,12 +129,11 @@ function renderRuexitAwgNft(config: RelayPairConfig, ctx?: RelayRenderContext): 
   const prefixes = config.adoption?.ruNftIpv4Prefixes ?? ["198.51.100.0/24"];
   const elements = prefixes.join(", ");
   const table = ctx ? `ruexit_awg_${ctx.pairNs}` : "ruexit_awg";
-  const ruSocks = ruHubSocksForRender(ctx);
   return `table ip ${table} {
   set ru4 { type ipv4_addr; flags interval; elements { ${elements} } }
   chain prerouting {
     type nat hook prerouting priority -110; policy accept;
-    iifname "${iface}" ip daddr @ru4 meta l4proto tcp redirect to :${ruSocks}
+    iifname "${iface}" ip daddr @ru4 meta l4proto tcp redirect to :${AWG_RU_DOKODEMO_PORT}
   }
 }
 `;
@@ -141,13 +144,12 @@ function renderRuexitFwScript(config: RelayPairConfig, ctx?: RelayRenderContext)
   if (snap) return snap.endsWith("\n") ? snap : `${snap}\n`;
   const iface = config.adoption?.awgIfaceName ?? "awg0";
   const nftPath = ctx ? exitRuexitNftPath(ctx) : "/etc/vpn-relay/ruexit-awg.nft";
-  const ruSocks = ruHubSocksForRender(ctx);
   return `#!/bin/bash
 set -euo pipefail
-iptables -C INPUT -p tcp --dport ${ruSocks} ! -i ${iface} -j DROP 2>/dev/null || \\
-  iptables -I INPUT 1 -p tcp --dport ${ruSocks} ! -i ${iface} -j DROP
-ip6tables -C INPUT -p tcp --dport ${ruSocks} -j DROP 2>/dev/null || \\
-  ip6tables -I INPUT 1 -p tcp --dport ${ruSocks} -j DROP
+iptables -C INPUT -p tcp --dport ${AWG_RU_DOKODEMO_PORT} ! -i ${iface} -j DROP 2>/dev/null || \\
+  iptables -I INPUT 1 -p tcp --dport ${AWG_RU_DOKODEMO_PORT} ! -i ${iface} -j DROP
+ip6tables -C INPUT -p tcp --dport ${AWG_RU_DOKODEMO_PORT} -j DROP 2>/dev/null || \\
+  ip6tables -I INPUT 1 -p tcp --dport ${AWG_RU_DOKODEMO_PORT} -j DROP
 nft -f ${nftPath}
 `;
 }
@@ -288,6 +290,7 @@ export function renderExitProvisionExtras(
   const selfstealUnit = ctx?.exit.systemd.sidecarSelfsteal ?? "test-selfsteal-caddy.service";
   const ruexitFwUnit = ctx?.exit.systemd.exitRuexitFw ?? "vpn-ruexit-fw.service";
   const ruSocks = ruHubSocksForRender(ctx);
+  const skipRuexit = Boolean(ctx && tieredIsolatedSkipsRuexit(config));
 
   const files: Record<string, string> = {
     [hy2Cfg]: renderHy2ServerYaml({
@@ -352,8 +355,6 @@ ${tls} {
   respond "ok" 200
 }
 `,
-    [ctx ? exitRuexitNftPath(ctx) : "/etc/vpn-relay/ruexit-awg.nft"]: renderRuexitAwgNft(config, ctx),
-    [ctx ? exitRuexitFwScriptPath(ctx) : "/usr/local/sbin/vpn-ruexit-fw.sh"]: renderRuexitFwScript(config, ctx),
     [`${SYSTEMD}/${hy2Unit}`]: systemdUnitAfterNetwork(
       "vpn-manager Hysteria2 exit sidecar",
       `[Service]
@@ -394,7 +395,14 @@ RestartSec=3
 WantedBy=multi-user.target
 `,
     ),
-    [`${SYSTEMD}/${ruexitFwUnit}`]:
+  };
+  if (!skipRuexit) {
+    files[ctx ? exitRuexitNftPath(ctx) : "/etc/vpn-relay/ruexit-awg.nft"] = renderRuexitAwgNft(config, ctx);
+    files[ctx ? exitRuexitFwScriptPath(ctx) : "/usr/local/sbin/vpn-ruexit-fw.sh"] = renderRuexitFwScript(
+      config,
+      ctx,
+    );
+    files[`${SYSTEMD}/${ruexitFwUnit}`] =
       config.adoption?.vpnRuexitFwServiceSnapshot?.trim() ??
       systemdUnitAfterNetwork(
         "vpn ruexit firewall",
@@ -405,14 +413,14 @@ ExecStart=${ctx ? exitRuexitFwScriptPath(ctx) : "/usr/local/sbin/vpn-ruexit-fw.s
 [Install]
 WantedBy=multi-user.target
 `,
-      ),
-  };
+      );
+  }
   if (!skipPerPairSubs) {
     files[exitSubsUsersJsonPath(ctx)] = renderExitSubsUsersJson(config, []);
   }
   const installScriptPath = ctx ? sidecarInstallScriptPath(ctx) : "/usr/local/sbin/vpn-relay-install-sidecars.sh";
   if (!config.adoption?.skipSidecarInstallScript) {
-    files[installScriptPath] = renderExitSidecarInstallScript(config);
+    files[installScriptPath] = renderExitSidecarInstallScript(config, ctx);
   }
   if (!config.adoption?.skipExitSubsPipeline && !skipPerPairSubs) {
     files["/usr/local/bin/vpn-subs-build-exit"] = renderExitSubsBuildScript();

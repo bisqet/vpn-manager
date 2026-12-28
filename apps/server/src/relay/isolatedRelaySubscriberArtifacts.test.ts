@@ -151,5 +151,10 @@ describe("isolated relay subscriber artifacts", () => {
     for (const legacy of LEGACY_ENTRY_PORTS) {
       expect(unified.body.includes(`:${legacy}`)).toBe(false);
     }
+
+    const tcpRealityPort = allocated.entry.yahoo!.port;
+    expect(row.singbox_json).toContain(`"server_port": ${tcpRealityPort}`);
+    expect(row.singbox_json).not.toContain(`"server_port": ${TCP_REALITY_PORT}`);
+    expect(row.singbox_json).toContain("tcp-reality");
   });
 });

@@ -385,7 +385,7 @@ export default function RelayPairsPage() {
                 {p.backboneActive ? ` (backbone ${p.backboneActive})` : ""}
                 {p.config?.cdnFallback?.enabled ? " · CDN fallback on" : ""}
                 {p.lastApplyError ? (
-                  <span style={{ color: "#b91c1c" }}> — {p.lastApplyError}</span>
+                  <span style={{ color: "#b91c1c", whiteSpace: "pre-wrap" }}> — {p.lastApplyError}</span>
                 ) : null}
               </div>
               <button

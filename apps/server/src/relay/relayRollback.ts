@@ -51,6 +51,7 @@ export function buildRelayRollbackScript(
       ...rollbackStackRestartUnits(side, {
         xrayTieredBackbone,
         renderCtx,
+        config,
         restartMgmtPortal: renderCtx != null ? restartMgmtPortal : undefined,
       }),
       ...pathBased,

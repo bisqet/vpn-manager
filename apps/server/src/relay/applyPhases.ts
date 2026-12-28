@@ -44,6 +44,7 @@ export type RelayApplyPhaseOpts = {
   skipExitSubsPipeline?: boolean;
   dockerE2e?: boolean;
   changedPaths?: Set<string>;
+  desiredPaths?: Set<string>;
   backboneActive?: "v4" | "v6";
   healthProbe?: { entryIpv4: string; entryIpv6?: string; controlPort: number };
   cdnPrereqs?: CdnApplyPrereqs;
@@ -243,6 +244,7 @@ ${entryFwScript}
   const deferSubsSyncTimer = opts.renderCtx?.entry.systemd.entrySubsSyncTimer;
   const entryEnable = systemdEnableNowShell(entryChanged, {
     excludeUnits: deferSubsSyncTimer ? [deferSubsSyncTimer] : undefined,
+    desiredPaths: opts.desiredPaths,
   });
   const entryChmodLines = [
     entryChanged.has("/usr/local/lib/vpn-backbone/watchdog.py")
@@ -404,9 +406,12 @@ fi
     backboneActive: opts.backboneActive,
     xrayTieredBackbone: opts.xrayTieredBackbone,
     renderCtx: opts.renderCtx,
+    config: opts.config,
   });
   const stopLegacyExitVpnFast = opts.renderCtx ? "" : buildStopLegacyExitVpnFastBeforeXrayShell();
-  const exitEnable = systemdEnableNowShell(exitChanged);
+  const exitEnable = systemdEnableNowShell(exitChanged, {
+    desiredPaths: opts.desiredPaths,
+  });
   const exitChmodLines = [
     exitChanged.has("/usr/local/sbin/vpn-backbone-watch.sh")
       ? "chmod +x /usr/local/sbin/vpn-backbone-watch.sh"

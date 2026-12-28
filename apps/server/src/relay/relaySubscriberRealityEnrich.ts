@@ -418,7 +418,7 @@ export function enrichRelaySubscriberArtifacts(
         type: "vless",
         tag: "tcp-reality",
         server: host,
-        server_port: TCP_REALITY_PORT,
+        server_port: tcpRealityPort,
         uuid,
         tls: {
           enabled: true,

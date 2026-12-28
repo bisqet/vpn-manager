@@ -27,11 +27,8 @@ import {
 } from "./relayRenderContext";
 import { activeCdnFallback } from "./cdnFallback/schema";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
-import {
-  wrapPhaseScriptWithErrTrap,
-  wrapSystemctlEnableNowWithJournal,
-  wrapSystemctlRestartWithJournal,
-} from "./relayApplyErrors";
+import { shellSystemctlWithJournal } from "./relayApplyErrors";
+import { tieredIsolatedSkipsRuexit } from "./isolatedRelay";
 
 const SYSTEMD_UNIT_DIR = "/etc/systemd/system";
 
@@ -244,7 +241,6 @@ function isolatedExitUnits(ctx: RelayRenderContext, config: RelayPairConfig): st
   const s = ctx.exit.systemd;
   const units = [
     s.exitRelay,
-    s.backboneXrayExit,
     s.sidecarXrayExit,
     s.backboneUdpExit,
     s.backboneWatch,
@@ -254,7 +250,8 @@ function isolatedExitUnits(ctx: RelayRenderContext, config: RelayPairConfig): st
     s.sidecarTuic,
     s.sidecarVision,
     s.sidecarSelfsteal,
-    s.exitRuexitFw,
+    ...(tieredIsolatedSkipsRuexit(config) ? [] : [s.exitRuexitFw]),
+    s.backboneXrayExit,
   ];
   const cdn = activeCdnFallback(config);
   const cdnUnit = resolvePairCdnUnitForApply(config);
@@ -333,7 +330,12 @@ fi
 /** Units that must be restarted after rollback so no daemon keeps a removed config path open. */
 export function rollbackStackRestartUnits(
   side: "entry" | "exit",
-  opts?: { xrayTieredBackbone?: boolean; renderCtx?: RelayRenderContext; restartMgmtPortal?: boolean },
+  opts?: {
+    xrayTieredBackbone?: boolean;
+    renderCtx?: RelayRenderContext;
+    restartMgmtPortal?: boolean;
+    config?: RelayPairConfig;
+  },
 ): string[] {
   const xrayTiered = opts?.xrayTieredBackbone === true;
   const ac = relayApplyPathContext(opts?.renderCtx);
@@ -351,7 +353,11 @@ export function rollbackStackRestartUnits(
     const xrayExitUnit = opts?.renderCtx
       ? opts.renderCtx.exit.systemd.backboneXrayExit
       : XRAY_BACKBONE_EXIT_SYSTEMD_UNIT;
-    return [xrayExitUnit, ac.backboneUdpExitUnit, ac.exitRuexitFwUnit];
+    const units = [xrayExitUnit, ac.backboneUdpExitUnit];
+    if (opts?.config && tieredIsolatedSkipsRuexit(opts.config)) {
+      return units;
+    }
+    return [...units, ac.exitRuexitFwUnit];
   }
   return [ac.exitRelayUnit, ac.backboneWatchUnit];
 }
@@ -460,8 +466,8 @@ done
   return `set -euo pipefail
 base="/var/backups/vpn-manager-relay/${stamp.replace(/'/g, "'\\''")}"
 manifest="$base/MANIFEST"
-test -d "$base"
-test -f "$manifest"
+test -d "$base" || { echo "missing backup dir: $base" >&2; exit 1; }
+test -f "$manifest" || { echo "missing backup manifest: $manifest" >&2; exit 1; }
 ${stopBeforeRemoveHelper}${stopManagedUnits}for f in ${quoted}; do
   src="$base$f"
   [ -f "$src" ] || continue
@@ -478,7 +484,11 @@ function requireUnitActiveBlock(unitShellLiteral: string, unitEchoName: string):
   return `for _try in $(seq 1 15); do
   if systemctl is-active --quiet ${unitShellLiteral}; then break; fi
   sleep 1
-  if [ "$_try" -eq 15 ]; then echo "unit ${unitEchoName} not active after restart" >&2; exit 1; fi
+  if [ "$_try" -eq 15 ]; then
+    echo "unit ${unitEchoName} not active after restart" >&2
+    journalctl -u ${unitShellLiteral} --no-pager -n 15 -o cat >&2 || true
+    exit 1
+  fi
 done`;
 }
 
@@ -525,14 +535,13 @@ export function buildRestartUnitsShell(
   const pre = opts?.preRestartShell ? `${opts.preRestartShell}\n` : "";
   const restart = units
     .map((u) => {
-      if (opts?.skipMissingUnits) {
-        return `if systemctl list-unit-files '${u}' 2>/dev/null | grep -qE '^[^[:space:]]+'; then systemctl restart '${u}'; fi`;
-      }
       const q = `'${u.replace(/'/g, "'\\''")}'`;
-      return `if ! systemctl restart ${q}; then
-  journalctl -u ${q} --no-pager -n 15 -o cat >&2 || true
-  exit 1
+      if (opts?.skipMissingUnits) {
+        return `if systemctl list-unit-files '${u}' 2>/dev/null | grep -qE '^[^[:space:]]+'; then
+  ${shellSystemctlWithJournal("restart", q)}
 fi`;
+      }
+      return shellSystemctlWithJournal("restart", q);
     })
     .join("\n");
   return `${reload}${pre}${restart}
@@ -670,7 +679,12 @@ export function entryRestartUnitsForChangedPaths(
 
 export function exitRestartUnitsForChangedPaths(
   changed: Set<string>,
-  opts?: { backboneActive?: "v4" | "v6"; xrayTieredBackbone?: boolean; renderCtx?: RelayRenderContext },
+  opts?: {
+    backboneActive?: "v4" | "v6";
+    xrayTieredBackbone?: boolean;
+    renderCtx?: RelayRenderContext;
+    config?: import("./types").RelayPairConfig;
+  },
 ): string[] {
   const backboneActive = opts?.backboneActive ?? "v6";
   const renderCtx = opts?.renderCtx;
@@ -703,11 +717,13 @@ export function exitRestartUnitsForChangedPaths(
       }
     }
     if (p === ac.backboneWatchScriptPath) units.add(ac.backboneWatchUnit);
+    const skipRuexit = opts?.config && tieredIsolatedSkipsRuexit(opts.config);
     if (
-      p === ac.exitRuexitFwScriptPath ||
-      p === "/usr/local/sbin/vpn-ruexit-fw.sh" ||
-      p.endsWith("/ruexit-awg.nft") ||
-      (renderCtx && p === exitRuexitNftPath(renderCtx))
+      !skipRuexit &&
+      (p === ac.exitRuexitFwScriptPath ||
+        p === "/usr/local/sbin/vpn-ruexit-fw.sh" ||
+        p.endsWith("/ruexit-awg.nft") ||
+        (renderCtx && p === exitRuexitNftPath(renderCtx)))
     ) {
       units.add(ac.exitRuexitFwUnit);
     }
@@ -743,14 +759,16 @@ export function entryNginxPathsChanged(changed: Set<string>): boolean {
 
 export function systemdEnableNowShell(
   changed: Set<string>,
-  opts?: { excludeUnits?: string[] },
+  opts?: { excludeUnits?: string[]; desiredPaths?: Set<string> },
 ): string {
   const exclude = new Set(opts?.excludeUnits ?? []);
+  const desiredPaths = opts?.desiredPaths ?? changed;
   const units = new Set<string>();
   for (const p of changed) {
     const m = p.match(/^\/etc\/systemd\/system\/(.+)\.(service|timer)$/);
     if (m) {
-      if (m[2] === "service" && changed.has(`/etc/systemd/system/${m[1]}.timer`)) continue;
+      const timerPath = `/etc/systemd/system/${m[1]}.timer`;
+      if (m[2] === "service" && desiredPaths.has(timerPath)) continue;
       const unit = `${m[1]}.${m[2]}`;
       if (!exclude.has(unit)) units.add(unit);
     }
@@ -759,10 +777,7 @@ export function systemdEnableNowShell(
   return [...units]
     .map((u) => {
       const q = `'${u.replace(/'/g, "'\\''")}'`;
-      return `if ! systemctl enable --now ${q}; then
-  journalctl -u ${q} --no-pager -n 15 -o cat >&2 || true
-  exit 1
-fi`;
+      return shellSystemctlWithJournal("enable --now", q);
     })
     .join("\n");
 }

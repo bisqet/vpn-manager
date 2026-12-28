@@ -1,8 +1,15 @@
 import type { RelayPairSecrets } from "./types";
+import { backboneVlessUuidFromSyncKey } from "./xrayTieredBackbone/vlessUuid";
 
 const UUID_RE =
-  /\b[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b/gi;
+  /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+const LONG_HEX_RE = /\b[0-9a-f]{24,}\b/gi;
 const LONG_TOKEN_RE = /\b[A-Za-z0-9+/=_-]{32,}\b/g;
+
+function looksLikeFilesystemPath(match: string): boolean {
+  if (match.startsWith("/")) return true;
+  return /^[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*)+$/i.test(match);
+}
 
 export function wrapPhaseScriptWithErrTrap(script: string): string {
   const body = script.trimStart();
@@ -19,48 +26,37 @@ trap err_trap_exit ERR
 ${body}`;
 }
 
-function shellJournalSnippet(unit: string): string {
-  const q = unit.replace(/'/g, `'\\''`);
-  return `if ! systemctl restart '${q}'; then
-  journalctl -u '${q}' --no-pager -n 15 -o cat >&2 || true
+/** Shell fragment: run systemctl action on a quoted unit; on failure log journal tail and exit 1. */
+export function shellSystemctlWithJournal(action: "restart" | "enable --now", quotedUnit: string): string {
+  return `if ! systemctl ${action} ${quotedUnit}; then
+  echo "systemctl ${action} ${quotedUnit} failed" >&2
+  journalctl -u ${quotedUnit} --no-pager -n 15 -o cat >&2 || true
   exit 1
 fi`;
-}
-
-function shellEnableNowSnippet(unit: string): string {
-  const q = unit.replace(/'/g, `'\\''`);
-  return `if ! systemctl enable --now '${q}'; then
-  journalctl -u '${q}' --no-pager -n 15 -o cat >&2 || true
-  exit 1
-fi`;
-}
-
-export function wrapSystemctlRestartWithJournal(script: string): string {
-  return script.replace(
-    /systemctl restart '([^']+)'/g,
-    (_, unit: string) => shellJournalSnippet(unit),
-  );
-}
-
-export function wrapSystemctlEnableNowWithJournal(script: string): string {
-  return script.replace(
-    /systemctl enable --now ([^\n]+)/g,
-    (line) => {
-      const m = line.match(/systemctl enable --now (.+)/);
-      if (!m) return line;
-      const raw = m[1]!.trim();
-      const unit = raw.replace(/^'|';?$/g, "").replace(/ 2>\/dev\/null \|\| true$/, "");
-      return shellEnableNowSnippet(unit);
-    },
-  );
 }
 
 export function trimApplyErrorOutput(stdout: string, stderr: string, maxLen = 1500): string {
-  const combined = [stderr.trim(), stdout.trim()].filter(Boolean).join("\n").trim();
+  const combined = [stdout.trim(), stderr.trim()].filter(Boolean).join("\n").trim();
   if (!combined) return "";
   if (combined.length <= maxLen) return combined;
   return combined.slice(-maxLen);
 }
+
+const RELAY_APPLY_ERROR_MAX_LEN = 4000;
+
+export function finalizeRelayApplyErrorMessage(
+  message: string,
+  redaction?: RelayApplyErrorRedactionContext,
+): string {
+  const redacted = redactRelayApplyErrorMessage(message, redaction);
+  if (redacted.length <= RELAY_APPLY_ERROR_MAX_LEN) return redacted;
+  return redacted.slice(-RELAY_APPLY_ERROR_MAX_LEN);
+}
+
+export type RelayApplyErrorRedactionContext = {
+  secrets?: RelayPairSecrets;
+  subscriberTokens?: string[];
+};
 
 export function formatRelayApplyPhaseError(input: {
   side: "entry" | "exit";
@@ -69,26 +65,44 @@ export function formatRelayApplyPhaseError(input: {
   stdout: string;
   stderr: string;
   exitCode: number;
+  redaction?: RelayApplyErrorRedactionContext;
 }): string {
+  const combined =
+    [input.stdout.trim(), input.stderr.trim()].filter(Boolean).join("\n").trim() ||
+    `exit code ${input.exitCode}`;
+  const redactedDetail = redactRelayApplyErrorMessage(combined, input.redaction);
   const detail =
-    trimApplyErrorOutput(input.stdout, input.stderr) || `exit code ${input.exitCode}`;
+    redactedDetail.length > 1500 ? redactedDetail.slice(-1500) : redactedDetail;
   const sideLabel = input.side === "entry" ? "Entry" : "Exit";
   return `${sideLabel} server ${input.profileLabel}: ${input.phaseTitle} failed. ${detail}`;
 }
 
-export function collectRelaySecretRedactionValues(secrets: RelayPairSecrets | undefined): string[] {
-  if (!secrets) return [];
+export function collectRelaySecretRedactionValues(
+  secrets: RelayPairSecrets | undefined,
+  subscriberTokens?: string[],
+): string[] {
   const vals: string[] = [];
   const push = (v: string | undefined) => {
     const t = v?.trim();
     if (t && t.length >= 4) vals.push(t);
   };
+  if (!secrets) {
+    for (const t of subscriberTokens ?? []) push(t);
+    vals.sort((a, b) => b.length - a.length);
+    return vals;
+  }
   push(secrets.ratholeToken);
   push(secrets.subscriptionSyncKey);
+  if (secrets.subscriptionSyncKey) {
+    push(backboneVlessUuidFromSyncKey(secrets.subscriptionSyncKey));
+  }
   push(secrets.hy2ObfsPassword);
   push(secrets.hy2ObfsPasswordB);
   push(secrets.ssRuexitPassword);
   push(secrets.wgPresharedKeyB64);
+  push(secrets.wgEntryPrivateKeyB64);
+  push(secrets.wgExitPrivateKeyB64);
+  push(secrets.awgServerPrivateKeyB64);
   push(secrets.noisePrivateKeyB64);
   push(secrets.exitXrayVlessencDecryption);
   push(secrets.exitXrayVlessencEncryption);
@@ -101,17 +115,33 @@ export function collectRelaySecretRedactionValues(secrets: RelayPairSecrets | un
     push(row.publicKeyB64);
     for (const sid of row.shortIds ?? []) push(sid);
   }
+  for (const client of secrets.panelImportedClients ?? []) {
+    push(client.uuid);
+    push(client.password);
+    push(client.subId);
+    push(client.subscriberToken);
+  }
+  for (const t of subscriberTokens ?? []) push(t);
   vals.sort((a, b) => b.length - a.length);
   return vals;
 }
 
-export function redactRelayApplyErrorMessage(message: string, secrets?: RelayPairSecrets): string {
+export function redactRelayApplyErrorMessage(
+  message: string,
+  redaction?: RelayApplyErrorRedactionContext,
+): string {
   let out = message;
-  for (const secret of collectRelaySecretRedactionValues(secrets)) {
+  for (const secret of collectRelaySecretRedactionValues(
+    redaction?.secrets,
+    redaction?.subscriberTokens,
+  )) {
     if (secret.length < 4) continue;
     out = out.split(secret).join("[redacted]");
   }
   out = out.replace(UUID_RE, "[redacted]");
-  out = out.replace(LONG_TOKEN_RE, (match) => (match.length >= 40 ? "[redacted]" : match));
+  out = out.replace(LONG_HEX_RE, "[redacted]");
+  out = out.replace(LONG_TOKEN_RE, (match) =>
+    looksLikeFilesystemPath(match) ? match : "[redacted]",
+  );
   return out;
 }

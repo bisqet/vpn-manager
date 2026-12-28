@@ -1,3 +1,7 @@
+import {
+  formatRelayApplyPhaseError,
+  type RelayApplyErrorRedactionContext,
+} from "./relayApplyErrors";
 import type { BackboneStack, RelayHealthSnapshot } from "./types";
 import { BACKBONE_WATCH_DEFAULTS } from "./backboneWatch";
 import {
@@ -150,27 +154,53 @@ echo DETAIL=relay:$relay_ok fast:$fast_ok probes:v6=$probe_v6,v4=$probe_v4 tiere
 }
 
 /** Throws when post-apply DB health snapshot should block marking the pair applied. */
+function healthProbeFailure(
+  side: "entry" | "exit",
+  profileLabel: string,
+  detail: string,
+  redaction?: RelayApplyErrorRedactionContext,
+): Error {
+  return new Error(
+    formatRelayApplyPhaseError({
+      side,
+      profileLabel,
+      phaseTitle: "Post-apply health probe",
+      stdout: detail,
+      stderr: "",
+      exitCode: 1,
+      redaction,
+    }),
+  );
+}
+
 export function assertRelayApplyHealthOrThrow(
   snapshot: RelayHealthSnapshot,
-  opts?: { xrayTieredBackbone?: boolean },
+  opts?: {
+    xrayTieredBackbone?: boolean;
+    entryLabel?: string;
+    exitLabel?: string;
+    redaction?: RelayApplyErrorRedactionContext;
+  },
 ): void {
   if (process.env.RELAY_E2E_LOCAL_XRAY === "1") return;
   const detail = snapshot.detail ?? "";
+  const entryLabel = opts?.entryLabel?.trim() || "entry";
+  const exitLabel = opts?.exitLabel?.trim() || "exit";
   if (/entry_relay:0/.test(detail)) {
-    throw new Error("post-apply health probe failed (entry)");
+    throw healthProbeFailure("entry", entryLabel, detail, opts?.redaction);
   }
   if (/(?:^|; )relay:0/.test(detail)) {
-    throw new Error("post-apply health probe failed (exit)");
+    throw healthProbeFailure("exit", exitLabel, detail, opts?.redaction);
   }
   const tiered =
     opts?.xrayTieredBackbone === true || healthDetailUsesTieredBackbone(detail);
   if (tiered) return;
   const active = snapshot.backboneActive;
   if (active === "v6" && snapshot.backboneV6Healthy === false) {
-    throw new Error("post-apply health probe failed (v6 backbone)");
+    throw healthProbeFailure("exit", exitLabel, detail || "v6 backbone unhealthy", opts?.redaction);
   }
   if (active === "v4" && snapshot.backboneV4Healthy === false) {
-    throw new Error("post-apply health probe failed (v4 backbone)");
+    throw healthProbeFailure("exit", exitLabel, detail || "v4 backbone unhealthy", opts?.redaction);
   }
 }
 
