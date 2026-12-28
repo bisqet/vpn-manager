@@ -27,21 +27,14 @@ import type { RelayProfileKind } from "./relayProfileNames";
 import type { SshExecFn } from "../vpn/sshExec";
 import { mockRemoteFetchStdout } from "./relayRemoteMock";
 import type { SftpUploadFile } from "../vpn/sshSftp";
-import { ensureRelaySecretsForRender } from "./relayDesiredState";
-import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
-import { resolvePairEffectiveBackboneMode } from "./resolvePairBackboneMode";
 
 const masterKey = crypto.getRandomValues(new Uint8Array(32));
 const XRAY_DIR = join(import.meta.dir, "../../../../tools/xray");
 const XRAY_BIN = join(XRAY_DIR, "xray");
 const HAS_XRAY_BIN = existsSync(XRAY_BIN);
 
-function mockIsolatedApplySsh(
-  pinHash: string,
-  secrets: Awaited<ReturnType<typeof generateRelayPairSecrets>>,
-  hostFiles?: { entry: Record<string, string>; exit: Record<string, string> },
-): SshExecFn {
-  return async ({ remoteScript, host }) => {
+function mockIsolatedApplySsh(pinHash: string): SshExecFn {
+  return async ({ remoteScript }) => {
     if (remoteScript.includes("sidecar_cert_pin_probe")) {
       return { code: 0, stdout: `SIDECAR_CERT_SHA256=${pinHash}\n`, stderr: "" };
     }
@@ -67,10 +60,7 @@ function mockIsolatedApplySsh(
     if (remoteScript.includes("echo DETAIL=entry_relay:")) {
       return { code: 0, stdout: "DETAIL=entry_relay:1\n", stderr: "" };
     }
-    void secrets;
-    void host;
-    const files = { ...(hostFiles?.exit ?? {}), ...(hostFiles?.entry ?? {}) };
-    return { code: 0, stdout: mockRemoteFetchStdout(remoteScript, files), stderr: "" };
+    return { code: 0, stdout: mockRemoteFetchStdout(remoteScript, {}), stderr: "" };
   };
 }
 
@@ -90,27 +80,12 @@ function seedIsolated(db: Database, pairId: number) {
     entryProfileId: entry,
     exitProfileId: exit,
     shareBackbone: true,
-    effectiveBackboneMode: "censored",
-    yahooEnabled: true,
-    yahooSlitokEnabled: true,
   });
-  const tier2Domain = defaultSslipDomainForExit("203.0.113.2");
   const config = withDefaultRelayConfig({
     name: `pair-${pairId}`,
-    shareBackbone: true,
-    backboneNetworkMode: "censored",
     entryAddresses: { ipv4: "203.0.113.1" },
-    exitAddresses: { ipv4: "203.0.113.2", tlsName: tier2Domain },
+    exitAddresses: { ipv4: "203.0.113.2", tlsName: defaultSslipDomainForExit("203.0.113.2") },
     allocatedPorts,
-    backboneTls: {
-      domain: tier2Domain,
-      available: false,
-      checkedAt: new Date().toISOString(),
-    },
-    ratholeServices: [
-      { name: "yahoo", protocol: "tcp", entryBindPort: 38_000, exitLocalPort: 38_000 },
-      { name: "yahoo_slitok", protocol: "tcp", entryBindPort: 42_801, exitLocalPort: 42_801 },
-    ],
   });
   const ctx = buildRelayRenderContext({
     pairId,
@@ -131,11 +106,10 @@ describe("sidecarCertPin", () => {
       obfsPassword: "obfs",
       tlsSettings: { serverName: "relay", alpn: ["h3"], allowInsecure: true },
     });
-    const ss = ob.streamSettings as Record<string, unknown>;
-    expect(ss.udpmask).toBeUndefined();
-    expect(ss.finalmask).toEqual({
-      udp: [{ type: "salamander", settings: { password: "obfs" } }],
-    });
+    const ss = ob.streamSettings as { security?: string; finalmask?: { udp?: unknown } };
+    expect(ss.security).toBe("tls");
+    expect(JSON.stringify(ss.finalmask?.udp)).toContain("salamander");
+    expect(JSON.stringify(ob)).not.toContain("udpmask");
   });
 
   test("isolated unverified with pin renders pinnedPeerCertSha256 and pcs link param", async () => {
@@ -145,18 +119,18 @@ describe("sidecarCertPin", () => {
     const pin = "a".repeat(64);
     const cfg = { ...config, sidecarCertSha256: pin };
     const secrets = await generateRelayPairSecrets();
-    secrets.exitXrayVlessencEncryption = "mlkem768x25519plus.native.0rtt.TESTENC";
+    secrets.exitXrayVlessencEncryption = "vlessenc";
     const built = buildRelaySubscriberArtifacts(cfg, secrets, {
       displayName: "alice",
       token: "f".repeat(32),
     });
-    void ctx;
     const xr = JSON.stringify(built.xray);
     expect(xr).toContain("pinnedPeerCertSha256");
+    expect(xr).toContain(pin);
+    const subPlain = Buffer.from(built.linksB64Lines, "base64").toString("utf8");
+    expect(subPlain).toContain(`pcs=${pin}`);
     expect(xr).not.toContain("allowInsecure");
-    const sub = Buffer.from(built.bundle["sub.txt"], "base64").toString("utf8");
-    expect(sub).toContain(`pcs=${pin}`);
-    expect(sub).not.toContain("allowInsecure=1");
+    void ctx;
   });
 
   test("isolated unverified without pin omits hy2 and xhttp-h3 and uses no allowInsecure in xray json", async () => {
@@ -164,7 +138,7 @@ describe("sidecarCertPin", () => {
     migrate(db);
     const { config } = seedIsolated(db, 2);
     const secrets = await generateRelayPairSecrets();
-    secrets.exitXrayVlessencEncryption = "mlkem768x25519plus.native.0rtt.TESTENC";
+    secrets.exitXrayVlessencEncryption = "vlessenc";
     const built = buildRelaySubscriberArtifacts(config, secrets, {
       displayName: "alice",
       token: "f".repeat(32),
@@ -180,7 +154,7 @@ describe("sidecarCertPin", () => {
     expect(built.xray.observatory).toBeDefined();
   });
 
-  test("verified pair xray hy2 tls unchanged (no pin, no allowInsecure)", async () => {
+  test("verified pair hy2 xray tls uses allowInsecure false", async () => {
     const db = new Database(":memory:");
     migrate(db);
     const { config } = seedIsolated(db, 3);
@@ -244,45 +218,17 @@ describe("sidecarCertPin", () => {
     const db = new Database(":memory:");
     migrate(db);
     const sshEnc = await encryptVpnPassword(masterKey, "pw");
-    const { entry, exit, config, ctx } = seedIsolated(db, pairId);
+    const { entry, exit, config } = seedIsolated(db, pairId);
     db.query(
       `UPDATE vpn_profiles SET ssh_password_ciphertext = ?, ssh_password_nonce = ? WHERE id IN (?, ?)`,
     ).run(sshEnc.ciphertext, sshEnc.nonce, entry, exit);
-    const secrets = await ensureRelaySecretsForRender(config, await generateRelayPairSecrets());
+    const secrets = await generateRelayPairSecrets();
     const enc = await encryptRelaySecrets(masterKey, secrets);
     db.query(
       `UPDATE relay_pairs SET config_json = ?, secrets_ciphertext = ?, secrets_nonce = ?, apply_status = 'draft' WHERE id = ?`,
     ).run(JSON.stringify(config), enc.ciphertext, enc.nonce, pairId);
     const pinHash = "c".repeat(64);
-    const pairIds = { pairId, entryProfileId: entry, exitProfileId: exit };
-    const effectiveBackboneMode = resolvePairEffectiveBackboneMode(db, entry, exit, config);
-    const entryFiles = renderEntryRelayFiles(
-      config,
-      secrets,
-      undefined,
-      [],
-      ctx,
-      pairIds,
-      effectiveBackboneMode,
-    ).files;
-    const renderedExit = renderExitRelayFiles(
-      config,
-      secrets,
-      {},
-      ctx,
-      pairIds,
-      effectiveBackboneMode,
-    ).files;
-    const exitFiles = {
-      ...renderedExit,
-      "/etc/vpn-relay/backbone.active": "v6\n",
-      "/etc/vpn-relay/rathole-client.toml":
-        renderedExit["/etc/vpn-relay/rathole-client.v6.toml"] ?? "",
-    };
-    const sshExec = mockIsolatedApplySsh(pinHash, secrets, {
-      entry: entryFiles,
-      exit: exitFiles,
-    });
+    const sshExec = mockIsolatedApplySsh(pinHash);
     const sftpUpload = async (
       _conn: { host: string; port: number; user: string; password: string },
       _files: SftpUploadFile[],
@@ -293,6 +239,7 @@ describe("sidecarCertPin", () => {
       relayPairId: pairId,
       sshExec,
       sftpUpload,
+      force: true,
     });
     const stored = JSON.parse(
       db.query<{ config_json: string }, [number]>("SELECT config_json FROM relay_pairs WHERE id = ?").get(pairId)!
@@ -332,72 +279,47 @@ describe("sidecarCertPin", () => {
     },
   );
 
-  test.skipIf(!HAS_XRAY_BIN)("enriched fully empty xray profile blocks traffic and passes xray run -test", async () => {
-    const db = new Database(":memory:");
-    migrate(db);
-    const { config } = seedIsolated(db, 51);
-    const secrets = await generateRelayPairSecrets();
-    secrets.panelRealityByTag = undefined;
-    const input = {
-      displayName: "alice",
-      token: "d".repeat(32),
-      profileKindFilter: new Set<RelayProfileKind>(["tuic"]),
-    };
-    const enriched = enrichRelaySubscriberArtifacts(
-      config,
-      secrets,
-      input,
-      buildRelaySubscriberArtifacts(config, secrets, input),
-    );
-    const routing = enriched.xray.routing as { balancers?: unknown[]; rules: { outboundTag?: string }[] };
-    expect(routing.balancers).toBeUndefined();
-    expect(routing.rules[0]?.outboundTag).toBe("block");
-    expect(enriched.xray.observatory).toBeUndefined();
-    const path = join(tmpdir(), `relay-xray-empty-${Date.now()}.json`);
-    await writeFile(path, JSON.stringify(enriched.xray));
-    const r = spawnSync(XRAY_BIN, ["run", "-test", "-c", path], {
-      encoding: "utf8",
-      env: { ...process.env, XRAY_LOCATION_ASSETS: XRAY_DIR },
-    });
-    expect(r.status, `${r.stderr}\n${r.stdout}`).toBe(0);
-  });
-
   test.skipIf(!HAS_XRAY_BIN)(
     "enriched isolated xray profiles pass xray run -test with pin, without pin, and verified tls",
     async () => {
       const secrets = await generateRelayPairSecrets();
       const input = { displayName: "alice", token: "d".repeat(32) };
-
-      const cases: { label: string; patch: Record<string, unknown> }[] = [
-        { label: "pin", patch: { sidecarCertSha256: "e".repeat(64) } },
-        { label: "no-pin", patch: {} },
+      const cases = [
+        { pin: "e".repeat(64), verified: false },
+        { pin: undefined, verified: false },
         {
-          label: "verified",
-          patch: {
-            sidecarTls: {
-              verified: true,
-              domain: "sub.example.test",
-              certPath: "/etc/vpn-relay/certs/sub.example.test/fullchain.pem",
-              keyPath: "/etc/vpn-relay/certs/sub.example.test/privkey.pem",
-            },
+          pin: undefined,
+          verified: true,
+          sidecarTls: {
+            verified: true,
+            domain: "sub.example.test",
+            certPath: "/c.pem",
+            keyPath: "/k.pem",
           },
         },
-      ];
-
+      ] as const;
       for (const [i, c] of cases.entries()) {
         const caseDb = new Database(":memory:");
         migrate(caseDb);
         const { config } = seedIsolated(caseDb, 100 + i);
-        const cfg = { ...config, ...c.patch };
-        const built = buildRelaySubscriberArtifacts(cfg, secrets, input);
-        const enriched = enrichRelaySubscriberArtifacts(cfg, secrets, input, built);
-        const path = join(tmpdir(), `relay-xray-${c.label}-${Date.now()}.json`);
-        await writeFile(path, JSON.stringify(enriched.xray));
+        const cfg = {
+          ...config,
+          ...(c.sidecarTls ? { sidecarTls: c.sidecarTls } : {}),
+          ...(c.pin ? { sidecarCertSha256: c.pin } : {}),
+        };
+        const built = enrichRelaySubscriberArtifacts(
+          cfg,
+          secrets,
+          input,
+          buildRelaySubscriberArtifacts(cfg, secrets, input),
+        );
+        const path = join(tmpdir(), `relay-xray-enriched-${i}-${Date.now()}.json`);
+        await writeFile(path, JSON.stringify(built.xray));
         const r = spawnSync(XRAY_BIN, ["run", "-test", "-c", path], {
           encoding: "utf8",
           env: { ...process.env, XRAY_LOCATION_ASSETS: XRAY_DIR },
         });
-        expect(r.status, `${c.label}: ${r.stderr}\n${r.stdout}`).toBe(0);
+        expect(r.status, `case ${i}: ${r.stderr}\n${r.stdout}`).toBe(0);
       }
     },
   );

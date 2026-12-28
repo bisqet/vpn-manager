@@ -104,9 +104,7 @@ describe("applyRelayPair idempotent", () => {
     expect(result.noop).toBe(true);
     expect(result.backupStamp).toBeNull();
     expect(uploadCount).toBe(0);
-    expect(phaseScripts.some((s) => s.includes("systemctl restart 'vpn-relay.service'"))).toBe(
-      false,
-    );
+    expect(phaseScripts.some((s) => s.includes("systemctl restart"))).toBe(false);
   });
 
   test("syncs stale exit active rathole-client.toml and retires legacy vpn-fast", async () => {

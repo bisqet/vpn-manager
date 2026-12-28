@@ -461,6 +461,45 @@ async function applyRelayPairInner(
 
   backboneTlsTracker.configForRender = configForRender;
 
+  if (renderCtxEarly && needsSidecarCertPin(configForRender) && !dockerE2e) {
+    try {
+      const pinScript = renderSidecarCertPinScript(configForRender, renderCtxEarly, secrets);
+      const pinRes = await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
+        remoteScript: pinScript,
+        timeoutMs: sshTimeoutMs,
+      });
+      const parsedHash = parseSidecarCertPinStdout(pinRes.stdout);
+      const storedRow = opts.db
+        .query<{ config_json: string }, [number]>("SELECT config_json FROM relay_pairs WHERE id = ?")
+        .get(opts.relayPairId);
+      const storedConfigJson = storedRow
+        ? (relayPairConfigSchema.parse(JSON.parse(storedRow.config_json)) as RelayPairConfig)
+        : persistedConfig;
+      if (pinRes.code === 0 && parsedHash && parsedHash !== storedConfigJson.sidecarCertSha256) {
+        const nextPersisted = { ...storedConfigJson, sidecarCertSha256: parsedHash };
+        opts.db
+          .query(`UPDATE relay_pairs SET config_json = ?, updated_at = datetime('now') WHERE id = ?`)
+          .run(JSON.stringify(nextPersisted), opts.relayPairId);
+        backboneTlsTracker.persistedConfig = backboneTlsTracker.persistedConfig
+          ? { ...backboneTlsTracker.persistedConfig, sidecarCertSha256: parsedHash }
+          : nextPersisted;
+        persistedConfig = nextPersisted;
+        configForRender = { ...configForRender, sidecarCertSha256: parsedHash };
+        backboneTlsTracker.configForRender = configForRender;
+      } else if (pinRes.code !== 0 || !parsedHash) {
+        console.warn(
+          `relay pair ${opts.relayPairId}: sidecar cert pin probe failed or missing hash (exit ${exitProfileLabel})`,
+        );
+      }
+    } catch (err) {
+      console.warn(
+        `relay pair ${opts.relayPairId}: sidecar cert pin probe error (exit ${exitProfileLabel}): ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  }
+
   const desiredState = await buildRelayDesiredState({
     db: opts.db,
     relayPairId: opts.relayPairId,
@@ -570,45 +609,17 @@ async function applyRelayPairInner(
 
   const fileDrift =
     entryChangedSet.size > 0 || exitChangedSet.size > 0;
-  const wouldNoop = !fileDrift && !subscriberApply && !opts.force;
-
-  const runSidecarCertPinProbe = async (): Promise<void> => {
-    if (!renderCtxEarly || !needsSidecarCertPin(configForRender) || dockerE2e) return;
-    const pinScript = renderSidecarCertPinScript(configForRender, renderCtxEarly, secrets);
-    try {
-      const pinRes = await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
-        remoteScript: pinScript,
-        timeoutMs: sshTimeoutMs,
-      });
-      const parsedHash = parseSidecarCertPinStdout(pinRes.stdout);
-      const storedRow = opts.db
-        .query<{ config_json: string }, [number]>("SELECT config_json FROM relay_pairs WHERE id = ?")
-        .get(opts.relayPairId);
-      const storedConfigJson = storedRow
-        ? (relayPairConfigSchema.parse(JSON.parse(storedRow.config_json)) as RelayPairConfig)
-        : persistedConfig;
-      if (pinRes.code === 0 && parsedHash && parsedHash !== storedConfigJson.sidecarCertSha256) {
-        const nextPersisted = { ...storedConfigJson, sidecarCertSha256: parsedHash };
-        opts.db
-          .query(`UPDATE relay_pairs SET config_json = ?, updated_at = datetime('now') WHERE id = ?`)
-          .run(JSON.stringify(nextPersisted), opts.relayPairId);
-        backboneTlsTracker.persistedConfig = nextPersisted;
-        persistedConfig = nextPersisted;
-        configForRender = { ...configForRender, sidecarCertSha256: parsedHash };
-        backboneTlsTracker.configForRender = configForRender;
-      } else if (pinRes.code !== 0 || !parsedHash) {
-        console.warn(
-          `relay pair ${opts.relayPairId}: sidecar cert pin probe failed or missing hash (exit ${exitProfileLabel})`,
-        );
-      }
-    } catch (err) {
-      console.warn(
-        `relay pair ${opts.relayPairId}: sidecar cert pin probe error (exit ${exitProfileLabel}): ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
+  if (!fileDrift && !subscriberApply && !opts.force) {
+    if (embeddedCdnSecretsGenerated) {
+      const encEarly = await encryptRelaySecrets(opts.masterKey, secrets);
+      opts.db
+        .query(
+          `UPDATE relay_pairs SET secrets_ciphertext = ?, secrets_nonce = ?, updated_at = datetime('now') WHERE id = ?`,
+        )
+        .run(encEarly.ciphertext, encEarly.nonce, opts.relayPairId);
     }
-  };
+    return { backupStamp: null, noop: true };
+  }
 
   const cdnPrereqs = activeCdn
     ? {
@@ -677,19 +688,6 @@ async function applyRelayPairInner(
         applyErrorRedaction(),
       );
     }
-  }
-
-  await runSidecarCertPinProbe();
-  if (wouldNoop) {
-    if (embeddedCdnSecretsGenerated) {
-      const encEarly = await encryptRelaySecrets(opts.masterKey, secrets);
-      opts.db
-        .query(
-          `UPDATE relay_pairs SET secrets_ciphertext = ?, secrets_nonce = ?, updated_at = datetime('now') WHERE id = ?`,
-        )
-        .run(encEarly.ciphertext, encEarly.nonce, opts.relayPairId);
-    }
-    return { backupStamp: null, noop: true };
   }
 
   if (entryChangedSet.size > 0) {

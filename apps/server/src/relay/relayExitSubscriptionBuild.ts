@@ -238,7 +238,6 @@ export function buildRelaySubscriberArtifacts(
   const hy2Sni = sidecarTls.hy2Sni;
   const tuicSni = sidecarTls.tuicSni;
   const pinnedTls = resolveSidecarPinnedXrayTls(config, sidecarTls, hy2Sni, ["h3"]);
-  const xhttpPinnedTls = resolveSidecarPinnedXrayTls(config, sidecarTls, hy2Sni, ["h3"]);
   const sidecarPin = needsSidecarCertPin(config) ? config.sidecarCertSha256?.trim() : undefined;
   const hy2InsecureQuery = sidecarTls.verified ? "" : "&insecure=1";
   const tuicInsecureQuery = sidecarTls.verified ? "" : "&allow_insecure=1";
@@ -298,14 +297,14 @@ export function buildRelaySubscriberArtifacts(
       }),
     );
   }
-  if (includeXhttpH3 && vlessenc && includeRelayProfileKind(filter, "xhttpH3") && xhttpPinnedTls.include) {
+  if (includeXhttpH3 && vlessenc && includeRelayProfileKind(filter, "xhttpH3") && pinnedTls.include) {
     xrayProxyOutbounds.push(
       buildXrayXhttpH3Outbound({
         tag: "xhttp-h3",
         host,
         uuid: vlessId,
         encryption: vlessenc,
-        tlsSettings: xhttpPinnedTls.tlsSettings,
+        tlsSettings: pinnedTls.tlsSettings,
         port: h3Port,
       }),
     );
