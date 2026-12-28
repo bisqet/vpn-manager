@@ -27,9 +27,11 @@ import { renderExitSubsHttpServerPy } from "../../apps/server/src/relay/relaySub
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
 import type { SshExecFn } from "../../apps/server/src/vpn/sshExec";
 
+import { E2E_ENTRY_DOCKER_SSH, E2E_EXIT_DOCKER_SSH } from "./e2eSsh";
+
 const ROOT = join(import.meta.dir, "../..");
-const ENTRY = { host: "127.0.0.1", port: 10022, user: "root", password: "e2e" };
-const EXIT = { host: "127.0.0.1", port: 10023, user: "root", password: "e2e" };
+const ENTRY = E2E_ENTRY_DOCKER_SSH;
+const EXIT = E2E_EXIT_DOCKER_SSH;
 const EXIT_C = "relay-e2e-exit-1";
 const ENTRY_C = "relay-e2e-entry-1";
 

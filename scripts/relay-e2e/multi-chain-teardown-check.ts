@@ -14,6 +14,7 @@ import { buildChainTeardownScript, pairTeardownScope } from "../../apps/server/s
 import { allocatePortsForPair, releasePortsForPair } from "../../apps/server/src/relay/portAllocator";
 import { relayPairConfigSchema } from "../../apps/server/src/relay/types";
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
+import { E2E_DOCKER_SSH_CREDENTIAL } from "./e2eSsh";
 import { e2eRelayConfig } from "./render-fixtures";
 
 const ROOT = join(import.meta.dir, "../..");
@@ -46,7 +47,7 @@ async function resolveEntryMarkerUrl(): Promise<string> {
     host: ENTRY_SSH.host,
     port: ENTRY_SSH.port,
     user: "root",
-    password: "e2e",
+    credential: E2E_DOCKER_SSH_CREDENTIAL,
     remoteScript: `if test -f /etc/vpn-relay/fast.json 2>/dev/null; then
   echo "http://10.67.67.1:18880/"
 else
@@ -78,7 +79,7 @@ async function waitForMarker(label: string, entryUrl: string, attempts = 120) {
       host: EXIT_SSH.host,
       port: EXIT_SSH.port,
       user: "root",
-      password: "e2e",
+      credential: E2E_DOCKER_SSH_CREDENTIAL,
       remoteScript: script,
       timeoutMs: 30_000,
     });
@@ -95,7 +96,7 @@ async function sshOk(host: string, port: number, script: string, timeoutMs = 90_
     host,
     port,
     user: "root",
-    password: "e2e",
+    credential: E2E_DOCKER_SSH_CREDENTIAL,
     remoteScript: script,
     timeoutMs,
   });

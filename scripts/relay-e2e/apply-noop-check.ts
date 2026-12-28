@@ -11,7 +11,7 @@ import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
 import { filterChangedFiles } from "../../apps/server/src/relay/relayApplyPaths";
 import { decryptRelaySecrets } from "../../apps/server/src/relay/relaySecretsCrypto";
 import type { RelayPairConfig } from "../../apps/server/src/relay/types";
-import { decryptVpnPassword } from "../../apps/server/src/crypto/vpnSecret";
+import { decryptSshCredential } from "../../apps/server/src/vpn/sshCredential";
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
 import type { SshExecFn } from "../../apps/server/src/vpn/sshExec";
 
@@ -82,7 +82,7 @@ async function main() {
       host: p.host,
       port: p.ssh_port,
       user: p.ssh_user,
-      password: await decryptVpnPassword(env.masterKey, p.ssh_password_ciphertext, p.ssh_password_nonce),
+      credential: await decryptSshCredential(env.masterKey, p.ssh_password_ciphertext, p.ssh_password_nonce),
       timeoutMs: 300_000,
     };
   };

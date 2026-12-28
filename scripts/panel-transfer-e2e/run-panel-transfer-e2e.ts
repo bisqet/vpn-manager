@@ -25,8 +25,10 @@ import {
 } from "./panelApiClient";
 import { buildSshExecUsingSshpass } from "./sshpassExec";
 import { renderRemoteSshBannerWaitScript } from "../../apps/server/src/panel/repointMgmtTunnels";
+import type { DecodedSshCredential } from "../../apps/server/src/vpn/sshCredential";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
+const E2E_SSH_CREDENTIAL: DecodedSshCredential = { kind: "password", password: E2E_SSH_PASSWORD };
 const COMPOSE_FILE = join(import.meta.dir, "docker-compose.yml");
 const COMPOSE_LOG_FILE = join(import.meta.dir, "panel-transfer-e2e-compose.log");
 
@@ -287,7 +289,7 @@ async function waitForBridgeRepointOkOnNode(
       host: "127.0.0.1",
       port: nodeSshPort,
       user: "root",
-      password: E2E_SSH_PASSWORD,
+      credential: E2E_SSH_CREDENTIAL,
       remoteScript: `set -euo pipefail
 shopt -s nullglob
 for f in /etc/vpn-manager-mgmt/repoint-*.status; do
@@ -322,7 +324,7 @@ async function assertBridgePanelHostOnNode(
     host: "127.0.0.1",
     port: nodeSshPort,
     user: "root",
-    password: E2E_SSH_PASSWORD,
+    credential: E2E_SSH_CREDENTIAL,
     remoteScript: `set -euo pipefail
 grep -F '${expectedPanelHost.replace(/'/g, "'\\''")}' /etc/vpn-manager-mgmt/bridge.json
 echo BRIDGE_HOST_OK`,
@@ -534,7 +536,7 @@ async function bootstrapMgmtBridgeOnTarget(
     host: "127.0.0.1",
     port: target.sshPort,
     user: "root",
-    password: E2E_SSH_PASSWORD,
+    credential: E2E_SSH_CREDENTIAL,
     remoteScript: inlineScript,
     timeoutMs: 600_000,
   });
