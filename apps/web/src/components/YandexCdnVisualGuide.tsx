@@ -165,9 +165,7 @@ function stepBodyForStep(stepId: string, mode: YandexCdnVisualGuideProps["mode"]
             ) : (
               <> (optional if portal nginx does not enforce it yet; required when lockdown is enabled)</>
             )}
-            . Set <strong>Allowed methods</strong> to <code>GET, HEAD, OPTIONS</code>. There is{" "}
-            <strong>no WebSockets toggle</strong> in Yandex Cloud CDN — HTTP upgrade / WebSocket passthrough
-            works without a separate switch.
+            . Set <strong>Allowed methods</strong> to <code>GET, HEAD, OPTIONS</code>.
           </>
         ),
       };

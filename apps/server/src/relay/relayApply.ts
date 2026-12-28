@@ -38,6 +38,12 @@ import { RELAY_ETC_DIR } from "./defaults";
 import { exitActiveStackDriftPaths, filterChangedFiles, relayBackupPathsForSide } from "./relayApplyPaths";
 import { activeCdnFallback } from "./cdnFallback/schema";
 import { effectiveCdnSecrets, withEffectiveCdnConfig } from "../cdnEndpoints/effective";
+import { mergeCdnNginxIntoExitDesired } from "./cdnFallback/nginxMerge";
+import { fetchRemoteGlobFiles } from "./relayRemote";
+import { renderCdnOriginPreflightShell } from "./cdnFallback/originPreflight";
+import { ensureCdnPortReservationsOnApply } from "./cdnFallback/persist";
+import { ensureCdnFallbackSecrets } from "./cdnFallback/secrets";
+import { cdnDeliveryDomainResolved } from "./cdnFallback/schema";
 import { relayPairConfigSchema } from "./types";
 import { assertRelayApplyHealthOrThrow } from "./healthProbe";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
@@ -122,6 +128,13 @@ export async function applyRelayPair(opts: {
     storedConfig,
     await decryptRelaySecrets(opts.masterKey, row.secrets_ciphertext, row.secrets_nonce),
   );
+  const embeddedCdnActive =
+    activeCdnFallback(storedConfig) != null &&
+    (storedConfig.cdnEndpointId == null || storedConfig.cdnEndpointId <= 0);
+  if (embeddedCdnActive) {
+    const ensuredCdnSecrets = ensureCdnFallbackSecrets(secrets);
+    secrets = ensuredCdnSecrets.secrets;
+  }
 
   let persistedConfig = storedConfig;
   if (!storedConfig.adoption && usesXrayTieredBackbone(storedConfig)) {
@@ -249,6 +262,41 @@ export async function applyRelayPair(opts: {
   const exitDesired = desiredState.exitDesired;
   const entryActual = desiredState.entryActual;
   const exitActual = desiredState.exitActual;
+  const activeCfForPorts = activeCdnFallback(config);
+  if (activeCfForPorts?.scopedHostFiles === true) {
+    ensureCdnPortReservationsOnApply(opts.db, row.exit_profile_id, opts.relayPairId, activeCfForPorts);
+  }
+  const activeCdn = activeCdnFallback(config);
+  if (
+    opts.sshExec &&
+    !dockerE2e &&
+    config.cdnEndpointId == null &&
+    activeCdn &&
+    !activeCdn.skipNginxOrigin
+  ) {
+    const onHostCdnConfs = await fetchRemoteGlobFiles(
+      opts.sshExec,
+      exitConn,
+      "/etc/nginx/conf.d/vpn-manager-cdn*.conf",
+      120_000,
+      { sshTarget: exitTarget },
+    );
+    for (const [path, content] of Object.entries(onHostCdnConfs)) {
+      exitActual[path] = content;
+    }
+  }
+  const cdnNginxMerge = await mergeCdnNginxIntoExitDesired(
+    opts.db,
+    opts.masterKey,
+    row.exit_profile_id,
+    opts.relayPairId,
+    config,
+    secrets,
+    exitDesired,
+    exitActual,
+  );
+  const cdnNginxTouched = cdnNginxMerge.touchedPaths;
+  const cdnNginxRemoved = cdnNginxMerge.removedPaths;
   const backboneActive = desiredState.backboneActive;
   const renderCtx = config.allocatedPorts
     ? buildRelayRenderContext({
@@ -264,12 +312,22 @@ export async function applyRelayPair(opts: {
     exitProfileId: row.exit_profile_id,
   };
   const entryBackupPaths = relayBackupPathsForSide("entry", config, secrets, renderCtx, pairIds);
-  const exitBackupPaths = relayBackupPathsForSide("exit", config, secrets, renderCtx, pairIds);
+  const exitBackupPaths = [
+    ...new Set([
+      ...relayBackupPathsForSide("exit", config, secrets, renderCtx, pairIds),
+      ...cdnNginxTouched,
+      ...cdnNginxRemoved,
+    ]),
+  ].sort();
 
   const entryChanged = filterChangedFiles(entryDesired, entryActual);
   const exitChanged = filterChangedFiles(exitDesired, exitActual);
   const entryChangedSet = new Set(Object.keys(entryChanged));
   const exitChangedSet = new Set(Object.keys(exitChanged));
+  for (const p of cdnNginxRemoved) {
+    if (exitActual[p] !== undefined) exitChangedSet.add(p);
+  }
+  const exitDeletedPaths = new Set(cdnNginxRemoved);
 
   const exitActiveDrift = exitActiveStackDriftPaths(exitDesired, exitActual, backboneActive);
   for (const p of exitActiveDrift) exitChangedSet.add(p);
@@ -285,7 +343,6 @@ export async function applyRelayPair(opts: {
     return { backupStamp: null, noop: true };
   }
 
-  const activeCdn = activeCdnFallback(config);
   const cdnPrereqs = activeCdn
     ? {
         installXray: !activeCdn.skipXrayService,
@@ -316,6 +373,26 @@ export async function applyRelayPair(opts: {
 
   await runPhases(opts.sshExec, entryTarget, buildEntryPreflightPhases(phaseOpts), "entry preflight");
   await runPhases(opts.sshExec, exitTarget, buildExitPreflightPhases(phaseOpts), "exit preflight");
+  if (!dockerE2e && activeCdn && !activeCdn.skipNginxOrigin) {
+    const deliveryDomain = cdnDeliveryDomainResolved(activeCdn);
+    if (deliveryDomain) {
+      await runPhases(
+        opts.sshExec,
+        exitTarget,
+        [
+          {
+            id: "cdn_origin_preflight",
+            script: renderCdnOriginPreflightShell({
+              deliveryDomain,
+              nginxConfPath: `/etc/nginx/conf.d/${activeCdn.nginxConfName}`,
+              serverLabel: exitProfile.host,
+            }),
+          },
+        ],
+        "cdn origin preflight",
+      );
+    }
+  }
 
   if (entryChangedSet.size > 0) {
     await runPhases(
@@ -387,6 +464,7 @@ done
               id: "rollback",
               title: "Rollback entry",
               script: buildRelayRollbackScript(stamp, "entry", config, secrets, {
+                backupPaths: entryBackupPaths,
                 createdPaths: entryCreated,
                 dockerE2e,
                 changedPaths: entryChangedSet,
@@ -407,6 +485,7 @@ done
               id: "rollback",
               title: "Rollback exit",
               script: buildRelayRollbackScript(stamp, "exit", config, secrets, {
+                backupPaths: exitBackupPaths,
                 createdPaths: exitCreated,
                 dockerE2e,
                 changedPaths: exitChangedSet,
@@ -589,6 +668,7 @@ done
       backupStamp: stamp,
       backupPaths: exitBackupPaths,
       changedPaths: exitChangedSet,
+      deletedPaths: exitDeletedPaths,
       ...phaseOpts,
     }).filter((p) => p.id !== "backup");
     if (dockerE2e) {

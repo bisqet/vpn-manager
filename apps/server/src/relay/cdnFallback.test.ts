@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { mkdir } from "node:fs/promises";
 import { withDefaultRelayConfig } from "./defaults";
 import { generateRelayPairSecrets } from "./keys";
 import { redactForDiff } from "./fileDiff";
@@ -10,6 +11,7 @@ import {
   appendCdnFallbackExitFiles,
   CDN_NGINX_CONF_PATH,
   renderCdnNginxOrigin,
+  renderCdnNginxOriginForRoutes,
   renderXrayCdnJson,
 } from "./cdnFallback/render";
 import { buildCdnProviderInstructions } from "./cdnFallback/instructions";
@@ -18,6 +20,54 @@ import { cdnFallbackEndpointSchema, type CdnFallbackEndpoint } from "./cdnFallba
 
 function parsedCdn(cf: Partial<CdnFallbackEndpoint>): CdnFallbackEndpoint {
   return cdnFallbackEndpointSchema.parse({ enabled: true, deliveryDomain: "cdn.example.com", ...cf });
+}
+
+async function writeTempTlsCerts(dir: string): Promise<{ cert: string; key: string }> {
+  await mkdir(dir, { recursive: true });
+  const cert = `${dir}/fullchain.pem`;
+  const key = `${dir}/privkey.pem`;
+  const proc = Bun.spawn(
+    [
+      "openssl",
+      "req",
+      "-x509",
+      "-nodes",
+      "-newkey",
+      "rsa:2048",
+      "-days",
+      "1",
+      "-subj",
+      "/CN=cdn.example.com",
+      "-keyout",
+      key,
+      "-out",
+      cert,
+    ],
+    { stdout: "pipe", stderr: "pipe" },
+  );
+  const code = await proc.exited;
+  if (code !== 0) {
+    const err = await new Response(proc.stderr).text();
+    throw new Error(`openssl cert generation failed: ${err.trim()}`);
+  }
+  return { cert, key };
+}
+
+function nginxConfForSyntaxTest(
+  nginxOrigin: string,
+  domain: string,
+  cert: string,
+  key: string,
+  pidPath: string,
+): string {
+  const substituted = nginxOrigin
+    .replace(`/etc/letsencrypt/live/${domain}/fullchain.pem`, cert)
+    .replace(`/etc/letsencrypt/live/${domain}/privkey.pem`, key)
+    .replaceAll("listen 80;", "listen 18080;")
+    .replaceAll("listen [::]:80;", "listen [::]:18080;")
+    .replaceAll("listen 443 ssl http2;", "listen 18443 ssl http2;")
+    .replaceAll("listen [::]:443 ssl http2;", "listen [::]:18443 ssl http2;");
+  return `pid ${pidPath};\nevents {}\nhttp {\n${substituted}\n}\n`;
 }
 
 const baseConfig = () =>
@@ -71,15 +121,48 @@ describe("cdn fallback render", () => {
     const prep = renderCdnNginxOrigin(cfPrep, secrets);
     expect(prep).toContain("listen 80");
     expect(prep).toContain("location = /assets/v2/feed");
-    expect(prep).not.toContain("if ($edge_ok = 0)");
+    expect(prep).toContain("location ^~ /assets/v2/feed/");
+    expect(prep).not.toContain("if ($edge_ok_cdn_example_com = 0)");
 
     const cfEnf = parsedCdn({ ...baseConfig().cdnFallback, originLockdown: "enforced" });
     const enf = renderCdnNginxOrigin(cfEnf, secrets);
-    expect(enf).toContain("if ($edge_ok = 0) { return 404; }");
+    expect(enf).toContain("if ($edge_ok_cdn_example_com = 0) { return 404; }");
     const httpBlock = enf.split("listen 443")[0] ?? "";
     expect(httpBlock).not.toContain("proxy_pass http://127.0.0.1:20443");
     expect(enf).toContain("large_client_header_buffers 8 16k");
+    expect(enf).not.toContain("proxy_set_header Upgrade");
     expect(enf).not.toContain("access_log $http_x_edge_token");
+  });
+
+  test("merged routes use prefix locations for packet-up subpaths", async () => {
+    const nginx = renderCdnNginxOriginForRoutes("cdn.example.com", "a".repeat(32), [
+      { path: "/assets/v2/aa", upstream: "http://127.0.0.1:20443", originLockdown: "prep" },
+      { path: "/assets/v2/bb", upstream: "http://127.0.0.1:20444", originLockdown: "enforced" },
+    ]);
+    expect(nginx).toContain("location ^~ /assets/v2/aa/");
+    expect(nginx).toContain("location ^~ /assets/v2/bb/");
+    expect(nginx).not.toContain("$connection_upgrade");
+    const whichProc = Bun.spawn(["which", "nginx"], { stdout: "pipe" });
+    const whichOut = await new Response(whichProc.stdout).text();
+    await whichProc.exited;
+    const whichOpenssl = Bun.spawn(["which", "openssl"], { stdout: "pipe" });
+    const opensslOut = await new Response(whichOpenssl.stdout).text();
+    await whichOpenssl.exited;
+    if (whichOut.trim() && opensslOut.trim()) {
+      const stamp = Date.now();
+      const certDir = `/tmp/vpn-mgr-cdn-nginx-certs-${stamp}`;
+      const { cert, key } = await writeTempTlsCerts(certDir);
+      const tmp = `/tmp/vpn-mgr-cdn-nginx-test-${stamp}.conf`;
+      const pidPath = `/tmp/vpn-mgr-cdn-nginx-pid-${stamp}.pid`;
+      await Bun.write(tmp, nginxConfForSyntaxTest(nginx, "cdn.example.com", cert, key, pidPath));
+      const proc = Bun.spawn(["nginx", "-t", "-c", tmp], { stdout: "pipe", stderr: "pipe" });
+      const code = await proc.exited;
+      if (code !== 0) {
+        const err = await new Response(proc.stderr).text();
+        throw new Error(`nginx -t failed: ${err.trim()}`);
+      }
+      expect(code).toBe(0);
+    }
   });
 
   test("edge token redacted in diff preview", async () => {
@@ -178,7 +261,7 @@ describe("cdn fallback instructions", () => {
     const originStep = doc?.steps.find((s) => s.id === "yandex-origin-group");
     expect(originStep?.copyValues?.some((c) => c.label === "Origin type" && c.value === "Server")).toBe(true);
     const headerStep = doc?.steps.find((s) => s.id === "yandex-headers");
-    expect(headerStep?.body).toContain("no WebSockets toggle");
+    expect(headerStep?.body).toContain("GET, HEAD, OPTIONS");
     expect(headerStep?.copyValues?.some((c) => c.label === "Header name" && c.value === "X-Edge-Token")).toBe(
       true,
     );
@@ -222,6 +305,7 @@ describe("cdn fallback provision merge", () => {
         monthlyQuotaGb: 500,
         xrayCdnListenPort: 20444,
         skipNginxOrigin: true,
+        scopedHostFiles: true,
       },
     });
     const secrets = await secretsWithCdn();
@@ -229,9 +313,10 @@ describe("cdn fallback provision merge", () => {
     appendCdnFallbackExitFiles(files, config, secrets, []);
     expect(files["/etc/vpn-relay/xray-cdn-alt.json"]).toContain('"port": 20444');
     expect(files["/etc/systemd/system/xray-cdn-alt.service"]).toContain("xray-cdn-alt.json");
-    expect(files["/etc/nginx/conf.d/cdn-alt.conf"]).toBeUndefined();
-    expect(files["/usr/local/lib/cdn-quota-guard/guard.py"]).toContain('IFACE = "eth0"');
-    expect(files["/usr/local/lib/cdn-quota-guard/guard.py"]).toContain('SVC = "xray-cdn-alt.service"');
-    expect(files["/usr/local/lib/cdn-quota-guard/guard.py"]).toContain("DEF_LIMIT = 500000000000");
+    expect("/etc/nginx/conf.d/cdn-alt.conf" in files).toBe(false);
+    expect(files["/usr/local/lib/cdn-quota-guard/guard-xray-cdn-alt.py"]).toContain('IFACE = "lo"');
+    expect(files["/usr/local/lib/cdn-quota-guard/guard-xray-cdn-alt.py"]).toContain('SVC = "xray-cdn-alt.service"');
+    expect(files["/usr/local/lib/cdn-quota-guard/guard-xray-cdn-alt.py"]).toContain("DEF_LIMIT = 500000000000");
+    expect(files["/etc/systemd/system/cdn-quota-guard-xray-cdn-alt.service"]).toContain("guard-xray-cdn-alt.py");
   });
 });

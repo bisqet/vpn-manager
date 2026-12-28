@@ -1,6 +1,13 @@
 import type { RelayPairConfig, RelayPairSecrets } from "../types";
 import { maskSecret } from "./secrets";
 import { activeCdnFallback } from "./schema";
+import { cdnProbeScriptPath } from "./hostPaths";
+
+export function cdnProbeRemotePath(config: RelayPairConfig): string {
+  const cf = activeCdnFallback(config);
+  if (!cf) return "/usr/local/sbin/vpn-cdn-probe.sh";
+  return cdnProbeScriptPath(cf.serviceName, cf);
+}
 
 export type CdnInstructionStep = {
   id: string;
@@ -30,24 +37,38 @@ export function buildCdnProviderInstructions(
   const token = secrets.cdnEdgeTokenHex ?? "";
   const tokenDisplay = reveal ? token : maskSecret(token);
   const originIp = config.exitAddresses.ipv4;
-  const cnameTarget = cf.cdnCnameTarget?.trim() || "*.topology.gslb.yccdn.ru (from resource Overview → DNS settings)";
+  const yandexCnameTarget =
+    cf.cdnCnameTarget?.trim() || "*.topology.gslb.yccdn.ru (from resource Overview → DNS settings)";
+  const genericCnameTarget = cf.cdnCnameTarget?.trim() || "CDN provider target hostname (from resource DNS settings)";
 
-  const dnsSteps: CdnInstructionStep = {
+  const yandexDnsStep: CdnInstructionStep = {
     id: "dns-cname",
     title: "DNS CNAME (DNS-only / grey cloud)",
     body: `After the CDN resource is created, open Overview → DNS settings, copy the *.topology.gslb.yccdn.ru CNAME target, and create an unproxied CNAME for your delivery hostname.`,
     copyValues: [
       { label: "Record type", value: "CNAME" },
       { label: "Name / host", value: domain.split(".")[0] === domain ? "@" : domain.replace(/\.[^.]+\.[^.]+$/, "") },
-      { label: "Target", value: cnameTarget },
+      { label: "Target", value: yandexCnameTarget },
     ],
   };
 
+  const genericDnsStep: CdnInstructionStep = {
+    id: "dns-cname",
+    title: "DNS CNAME (DNS-only / grey cloud)",
+    body: `Create an unproxied (grey cloud) CNAME record for your delivery hostname pointing at the CDN provider target from the resource DNS settings.`,
+    copyValues: [
+      { label: "Record type", value: "CNAME" },
+      { label: "Name / host", value: domain.split(".")[0] === domain ? "@" : domain.replace(/\.[^.]+\.[^.]+$/, "") },
+      { label: "Target", value: genericCnameTarget },
+    ],
+  };
+
+  const probePath = cdnProbeRemotePath(config);
   const sharedTailSteps: CdnInstructionStep[] = [
     {
       id: "verify-lockdown",
       title: "Verify then lock down",
-      body: `Run /usr/local/sbin/vpn-cdn-probe.sh on the exit host (or use the API probe). When HTTPS requests with X-Edge-Token succeed, switch origin lockdown to enforced in VPN Manager.`,
+      body: `Run bash ${probePath} on the exit host (or use the API probe). When HTTPS requests with X-Edge-Token succeed, switch origin lockdown to enforced in VPN Manager.`,
     },
   ];
 
@@ -91,14 +112,14 @@ export function buildCdnProviderInstructions(
         id: "yandex-headers",
         title: "Origin headers and allowed methods",
         body:
-          "Origin request header X-Edge-Token (static). Allowed methods GET, HEAD, OPTIONS. There is no WebSockets toggle in Yandex Cloud CDN — upgrades work without enabling a switch.",
+          "Origin request header X-Edge-Token (static). Allowed methods GET, HEAD, OPTIONS.",
         copyValues: [
           { label: "Header name", value: "X-Edge-Token" },
           { label: "Header value", value: tokenDisplay, secret: !reveal },
           { label: "Allowed methods", value: "GET, HEAD, OPTIONS" },
         ],
       },
-      dnsSteps,
+      yandexDnsStep,
       ...sharedTailSteps,
     ];
   } else if (cf.provider === "vk-cdn") {
@@ -138,7 +159,7 @@ export function buildCdnProviderInstructions(
         title: "HTTP methods",
         body: "Allow GET (and HEAD). If POST is blocked at the edge, keep uplinkHTTPMethod on GET with uplinkDataPlacement header (default).",
       },
-      dnsSteps,
+      genericDnsStep,
       ...sharedCdnSteps,
       ...sharedTailSteps,
     ];
@@ -174,7 +195,7 @@ export function buildCdnProviderInstructions(
         title: "Generic HTTP(S) CDN",
         body: "Point the CDN origin at HTTPS://origin with correct SNI/Host, disable caching and compression, forward X-Edge-Token.",
       },
-      dnsSteps,
+      genericDnsStep,
       ...sharedCdnSteps,
       ...sharedTailSteps,
     ];

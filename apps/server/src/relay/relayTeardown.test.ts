@@ -143,6 +143,14 @@ describe("relayTeardown plans & scripts", () => {
     expect(exitScript).not.toContain("rm -rf '/opt/vpn-manager'");
   });
 
+  test("exit teardown can append managed CDN shell before nginx cleanup", () => {
+    const script = buildChainTeardownScript(null, "exit", 22, undefined, {
+      exitAppendShell: "# vpn-manager embedded CDN teardown\nnginx -t",
+    });
+    expect(script).toContain("embedded CDN teardown");
+    expect(script.indexOf("embedded CDN teardown")).toBeLessThan(script.indexOf("nginx_removed"));
+  });
+
   test("Clear server script NEVER touches protected services, /opt/vpn-manager root, or SSH", () => {
     const plan = buildClearServerPlan({
       id: 1,

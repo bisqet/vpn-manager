@@ -1,6 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { Hono } from "hono";
-import { activeCdnFallback } from "../relay/cdnFallback/schema";
+import { effectiveCdnFallback } from "../cdnEndpoints/effective";
+import { cdnProviderDisplayLabel } from "../relay/cdnFallback/labels";
+import { cdnDeliveryDomainResolved } from "../relay/cdnFallback/schema";
 import {
   loadChainEnabledRelayProfileKinds,
   resolveSelectedRelayProfileKinds,
@@ -22,6 +24,13 @@ type ChainUsageRow = {
   config_json: string;
 };
 
+export type ProtocolProfileChainRef = {
+  id: number;
+  name: string;
+  cdnDeliveryDomain?: string | null;
+  cdnProviderLabel?: string | null;
+};
+
 export function buildProtocolProfilesCatalog(db: Database) {
   const catalog = listRelayProfileCatalog();
   const usageRows = db
@@ -41,7 +50,7 @@ export function buildProtocolProfilesCatalog(db: Database) {
     )
     .all();
 
-  const chainsByKind = new Map<RelayProfileKind, Array<{ id: number; name: string }>>();
+  const chainsByKind = new Map<RelayProfileKind, ProtocolProfileChainRef[]>();
   for (const kind of catalog.map((c) => c.kind)) {
     chainsByKind.set(kind, []);
   }
@@ -55,13 +64,19 @@ export function buildProtocolProfilesCatalog(db: Database) {
     } catch {
       continue;
     }
-    const cdnActive = Boolean(activeCdnFallback(config));
+    const effectiveCdn = effectiveCdnFallback(db, config);
+    const cdnActive = Boolean(effectiveCdn);
     for (const kind of selected) {
       if (kind === "cdn" && !cdnActive) continue;
       const bucket = chainsByKind.get(kind);
       if (!bucket) continue;
       if (!bucket.some((c) => c.id === row.chain_id)) {
-        bucket.push({ id: row.chain_id, name: row.chain_name });
+        const ref: ProtocolProfileChainRef = { id: row.chain_id, name: row.chain_name };
+        if (kind === "cdn" && effectiveCdn) {
+          ref.cdnDeliveryDomain = cdnDeliveryDomainResolved(effectiveCdn) ?? null;
+          ref.cdnProviderLabel = cdnProviderDisplayLabel(effectiveCdn.provider);
+        }
+        bucket.push(ref);
       }
     }
   }
