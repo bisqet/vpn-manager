@@ -31,7 +31,15 @@ export function renderPinnedXrayInstallBlock(opts?: RenderPinnedXrayInstallOpts)
   const shaArm = RELAY_XRAY_SHA256_BY_ARCH["arm64-v8a"];
   const ver = RELAY_XRAY_VERSION;
   return `
-if [ -x '${bin}' ] && '${bin}' version 2>/dev/null | head -n 1 | grep -q '^Xray ${ver} '; then
+xr_version_ok() {
+  local out
+  out=$("$1" version 2>/dev/null) || return 1
+  case "$out" in
+    "Xray ${ver} "*) return 0;;
+  esac
+  return 1
+}
+if [ -x '${bin}' ] && xr_version_ok '${bin}'; then
   :
 else
   case "$arch" in
@@ -46,7 +54,7 @@ else
   curl -fsSL --max-time 180 -o "$xr_zip" "https://github.com/XTLS/Xray-core/releases/download/v${ver}/Xray-linux-\${xr_arch}.zip"
   echo "\${xr_sha}  $xr_zip" | sha256sum -c -
   unzip -oj "$xr_zip" xray -d "$xr_tmp"
-  "$xr_tmp/xray" version 2>/dev/null | head -n 1 | grep -q '^Xray ${ver} ' || { echo "xray version mismatch after unzip" >&2; exit 1; }
+  xr_version_ok "$xr_tmp/xray" || { echo "xray version mismatch after unzip" >&2; exit 1; }
   mkdir -p '${parent}'
   chmod 0755 '${parent}'
   install -m 0755 "$xr_tmp/xray" '${bin}.new'
