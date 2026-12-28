@@ -31,6 +31,7 @@ import {
 import { renderXrayTieredExitSystemdUnits, renderXrayTieredSystemdUnits } from "./renderSystemd";
 import { resolveTier2TlsPlan, userSuppliedCustomTier2Domain } from "./tier2Domain";
 import { renderTier2CertProvisionScript } from "./tier2CertApply";
+import { relayUsesPinnedXray, relayXrayBinFor } from "../relayXrayBinary";
 
 export function renderXrayTieredEntryFiles(
   config: RelayPairConfig,
@@ -57,6 +58,10 @@ export function renderXrayTieredEntryFiles(
       ? buildBackboneLadderForMode(synced, effectiveMode, ladderOpts)
       : buildDefaultBackboneLadder(synced, ladderOpts);
   const tier2InLadder = ladder.includes("tier2-xhttp-tls");
+  const freeTlsPlan =
+    isTieredIsolatedPair(synced) && ladderTls.freeTlsTiersEnabled && tier2Plan ? tier2Plan : null;
+  const xrayBin = relayXrayBinFor(synced);
+  const pinnedXray = relayUsesPinnedXray(synced);
   const ladderJson = renderBackboneLadderFile(synced, ladderOpts, services, effectiveMode);
   const ladderDoc = parseBackboneLadderDoc(ladderJson);
   const activeTier = resolveRenderedActiveTier(ladder, opts);
@@ -64,6 +69,7 @@ export function renderXrayTieredEntryFiles(
   const files: Record<string, string> = {
     [layout.xrayConfigPath]: renderEntryBackboneXray(synced, secrets, services, ctx, {
       tier2: tier2InLadder ? tier2Plan : null,
+      freeTls: freeTlsPlan,
       activeTier,
       effectiveBackboneMode: effectiveMode,
       freeTlsTiersEnabled: ladderTls.freeTlsTiersEnabled,
@@ -76,7 +82,7 @@ export function renderXrayTieredEntryFiles(
     [STABILITY_DEPLOY_PATH]: renderBackboneStabilityPy(),
     "/usr/local/lib/vpn-backbone/auto_regime.py": renderBackboneAutoRegimePy(),
     [`${layout.stateDir}/.keep`]: "",
-    ...renderXrayTieredSystemdUnits(ctx),
+    ...renderXrayTieredSystemdUnits(ctx, { xrayBin, pinnedXray }),
   };
   return files;
 }
@@ -100,6 +106,9 @@ export function renderXrayTieredExitFiles(
       ? buildBackboneLadderForMode(synced, opts.effectiveBackboneMode, ladderOpts)
       : buildDefaultBackboneLadder(synced, ladderOpts);
   const tier2InLadder = ladder.includes("tier2-xhttp-tls");
+  const freeTlsPlan =
+    isTieredIsolatedPair(synced) && ladderTls.freeTlsTiersEnabled && tier2Plan ? tier2Plan : null;
+  const xrayBin = relayXrayBinFor(synced);
   const tier2CertScript = isIsolatedRelayPair(synced)
     ? `/usr/local/sbin/vpn-backbone-tier2-cert-${ctx.bbNs}.sh`
     : "/usr/local/sbin/vpn-backbone-tier2-cert.sh";
@@ -107,6 +116,7 @@ export function renderXrayTieredExitFiles(
   const files: Record<string, string> = {
     [layout.xrayExitConfigPath]: renderExitBackboneXray(synced, secrets, services, ctx, {
       tier2: tier2InLadder ? tier2Plan : null,
+      freeTls: freeTlsPlan,
       effectiveBackboneMode: opts?.effectiveBackboneMode,
       freeTlsTiersEnabled: ladderTls.freeTlsTiersEnabled,
     }),
@@ -130,6 +140,6 @@ export function renderXrayTieredExitFiles(
     files[tier2CertScript] = renderTier2CertProvisionScript(tier2Plan, synced, ctx);
   }
 
-  Object.assign(files, renderXrayTieredExitSystemdUnits(ctx));
+  Object.assign(files, renderXrayTieredExitSystemdUnits(ctx, xrayBin));
   return files;
 }

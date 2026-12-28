@@ -29,7 +29,8 @@ import {
 } from "./relaySidecarAuth";
 import { renderExitSidecarInstallScript } from "./relaySidecarInstall";
 import { RU_HUB_SOCKS_PORT } from "./xrayTieredBackbone/constants";
-import { isIsolatedRelayPair, tieredIsolatedSkipsRuexit } from "./isolatedRelay";
+import { isIsolatedRelayPair, isTieredIsolatedPair, tieredIsolatedSkipsRuexit } from "./isolatedRelay";
+import { relayXrayBinFor } from "./relayXrayBinary";
 
 /** Dokodemo-door redirect port for awg-ru (distinct from ru-hub SOCKS 10881). */
 const AWG_RU_DOKODEMO_PORT = 10882;
@@ -493,10 +494,11 @@ WantedBy=multi-user.target
       lockSeed: secrets.subscriptionSyncKey,
       ctx,
     });
+    const xrayBin = ctx && isTieredIsolatedPair(config) ? relayXrayBinFor(config) : "/usr/local/bin/xray";
     files[`${SYSTEMD}/${xrayUnit}`] = systemdUnitAfterNetwork(
       "vpn-manager Xray multi-protocol exit sidecar",
       `[Service]
-ExecStart=/usr/local/bin/xray run -c ${xrayCfg}
+ExecStart=${xrayBin} run -c ${xrayCfg}
 Restart=on-failure
 RestartSec=3
 [Install]

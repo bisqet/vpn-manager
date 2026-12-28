@@ -25,6 +25,15 @@ import {
   XRAY_BACKBONE_EXIT_SYSTEMD_UNIT,
 } from "./xrayTieredBackbone/constants";
 import { buildCdnNginxDeletionShell } from "./cdnFallback/nginxMerge";
+import { activeCdnFallback } from "./cdnFallback/schema";
+import { xrayCdnConfigPath } from "./cdnFallback/render";
+import {
+  renderPinnedXrayInstallBlock,
+  relayUsesPinnedXray,
+  relayXrayBinFor,
+  RELAY_XRAY_VERSION,
+} from "./relayXrayBinary";
+import { exitSidecarConfigPath } from "./relaySidecarAuth";
 
 export type RelayApplyPhase = {
   id: string;
@@ -55,11 +64,23 @@ export type RelayApplyPhaseOpts = {
   renderCtx?: RelayRenderContext;
 };
 
+function shellQuote(path: string): string {
+  return `'${path.replace(/'/g, "'\\''")}'`;
+}
+
+function renderConfigValidateLine(shellCmd: string, configPath: string): string {
+  const q = shellQuote(configPath);
+  return `if ! out=$(${shellCmd} 2>&1); then echo "invalid config ${configPath}:" >&2; printf '%s\\n' "$out" | tail -n 8 >&2; exit 1; fi`;
+}
+
 export function renderCoreBinsInstallScript(opts: {
   dockerE2e?: boolean;
   cdnPrereqs?: CdnApplyPrereqs;
   skipRathole?: boolean;
   isolatedEntry?: boolean;
+  pinnedXray?: boolean;
+  /** Test-only: overrides pinned Xray install destination */
+  pinnedXrayBinPath?: string;
 }): string {
   if (opts.dockerE2e) {
     return `set -euo pipefail
@@ -134,7 +155,13 @@ if [ "$need_sb" = "1" ]; then
     done
   fi
 fi
-${wantXray ? `
+${
+  opts.pinnedXray
+    ? renderPinnedXrayInstallBlock(
+        opts.pinnedXrayBinPath ? { binPath: opts.pinnedXrayBinPath } : undefined,
+      )
+    : wantXray
+      ? `
 if ! command -v xray >/dev/null 2>&1; then
   case "$arch" in
     x86_64|amd64) xr_arch="64" ;;
@@ -142,12 +169,14 @@ if ! command -v xray >/dev/null 2>&1; then
     *) echo "Unsupported arch for xray: $arch" >&2; exit 1 ;;
   esac
   tmp="/tmp/vpnmgr-xray.zip"
-  curl -fsSL --max-time 180 -o "$tmp" "https://github.com/XTLS/Xray-core/releases/download/v25.8.3/Xray-linux-\${xr_arch}.zip"
+  curl -fsSL --max-time 180 -o "$tmp" "https://github.com/XTLS/Xray-core/releases/download/v${RELAY_XRAY_VERSION}/Xray-linux-\${xr_arch}.zip"
   unzip -oj "$tmp" xray -d /usr/local/bin
   chmod +x /usr/local/bin/xray
   rm -f "$tmp"
 fi
-` : ""}
+`
+      : ""
+}
 ensure_local_bin() {
   name="$1"
   if [ -x "/usr/local/bin/$name" ]; then return 0; fi
@@ -155,10 +184,11 @@ ensure_local_bin() {
   if [ -n "$p" ] && [ -x "$p" ]; then ln -sf "$p" "/usr/local/bin/$name"; return 0; fi
   return 1
 }
-${opts.isolatedEntry ? `${wantXray ? `ensure_local_bin xray\n` : ""}ensure_local_bin sing-box\n` : ""}
+${opts.isolatedEntry ? `${opts.pinnedXray || !wantXray ? "" : `ensure_local_bin xray\n`}ensure_local_bin sing-box\n` : ""}
+${opts.pinnedXray && !opts.isolatedEntry ? "ensure_local_bin sing-box\n" : ""}
 ${skipRathole ? "" : "command -v rathole >/dev/null\n"}
 command -v sing-box >/dev/null
-${wantXray ? "command -v xray >/dev/null" : ""}
+${wantXray && !opts.pinnedXray ? "command -v xray >/dev/null" : ""}
 ${wantNginx ? "command -v nginx >/dev/null" : ""}
 ${wantNft ? "command -v nft >/dev/null" : ""}
 `;
@@ -177,6 +207,89 @@ function hasChanged(opts: RelayApplyPhaseOpts, matchers: (p: string) => boolean)
   return false;
 }
 
+function buildEntryValidateConfigsScript(opts: RelayApplyPhaseOpts): string {
+  if (!opts.renderCtx || !opts.config) return "";
+  const layout = backboneLayout(opts.renderCtx);
+  const xrayBin = relayXrayBinFor(opts.config);
+  const lines = [
+    "set -euo pipefail",
+    renderConfigValidateLine(
+      `${shellQuote(xrayBin)} run -test -c ${shellQuote(layout.xrayConfigPath)} -c ${shellQuote(layout.xrayActiveRoutingPath)}`,
+      layout.xrayConfigPath,
+    ),
+    renderConfigValidateLine(
+      `/usr/local/bin/sing-box check -c ${shellQuote(layout.udpBridgePath)}`,
+      layout.udpBridgePath,
+    ),
+  ];
+  return `${lines.join("\n")}\n`;
+}
+
+function buildExitValidateConfigsScript(opts: RelayApplyPhaseOpts): string {
+  if (!opts.renderCtx || !opts.config) return "";
+  const layout = backboneLayout(opts.renderCtx);
+  const xrayBin = relayXrayBinFor(opts.config);
+  const desired = opts.desiredPaths ?? new Set<string>();
+  const lines = ["set -euo pipefail"];
+  lines.push(
+    renderConfigValidateLine(
+      `${shellQuote(xrayBin)} run -test -c ${shellQuote(layout.xrayExitConfigPath)}`,
+      layout.xrayExitConfigPath,
+    ),
+  );
+  lines.push(
+    renderConfigValidateLine(
+      `/usr/local/bin/sing-box check -c ${shellQuote(layout.udpExitPath)}`,
+      layout.udpExitPath,
+    ),
+  );
+  const xraySidecar = exitSidecarConfigPath(opts.renderCtx, "xrayExit", "json");
+  if (desired.has(xraySidecar)) {
+    lines.push(
+      renderConfigValidateLine(
+        `${shellQuote(xrayBin)} run -test -c ${shellQuote(xraySidecar)}`,
+        xraySidecar,
+      ),
+    );
+  }
+  const tuicCfg = exitSidecarConfigPath(opts.renderCtx, "tuic", "json");
+  if (desired.has(tuicCfg)) {
+    lines.push(
+      renderConfigValidateLine(`/usr/local/bin/sing-box check -c ${shellQuote(tuicCfg)}`, tuicCfg),
+    );
+  }
+  const visionCfg = exitSidecarConfigPath(opts.renderCtx, "vision", "json");
+  if (desired.has(visionCfg)) {
+    lines.push(
+      renderConfigValidateLine(
+        `/usr/local/bin/sing-box check -c ${shellQuote(visionCfg)}`,
+        visionCfg,
+      ),
+    );
+  }
+  const cf = activeCdnFallback(opts.config);
+  if (cf && !cf.skipXrayService) {
+    const cdnPath = xrayCdnConfigPath(cf.serviceName);
+    if (desired.has(cdnPath)) {
+      lines.push(
+        renderConfigValidateLine(
+          `${shellQuote(xrayBin)} run -test -c ${shellQuote(cdnPath)}`,
+          cdnPath,
+        ),
+      );
+    }
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+function validateConfigsPhase(opts: RelayApplyPhaseOpts, side: "entry" | "exit"): RelayApplyPhase {
+  return {
+    id: "validate_configs",
+    title: "Validate relay configs",
+    script: side === "entry" ? buildEntryValidateConfigsScript(opts) : buildExitValidateConfigsScript(opts),
+  };
+}
+
 function applyE2ePhasePatches(phases: RelayApplyPhase[]): RelayApplyPhase[] {
   const failId = process.env.RELAY_E2E_INJECT_FAIL_PHASE;
   if (!failId) return phases;
@@ -192,6 +305,7 @@ function applyE2ePhasePatches(phases: RelayApplyPhase[]): RelayApplyPhase[] {
 
 export function buildEntryRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayApplyPhase[] {
   const tieredIsolated = opts.config != null && isTieredIsolatedPair(opts.config);
+  const pinnedXray = tieredIsolated && !opts.dockerE2e;
   const backupUnits = entryRelayUnitNamesForContext(opts.renderCtx);
   const orphanAfterBackup =
     opts.renderCtx && !opts.dockerE2e
@@ -213,6 +327,7 @@ export function buildEntryRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayAppl
         cdnPrereqs: opts.xrayTieredBackbone ? { installXray: true } : undefined,
         skipRathole: tieredIsolated && !opts.dockerE2e,
         isolatedEntry: tieredIsolated,
+        pinnedXray,
       }),
     },
   ];
@@ -291,6 +406,9 @@ if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh entry; fi
     const watchdogPreflight = entryRestartUnits.includes(entryWatchdogUnit)
       ? buildEntryBackboneWatchdogPreflightShell(opts.renderCtx)
       : "";
+    if (pinnedXray && opts.renderCtx) {
+      phases.push(validateConfigsPhase(opts, "entry"));
+    }
     phases.push({
       id: "systemd",
       title: "Reload systemd and restart affected entry units",
@@ -331,6 +449,7 @@ systemctl reload nginx
 
 export function buildExitRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayApplyPhase[] {
   const tieredIsolated = opts.config != null && isTieredIsolatedPair(opts.config);
+  const pinnedXray = tieredIsolated && !opts.dockerE2e;
   const pathCtx = relayApplyPathContext(opts.renderCtx);
   const backupUnits =
     opts.renderCtx && opts.config
@@ -358,6 +477,7 @@ export function buildExitRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayApply
           ...(opts.xrayTieredBackbone ? { installXray: true } : {}),
         },
         skipRathole: tieredIsolated && !opts.dockerE2e,
+        pinnedXray,
       }),
     },
   ];
@@ -483,6 +603,9 @@ fi
       });
     }
   } else if (exitRestartUnits.length > 0 || exitEnable.length > 0 || exitChmodLines.length > 0) {
+    if (pinnedXray && opts.renderCtx) {
+      phases.push(validateConfigsPhase(opts, "exit"));
+    }
     phases.push({
       id: "systemd",
       title: "Reload systemd and restart affected exit units",

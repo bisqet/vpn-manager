@@ -9,6 +9,8 @@ import {
   type CdnFallbackEndpoint,
 } from "./schema";
 import { cdnProbeScriptPath, cdnQuotaGuardScriptPath, cdnQuotaGuardUnitBase } from "./hostPaths";
+import { isTieredIsolatedPair } from "../isolatedRelay";
+import { relayXrayBinFor } from "../relayXrayBinary";
 
 export const CDN_NGINX_CONF_PATH = "/etc/nginx/conf.d/vpn-manager-cdn-origin.conf";
 export const XRAY_CDN_CONFIG_PATH = "/etc/vpn-relay/xray-cdn.json";
@@ -308,7 +310,7 @@ export function renderCdnNginxOrigin(cf: CdnFallbackEndpoint, secrets: RelayPair
   ]);
 }
 
-function renderXrayCdnService(configPath = XRAY_CDN_CONFIG_PATH): string {
+function renderXrayCdnService(configPath = XRAY_CDN_CONFIG_PATH, xrayBin = "/usr/local/bin/xray"): string {
   return `[Unit]
 Description=xray CDN origin (VLESS XHTTP)
 After=network-online.target
@@ -316,7 +318,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/xray run -c ${configPath}
+ExecStart=${xrayBin} run -c ${configPath}
 Restart=always
 RestartSec=3
 NoNewPrivileges=yes
@@ -496,7 +498,7 @@ WantedBy=multi-user.target
 `;
 }
 
-function renderCdnHcDelayXrayService(): string {
+function renderCdnHcDelayXrayService(xrayBin = "/usr/local/bin/xray"): string {
   return `[Unit]
 Description=xray CDN healthcheck delay routing
 After=network-online.target
@@ -504,7 +506,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/xray run -c ${CDN_HC_DELAY_CONFIG_PATH}
+ExecStart=${xrayBin} run -c ${CDN_HC_DELAY_CONFIG_PATH}
 Restart=always
 RestartSec=3
 NoNewPrivileges=yes
@@ -545,16 +547,17 @@ export function appendCdnFallbackExitFiles(
     throw new Error("cdn fallback: missing secrets (enable via API to generate)");
   }
   const xrayConfigPath = xrayCdnConfigPath(cf.serviceName);
+  const xrayBin = isTieredIsolatedPair(config) ? relayXrayBinFor(config) : "/usr/local/bin/xray";
   const nginxConfPath = `/etc/nginx/conf.d/${cf.nginxConfName}`;
   if (!cf.skipXrayService) {
     files[xrayConfigPath] = renderXrayCdnJson(cf, secrets, subscribers, { config });
-    files[`${SYSTEMD}/${cf.serviceName}.service`] = renderXrayCdnService(xrayConfigPath);
+    files[`${SYSTEMD}/${cf.serviceName}.service`] = renderXrayCdnService(xrayConfigPath, xrayBin);
   }
   if (cf.hcDelayEnabled && cf.scopedHostFiles !== true) {
     files[CDN_HC_DELAY_CONFIG_PATH] = renderCdnHcDelayJson(cf);
     files[CDN_HC_DELAY_SCRIPT_PATH] = renderCdnHcDelayPython(cf);
     files[`${SYSTEMD}/cdn-hc-delay.service`] = renderCdnHcDelayService();
-    files[`${SYSTEMD}/cdn-hc-delay-xray.service`] = renderCdnHcDelayXrayService();
+    files[`${SYSTEMD}/cdn-hc-delay-xray.service`] = renderCdnHcDelayXrayService(xrayBin);
   }
   const probePath = cdnProbeScriptPath(cf.serviceName, cf);
   files[probePath] = renderCdnProbeScript(cf, secrets);

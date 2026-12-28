@@ -9,10 +9,12 @@ function randomVlessencSegment(): string {
   return Buffer.from(bytes).toString("base64url");
 }
 
+/** @deprecated Standalone CDN endpoint rows; relay pairs reuse exit vlessenc via ensureCdnFallbackSecrets. */
 export function vlessencServerDecryption(segment: string): string {
   return `${VLESSENC_PREFIX}:${segment}`;
 }
 
+/** @deprecated Standalone CDN endpoint rows; relay pairs reuse exit vlessenc via ensureCdnFallbackSecrets. */
 export function vlessencClientEncryption(segment: string): string {
   return `${VLESSENC_PREFIX}:${segment}`;
 }
@@ -22,19 +24,37 @@ export function ensureCdnFallbackSecrets(secrets: RelayPairSecrets): {
   generated: boolean;
 } {
   const edge = secrets.cdnEdgeTokenHex?.trim();
-  const dec = secrets.cdnVlessencServerDecryption?.trim();
-  const enc = secrets.cdnVlessencClientEncryption?.trim();
+  let dec = secrets.cdnVlessencServerDecryption?.trim();
+  let enc = secrets.cdnVlessencClientEncryption?.trim();
+  dec = dec || secrets.exitXrayVlessencDecryption?.trim();
+  enc = enc || secrets.exitXrayVlessencEncryption?.trim();
   if (edge && dec && enc) {
-    return { secrets, generated: false };
+    if (
+      dec === secrets.cdnVlessencServerDecryption?.trim() &&
+      enc === secrets.cdnVlessencClientEncryption?.trim() &&
+      edge === secrets.cdnEdgeTokenHex?.trim()
+    ) {
+      return { secrets, generated: false };
+    }
+    return {
+      secrets: {
+        ...secrets,
+        cdnEdgeTokenHex: edge,
+        cdnVlessencServerDecryption: dec,
+        cdnVlessencClientEncryption: enc,
+      },
+      generated: false,
+    };
   }
-  const serverSeg = randomVlessencSegment();
-  const clientSeg = randomVlessencSegment();
+  if (!dec || !enc) {
+    throw new Error("cdn fallback: missing vlessenc material (generate relay pair secrets first)");
+  }
   return {
     secrets: {
       ...secrets,
       cdnEdgeTokenHex: edge ?? randomHex(16),
-      cdnVlessencServerDecryption: dec ?? vlessencServerDecryption(serverSeg),
-      cdnVlessencClientEncryption: enc ?? vlessencClientEncryption(clientSeg),
+      cdnVlessencServerDecryption: dec,
+      cdnVlessencClientEncryption: enc,
     },
     generated: true,
   };

@@ -21,6 +21,8 @@ import {
 } from "./relayStatsConfig";
 import { buildRelayRenderContext, statsPort, type RelayStatsPortKey } from "./relayRenderContext";
 import { relayPairConfigSchema, type RelayPairConfig } from "./types";
+import { isTieredIsolatedPair } from "./isolatedRelay";
+import { RELAY_XRAY_BIN } from "./relayXrayBinary";
 import {
   aggregateDistributedProfileTrafficFromProbeSections,
   probeDistributedProfileAvailability,
@@ -405,9 +407,14 @@ export function buildExitStatsProbeScript(opts: {
   statsSecret: string;
   xrayCdnPort?: number | null;
   statsPorts?: ExitStatsPorts;
+  xrayBin?: string;
 }): string {
   const ports = opts.statsPorts ?? { ...RELAY_STATS_PORTS };
   const sec = shSingleQuote(opts.statsSecret);
+  const xrayCmd =
+    opts.xrayBin != null
+      ? `xray_bin=${shSingleQuote(opts.xrayBin)}; if [ ! -x "$xray_bin" ]; then xray_bin=/usr/local/bin/xray; fi; "$xray_bin"`
+      : "/usr/local/bin/xray";
   const lines = [
     "#!/bin/bash",
     "set +e",
@@ -424,10 +431,10 @@ export function buildExitStatsProbeScript(opts: {
     `curl -sS -m 3 -H "Authorization: "${sec} "http://127.0.0.1:${ports.hy2b}/online" 2>/dev/null || true`,
     "echo",
     `echo "===SECTION:xray_exit==="`,
-    `/usr/local/bin/xray api statsquery --server=127.0.0.1:${ports.xrayExit} -pattern "user>>>" -reset=true 2>/dev/null || true`,
+    `${xrayCmd} api statsquery --server=127.0.0.1:${ports.xrayExit} -pattern "user>>>" -reset=true 2>/dev/null || true`,
     "echo",
     `echo "===SECTION:xray_inbound==="`,
-    `/usr/local/bin/xray api statsquery --server=127.0.0.1:${ports.xrayExit} -pattern "inbound>>>" -reset=true 2>/dev/null || true`,
+    `${xrayCmd} api statsquery --server=127.0.0.1:${ports.xrayExit} -pattern "inbound>>>" -reset=true 2>/dev/null || true`,
     "echo",
     `echo "===SECTION:sb_tuic_v2ray==="`,
     buildSingboxV2rayStatsQueryCmd(ports.singboxTuicV2ray),
@@ -445,7 +452,7 @@ export function buildExitStatsProbeScript(opts: {
   if (opts.xrayCdnPort) {
     lines.push(
       `echo "===SECTION:xray_cdn==="`,
-      `/usr/local/bin/xray api statsquery --server=127.0.0.1:${opts.xrayCdnPort} -pattern "user>>>" -reset=true 2>/dev/null || true`,
+      `${xrayCmd} api statsquery --server=127.0.0.1:${opts.xrayCdnPort} -pattern "user>>>" -reset=true 2>/dev/null || true`,
       "echo",
     );
   }
@@ -695,7 +702,12 @@ export async function syncRelayPairTrafficStats(opts: {
   const exitStatsStdoutLimit = RELAY_STATS_SSH_STDOUT_LIMIT;
   try {
     const exitRes = await execSshWithMgmtTunnelFallback(sshExec, exitConn, {
-      remoteScript: buildExitStatsProbeScript({ statsSecret, xrayCdnPort, statsPorts }),
+      remoteScript: buildExitStatsProbeScript({
+        statsSecret,
+        xrayCdnPort,
+        statsPorts,
+        xrayBin: isTieredIsolatedPair(config) ? RELAY_XRAY_BIN : undefined,
+      }),
       timeoutMs: 20_000,
       stdoutLimit: exitStatsStdoutLimit,
     });

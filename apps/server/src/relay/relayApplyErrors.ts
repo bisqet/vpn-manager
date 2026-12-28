@@ -44,11 +44,49 @@ export function shellSystemctlWithJournal(action: "restart" | "enable --now", qu
 fi`;
 }
 
+function dedupeExactErrorLines(text: string): string {
+  const lines = text.split("\n");
+  const seen = new Map<string, number>();
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (line.trim() === "") continue;
+    seen.set(line, i);
+  }
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (line.trim() === "") {
+      out.push(line);
+      continue;
+    }
+    if (seen.get(line) === i) out.push(line);
+  }
+  return out.join("\n");
+}
+
+function truncateErrorTail(text: string, maxLen: number): string {
+  if (text.length <= maxLen) return text;
+  const ellipsis = "…\n";
+  let tailBudget = maxLen - ellipsis.length;
+  if (tailBudget < 1) return text.slice(-maxLen);
+  let start = text.length - tailBudget;
+  const nextLine = text.indexOf("\n", start);
+  if (nextLine !== -1 && nextLine > start) {
+    start = nextLine + 1;
+  }
+  let tail = text.slice(start);
+  if (ellipsis.length + tail.length > maxLen) {
+    tail = tail.slice(tail.length - (maxLen - ellipsis.length));
+  }
+  return `${ellipsis}${tail}`;
+}
+
 export function trimApplyErrorOutput(stdout: string, stderr: string, maxLen = 1500): string {
-  const combined = [stdout.trim(), stderr.trim()].filter(Boolean).join("\n").trim();
+  const combined = dedupeExactErrorLines(
+    [stdout.trim(), stderr.trim()].filter(Boolean).join("\n").trim(),
+  );
   if (!combined) return "";
-  if (combined.length <= maxLen) return combined;
-  return combined.slice(-maxLen);
+  return truncateErrorTail(combined, maxLen);
 }
 
 const RELAY_APPLY_ERROR_MAX_LEN = 4000;
@@ -81,11 +119,11 @@ export function formatRelayApplyPhaseError(input: {
   redaction?: RelayApplyErrorRedactionContext;
 }): string {
   const combined =
-    [input.stdout.trim(), input.stderr.trim()].filter(Boolean).join("\n").trim() ||
-    `exit code ${input.exitCode}`;
+    dedupeExactErrorLines(
+      [input.stdout.trim(), input.stderr.trim()].filter(Boolean).join("\n").trim(),
+    ) || `exit code ${input.exitCode}`;
   const redactedDetail = redactRelayApplyErrorMessage(combined, input.redaction);
-  const detail =
-    redactedDetail.length > 1500 ? redactedDetail.slice(-1500) : redactedDetail;
+  const detail = truncateErrorTail(redactedDetail, 1500);
   const sideLabel = input.side === "entry" ? "Entry" : "Exit";
   return `${sideLabel} server ${input.profileLabel}: ${input.phaseTitle} failed. ${detail}`;
 }
