@@ -8,6 +8,8 @@ import { assertValidDomainRule, normalizeDomainSuffix } from "../rules/domain";
 import type { SshExecFn } from "../vpn/sshExec";
 
 type DefaultAction = "use_chain" | "direct" | "block";
+type TerminationMode = "exit_only" | "early_terminate";
+type HopNetworkEnvironment = "free" | "censored" | "auto";
 type MatchKind = "domain" | "cidr";
 type RuleAction = "direct" | "use_chain" | "block";
 
@@ -25,6 +27,9 @@ type RoutingProfileDto = {
   chainHopId: number;
   chainId: number;
   defaultAction: DefaultAction;
+  terminationMode: TerminationMode;
+  isTerminalHop: boolean;
+  hopNetworkEnvironment: HopNetworkEnvironment;
   rules: RoutingRuleDto[];
 };
 
@@ -34,6 +39,8 @@ type RoutingProfileRow = {
   chain_hop_id: number;
   chain_id: number;
   default_action: DefaultAction;
+  termination_mode: TerminationMode;
+  network_environment: HopNetworkEnvironment;
   rule_id: number | null;
   rule_position: number | null;
   rule_match_kind: MatchKind | null;
@@ -49,6 +56,7 @@ type RoutingRuleInput = {
 
 type RoutingPatchBody = {
   defaultAction: DefaultAction;
+  terminationMode?: TerminationMode;
   rules: RoutingRuleInput[];
 };
 
@@ -75,6 +83,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isDefaultAction(value: unknown): value is DefaultAction {
   return value === "use_chain" || value === "direct" || value === "block";
+}
+
+function isTerminationMode(value: unknown): value is TerminationMode {
+  return value === "exit_only" || value === "early_terminate";
 }
 
 function isTerminalRoutingProfile(db: Database, routingProfileId: number): boolean {
@@ -107,6 +119,10 @@ function validatePatchBody(body: unknown):
     return { ok: false, error: "Invalid routing payload" };
   }
 
+  if (body.terminationMode !== undefined && !isTerminationMode(body.terminationMode)) {
+    return { ok: false, error: "Invalid routing payload" };
+  }
+
   const rules: RoutingRuleInput[] = [];
   for (const rule of body.rules) {
     if (
@@ -129,6 +145,7 @@ function validatePatchBody(body: unknown):
     ok: true,
     value: {
       defaultAction: body.defaultAction,
+      ...(body.terminationMode !== undefined ? { terminationMode: body.terminationMode } : {}),
       rules,
     },
   };
@@ -148,6 +165,20 @@ function normalizeRule(rule: RoutingRuleInput): RoutingRuleInput {
   return rule;
 }
 
+function enrichRoutingProfile(
+  db: Database,
+  profile: Omit<RoutingProfileDto, "isTerminalHop" | "hopNetworkEnvironment"> & {
+    hopNetworkEnvironment?: HopNetworkEnvironment;
+  },
+): RoutingProfileDto {
+  const terminal = isTerminalRoutingProfile(db, profile.id);
+  return {
+    ...profile,
+    isTerminalHop: terminal,
+    hopNetworkEnvironment: profile.hopNetworkEnvironment ?? "auto",
+  };
+}
+
 function mapRoutingProfile(rows: RoutingProfileRow[]): RoutingProfileDto | null {
   if (rows.length === 0) {
     return null;
@@ -159,6 +190,9 @@ function mapRoutingProfile(rows: RoutingProfileRow[]): RoutingProfileDto | null 
     chainHopId: rows[0].chain_hop_id,
     chainId: rows[0].chain_id,
     defaultAction: rows[0].default_action,
+    terminationMode: rows[0].termination_mode ?? "exit_only",
+    isTerminalHop: false,
+    hopNetworkEnvironment: rows[0].network_environment ?? "auto",
     rules: rows.flatMap((row) => {
       if (
         row.rule_id === null ||
@@ -189,6 +223,8 @@ const routingProfileSelectSql = `SELECT
         rp.chain_hop_id AS chain_hop_id,
         ch.chain_id AS chain_id,
         rp.default_action AS default_action,
+        rp.termination_mode AS termination_mode,
+        vp.network_environment AS network_environment,
         r.id AS rule_id,
         r.position AS rule_position,
         r.match_kind AS rule_match_kind,
@@ -196,6 +232,7 @@ const routingProfileSelectSql = `SELECT
         r.action AS rule_action
       FROM routing_profiles rp
       JOIN chain_hops ch ON ch.id = rp.chain_hop_id
+      JOIN vpn_profiles vp ON vp.id = ch.vpn_profile_id
       LEFT JOIN rules r ON r.routing_profile_id = rp.id`;
 
 function getRoutingProfileByChainHopId(db: Database, chainHopId: number): RoutingProfileDto | null {
@@ -207,7 +244,8 @@ function getRoutingProfileByChainHopId(db: Database, chainHopId: number): Routin
     )
     .all(chainHopId);
 
-  return mapRoutingProfile(rows);
+  const mapped = mapRoutingProfile(rows);
+  return mapped ? enrichRoutingProfile(db, mapped) : null;
 }
 
 function getRoutingProfileById(db: Database, routingProfileId: number): RoutingProfileDto | null {
@@ -219,7 +257,8 @@ function getRoutingProfileById(db: Database, routingProfileId: number): RoutingP
     )
     .all(routingProfileId);
 
-  return mapRoutingProfile(rows);
+  const mapped = mapRoutingProfile(rows);
+  return mapped ? enrichRoutingProfile(db, mapped) : null;
 }
 
 export function routingRoutes(
@@ -259,11 +298,18 @@ export function routingRoutes(
       return c.json({ error: parsed.error }, 400);
     }
 
-    if (parsed.value.defaultAction === "use_chain" && isTerminalRoutingProfile(db, routingProfileId)) {
+    const terminal = isTerminalRoutingProfile(db, routingProfileId);
+    const nextTerminationMode = parsed.value.terminationMode ?? existing.terminationMode;
+
+    if (parsed.value.defaultAction === "use_chain" && terminal) {
       return c.json(
         { error: "Terminal hop cannot use defaultAction use_chain; use direct or block." },
         400,
       );
+    }
+
+    if (terminal && nextTerminationMode === "early_terminate") {
+      return c.json({ error: "Terminal hop always terminates traffic on exit." }, 400);
     }
 
     let normalizedRules: RoutingRuleInput[];
@@ -278,10 +324,18 @@ export function routingRoutes(
 
     db.exec("BEGIN");
     try {
-      db.query("UPDATE routing_profiles SET default_action = ? WHERE id = ?").run(
-        parsed.value.defaultAction,
-        routingProfileId,
-      );
+      if (parsed.value.terminationMode !== undefined) {
+        db.query("UPDATE routing_profiles SET default_action = ?, termination_mode = ? WHERE id = ?").run(
+          parsed.value.defaultAction,
+          parsed.value.terminationMode,
+          routingProfileId,
+        );
+      } else {
+        db.query("UPDATE routing_profiles SET default_action = ? WHERE id = ?").run(
+          parsed.value.defaultAction,
+          routingProfileId,
+        );
+      }
       db.query("DELETE FROM rules WHERE routing_profile_id = ?").run(routingProfileId);
 
       for (const [position, rule] of normalizedRules.entries()) {
@@ -310,13 +364,6 @@ export function routingRoutes(
       return c.json({ error: "Routing profile not found" }, 404);
     }
 
-  if (!isTerminalRoutingProfile(db, routingProfileId)) {
-      return c.json(
-        { error: "Apply to servers is only available for the exit (terminal) hop routing profile." },
-        400,
-      );
-    }
-
     const masterKey = opts?.masterKey;
     if (!masterKey) {
       return c.json({ error: "Server master key is not configured" }, 500);
@@ -328,6 +375,7 @@ export function routingRoutes(
         db,
         masterKey,
         chainId: profile.chainId,
+        entryRouting: compiled.entry,
         exitRouting: compiled.exit,
         sshExec: opts?.sshExec,
       });

@@ -23,6 +23,7 @@ import { tier5ReverseTcpSockopt, withTcpSockopt, withTier5ReverseTcpSockopt } fr
 import {
   backboneSs2022PasswordFromSyncKey,
   backboneTier6CdnVlessUuid,
+  backboneRuExitVlessUuidFromSyncKey,
   backboneVlessUuidFromSyncKey,
 } from "./vlessUuid";
 import { mergeXrayOnChainObservabilityLog } from "../../observability/onChainLogConfig";
@@ -317,6 +318,7 @@ export function renderEntryBackboneXray(
   const layout = backboneLayout(ctx);
   const exitIp = config.exitAddresses.ipv4;
   const uuid = backboneVlessUuidFromSyncKey(secrets.subscriptionSyncKey);
+  const ruExitUuid = backboneRuExitVlessUuidFromSyncKey(secrets.subscriptionSyncKey);
   const ssPassword = backboneSs2022PasswordFromSyncKey(secrets.subscriptionSyncKey);
   const reality = secrets.panelRealityByTag?.[REALITY_BACKBONE_TAG];
   const ladder = resolveBackboneLadder(config, opts);
@@ -409,6 +411,13 @@ export function renderEntryBackboneXray(
   if (tier5Enabled && reality) {
     routingRules.push({
       type: "field",
+      inboundTag: ["tier5-reverse-accept-in"],
+      user: ["ru-exit@exit"],
+      outboundTag: "direct",
+      ruleTag: "ru-exit-direct",
+    });
+    routingRules.push({
+      type: "field",
       inboundTag: ["tier5-portal-in"],
       outboundTag: TIER5_REVERSE_PORTAL_OUTBOUND_TAG,
       ruleTag: "tier5-portal-route",
@@ -450,6 +459,7 @@ export function renderEntryBackboneXray(
                     email: "backbone-reverse@exit",
                     reverse: { tag: TIER5_REVERSE_PORTAL_OUTBOUND_TAG },
                   },
+                  { id: ruExitUuid, email: "ru-exit@exit" },
                 ],
                 decryption: "none",
               },
@@ -495,6 +505,7 @@ export function renderExitBackboneXray(
   const layout = backboneLayout(ctx);
   const entryIp = config.entryAddresses.ipv4;
   const uuid = backboneVlessUuidFromSyncKey(secrets.subscriptionSyncKey);
+  const ruExitUuid = backboneRuExitVlessUuidFromSyncKey(secrets.subscriptionSyncKey);
   const ssPassword = backboneSs2022PasswordFromSyncKey(secrets.subscriptionSyncKey);
   const reality = secrets.panelRealityByTag?.[REALITY_BACKBONE_TAG];
   const tier2Plan = opts.tier2;
@@ -663,6 +674,26 @@ export function renderExitBackboneXray(
         })
       : [];
 
+  const ruExitOutbound: Json | null =
+    tier5Enabled && reality && entryIp
+      ? vlessFlatOutbound({
+          tag: "ru-exit",
+          address: entryIp,
+          port: layout.tier5ReversePort,
+          id: ruExitUuid,
+          streamSettings: withTier5ReverseTcpSockopt({
+            network: "tcp",
+            security: "reality",
+            realitySettings: {
+              serverName: DEFAULT_TCP_REALITY_SNI,
+              publicKey: reality.publicKeyB64,
+              shortId: reality.shortIds[0],
+              fingerprint: "chrome",
+            },
+          }),
+        })
+      : null;
+
   const forwardPortRules = services.map((svc) =>
     exitSidecarForwardRoutingRule({
       inboundTag: backboneInboundTags,
@@ -681,7 +712,11 @@ export function renderExitBackboneXray(
     : [];
 
   const routingRules: Json[] = [
-    { type: "field", inboundTag: ["ru-hub"], outboundTag: "direct" },
+    {
+      type: "field",
+      inboundTag: ["ru-hub"],
+      outboundTag: ruExitOutbound ? "ru-exit" : "direct",
+    },
     ...(tier5Enabled
       ? [
           {
@@ -709,6 +744,7 @@ export function renderExitBackboneXray(
     inbounds,
     outbounds: [
       ...tier5ReverseDialOutbounds,
+      ...(ruExitOutbound ? [ruExitOutbound] : []),
       freedomAllowAll("direct", { domainStrategy: "UseIPv4" }),
       ...localOutbounds,
       {

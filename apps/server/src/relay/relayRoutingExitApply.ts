@@ -88,6 +88,7 @@ export async function applyRoutingProfileToExitSidecars(opts: {
   db: Database;
   masterKey: Uint8Array;
   chainId: number;
+  entryRouting: HopRoutingProfile | null;
   exitRouting: HopRoutingProfile | null;
   sshExec?: SshExecFn;
 }): Promise<RoutingExitApplyResult> {
@@ -190,6 +191,7 @@ export async function applyRoutingProfileToExitSidecars(opts: {
     secrets,
     subscribers: sidecarSubs,
     ctx: renderCtx,
+    entryRouting: opts.entryRouting,
     exitRouting: opts.exitRouting,
   });
 

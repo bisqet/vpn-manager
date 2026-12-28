@@ -7,6 +7,11 @@ export function backboneVlessUuidFromSyncKey(syncKey: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
 
+/** Dedicated tier5-reverse-in client for ru-hub reverse-path exit (distinct from backbone UUID). */
+export function backboneRuExitVlessUuidFromSyncKey(syncKey: string): string {
+  return backboneVlessUuidFromSyncKey(`${syncKey}:ru-exit-v1`);
+}
+
 /** Stable shadowsocks-2022 backbone password from subscription sync key (16-byte key, base64). */
 export function backboneSs2022PasswordFromSyncKey(syncKey: string): string {
   const bytes = createHash("sha256").update(`vpnmgr-backbone-ss2022-v1:${syncKey}`).digest().subarray(0, 16);
