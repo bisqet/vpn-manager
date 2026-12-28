@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { HopRoutingProfile } from "./chainRoutingCompile";
+import { normalizeDomainSuffix, type HopRoutingProfile } from "./chainRoutingCompile";
 import { normalizeVlessUuid } from "./relayPanelClientMerge";
 import { requireHy2ObfsSecrets, requireTuicTlsPaths } from "./relayRenderGuards";
 import { portOnSide, portOnSideOptional, statsPort, type RelayRenderContext } from "./relayRenderContext";
@@ -86,10 +86,9 @@ function exitHy2AclLines(exitRouting?: HopRoutingProfile | null): string[] {
   for (const rule of exitRouting.rules) {
     if (rule.action === "use_chain") continue;
     if (rule.matchKind === "domain") {
+      const suffix = normalizeDomainSuffix(rule.matchValue);
       lines.push(
-        rule.action === "direct"
-          ? `direct(suffix:${rule.matchValue})`
-          : `reject(suffix:${rule.matchValue})`,
+        rule.action === "direct" ? `direct(suffix:${suffix})` : `reject(suffix:${suffix})`,
       );
     } else {
       lines.push(rule.action === "direct" ? `direct(${rule.matchValue})` : `reject(${rule.matchValue})`);
@@ -107,10 +106,11 @@ function exitSingboxRouteRules(exitRouting?: HopRoutingProfile | null): Record<s
   for (const rule of exitRouting!.rules) {
     if (rule.action === "use_chain") continue;
     if (rule.matchKind === "domain") {
+      const suffix = normalizeDomainSuffix(rule.matchValue);
       if (rule.action === "block") {
-        rules.push({ domain_suffix: [rule.matchValue], action: "reject" });
+        rules.push({ domain_suffix: [suffix], action: "reject" });
       } else {
-        rules.push({ domain_suffix: [rule.matchValue], outbound: "direct" });
+        rules.push({ domain_suffix: [suffix], outbound: "direct" });
       }
     } else if (rule.action === "block") {
       rules.push({ ip_cidr: [rule.matchValue], action: "reject" });
@@ -131,7 +131,11 @@ function exitXrayRoutingRules(exitRouting?: HopRoutingProfile | null): Record<st
     if (rule.action === "use_chain") continue;
     const outboundTag = rule.action === "direct" ? "direct" : "blocked";
     if (rule.matchKind === "domain") {
-      extra.push({ type: "field", domain: [`domain:${rule.matchValue}`], outboundTag });
+      extra.push({
+        type: "field",
+        domain: [`domain:${normalizeDomainSuffix(rule.matchValue)}`],
+        outboundTag,
+      });
     } else {
       extra.push({ type: "field", ip: [rule.matchValue], outboundTag });
     }

@@ -81,7 +81,7 @@ describe("chainRoutingCompile", () => {
         (r.domain as string[]).some((d) => d.includes("domain:ru")),
     );
     const customIdx = out.routing.rules.findIndex(
-      (r) => Array.isArray(r.domain) && (r.domain as string[]).includes("domain:.ru"),
+      (r) => Array.isArray(r.domain) && (r.domain as string[]).includes("domain:ru"),
     );
     expect(customIdx).toBeGreaterThanOrEqual(0);
     expect(customIdx).toBeLessThan(ruIdx);
@@ -116,7 +116,7 @@ describe("chainRoutingCompile", () => {
       (r) => Array.isArray(r.rule_set) && (r.rule_set as string[]).includes("ru-domains"),
     );
     const customIdx = singOut.route.rules.findIndex((r) =>
-      Array.isArray(r.domain_suffix) ? (r.domain_suffix as string[]).includes(".blocked.test") : false,
+      Array.isArray(r.domain_suffix) ? (r.domain_suffix as string[]).includes("blocked.test") : false,
     );
     expect(customIdx).toBeGreaterThanOrEqual(0);
     expect(customIdx).toBeLessThan(ruIdx);
@@ -129,5 +129,65 @@ describe("chainRoutingCompile", () => {
     }) as { rules: string[] };
     expect(clashOut.rules.some((r) => r.startsWith("IP-CIDR,10.0.0.0/8,DIRECT"))).toBe(true);
     expect(clashOut.rules[clashOut.rules.length - 1]).toBe("MATCH,DIRECT");
+  });
+
+  test("applyChainRoutingToClash inserts custom .ru override before built-in RU-direct rules", () => {
+    const clash = patchClashRuDirect({ rules: ["MATCH,PROXY"], dns: {} });
+    const clashOut = applyChainRoutingToClash(clash as Record<string, unknown>, {
+      defaultAction: "use_chain",
+      rules: [{ matchKind: "domain", matchValue: ".example.ru", action: "use_chain" }],
+    }) as { rules: string[] };
+    const customIdx = clashOut.rules.findIndex((r) => r === "DOMAIN-SUFFIX,example.ru,PROXY");
+    const ruTldIdx = clashOut.rules.indexOf("DOMAIN-SUFFIX,ru,DIRECT");
+    const geositeIdx = clashOut.rules.indexOf("GEOSITE,category-ru,DIRECT");
+    const geoipIdx = clashOut.rules.indexOf("GEOIP,RU,DIRECT");
+    expect(customIdx).toBeGreaterThanOrEqual(0);
+    expect(customIdx).toBeLessThan(ruTldIdx);
+    expect(customIdx).toBeLessThan(geositeIdx);
+    expect(customIdx).toBeLessThan(geoipIdx);
+  });
+
+  test("normalizeDomainSuffix strips leading dot in Xray, sing-box, and Clash compilations", () => {
+    const xrayBase = patchRu({
+      routing: { rules: [{ type: "field", balancerTag: "auto" }] },
+      outbounds: [{ tag: "p", protocol: "vless" }],
+      dns: { servers: ["1.1.1.1"] },
+    });
+    const xrayOut = applyChainRoutingToXray(xrayBase as Record<string, unknown>, {
+      defaultAction: "use_chain",
+      rules: [{ matchKind: "domain", matchValue: ".example.com", action: "direct" }],
+    }) as { routing: { rules: Record<string, unknown>[] } };
+    const xrayRule = xrayOut.routing.rules.find(
+      (r) => Array.isArray(r.domain) && (r.domain as string[]).includes("domain:example.com"),
+    );
+    expect(xrayRule).toBeDefined();
+    expect(
+      xrayOut.routing.rules.some(
+        (r) => Array.isArray(r.domain) && (r.domain as string[]).some((d) => d.includes(".example.com")),
+      ),
+    ).toBe(false);
+
+    const singBase = patchSingboxRuDirect({
+      dns: {},
+      outbounds: [{ tag: "select", type: "selector" }],
+      route: { rules: [{ ip_is_private: true }], final: "select" },
+    });
+    const singOut = applyChainRoutingToSingbox(singBase as Record<string, unknown>, {
+      defaultAction: "use_chain",
+      rules: [{ matchKind: "domain", matchValue: ".example.com", action: "block" }],
+    }) as { route: { rules: Record<string, unknown>[] } };
+    const singRule = singOut.route.rules.find(
+      (r) =>
+        Array.isArray(r.domain_suffix) && (r.domain_suffix as string[]).includes("example.com"),
+    );
+    expect(singRule).toBeDefined();
+
+    const clashBase = patchClashRuDirect({ rules: ["MATCH,PROXY"], dns: {} });
+    const clashOut = applyChainRoutingToClash(clashBase as Record<string, unknown>, {
+      defaultAction: "use_chain",
+      rules: [{ matchKind: "domain", matchValue: ".example.com", action: "direct" }],
+    }) as { rules: string[] };
+    expect(clashOut.rules.some((r) => r === "DOMAIN-SUFFIX,example.com,DIRECT")).toBe(true);
+    expect(clashOut.rules.some((r) => r.includes(".example.com"))).toBe(false);
   });
 });

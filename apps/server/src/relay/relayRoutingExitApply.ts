@@ -28,6 +28,19 @@ import { isIsolatedRelayPair } from "./isolatedRelay";
 
 const defaultSftpUpload = buildSftpUploadFn();
 
+export function buildExitSidecarConfigUploadFiles(
+  configPaths: readonly string[],
+  rendered: Record<string, string>,
+): { remotePath: string; content: string; mode: number }[] {
+  return configPaths
+    .filter((p) => rendered[p] !== undefined)
+    .map((remotePath) => ({
+      remotePath,
+      content: rendered[remotePath]!,
+      mode: effectiveRelaySftpFileMode(remotePath, rendered[remotePath]!),
+    }));
+}
+
 function sidecarConfigPaths(
   renderCtx: ReturnType<typeof buildRelayRenderContext> | undefined,
   includeVision: boolean,
@@ -181,13 +194,7 @@ export async function applyRoutingProfileToExitSidecars(opts: {
   });
 
   const configPaths = sidecarConfigPaths(renderCtx, includeVision, includeExitXray);
-  const uploadFiles = configPaths
-    .filter((p) => rendered[p] !== undefined)
-    .map((remotePath) => ({
-      remotePath,
-      content: rendered[remotePath]!,
-      mode: effectiveRelaySftpFileMode,
-    }));
+  const uploadFiles = buildExitSidecarConfigUploadFiles(configPaths, rendered);
 
   if (uploadFiles.length === 0) {
     return {

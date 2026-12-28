@@ -104,7 +104,7 @@ describe("relaySidecarAuth exit routing", () => {
     expect(doc.inbounds.some((i) => i.protocol === "dokodemo-door")).toBe(false);
     expect(
       doc.routing.rules.some(
-        (r) => Array.isArray(r.domain) && r.domain.includes("domain:.exit.test"),
+        (r) => Array.isArray(r.domain) && r.domain.includes("domain:exit.test"),
       ),
     ).toBe(true);
     expect(doc.inbounds[0]?.sniffing?.routeOnly).toBe(true);
@@ -148,9 +148,20 @@ describe("relaySidecarAuth exit routing", () => {
         rules: [{ matchKind: "domain", matchValue: ".deny.test", action: "block" }],
       },
     });
-    const doc = JSON.parse(json) as { route: { rules: Record<string, unknown>[] } };
+    const doc = JSON.parse(json) as {
+      route: { rules: { domain_suffix?: string[]; action?: string }[] };
+    };
     expect(doc.route.rules[0]).toEqual({ action: "sniff" });
-    expect(doc.route.rules.some((r) => r.action === "reject")).toBe(true);
+    expect(
+      doc.route.rules.some(
+        (r) => Array.isArray(r.domain_suffix) && r.domain_suffix.includes("deny.test"),
+      ),
+    ).toBe(true);
+    expect(
+      doc.route.rules.some(
+        (r) => Array.isArray(r.domain_suffix) && r.domain_suffix.some((s) => s.startsWith(".")),
+      ),
+    ).toBe(false);
   });
 
   test("exit Hysteria2 prepends acl.inline routing lines", () => {
@@ -161,8 +172,9 @@ describe("relaySidecarAuth exit routing", () => {
       ruSocksPort: 10881,
       exitRouting,
     });
-    expect(yaml).toContain("direct(suffix:.exit.test)");
+    expect(yaml).toContain("direct(suffix:exit.test)");
+    expect(yaml).not.toContain("direct(suffix:.exit.test)");
     expect(yaml).toContain("reject(192.0.2.0/24)");
-    expect(yaml.indexOf("direct(suffix:.exit.test)")).toBeLessThan(yaml.indexOf("ruexit(suffix:ru)"));
+    expect(yaml.indexOf("direct(suffix:exit.test)")).toBeLessThan(yaml.indexOf("ruexit(suffix:ru)"));
   });
 });
