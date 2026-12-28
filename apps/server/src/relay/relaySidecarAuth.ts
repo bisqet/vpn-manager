@@ -326,6 +326,7 @@ export function renderVlessVisionSingboxConfig(input: {
   };
   clashApi?: { listen: string; secret: string };
   v2rayApi?: { listen: string };
+  exitRouting?: HopRoutingProfile | null;
 }): string {
   let users = input.subscribers
     .filter((s) => !s.disabled)
@@ -402,11 +403,12 @@ export function renderVlessVisionSingboxConfig(input: {
       },
     };
   }
+  const routeRules = exitSingboxRouteRules(input.exitRouting);
   const doc = mergeSingboxOnChainObservabilityLog({
     ...(Object.keys(experimental).length > 0 ? { experimental } : {}),
     inbounds,
     outbounds: [{ type: "direct", tag: "direct" }],
-    route: { final: "direct" },
+    route: routeRules.length > 0 ? { rules: routeRules, final: "direct" } : { final: "direct" },
   });
   return JSON.stringify(doc, null, 2);
 }
@@ -709,6 +711,7 @@ export function renderExitSidecarAuthFiles(input: {
       shortIds: vision.shortIds,
       subscribers: input.subscribers,
       lockSeed,
+      exitRouting,
       tcpReality:
         tcpRel?.privateKeyB64 && tcpRel.shortIds[0]
           ? {
