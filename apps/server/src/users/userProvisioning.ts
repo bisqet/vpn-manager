@@ -3,7 +3,6 @@ import {
   findRelaySubscriberIdByToken,
   getRelaySubscriberRowById,
   insertRelaySubscriber,
-  listVpnUsersWithSubscriptionTokens,
   updateRelaySubscriberArtifacts,
   updateRelaySubscriberToken,
 } from "../db/relaySubscriberSecrets";
