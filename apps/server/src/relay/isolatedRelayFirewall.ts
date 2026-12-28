@@ -16,7 +16,7 @@ import { backboneTlsLadderOpts } from "./xrayTieredBackbone/isolatedBackboneTls"
 import { buildBackboneLadderForMode } from "./xrayTieredBackbone/ladder";
 import type { EffectiveBackboneNetworkMode } from "../vpn/networkEnvironment";
 
-const TIER_PUBLIC_BB_PURPOSE: Partial<Record<BackboneTierId, { purpose: string; side: "entry" | "exit" }>> = {
+const TIER_PUBLIC_BB_PURPOSE: Record<BackboneTierId, { purpose: string; side: "entry" | "exit" }> = {
   "tier1-reality": { purpose: "bb_tier1_reality", side: "exit" },
   "tier2-xhttp-tls": { purpose: "bb_tier2_xhttp_tls", side: "exit" },
   "tier3-hy2": { purpose: "bb_tier3_hy2", side: "exit" },
@@ -25,6 +25,8 @@ const TIER_PUBLIC_BB_PURPOSE: Partial<Record<BackboneTierId, { purpose: string; 
   "tier6-cdn": { purpose: "bb_tier6_cdn", side: "exit" },
   "free1-ss2022": { purpose: "bb_free1_ss2022", side: "exit" },
   "free2-vless-tls": { purpose: "bb_free2_vless_tls", side: "exit" },
+  "free3-hy2": { purpose: "bb_tier3_hy2", side: "exit" },
+  "free4-tuic": { purpose: "bb_tier4_tuic", side: "exit" },
   "free5-vless-grpc": { purpose: "bb_free5_vless_grpc", side: "exit" },
 };
 
@@ -81,8 +83,9 @@ export function collectEntryPublicClientPorts(ctx: RelayRenderContext): Array<{ 
 export function collectExitPublicBackbonePorts(
   ctx: RelayRenderContext,
   config: RelayPairConfig,
+  effectiveBackboneMode?: EffectiveBackboneNetworkMode,
 ): Array<{ port: number; proto: "tcp" | "udp" }> {
-  const mode = resolveFirewallLadderMode(config);
+  const mode = effectiveBackboneMode ?? resolveFirewallLadderMode(config);
   const ladderOpts = backboneTlsLadderOpts(config);
   const ladder = buildBackboneLadderForMode(config, mode, {
     ...ladderOpts,
@@ -92,13 +95,20 @@ export function collectExitPublicBackbonePorts(
   const seen = new Set<string>();
   for (const tier of ladder) {
     const mapped = TIER_PUBLIC_BB_PURPOSE[tier];
-    if (!mapped || mapped.side !== "exit") continue;
+    if (mapped.side !== "exit") continue;
     const p = portRefForPurpose(ctx, mapped.purpose, "exit");
     if (!p) continue;
     const key = `${p.port}/${p.proto}`;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(p);
+    if (tier === "free1-ss2022") {
+      const udpKey = `${p.port}/udp`;
+      if (!seen.has(udpKey)) {
+        seen.add(udpKey);
+        out.push({ port: p.port, proto: "udp" });
+      }
+    }
   }
   return out;
 }
@@ -135,28 +145,48 @@ export function renderUfwSyncTaggedAllowsShell(
   return `if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi '^Status: active'; then
   UFW_TAG='${tagQ}'
   DESIRED="${desiredList}"
-  UFW_LIST="$(mktemp)"
-  ufw status numbered 2>/dev/null > "$UFW_LIST" || true
-  while read -r line || [ -n "$line" ]; do
-    case "$line" in *"# $UFW_TAG"*) ;;
-    *) continue ;; esac
-    num=$(printf '%s' "$line" | sed -n 's/^[[:space:]]*\\[[[:space:]]*\\([0-9][0-9]*\\)\\].*/\\1/p')
-    spec=$(printf '%s' "$line" | grep -oE '[0-9]+/(tcp|udp)' | head -n 1 | awk -F/ '{print $2"/"$1}')
-    [ -n "$num" ] && [ -n "$spec" ] || continue
-    case " $DESIRED " in
-      *" $spec "*) ;;
-      *)
-        ufw --force delete "$num" >/dev/null 2>&1 && echo "UFW_SYNC:removed $spec tag=$UFW_TAG" || true
-        ;;
-    esac
-  done < "$UFW_LIST"
-  rm -f "$UFW_LIST"
+  while :; do
+    stale_num="$(ufw status numbered 2>/dev/null | awk -v tag="$UFW_TAG" -v desired=" $DESIRED " '
+      /\\[/ && $0 ~ ("# " tag "$") {
+        n = $0
+        sub(/^[^[]*\\[ */, "", n)
+        sub(/\\].*/, "", n)
+        if (match($0, /[0-9]+\\/(tcp|udp)/)) {
+          spec = substr($0, RSTART, RLENGTH)
+          split(spec, a, "/")
+          spec = a[2] "/" a[1]
+          if (index(desired, " " spec " ") == 0) {
+            print n
+            exit
+          }
+        }
+      }
+    ')"
+    [ -n "$stale_num" ] || break
+    removed_spec="$(ufw status numbered 2>/dev/null | awk -v num="$stale_num" -v tag="$UFW_TAG" '
+      $0 ~ ("^[[ ]*" num "]") && $0 ~ ("# " tag "$") {
+        if (match($0, /[0-9]+\\/(tcp|udp)/)) {
+          spec = substr($0, RSTART, RLENGTH)
+          split(spec, a, "/")
+          print a[2] "/" a[1]
+          exit
+        }
+      }
+    ')"
+    if ufw --force delete "$stale_num" >/dev/null 2>&1; then
+      echo "UFW_SYNC:removed \${removed_spec:-unknown} tag=$UFW_TAG"
+    else
+      break
+    fi
+  done
   for spec in $DESIRED; do
     [ -n "$spec" ] || continue
     proto="\${spec%%/*}"
     port="\${spec##*/}"
-    if ufw status numbered 2>/dev/null | grep -qE "# $UFW_TAG\$" && \\
-       ufw status numbered 2>/dev/null | grep -qE "[[:space:]]\${port}/\${proto}[[:space:]].*# $UFW_TAG\$"; then
+    if ufw status 2>/dev/null | grep -qE "(^|[[:space:]])\${port}/\${proto}([[:space:]]|$)"; then
+      continue
+    fi
+    if ufw status numbered 2>/dev/null | grep -qE "[[:space:]]\${port}/\${proto}[[:space:]].*# $UFW_TAG\$"; then
       continue
     fi
     ufw allow "\${port}/\${proto}" comment "$UFW_TAG" >/dev/null 2>&1 && echo "UFW_SYNC:allow $spec tag=$UFW_TAG" || true
@@ -167,10 +197,11 @@ fi`;
 export function renderIsolatedEntryFirewallScript(opts: {
   config: RelayPairConfig;
   ctx: RelayRenderContext;
+  effectiveBackboneMode?: EffectiveBackboneNetworkMode;
 }): string {
   const { config, ctx } = opts;
   const layout = backboneLayout(ctx);
-  const mode = resolveFirewallLadderMode(config);
+  const mode = opts.effectiveBackboneMode ?? resolveFirewallLadderMode(config);
   const ladder = buildBackboneLadderForMode(config, mode, {
     ...backboneTlsLadderOpts(config),
     cdnEnabled: Boolean(activeCdnFallback(config)),
@@ -209,19 +240,18 @@ ip6tables -C INPUT -p tcp --dport ${tier5Port} -j "$CHAIN" 2>/dev/null || \\
   }
 
   body += renderUfwSyncTaggedAllowsShell(pairTag, clientPorts);
-  if (tier5Rules.length > 0) {
-    body += `\n${renderUfwSyncTaggedAllowsShell(bbTag, tier5Rules)}`;
-  }
+  body += `\n${renderUfwSyncTaggedAllowsShell(bbTag, tier5Rules)}`;
   return `${body.trimEnd()}\n`;
 }
 
 export function renderIsolatedExitFirewallScript(opts: {
   config: RelayPairConfig;
   ctx: RelayRenderContext;
+  effectiveBackboneMode?: EffectiveBackboneNetworkMode;
 }): string {
   const { config, ctx } = opts;
   const bbTag = backboneUfwCommentTag(ctx.bbNs, "exit");
-  const backbonePorts = collectExitPublicBackbonePorts(ctx, config);
+  const backbonePorts = collectExitPublicBackbonePorts(ctx, config, opts.effectiveBackboneMode);
   return `#!/usr/bin/env bash
 set -e
 # vpn-manager: isolated exit backbone UFW (${ctx.bbNs})
@@ -233,11 +263,9 @@ ${renderUfwSyncTaggedAllowsShell(bbTag, backbonePorts)}
 export function renderIsolatedFwRollbackCleanupShell(opts: {
   chain: string;
   ufwTags: string[];
-  sshPort?: number;
 }): string {
-  const sshPort = opts.sshPort ?? 22;
   const chainQ = opts.chain.replace(/'/g, `'\\''`);
-  const tagDeletes = opts.ufwTags.map((tag) => renderIsolatedUfwDeleteByExactTagShell(tag, sshPort)).join("\n");
+  const tagDeletes = opts.ufwTags.map((tag) => renderIsolatedUfwDeleteByExactTagShell(tag)).join("\n");
   return `${renderFlushIsolatedChainShell(opts.chain)}
 if command -v iptables >/dev/null 2>&1; then
   iptables -X '${chainQ}' 2>/dev/null || true
@@ -248,7 +276,7 @@ fi
 ${tagDeletes}`;
 }
 
-export function renderIsolatedUfwDeleteByExactTagShell(tag: string, _sshPort = 22): string {
+export function renderIsolatedUfwDeleteByExactTagShell(tag: string): string {
   const tagQ = tag.replace(/'/g, `'\\''`);
   return `if command -v ufw >/dev/null 2>&1; then
   while :; do

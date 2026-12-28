@@ -90,8 +90,7 @@ export function buildRelayRollbackScript(
     nginxReload,
   });
   if (renderCtx && isTieredIsolatedPair(config)) {
-    const created = new Set(opts?.createdPaths ?? []);
-    const sshPort = 22;
+    const fwEsc = (p: string) => p.replace(/'/g, `'\\''`);
     if (side === "entry") {
       const fw = pairFwScriptPath(renderCtx, "entry");
       const chain = renderCtx.entry.iptablesChain;
@@ -99,11 +98,28 @@ export function buildRelayRollbackScript(
         renderCtx.entry.ufwCommentTag,
         backboneUfwCommentTag(renderCtx.bbNs, "entry"),
       ];
-      script += `\n${created.has(fw) ? renderIsolatedFwRollbackCleanupShell({ chain, ufwTags: tags, sshPort }) : `[ -x '${fw.replace(/'/g, `'\\''`)}' ] && '${fw.replace(/'/g, `'\\''`)}'\n`}`;
+      const cleanup = renderIsolatedFwRollbackCleanupShell({ chain, ufwTags: tags });
+      script += `
+if [ -x '${fwEsc(fw)}' ]; then
+  '${fwEsc(fw)}'
+else
+${cleanup}
+fi
+`;
     } else {
       const fw = pairFwScriptPath(renderCtx, "exit");
       const tags = [backboneUfwCommentTag(renderCtx.bbNs, "exit"), renderCtx.exit.ufwCommentTag];
-      script += `\n${created.has(fw) ? renderIsolatedFwRollbackCleanupShell({ chain: renderCtx.exit.iptablesChain, ufwTags: tags, sshPort }) : `[ -x '${fw.replace(/'/g, `'\\''`)}' ] && '${fw.replace(/'/g, `'\\''`)}'\n`}`;
+      const cleanup = renderIsolatedFwRollbackCleanupShell({
+        chain: renderCtx.exit.iptablesChain,
+        ufwTags: tags,
+      });
+      script += `
+if [ -x '${fwEsc(fw)}' ]; then
+  '${fwEsc(fw)}'
+else
+${cleanup}
+fi
+`;
     }
   }
   return script;

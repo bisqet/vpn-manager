@@ -54,6 +54,10 @@ fi
 if [ "$had_snippet" -eq 0 ]; then
   exit 0
 fi
+if ! command -v nginx >/dev/null 2>&1; then
+  rm -f "$BACKUP"
+  exit 0
+fi
 rollback() {
   if [ -f "$BACKUP" ]; then mv "$BACKUP" "$SNIPPET"; else rm -f "$SNIPPET"; fi
 }

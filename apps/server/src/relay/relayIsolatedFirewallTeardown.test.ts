@@ -185,7 +185,7 @@ exit 0
     });
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("UFW_SYNC:removed tcp/4001");
-    expect(r.stdout).toContain("UFW_SYNC:allow tcp/4000");
+    expect(r.stdout).not.toContain("UFW_SYNC:allow");
     const after = readFileSync(ufwStatusPath, "utf8");
     expect(after).toContain("4000/tcp");
     expect(after).not.toContain("4001/tcp");

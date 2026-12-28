@@ -373,7 +373,6 @@ function isolatedPlanForSide(
         ]
       : [
           `Remove nft table ip ruexit_awg_${pairNs} for this pair only`,
-          `Flush isolated iptables chain ${paths.iptablesChain}`,
           `Remove UFW rules tagged ${paths.ufwCommentTag}`,
           ...(scope.includeSharedBackbone
             ? [
@@ -651,7 +650,7 @@ fi`);
   const allocPorts =
     opts.side === "entry"
       ? collectIsolatedAllocatedPorts(opts.config, "entry", opts.sshPort, includeBb)
-      : collectIsolatedAllocatedPorts(opts.config, "exit", opts.sshPort, true);
+      : collectIsolatedAllocatedPorts(opts.config, "exit", opts.sshPort, includeBb);
 
   lines.push(
     buildFirewallCleanupShell({
@@ -665,7 +664,7 @@ fi`);
     }),
   );
   for (const tag of ufwTags) {
-    lines.push(renderIsolatedUfwDeleteByExactTagShell(tag, opts.sshPort));
+    lines.push(renderIsolatedUfwDeleteByExactTagShell(tag));
   }
   return lines.join("\n");
 }

@@ -48,6 +48,7 @@ function renderEntryFirewallFiles(
   backbone: RelayBackboneParams,
   pathCtx: RelayRenderContext | undefined,
   renderCtx: RelayRenderContext,
+  effectiveBackboneMode?: EffectiveBackboneNetworkMode,
 ): Record<string, string> {
   const fwSnap = config.adoption?.entryVpnRelayFwScriptSnapshot;
   const fwScriptPath = pathCtx ? pairFwScriptPath(renderCtx, "entry") : "/usr/local/sbin/vpn-relay-fw.sh";
@@ -55,7 +56,7 @@ function renderEntryFirewallFiles(
     fwSnap !== undefined && fwSnap !== ""
       ? fwSnap
       : pathCtx && isTieredIsolatedPair(config)
-        ? renderIsolatedEntryFirewallScript({ config, ctx: renderCtx })
+        ? renderIsolatedEntryFirewallScript({ config, ctx: renderCtx, effectiveBackboneMode })
         : renderEntryRelayFirewallScript({
             exitIpv4: config.exitAddresses.ipv4,
             exitIpv6: config.exitAddresses.ipv6,
@@ -118,7 +119,10 @@ export function renderEntryRelayFiles(
     if (!skipPerPairSubs) {
       files[entrySyncKey] = `${secrets.subscriptionSyncKey}\n`;
     }
-    Object.assign(files, renderEntryFirewallFiles(config, backbone, pathCtx, renderCtx));
+    Object.assign(
+      files,
+      renderEntryFirewallFiles(config, backbone, pathCtx, renderCtx, effectiveBackboneMode),
+    );
     if (!skipPerPairSubs) {
       Object.assign(
         files,
@@ -131,7 +135,10 @@ export function renderEntryRelayFiles(
   files[`${RELAY_ETC_DIR}/rathole-server.toml`] =
     serverSnap !== undefined && serverSnap !== "" ? serverSnap : renderRatholeServerToml(config, secrets, backbone);
   files[entrySyncKey] = `${secrets.subscriptionSyncKey}\n`;
-  Object.assign(files, renderEntryFirewallFiles(config, backbone, pathCtx, renderCtx));
+  Object.assign(
+    files,
+    renderEntryFirewallFiles(config, backbone, pathCtx, renderCtx, effectiveBackboneMode),
+  );
   Object.assign(
     files,
     filterSkippedPaths(config, renderEntryProvisionExtras(config, secrets, pathCtx)),
@@ -177,6 +184,7 @@ export function renderExitRelayFiles(
       files[pairFwScriptPath(renderCtx, "exit")] = renderIsolatedExitFirewallScript({
         config,
         ctx: renderCtx,
+        effectiveBackboneMode,
       });
     }
     return { files };
