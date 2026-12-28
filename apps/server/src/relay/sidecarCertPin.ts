@@ -25,6 +25,7 @@ export function renderSidecarCertPinScript(
 ): string {
   const { certPath } = requireTuicTlsPaths(secrets, config, ctx);
   const isolatedTls = renderIsolatedTlsBlock(config, ctx);
+  const certShell = certPath.replace(/'/g, `'\\''`);
   return `#!/bin/bash
 set -euo pipefail
 # sidecar_cert_pin_probe
@@ -34,7 +35,7 @@ if ! command -v openssl >/dev/null 2>&1; then
   apt-get install -y -qq openssl
 fi
 ${isolatedTls}
-CERT_PATH="${certPath.replace(/"/g, '\\"')}"
+CERT_PATH='${certShell}'
 TMP_DER="$(mktemp)"
 trap 'rm -f "$TMP_DER"' EXIT
 openssl x509 -in "$CERT_PATH" -outform DER -out "$TMP_DER"

@@ -78,7 +78,7 @@ export function resolveSidecarPinnedXrayTls(
 ): SidecarPinnedXrayTls {
   const base = { serverName: sni, alpn };
   if (sidecarTls.verified) {
-    return { include: true, tlsSettings: base };
+    return { include: true, tlsSettings: { ...base, allowInsecure: false } };
   }
   if (needsSidecarCertPin(config)) {
     const pin = config.sidecarCertSha256?.trim();
@@ -192,10 +192,13 @@ export function buildXrayXhttpH3Outbound(input: {
     tag: input.tag,
     protocol: "vless",
     settings: {
-      address: input.host,
-      port: listenPort,
-      id: input.uuid,
-      encryption: input.encryption,
+      vnext: [
+        {
+          address: input.host,
+          port: listenPort,
+          users: [{ id: input.uuid, encryption: input.encryption }],
+        },
+      ],
     },
     streamSettings: {
       network: "xhttp",
@@ -324,38 +327,33 @@ export function buildRelaySubscriberArtifacts(
       tag: "vision",
       protocol: "vless",
       settings: {
-        address: host,
-        port: visionPort,
-        id: vlessId,
-        encryption: "none",
-        flow: "xtls-rprx-vision",
+        vnext: [
+          {
+            address: host,
+            port: visionPort,
+            users: [{ id: vlessId, encryption: "none", flow: "xtls-rprx-vision" }],
+          },
+        ],
       },
     });
   }
   const xrayProxyTags = xrayProxyOutbounds.map((o) => String(o.tag));
 
-  const xray: Record<string, unknown> = {
+  const xray = {
     log: {},
     dns: { servers: [{ address: "1.1.1.1" }] },
     inbounds: [{ tag: "socks-in", port: 10808, listen: "127.0.0.1", protocol: "socks" }],
     outbounds: [...xrayProxyOutbounds, { tag: "direct", protocol: "freedom" }],
-    routing:
-      xrayProxyTags.length > 0
-        ? {
-            balancers: [buildXrayLeastLoadBalancer(xrayProxyTags)],
-            rules: [{ type: "field", network: "tcp,udp", balancerTag: "auto" }],
-          }
-        : {
-            rules: [{ type: "field", network: "tcp,udp", outboundTag: "direct" }],
-          },
-  };
-  if (xrayProxyTags.length > 0) {
-    xray.observatory = {
+    routing: {
+      balancers: [buildXrayLeastLoadBalancer(xrayProxyTags)],
+      rules: [{ type: "field", network: "tcp,udp", balancerTag: "auto" }],
+    },
+    observatory: {
       subjectSelector: xrayProxyTags,
       probeUrl: "https://www.google.com/generate_204",
       probeInterval: "30s",
-    };
-  }
+    },
+  };
 
   const singboxProxyOutbounds: Record<string, unknown>[] = [];
   if (obfsB && includeRelayProfileKind(filter, "hysteria2b")) {

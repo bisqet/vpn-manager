@@ -13,6 +13,7 @@ import {
 } from "./relayExitSubscriptionBuild";
 import { clientEntryPort, XHTTP_H3_PORT } from "./relayProfilePorts";
 import { buildUserSubscriptionBundle, encodeSubTxtBody } from "./subscriptionBuild";
+import { patchClashRuDirect, patchSingboxRuDirect } from "./routingPatch";
 import { applyCdnFallbackToSubscriberArtifacts } from "./cdnFallback/subscription";
 import { DEFAULT_TCP_REALITY_SNI, DEFAULT_XHTTP_REALITY_SNI } from "./relaySidecarAuth";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
@@ -89,6 +90,81 @@ function appendE2eRuDirectRules(xray: Record<string, unknown>): void {
   });
 }
 
+function xrayProxyOutboundTags(outbounds: Record<string, unknown>[] | undefined): string[] {
+  if (!outbounds) return [];
+  return outbounds
+    .filter(
+      (o) =>
+        o.protocol !== "freedom" &&
+        o.protocol !== "blackhole" &&
+        o.tag !== "direct" &&
+        o.tag !== "block",
+    )
+    .map((o) => String(o.tag));
+}
+
+/** When no Xray proxy outbounds remain, route to blackhole instead of an empty balancer. */
+export function applyXrayEmptyProxyFallback(xray: Record<string, unknown>): boolean {
+  const outbounds = xray.outbounds as Record<string, unknown>[] | undefined;
+  if (!outbounds) return false;
+  if (xrayProxyOutboundTags(outbounds).length > 0) return false;
+  if (!outbounds.some((o) => o.tag === "block")) {
+    outbounds.push({ tag: "block", protocol: "blackhole" });
+  }
+  const routing = xray.routing as { balancers?: unknown[]; rules: Record<string, unknown>[] } | undefined;
+  if (routing) {
+    delete routing.balancers;
+    routing.rules = [{ type: "field", network: "tcp,udp", outboundTag: "block" }];
+  }
+  delete xray.observatory;
+  return true;
+}
+
+function rebuildEnrichedBundle(
+  input: { displayName: string; token: string },
+  linksB64Lines: string,
+  xray: Record<string, unknown>,
+  singbox: Record<string, unknown>,
+  clash: Record<string, unknown>,
+): ReturnType<typeof buildUserSubscriptionBundle> {
+  const routing = xray.routing as { balancers?: unknown[] } | undefined;
+  const hasBalancer = Boolean(routing?.balancers?.length);
+  if (hasBalancer) {
+    return buildUserSubscriptionBundle({
+      name: input.displayName,
+      token: input.token,
+      upload: 0,
+      download: 0,
+      total: 0,
+      expire: 0,
+      subTxtBody: linksB64Lines,
+      xray,
+      singbox,
+      clash,
+    });
+  }
+  const singboxP = patchSingboxRuDirect(singbox as Parameters<typeof patchSingboxRuDirect>[0]);
+  const clashP = patchClashRuDirect(clash as Parameters<typeof patchClashRuDirect>[0]);
+  const meta = {
+    name: input.displayName,
+    upload: 0,
+    download: 0,
+    total: 0,
+    expire: 0,
+  };
+  const files: ReturnType<typeof buildUserSubscriptionBundle> = {
+    "sub.txt": linksB64Lines,
+    "xray.json": JSON.stringify([xray], null, 2),
+    "singbox.json": JSON.stringify(singboxP, null, 2),
+    "hiddify.json": JSON.stringify(singboxP, null, 2),
+    "meta.json": JSON.stringify(meta),
+  };
+  if (clashP) {
+    files["clash.yaml"] = JSON.stringify(clashP, null, 2);
+  }
+  return files;
+}
+
 function appendE2eRuSingboxRule(singbox: Record<string, unknown>): void {
   const route = singbox.route as { rules: Record<string, unknown>[] } | undefined;
   if (!route?.rules) return;
@@ -108,7 +184,20 @@ export function enrichRelaySubscriberArtifacts(
   const filter = input.profileKindFilter;
   const host = config.entryAddresses.ipv4;
   const materials = secrets.panelRealityByTag;
-  if (!materials) return built;
+  if (!materials) {
+    const xray = structuredClone(built.xray) as Record<string, unknown>;
+    if (applyXrayEmptyProxyFallback(xray)) {
+      const bundle = rebuildEnrichedBundle(input, built.linksB64Lines, xray, built.singbox, built.clash);
+      return applyCdnFallbackToSubscriberArtifacts(
+        config,
+        secrets,
+        input,
+        { ...built, xray, bundle },
+        filter,
+      );
+    }
+    return built;
+  }
 
   const vision = materials["relay-vision"];
   const selfsteal = materials["relay-selfsteal"];
@@ -331,16 +420,18 @@ export function enrichRelaySubscriberArtifacts(
     }
   }
 
-  if (exitXrayEnabled && selfsteal && vlessenc) {
+  if (exitXrayEnabled && selfsteal && vlessenc && includeRelayProfileKind(filter, "xhttpSelfsteal")) {
     insertXrayBeforeDirect({
       tag: "xhttp-selfsteal",
       protocol: "vless",
       settings: {
-        address: host,
-        port: selfstealPort,
-        id: uuid,
-        encryption: vlessenc,
-        flow: "xtls-rprx-vision",
+        vnext: [
+          {
+            address: host,
+            port: selfstealPort,
+            users: [{ id: uuid, encryption: vlessenc, flow: "xtls-rprx-vision" }],
+          },
+        ],
       },
       streamSettings: {
         network: "xhttp",
@@ -360,15 +451,18 @@ export function enrichRelaySubscriberArtifacts(
       },
     });
   }
-  if (exitXrayEnabled && xhttpRel) {
+  if (exitXrayEnabled && xhttpRel && includeRelayProfileKind(filter, "xhttpReality")) {
     insertXrayBeforeDirect({
       tag: "xhttp-reality",
       protocol: "vless",
       settings: {
-        address: host,
-        port: xhttpRealityPort,
-        id: uuid,
-        encryption: "none",
+        vnext: [
+          {
+            address: host,
+            port: xhttpRealityPort,
+            users: [{ id: uuid, encryption: "none" }],
+          },
+        ],
       },
       streamSettings: {
         network: "xhttp",
@@ -387,15 +481,18 @@ export function enrichRelaySubscriberArtifacts(
       },
     });
   }
-  if (exitXrayEnabled && tcpRel) {
+  if (exitXrayEnabled && tcpRel && includeRelayProfileKind(filter, "tcpReality")) {
     insertXrayBeforeDirect({
       tag: "tcp-reality",
       protocol: "vless",
       settings: {
-        address: host,
-        port: tcpRealityPort,
-        id: uuid,
-        encryption: "none",
+        vnext: [
+          {
+            address: host,
+            port: tcpRealityPort,
+            users: [{ id: uuid, encryption: "none" }],
+          },
+        ],
       },
       streamSettings: {
         network: "tcp",
@@ -441,15 +538,18 @@ export function enrichRelaySubscriberArtifacts(
       }
     }
   }
-  if (panelXhttp) {
+  if (panelXhttp && includeRelayProfileKind(filter, "xhttp")) {
     insertXrayBeforeDirect({
       tag: "xhttp",
       protocol: "vless",
       settings: {
-        address: host,
-        port: panelXhttpPort,
-        id: uuid,
-        encryption: "none",
+        vnext: [
+          {
+            address: host,
+            port: panelXhttpPort,
+            users: [{ id: uuid, encryption: "none" }],
+          },
+        ],
       },
       streamSettings: {
         network: "xhttp",
@@ -467,9 +567,7 @@ export function enrichRelaySubscriberArtifacts(
 
   // Keep Xray balancer & observatory in sync with all proxy tags
   if (outbounds) {
-    const proxyTags = outbounds
-      .filter((o) => o.protocol !== "freedom" && o.protocol !== "blackhole" && o.tag !== "direct")
-      .map((o) => String(o.tag));
+    const proxyTags = xrayProxyOutboundTags(outbounds);
     const routing = xray.routing as { balancers?: Record<string, unknown>[] } | undefined;
     if (routing && proxyTags.length > 0) {
       routing.balancers = [buildXrayLeastLoadBalancer(proxyTags)];
@@ -485,18 +583,9 @@ export function enrichRelaySubscriberArtifacts(
     appendE2eRuSingboxRule(singbox);
   }
 
-  const bundle = buildUserSubscriptionBundle({
-    name: input.displayName,
-    token: input.token,
-    upload: 0,
-    download: 0,
-    total: 0,
-    expire: 0,
-    subTxtBody: linksB64Lines,
-    xray,
-    singbox,
-    clash,
-  });
+  applyXrayEmptyProxyFallback(xray);
+
+  const bundle = rebuildEnrichedBundle(input, linksB64Lines, xray, singbox, clash);
 
   const enriched = {
     ...built,
@@ -506,5 +595,16 @@ export function enrichRelaySubscriberArtifacts(
     clash,
     bundle,
   };
-  return applyCdnFallbackToSubscriberArtifacts(config, secrets, input, enriched, filter);
+  const withCdn = applyCdnFallbackToSubscriberArtifacts(config, secrets, input, enriched, filter);
+  if (applyXrayEmptyProxyFallback(withCdn.xray as Record<string, unknown>)) {
+    const bundleAfter = rebuildEnrichedBundle(
+      input,
+      withCdn.linksB64Lines,
+      withCdn.xray as Record<string, unknown>,
+      withCdn.singbox as Record<string, unknown>,
+      withCdn.clash as Record<string, unknown>,
+    );
+    return { ...withCdn, bundle: bundleAfter };
+  }
+  return withCdn;
 }

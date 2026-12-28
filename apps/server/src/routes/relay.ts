@@ -1197,7 +1197,16 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       if (nextTls.verified && !nextTls.domain) {
         return c.json({ error: "domain is required when verified TLS is enabled" }, 400);
       }
-      config = { ...config, sidecarTls: nextTls };
+      const certPathChanged =
+        nextTls.certPath !== undefined && nextTls.certPath !== config.sidecarTls?.certPath;
+      const keyPathChanged =
+        nextTls.keyPath !== undefined && nextTls.keyPath !== config.sidecarTls?.keyPath;
+      const { sidecarCertSha256: _dropPin, ...configWithoutPin } = config;
+      void _dropPin;
+      config =
+        certPathChanged || keyPathChanged
+          ? { ...configWithoutPin, sidecarTls: nextTls }
+          : { ...config, sidecarTls: nextTls };
     }
     relayPairConfigSchema.parse(config);
     db.query(`UPDATE relay_pairs SET config_json = ?, updated_at = datetime('now') WHERE id = ?`).run(

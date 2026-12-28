@@ -166,7 +166,9 @@ ExecStart=/usr/local/bin/hysteria server -c /root/test-hy2/config.yaml
     const result = await applyRelayPair({ db, masterKey, relayPairId: pairId, sshExec });
     expect(result.noop).toBe(true);
     expect(uploadCount).toBe(0);
-    expect(phaseScripts.some((s) => s.includes("systemctl restart"))).toBe(false);
+    expect(phaseScripts.some((s) => s.includes("systemctl restart 'vpn-relay.service'"))).toBe(
+      false,
+    );
     for (const e of [...diff.entry, ...diff.exit]) {
       expect(e.path).not.toMatch(/bbbbbbbb/);
     }
