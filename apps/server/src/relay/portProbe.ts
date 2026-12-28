@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type { RelaySide } from "./isolation";
 import {
-  findNextFreePort,
+  allocatePortForPurpose,
   getProtectedPortsForProfile,
   getPurposeSpec,
   loadUsedPortKeys,
@@ -452,15 +452,14 @@ export function reconcileBusyPorts(db: Database, input: ReconcileBusyPortsInput)
       const spec = getPurposeSpec(row.purpose);
       if (!spec) continue;
       const freshUsed = loadUsedPortKeys(db, input.vpnProfileId);
-      const next = findNextFreePort({
-        vpnProfileId: input.vpnProfileId,
-        protocol: row.protocol,
-        basePort: spec.basePort,
-        protectedPorts: protectedProfile,
-        usedKeys: freshUsed,
-        externallyBusy: busy,
-        excludePort: row.port,
-      });
+      const next = allocatePortForPurpose(
+        spec,
+        input.vpnProfileId,
+        protectedProfile,
+        freshUsed,
+        busy,
+        row.port,
+      );
       if (next === row.port) continue;
       db.query(`UPDATE host_port_allocations SET port = ? WHERE id = ?`).run(next, row.id);
       busy.delete(key);

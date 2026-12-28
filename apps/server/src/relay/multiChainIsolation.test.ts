@@ -214,7 +214,9 @@ UNCONN 0 0 [::]:27500 [::]:*
     expect(moves.length).toBe(1);
     expect(moves[0]?.purpose).toBe("hy2");
     expect(moves[0]?.oldPort).toBe(hy2Port);
-    expect(moves[0]?.newPort).toBeGreaterThan(hy2Port);
+    expect(moves[0]?.newPort).not.toBe(hy2Port);
+    expect(moves[0]?.newPort).toBeGreaterThanOrEqual(12_000);
+    expect(moves[0]?.newPort).toBeLessThanOrEqual(59_999);
 
     const again = allocatePortsForPair(db, { pairId: 3, entryProfileId: entry, exitProfileId: exit });
     expect(again.entry.hy2?.port).toBe(moves[0]?.newPort);

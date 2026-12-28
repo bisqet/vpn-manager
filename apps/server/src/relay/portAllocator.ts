@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { randomInt } from "node:crypto";
 import { RELAY_STATS_PORTS } from "./relayStatsConfig";
 import {
   backboneLinkKey,
@@ -26,6 +27,27 @@ export type PortPurposeSpec = {
 
 const GLOBAL_PROTECTED_TCP = new Set([22, 53, 80, 443, 2053, 3000, 3001, 8443, 24443, 24444]);
 const GLOBAL_PROTECTED_UDP = new Set([53]);
+
+export const PUBLIC_PORT_MIN = 12_000;
+export const PUBLIC_PORT_MAX = 59_999;
+
+const LOOPBACK_RESERVED_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [10_000, 11_999],
+  [18_000, 21_999],
+  [26_800, 26_999],
+  [28_000, 28_099],
+  [29_000, 29_099],
+  [39_000, 39_099],
+] as const;
+
+const PUBLIC_RANDOM_ATTEMPTS = 256;
+
+export function isLoopbackReservedPublicPort(port: number): boolean {
+  for (const [min, max] of LOOPBACK_RESERVED_RANGES) {
+    if (port >= min && port <= max) return true;
+  }
+  return false;
+}
 
 export type ProtectedPortsProfile = {
   tcp: Set<number>;
@@ -244,6 +266,74 @@ export function findNextFreePort(input: FindNextFreePortInput): number {
   throw new Error(`portAllocator: no free ${protocol} port from ${basePort} for profile ${input.vpnProfileId}`);
 }
 
+export type FindRandomFreePublicPortInput = Omit<FindNextFreePortInput, "basePort">;
+
+function publicPortCandidateAllowed(
+  port: number,
+  protocol: PortProtocol,
+  protectedPorts: ProtectedPortsProfile,
+  usedKeys: Set<string>,
+  externallyBusy: Set<string> | undefined,
+  excludePort: number | undefined,
+): boolean {
+  if (port < PUBLIC_PORT_MIN || port > PUBLIC_PORT_MAX) return false;
+  if (isLoopbackReservedPublicPort(port)) return false;
+  if (excludePort !== undefined && port === excludePort) return false;
+  return !isPortBlocked(port, protocol, protectedPorts, usedKeys, externallyBusy);
+}
+
+export function findRandomFreePublicPort(input: FindRandomFreePublicPortInput): number {
+  const { protocol, protectedPorts, usedKeys, externallyBusy, excludePort, vpnProfileId } = input;
+  for (let attempt = 0; attempt < PUBLIC_RANDOM_ATTEMPTS; attempt++) {
+    const port = randomInt(PUBLIC_PORT_MIN, PUBLIC_PORT_MAX + 1);
+    if (publicPortCandidateAllowed(port, protocol, protectedPorts, usedKeys, externallyBusy, excludePort)) {
+      return port;
+    }
+  }
+
+  const span = PUBLIC_PORT_MAX - PUBLIC_PORT_MIN + 1;
+  const startOffset = randomInt(0, span);
+  for (let i = 0; i < span; i++) {
+    const port = PUBLIC_PORT_MIN + ((startOffset + i) % span);
+    if (publicPortCandidateAllowed(port, protocol, protectedPorts, usedKeys, externallyBusy, excludePort)) {
+      return port;
+    }
+  }
+
+  throw new Error(
+    `portAllocator: no free public ${protocol} port in ${PUBLIC_PORT_MIN}-${PUBLIC_PORT_MAX} for profile ${vpnProfileId}`,
+  );
+}
+
+export function allocatePortForPurpose(
+  spec: PortPurposeSpec,
+  vpnProfileId: number,
+  protectedPorts: ProtectedPortsProfile,
+  usedKeys: Set<string>,
+  externallyBusy?: Set<string>,
+  excludePort?: number,
+): number {
+  if (spec.bindScope === "loopback") {
+    return findNextFreePort({
+      vpnProfileId,
+      protocol: spec.protocol,
+      basePort: spec.basePort,
+      protectedPorts,
+      usedKeys,
+      externallyBusy,
+      excludePort,
+    });
+  }
+  return findRandomFreePublicPort({
+    vpnProfileId,
+    protocol: spec.protocol,
+    protectedPorts,
+    usedKeys,
+    externallyBusy,
+    excludePort,
+  });
+}
+
 type AllocationRow = {
   port: number;
   protocol: PortProtocol;
@@ -388,13 +478,7 @@ function backfillMissingPortsForPair(db: Database, input: AllocatePortsForPairIn
         relayPairId = input.pairId;
       }
 
-      const port = findNextFreePort({
-        vpnProfileId,
-        protocol: spec.protocol,
-        basePort: spec.basePort,
-        protectedPorts,
-        usedKeys,
-      });
+      const port = allocatePortForPurpose(spec, vpnProfileId, protectedPorts, usedKeys);
       usedKeys.add(`${spec.protocol}:${port}`);
 
       insert.run(
@@ -498,13 +582,7 @@ export function allocatePortsForPair(db: Database, input: AllocatePortsForPairIn
         relayPairId = input.pairId;
       }
 
-      const port = findNextFreePort({
-        vpnProfileId,
-        protocol: spec.protocol,
-        basePort: spec.basePort,
-        protectedPorts,
-        usedKeys,
-      });
+      const port = allocatePortForPurpose(spec, vpnProfileId, protectedPorts, usedKeys);
       usedKeys.add(`${spec.protocol}:${port}`);
 
       insert.run(
@@ -517,6 +595,87 @@ export function allocatePortsForPair(db: Database, input: AllocatePortsForPairIn
         port,
         spec.purpose,
       );
+    }
+  });
+  tx();
+
+  const all = collectAllRowsForPair(db, input.pairId, bbKey, bbNs, shareBackbone);
+  return rowsToAllocatedPorts(input.pairId, input.entryProfileId, input.exitProfileId, shareBackbone, all);
+}
+
+function allocationRowIsRotatablePublic(
+  row: AllocationRow & { relay_pair_id: number | null; backbone_link_key: string | null; vpn_profile_id: number },
+  pairId: number,
+  bbKey: string,
+  bbNs: string,
+  shareBackbone: boolean,
+): boolean {
+  if (row.bind_scope !== "public") return false;
+  const spec = getPurposeSpec(row.purpose);
+  if (!spec || spec.category === "stats") return false;
+  if (/^cdn_pair/.test(row.purpose)) return false;
+  if (spec.category === "client") {
+    return row.relay_pair_id === pairId;
+  }
+  if (spec.category === "backbone") {
+    if (shareBackbone && row.backbone_link_key === bbKey && row.relay_pair_id == null) {
+      return false;
+    }
+    return row.relay_pair_id === pairId || row.backbone_link_key === bbNs;
+  }
+  return false;
+}
+
+export type RotatePublicPortsForPairInput = AllocatePortsForPairInput & {
+  /** When true, also rotate shared backbone_link_key allocations (default false). */
+  rotateSharedBackbone?: boolean;
+};
+
+/** Replace this pair's public client (and non-shared backbone) ports with fresh random values. */
+export function rotatePublicPortsForPair(db: Database, input: RotatePublicPortsForPairInput): PairAllocatedPorts {
+  const shareBackbone = input.shareBackbone ?? true;
+  const bbKey = backboneLinkKey(input.entryProfileId, input.exitProfileId);
+  const bbNs = backboneNamespace({
+    pairId: input.pairId,
+    entryProfileId: input.entryProfileId,
+    exitProfileId: input.exitProfileId,
+    shareBackbone,
+  });
+
+  const rows = db
+    .query<
+      AllocationRow & {
+        id: number;
+        relay_pair_id: number | null;
+        backbone_link_key: string | null;
+        vpn_profile_id: number;
+      },
+      [number, string, string]
+    >(
+      `SELECT id, port, protocol, bind_scope, purpose, side, vpn_profile_id, relay_pair_id, backbone_link_key
+       FROM host_port_allocations
+       WHERE relay_pair_id = ?
+          OR backbone_link_key IN (?, ?)`,
+    )
+    .all(input.pairId, bbKey, bbNs);
+
+  const tx = db.transaction(() => {
+    for (const row of rows) {
+      if (!allocationRowIsRotatablePublic(row, input.pairId, bbKey, bbNs, shareBackbone)) continue;
+      if (shareBackbone && !input.rotateSharedBackbone && row.backbone_link_key === bbKey && row.relay_pair_id == null) {
+        continue;
+      }
+      const vpnProfileId = row.vpn_profile_id;
+      const protectedPorts = getProtectedPortsForProfile(db, vpnProfileId);
+      const usedKeys = loadUsedPortKeys(db, vpnProfileId);
+      const oldKey = `${row.protocol}:${row.port}`;
+      usedKeys.delete(oldKey);
+
+      const spec = getPurposeSpec(row.purpose);
+      if (!spec) continue;
+      const next = allocatePortForPurpose(spec, vpnProfileId, protectedPorts, usedKeys, undefined, row.port);
+      db.query(`UPDATE host_port_allocations SET port = ? WHERE id = ?`).run(next, row.id);
+      usedKeys.add(`${row.protocol}:${next}`);
     }
   });
   tx();
