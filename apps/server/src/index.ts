@@ -96,7 +96,11 @@ export function createApp(
   authed.use("*", standbyGuardMiddleware(db));
   authed.route(
     "/profiles",
-    profilesRoutes(db, env, { upgradeWebSocket, ...options?.profiles }),
+    profilesRoutes(db, env, {
+      upgradeWebSocket,
+      databasePath: env.databasePath,
+      ...options?.profiles,
+    }),
   );
   authed.route(
     "/chains",

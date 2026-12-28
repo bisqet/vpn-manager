@@ -17,7 +17,7 @@ import { withRelayPairMutationLock } from "../relay/relayPairMutationLock";
 import { resolveRelayStopPlan } from "../relay/relayPairOwnedUnits";
 import { relayPairConfigSchema, type RelayPairConfig } from "../relay/types";
 import { assertCanMutateProfile } from "./panelRemoteFence";
-import { getPanelControlPlane, isPrimaryPanel } from "./controlPlaneDb";
+import { getPanelControlPlane, isPrimaryPanel, listStandbyMirrors } from "./controlPlaneDb";
 import { parseSubscriptionNginxHostname } from "./panelNginx";
 import { resolveProfileSshConnection } from "./profileSshConn";
 import { readLocalLetsEncryptPems } from "./panelTlsCopy";
@@ -306,11 +306,17 @@ export function collectSubscriptionCertSyncTargets(
     });
   }
 
+  const certPath = `/etc/letsencrypt/live/${subHost}/fullchain.pem`;
+  const keyPath = `/etc/letsencrypt/live/${subHost}/privkey.pem`;
+  const standbyIds = new Set<number>();
+  for (const mirror of listStandbyMirrors(db)) {
+    standbyIds.add(mirror.targetProfileId);
+  }
   const cp = getPanelControlPlane(db);
-  const standbyId = cp.standby_target_profile_id;
-  if (standbyId != null && standbyId > 0) {
-    const certPath = `/etc/letsencrypt/live/${subHost}/fullchain.pem`;
-    const keyPath = `/etc/letsencrypt/live/${subHost}/privkey.pem`;
+  if (cp.standby_target_profile_id != null && cp.standby_target_profile_id > 0) {
+    standbyIds.add(cp.standby_target_profile_id);
+  }
+  for (const standbyId of standbyIds) {
     add({
       profileId: standbyId,
       certPath,

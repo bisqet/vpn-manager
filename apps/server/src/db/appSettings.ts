@@ -17,6 +17,7 @@ export type AppSettingsDto = {
   subscriptionBaseUrl: string;
   effectiveSubscriptionBaseUrl: string;
   subscriptionBaseUrlSource: SubscriptionBaseUrlSource;
+  autoStandbyOnNewServer: boolean;
   updatedAt: string;
 };
 
@@ -28,6 +29,7 @@ type AppSettingsRow = {
   ip_allowlist: string;
   totp_enabled: number;
   subscription_base_url: string;
+  auto_standby_on_new_server: number;
   updated_at: string;
 };
 
@@ -132,6 +134,7 @@ function rowToDto(row: AppSettingsRow): AppSettingsDto {
     subscriptionBaseUrl: subMeta.subscriptionBaseUrl,
     effectiveSubscriptionBaseUrl: subMeta.effectiveSubscriptionBaseUrl,
     subscriptionBaseUrlSource: subMeta.subscriptionBaseUrlSource,
+    autoStandbyOnNewServer: row.auto_standby_on_new_server === 1,
     updatedAt: row.updated_at,
   };
 }
@@ -141,6 +144,7 @@ const SELECT_APP_SETTINGS = `SELECT acme_email, vpn_ssh_enabled, ssh_known_hosts
   COALESCE(ip_allowlist, '') AS ip_allowlist,
   COALESCE(totp_enabled, 0) AS totp_enabled,
   COALESCE(subscription_base_url, '') AS subscription_base_url,
+  COALESCE(auto_standby_on_new_server, 0) AS auto_standby_on_new_server,
   updated_at
   FROM app_settings WHERE id = 1`;
 
@@ -158,8 +162,8 @@ function bootstrapFromEnv(db: Database): void {
   const ipAllowlist = process.env.IP_ALLOWLIST?.trim() ?? "";
   const now = new Date().toISOString();
   db.run(
-    `INSERT INTO app_settings (id, acme_email, vpn_ssh_enabled, ssh_known_hosts_file, web_base_path, ip_allowlist, totp_enabled, subscription_base_url, updated_at)
-     VALUES (1, ?, ?, ?, ?, ?, 0, '', ?)`,
+    `INSERT INTO app_settings (id, acme_email, vpn_ssh_enabled, ssh_known_hosts_file, web_base_path, ip_allowlist, totp_enabled, subscription_base_url, auto_standby_on_new_server, updated_at)
+     VALUES (1, ?, ?, ?, ?, ?, 0, '', 0, ?)`,
     [acme, seed.vpnSshEnabled ? 1 : 0, kh, webBase, ipAllowlist, now],
   );
 }
@@ -200,6 +204,7 @@ export function putTestAppSettings(
     ipAllowlist?: string;
     totpEnabled?: boolean;
     subscriptionBaseUrl?: string;
+    autoStandbyOnNewServer?: boolean;
   },
 ): void {
   const now = new Date().toISOString();
@@ -208,8 +213,8 @@ export function putTestAppSettings(
       ? normalizeSubscriptionBaseUrl(row.subscriptionBaseUrl)
       : "";
   db.run(
-    `INSERT INTO app_settings (id, acme_email, vpn_ssh_enabled, ssh_known_hosts_file, web_base_path, ip_allowlist, totp_enabled, subscription_base_url, updated_at)
-     VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO app_settings (id, acme_email, vpn_ssh_enabled, ssh_known_hosts_file, web_base_path, ip_allowlist, totp_enabled, subscription_base_url, auto_standby_on_new_server, updated_at)
+     VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        acme_email = excluded.acme_email,
        vpn_ssh_enabled = excluded.vpn_ssh_enabled,
@@ -218,6 +223,7 @@ export function putTestAppSettings(
        ip_allowlist = excluded.ip_allowlist,
        totp_enabled = excluded.totp_enabled,
        subscription_base_url = excluded.subscription_base_url,
+       auto_standby_on_new_server = excluded.auto_standby_on_new_server,
        updated_at = excluded.updated_at`,
     [
       row.acmeEmail,
@@ -227,6 +233,7 @@ export function putTestAppSettings(
       row.ipAllowlist ?? "",
       row.totpEnabled ? 1 : 0,
       normalizedSubBase,
+      row.autoStandbyOnNewServer ? 1 : 0,
       now,
     ],
   );
@@ -239,6 +246,7 @@ export type AppSettingsPatch = {
   webBasePath?: string;
   ipAllowlist?: string;
   subscriptionBaseUrl?: string | null;
+  autoStandbyOnNewServer?: boolean;
 };
 
 export function patchAppSettings(db: Database, patch: AppSettingsPatch): AppSettingsDto {
@@ -267,11 +275,15 @@ export function patchAppSettings(db: Database, patch: AppSettingsPatch): AppSett
     ipAllowlist:
       patch.ipAllowlist !== undefined ? patch.ipAllowlist.trim() : current.ipAllowlist,
     subscriptionBaseUrl: nextSubscriptionBaseUrl,
+    autoStandbyOnNewServer:
+      patch.autoStandbyOnNewServer !== undefined
+        ? patch.autoStandbyOnNewServer
+        : current.autoStandbyOnNewServer,
   };
   const now = new Date().toISOString();
   db.run(
     `UPDATE app_settings SET acme_email = ?, vpn_ssh_enabled = ?, ssh_known_hosts_file = ?,
-     web_base_path = ?, ip_allowlist = ?, subscription_base_url = ?, updated_at = ? WHERE id = 1`,
+     web_base_path = ?, ip_allowlist = ?, subscription_base_url = ?, auto_standby_on_new_server = ?, updated_at = ? WHERE id = 1`,
     [
       next.acmeEmail,
       next.vpnSshEnabled ? 1 : 0,
@@ -279,6 +291,7 @@ export function patchAppSettings(db: Database, patch: AppSettingsPatch): AppSett
       next.webBasePath,
       next.ipAllowlist,
       next.subscriptionBaseUrl,
+      next.autoStandbyOnNewServer ? 1 : 0,
       now,
     ],
   );

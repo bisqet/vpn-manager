@@ -11,6 +11,19 @@ export type StandbyMirrorStatus = {
   lastSyncAt: string | null;
   lastSyncStatus: "ok" | "error" | null;
   lastSyncError: string | null;
+  autoProvisioned?: boolean;
+  targetLabel?: string | null;
+};
+
+export type AutoStandbyQueueStatus = {
+  activeProfileId: number | null;
+  pendingProfileIds: number[];
+  recentResults: Array<{
+    profileId: number;
+    status: "ok" | "skipped" | "error";
+    detail?: string;
+    at: string;
+  }>;
 };
 
 export type PanelTransferActiveJob = {
@@ -46,6 +59,9 @@ export type PanelTransferStatus = {
   } | null;
   activeJob: PanelTransferActiveJob | null;
   standbyMirror: StandbyMirrorStatus | null;
+  standbyMirrors: StandbyMirrorStatus[];
+  autoStandbyOnNewServer: boolean;
+  autoStandby: AutoStandbyQueueStatus;
 };
 
 export type PreflightCheck = {
@@ -190,22 +206,26 @@ export function postStandbyMirrorConfigure(body: {
   });
 }
 
-export function deleteStandbyMirror() {
-  return apiFetch<{ ok: true; standbyMirror: null }>("/api/panel-transfer/standby", {
+export function deleteStandbyMirror(targetProfileId?: number) {
+  const path =
+    targetProfileId != null
+      ? `/api/panel-transfer/standby/${targetProfileId}`
+      : "/api/panel-transfer/standby";
+  return apiFetch<{ ok: true; standbyMirror: StandbyMirrorStatus | null }>(path, {
     method: "DELETE",
   });
 }
 
-export function postStandbySyncNow() {
+export function postStandbySyncNow(body?: { targetProfileId?: number }) {
   return apiFetch<{ jobId?: string; status?: "running" }>("/api/panel-transfer/standby/sync-now", {
     method: "POST",
-    body: {},
+    body: body ?? {},
   });
 }
 
-export function postSwitchPrimaryToStandby() {
+export function postSwitchPrimaryToStandby(body?: { targetProfileId?: number }) {
   return apiFetch<{ jobId: string; status: "running" }>("/api/panel-transfer/standby/switch-primary", {
     method: "POST",
-    body: {},
+    body: body ?? {},
   });
 }

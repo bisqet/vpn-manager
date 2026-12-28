@@ -11,6 +11,10 @@ import {
   resolveLastPromoteForStatus,
   setPanelRole,
   setStandbyTargetProfile,
+  setStandbyMirrorConfig,
+  listStandbyMirrors,
+  removeStandbyMirror,
+  syncLegacyStandbyMirrorColumns,
 } from "./controlPlaneDb";
 
 describe("controlPlaneDb", () => {
@@ -125,6 +129,37 @@ describe("controlPlaneDb", () => {
     expect(dismissLastPromote(db, "job-y")).toBe(false);
     expect(dismissLastPromote(db, "job-x")).toBe(true);
     expect(getPanelControlPlane(db).last_promote_json).toBeNull();
+  });
+
+  test("panel_standby_mirrors dual-syncs legacy standby columns", () => {
+    db.query(
+      `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+       VALUES ('t', '198.51.100.2', 22, 'root', ?, ?)`,
+    ).run(new Uint8Array(1), new Uint8Array(1));
+    db.query(
+      `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+       VALUES ('t2', '198.51.100.3', 22, 'root', ?, ?)`,
+    ).run(new Uint8Array(1), new Uint8Array(1));
+    setStandbyMirrorConfig(db, {
+      targetProfileId: 1,
+      panelUrl: "https://a.example.test:2053/",
+      panelHost: "a.example.test",
+      panelPort: 2053,
+    });
+    setStandbyMirrorConfig(db, {
+      targetProfileId: 2,
+      panelUrl: "https://b.example.test:2053/",
+      panelHost: "b.example.test",
+      panelPort: 2053,
+    });
+    expect(listStandbyMirrors(db)).toHaveLength(2);
+    const row = getPanelControlPlane(db);
+    expect(row.standby_target_profile_id).toBe(1);
+    expect(row.standby_panel_url).toBe("https://a.example.test:2053/");
+    removeStandbyMirror(db, 1);
+    syncLegacyStandbyMirrorColumns(db);
+    const after = getPanelControlPlane(db);
+    expect(after.standby_target_profile_id).toBe(2);
   });
 
   test("recordLastTransfer and standby target profile", () => {

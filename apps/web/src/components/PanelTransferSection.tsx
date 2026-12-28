@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type CSSProperties, type FormEvent } from "react";
-import { apiFetch } from "../api/client";
+import { apiFetch, patchSettings } from "../api/client";
 import type { VpnProfile } from "../pages/VpnsPage";
 import {
   deleteStandbyMirror,
@@ -15,6 +15,7 @@ import {
   postSwitchPrimaryToStandby,
   type PanelTransferJob,
   type PanelTransferPreflight,
+  type StandbyMirrorStatus,
   type TransferStep,
 } from "../api/panelTransfer";
 import { ApiError } from "../api/client";
@@ -67,7 +68,9 @@ export default function PanelTransferSection() {
   const [standbyConflictAck, setStandbyConflictAck] = useState(false);
   const [standbyPreflight, setStandbyPreflight] = useState<PanelTransferPreflight | null>(null);
   const [standbyError, setStandbyError] = useState<string | null>(null);
-  const [switchConfirm, setSwitchConfirm] = useState(false);
+  const [switchConfirmProfileId, setSwitchConfirmProfileId] = useState<number | null>(null);
+  const [syncingProfileId, setSyncingProfileId] = useState<number | null>(null);
+  const [autoStandbySaving, setAutoStandbySaving] = useState(false);
 
   const preflightMutation = useMutation({
     mutationFn: () =>
@@ -180,8 +183,10 @@ export default function PanelTransferSection() {
   });
 
   const syncNowMutation = useMutation({
-    mutationFn: async () => {
-      const started = await postStandbySyncNow();
+    mutationFn: async (targetProfileId?: number) => {
+      const started = await postStandbySyncNow(
+        targetProfileId != null ? { targetProfileId } : undefined,
+      );
       if (started.jobId) {
         return pollPanelTransferJobUntilDone(started.jobId);
       }
@@ -197,8 +202,8 @@ export default function PanelTransferSection() {
   });
 
   const switchPrimaryMutation = useMutation({
-    mutationFn: async () => {
-      const started = await postSwitchPrimaryToStandby();
+    mutationFn: async (targetProfileId: number) => {
+      const started = await postSwitchPrimaryToStandby({ targetProfileId });
       return pollPanelTransferJobUntilDone(started.jobId);
     },
     onSuccess: (job) => {
@@ -207,7 +212,7 @@ export default function PanelTransferSection() {
         setStandbyError(job.errorDetail ?? "Switch failed");
         return;
       }
-      setSwitchConfirm(false);
+      setSwitchConfirmProfileId(null);
       setStandbyError(null);
       void queryClient.invalidateQueries({ queryKey: panelTransferStatusQueryKey });
       window.location.href = result.newPanelUrl;
@@ -218,7 +223,7 @@ export default function PanelTransferSection() {
   });
 
   const unlinkMutation = useMutation({
-    mutationFn: deleteStandbyMirror,
+    mutationFn: (targetProfileId: number) => deleteStandbyMirror(targetProfileId),
     onSuccess: () => {
       setStandbyPreflight(null);
       void queryClient.invalidateQueries({ queryKey: panelTransferStatusQueryKey });
@@ -228,9 +233,14 @@ export default function PanelTransferSection() {
     },
   });
 
+  const standbyMirrors: StandbyMirrorStatus[] =
+    status?.standbyMirrors ??
+    (status?.standbyMirror ? [{ ...status.standbyMirror, targetLabel: null }] : []);
+  const standbyProfileIds = new Set(standbyMirrors.map((m) => m.targetProfileId));
+  const availableStandbyProfiles = (profilesQuery.data ?? []).filter((p) => !standbyProfileIds.has(p.id));
+
   const canConfigureStandby =
     status?.role === "primary" &&
-    !status.standbyMirror &&
     standbyProfileId !== "" &&
     standbyPreflight?.ok &&
     (!standbyPreflight.existingPanel.detected || standbyConflictAck);
@@ -259,7 +269,7 @@ export default function PanelTransferSection() {
     standbyProfileId,
     standbyPreflight,
     standbyConflictAck,
-    hasMirror: Boolean(status?.standbyMirror),
+    hasMirror: standbyMirrors.length > 0,
     isPrimary: status?.role === "primary",
   });
 
@@ -474,90 +484,165 @@ export default function PanelTransferSection() {
         </p>
         {standbyError ? <p style={errorStyle} role="alert">{standbyError}</p> : null}
 
-        {status?.standbyMirror ? (
+        {status?.role === "primary" ? (
+          <label style={checkboxStyle}>
+            <input
+              type="checkbox"
+              checked={status.autoStandbyOnNewServer ?? false}
+              disabled={autoStandbySaving}
+              onChange={async (e) => {
+                setAutoStandbySaving(true);
+                try {
+                  await patchSettings({ autoStandbyOnNewServer: e.target.checked });
+                  await queryClient.invalidateQueries({ queryKey: panelTransferStatusQueryKey });
+                } catch (err) {
+                  setStandbyError(err instanceof ApiError ? err.message : "Failed to save setting");
+                } finally {
+                  setAutoStandbySaving(false);
+                }
+              }}
+            />
+            Auto-configure hot standby on newly added servers
+          </label>
+        ) : null}
+        {status?.autoStandby &&
+        (status.autoStandby.activeProfileId != null ||
+          status.autoStandby.pendingProfileIds.length > 0 ||
+          status.autoStandby.recentResults[0]?.status === "error") ? (
+          <p style={mutedStyle}>
+            Auto-standby queue:{" "}
+            {status.autoStandby.activeProfileId != null
+              ? `provisioning profile #${status.autoStandby.activeProfileId}`
+              : status.autoStandby.pendingProfileIds.length > 0
+                ? `${status.autoStandby.pendingProfileIds.length} pending`
+                : "idle"}
+            {status.autoStandby.recentResults[0]?.status === "error"
+              ? ` · last error: ${status.autoStandby.recentResults[0].detail ?? "failed"}`
+              : null}
+          </p>
+        ) : null}
+
+        {standbyMirrors.length > 0 ? (
           <div style={formStyle}>
-            <p>
-              Target profile #{status.standbyMirror.targetProfileId} ·{" "}
-              <a href={status.standbyMirror.panelUrl} target="_blank" rel="noreferrer">
-                {status.standbyMirror.panelUrl}
-              </a>
-            </p>
-            <p style={mutedStyle}>
-              Last sync:{" "}
-              {status.standbyMirror.lastSyncAt
-                ? new Date(status.standbyMirror.lastSyncAt).toLocaleString()
-                : "never"}{" "}
-              {status.standbyMirror.lastSyncStatus
-                ? statusBadge(
-                    status.standbyMirror.lastSyncStatus === "ok" ? "ok" : "fail",
-                  )
-                : null}
-            </p>
-            {status.standbyMirror.lastSyncError ? (
-              <p style={errorStyle}>{status.standbyMirror.lastSyncError}</p>
-            ) : null}
-            <div style={actionsStyle}>
-              <button
-                type="button"
-                style={actionBtnStyle(
-                  standbyMirrorBusy || status.role !== "primary",
-                  "primary",
-                )}
-                disabled={standbyMirrorBusy || status.role !== "primary"}
-                onClick={() => {
-                  setStandbyError(null);
-                  syncNowMutation.mutate();
-                }}
-              >
-                {syncNowMutation.isPending ? "Syncing…" : "Sync Now"}
-              </button>
-              <button
-                type="button"
-                style={actionBtnStyle(
-                  standbyMirrorBusy || status.role !== "primary",
-                  "primary",
-                )}
-                disabled={standbyMirrorBusy || status.role !== "primary"}
-                onClick={() => setSwitchConfirm(true)}
-              >
-                Switch Primary → Standby
-              </button>
-              <button
-                type="button"
-                style={actionBtnStyle(
-                  standbyMirrorBusy || status.role !== "primary",
-                  "secondary",
-                )}
-                disabled={standbyMirrorBusy || status.role !== "primary"}
-                onClick={() => {
-                  setStandbyError(null);
-                  unlinkMutation.mutate();
-                }}
-              >
-                {unlinkMutation.isPending ? "Unlinking…" : "Unlink Mirror"}
-              </button>
-            </div>
-            {switchConfirm ? (
-              <div style={warnBoxStyle}>
-                <p style={{ margin: "0 0 8px" }}>
-                  This will freeze the current primary and promote the hot-standby mirror. Continue?
-                </p>
-                <ConfirmActions
-                  onCancel={() => setSwitchConfirm(false)}
-                  onConfirm={() => {
+            {standbyMirrors.length > 1 ? (
+              <div style={actionsStyle}>
+                <button
+                  type="button"
+                  style={actionBtnStyle(
+                    standbyMirrorBusy || status?.role !== "primary",
+                    "primary",
+                  )}
+                  disabled={standbyMirrorBusy || status?.role !== "primary"}
+                  onClick={() => {
                     setStandbyError(null);
-                    switchPrimaryMutation.mutate();
+                    setSyncingProfileId(null);
+                    syncNowMutation.mutate(undefined);
                   }}
-                  confirmLabel="Confirm switch"
-                  pendingLabel="Switching primary…"
-                  pending={switchPrimaryMutation.isPending}
-                  disabled={standbyMirrorBusy}
-                />
+                >
+                  {syncNowMutation.isPending && syncingProfileId === null
+                    ? "Syncing all…"
+                    : "Sync all"}
+                </button>
               </div>
             ) : null}
+            {standbyMirrors.map((mirror) => (
+              <div
+                key={mirror.targetProfileId}
+                style={{
+                  border: "1px solid #e5e7eb",
+                  borderRadius: "12px",
+                  padding: "12px",
+                  display: "grid",
+                  gap: "8px",
+                }}
+              >
+                <p style={{ margin: 0 }}>
+                  <strong>{mirror.targetLabel ?? `Profile #${mirror.targetProfileId}`}</strong> ·{" "}
+                  <a href={mirror.panelUrl} target="_blank" rel="noreferrer">
+                    {mirror.panelUrl}
+                  </a>
+                </p>
+                <p style={mutedStyle}>
+                  Last sync:{" "}
+                  {mirror.lastSyncAt ? new Date(mirror.lastSyncAt).toLocaleString() : "never"}{" "}
+                  {mirror.lastSyncStatus
+                    ? statusBadge(mirror.lastSyncStatus === "ok" ? "ok" : "fail")
+                    : null}
+                </p>
+                {mirror.lastSyncError ? (
+                  <p style={errorStyle}>{mirror.lastSyncError}</p>
+                ) : null}
+                <div style={actionsStyle}>
+                  <button
+                    type="button"
+                    style={actionBtnStyle(
+                      standbyMirrorBusy || status?.role !== "primary",
+                      "primary",
+                    )}
+                    disabled={standbyMirrorBusy || status?.role !== "primary"}
+                    onClick={() => {
+                      setStandbyError(null);
+                      setSyncingProfileId(mirror.targetProfileId);
+                      syncNowMutation.mutate(mirror.targetProfileId);
+                    }}
+                  >
+                    {syncNowMutation.isPending && syncingProfileId === mirror.targetProfileId
+                      ? "Syncing…"
+                      : "Sync now"}
+                  </button>
+                  <button
+                    type="button"
+                    style={actionBtnStyle(
+                      standbyMirrorBusy || status?.role !== "primary",
+                      "primary",
+                    )}
+                    disabled={standbyMirrorBusy || status?.role !== "primary"}
+                    onClick={() => setSwitchConfirmProfileId(mirror.targetProfileId)}
+                  >
+                    Switch primary
+                  </button>
+                  <button
+                    type="button"
+                    style={actionBtnStyle(
+                      standbyMirrorBusy || status?.role !== "primary",
+                      "secondary",
+                    )}
+                    disabled={standbyMirrorBusy || status?.role !== "primary"}
+                    onClick={() => {
+                      setStandbyError(null);
+                      unlinkMutation.mutate(mirror.targetProfileId);
+                    }}
+                  >
+                    {unlinkMutation.isPending ? "Unlinking…" : "Unlink"}
+                  </button>
+                </div>
+                {switchConfirmProfileId === mirror.targetProfileId ? (
+                  <div style={warnBoxStyle}>
+                    <p style={{ margin: "0 0 8px" }}>
+                      This will freeze the current primary and promote this hot-standby mirror.
+                      Continue?
+                    </p>
+                    <ConfirmActions
+                      onCancel={() => setSwitchConfirmProfileId(null)}
+                      onConfirm={() => {
+                        setStandbyError(null);
+                        switchPrimaryMutation.mutate(mirror.targetProfileId);
+                      }}
+                      confirmLabel="Confirm switch"
+                      pendingLabel="Switching primary…"
+                      pending={switchPrimaryMutation.isPending}
+                      disabled={standbyMirrorBusy}
+                    />
+                  </div>
+                ) : null}
+              </div>
+            ))}
           </div>
-        ) : status?.role === "primary" ? (
+        ) : null}
+
+        {status?.role === "primary" ? (
           <div style={formStyle}>
+            <h4 style={subTitleStyle}>Add hot standby</h4>
             <label style={labelStyle}>
               Standby server
               <select
@@ -571,7 +656,7 @@ export default function PanelTransferSection() {
                 disabled={standbySetupBusy}
               >
                 <option value="">Select profile…</option>
-                {(profilesQuery.data ?? []).map((p) => (
+                {availableStandbyProfiles.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.label} ({p.host})
                   </option>
