@@ -30,13 +30,13 @@ describe("compileEffectiveExitRouting", () => {
     expect(effective?.rules.map((r) => r.action)).toEqual(["block", "ru_exit", "block"]);
   });
 
-  test("skips entry rules when early_terminate", () => {
+  test("includes entry rules during Stage 1 when early_terminate is selected", () => {
     const effective = compileEffectiveExitRouting(
       {
         entry: {
           defaultAction: "direct",
           terminationMode: "early_terminate",
-          rules: [{ matchKind: "domain", matchValue: ".skip.me", action: "block" }],
+          rules: [{ matchKind: "domain", matchValue: ".entry.stage1", action: "block" }],
         },
         exit: {
           defaultAction: "block",
@@ -46,7 +46,9 @@ describe("compileEffectiveExitRouting", () => {
       },
       { ruHubSocksPort: 10881 },
     );
-    expect(effective?.rules).toEqual([]);
+    expect(effective?.rules).toEqual([
+      { matchKind: "domain", matchValue: ".entry.stage1", action: "block" },
+    ]);
     expect(effective?.defaultAction).toBe("block");
   });
 

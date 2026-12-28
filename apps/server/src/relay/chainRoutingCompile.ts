@@ -105,8 +105,11 @@ function mapHopProfile(
 }
 
 /**
- * Merges entry-hop routing (when termination is exit_only) with exit-hop routing for server-side
- * enforcement on exit relay sidecars. Entry rules are evaluated before exit rules.
+ * Merges entry-hop routing with exit-hop routing for server-side enforcement on exit relay
+ * sidecars. Entry rules are evaluated before exit rules.
+ *
+ * Stage 1: entry rules are compiled for both `exit_only` and `early_terminate` until Stage 2
+ * deploys entry sidecars for early termination.
  */
 export function compileEffectiveExitRouting(
   compiled: CompiledChainRouting,
@@ -115,7 +118,7 @@ export function compileEffectiveExitRouting(
   const exit = compiled.exit;
   const entry = compiled.entry;
   const ruPort = opts?.ruHubSocksPort;
-  const includeEntry = entry != null && entry.terminationMode === "exit_only";
+  const includeEntry = entry != null;
 
   const rules: EffectiveExitRouting["rules"] = [];
 

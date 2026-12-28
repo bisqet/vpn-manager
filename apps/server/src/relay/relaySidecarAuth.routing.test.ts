@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withDefaultRelayConfig } from "./defaults";
 import { generateRelayPairSecrets } from "./keys";
-import { compileEffectiveExitRouting } from "./chainRoutingCompile";
+import { compileEffectiveExitRouting, type EffectiveExitRouting } from "./chainRoutingCompile";
 import {
   renderExitSidecarAuthFiles,
   renderExitXraySidecarConfig,
@@ -273,6 +273,83 @@ describe("relaySidecarAuth exit routing", () => {
         (r) => Array.isArray(r.domain_suffix) && r.domain_suffix.includes("deny.test") && r.action === "reject",
       ),
     ).toBe(true);
+  });
+
+  const ruExitDefaultOnly: EffectiveExitRouting = { rules: [], defaultAction: "ru_exit" };
+
+  test("defaultAction ru_exit with zero rules enables Hy2 ruexit(all)", () => {
+    const yaml = renderHy2ServerYaml({
+      listenPort: 443,
+      obfsPassword: "obfs",
+      subscribers: [{ token: "h".repeat(32), disabled: false }],
+      ruSocksPort: 10881,
+      exitRouting: ruExitDefaultOnly,
+    });
+    expect(yaml).toContain("ruexit(all)");
+  });
+
+  test("defaultAction ru_exit with zero rules enables Xray ru-exit catch-all", async () => {
+    const config = withDefaultRelayConfig({
+      name: "t",
+      entryAddresses: { ipv4: "203.0.113.1" },
+      exitAddresses: { ipv4: "203.0.113.2", tlsName: "exit.test" },
+    });
+    const secrets = await minimalExitXraySecrets();
+    const raw = renderExitXraySidecarConfig({
+      config,
+      secrets,
+      certPath: "/tmp/cert.crt",
+      keyPath: "/tmp/key.key",
+      tlsName: "exit.test",
+      subscribers: [{ token: "i".repeat(32), disabled: false }],
+      lockSeed: "seed",
+      exitRouting: ruExitDefaultOnly,
+      ruSocksPort: 10881,
+    });
+    const doc = JSON.parse(raw) as {
+      routing: { rules: { network?: string; outboundTag?: string }[] };
+      outbounds: { tag: string }[];
+    };
+    expect(doc.outbounds.map((o) => o.tag)).toContain("ru-exit");
+    expect(
+      doc.routing.rules.some((r) => r.network === "tcp,udp" && r.outboundTag === "ru-exit"),
+    ).toBe(true);
+  });
+
+  test("defaultAction ru_exit with zero rules sets sing-box TUIC final to ru-exit", () => {
+    const json = renderTuicSingboxConfig({
+      listenPort: 15831,
+      tlsName: "exit.test",
+      certPath: "/tmp/cert.crt",
+      keyPath: "/tmp/key.key",
+      subscribers: [{ token: "j".repeat(32), disabled: false }],
+      exitRouting: ruExitDefaultOnly,
+      ruSocksPort: 10881,
+    });
+    const doc = JSON.parse(json) as {
+      route: { final: string };
+      outbounds: { tag: string }[];
+    };
+    expect(doc.route.final).toBe("ru-exit");
+    expect(doc.outbounds.some((o) => o.tag === "ru-exit")).toBe(true);
+  });
+
+  test("defaultAction ru_exit with zero rules sets VLESS Vision sing-box final to ru-exit", () => {
+    const json = renderVlessVisionSingboxConfig({
+      listenPort: 9443,
+      sni: "yahoo.com",
+      privateKeyB64: "a".repeat(43),
+      shortIds: ["abcd1234"],
+      subscribers: [{ token: "k".repeat(32), disabled: false }],
+      exitRouting: ruExitDefaultOnly,
+      ruSocksPort: 10881,
+    });
+    const doc = JSON.parse(json) as {
+      route: { final: string };
+      outbounds: { tag: string }[];
+    };
+    expect(doc.route.final).toBe("ru-exit");
+    expect(doc.outbounds.some((o) => o.tag === "ru-exit")).toBe(true);
   });
 
   test("entry-hop direct compiles to ruexit acl on hysteria2", () => {

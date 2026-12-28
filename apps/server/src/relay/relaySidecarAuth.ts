@@ -82,7 +82,11 @@ export type SidecarSubscriber = {
 
 function exitRoutingActive(exitRouting?: EffectiveExitRouting | null): boolean {
   if (!exitRouting) return false;
-  return exitRouting.rules.length > 0 || exitRouting.defaultAction === "block";
+  return (
+    exitRouting.rules.length > 0 ||
+    exitRouting.defaultAction === "block" ||
+    exitRouting.defaultAction === "ru_exit"
+  );
 }
 
 function effectiveRoutingNeedsRuExitOutbound(exitRouting?: EffectiveExitRouting | null): boolean {
@@ -122,6 +126,8 @@ function exitHy2AclLines(exitRouting?: EffectiveExitRouting | null): string[] {
   }
   if (exitRouting.defaultAction === "block") {
     lines.push("reject(all)");
+  } else if (exitRouting.defaultAction === "ru_exit") {
+    lines.push("ruexit(all)");
   }
   return lines;
 }
@@ -198,6 +204,8 @@ function exitXrayRoutingRules(exitRouting?: EffectiveExitRouting | null): Record
   }
   if (exitRouting.defaultAction === "block") {
     extra.push({ type: "field", network: "tcp,udp", outboundTag: "blocked" });
+  } else if (exitRouting.defaultAction === "ru_exit") {
+    extra.push({ type: "field", network: "tcp,udp", outboundTag: "ru-exit" });
   }
   return extra;
 }

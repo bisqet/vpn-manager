@@ -174,6 +174,7 @@ export async function buildExitDeploySftpFiles(input: {
     subscribers: sidecarSubs,
     skipVisionSidecar: input.skipVisionSidecar,
     ctx: renderCtx,
+    entryRouting: chainRouting.entry,
     exitRouting: chainRouting.exit,
   });
   const subsTree = await buildExitSubsSftpFiles({ ...input, secrets, onHostFiles: input.onHostFiles, renderCtx });

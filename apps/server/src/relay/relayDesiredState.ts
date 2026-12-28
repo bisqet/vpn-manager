@@ -240,6 +240,7 @@ export async function buildRelayDesiredState(opts: {
       subscribers: sidecarSubs,
       skipVisionSidecar: false,
       ctx: renderCtx,
+      entryRouting: chainRouting.entry,
       exitRouting: chainRouting.exit,
     });
     exitDesired = { ...exitDesired, ...sidecarFiles };
