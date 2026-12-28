@@ -314,7 +314,9 @@ export function buildBackupScript(
   const quoted = paths.map((p) => `'${p.replace(/'/g, "'\\''")}'`).join(" ");
   const units = unitNames.map((u) => `'${u.replace(/'/g, "'\\''")}'`).join(" ");
   const unitEnableLines = opts?.compactUnitEnablement
-    ? `    enabled=$(systemctl is-enabled "$u" 2>/dev/null | head -n 1 || echo "not-found")
+    ? `    enabled=$(systemctl is-enabled "$u" 2>/dev/null || true)
+    enabled=$(printf '%s\\n' "$enabled" | head -n 1)
+    [ -n "$enabled" ] || enabled="not-found"
     echo "$u $enabled" >> "$state"`
     : `    enabled=$(systemctl is-enabled "$u" 2>/dev/null || echo "unknown")
     echo "$u $enabled" >> "$state"`;

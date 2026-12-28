@@ -1,7 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { createPublicKey, createPrivateKey } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
@@ -31,6 +39,7 @@ import {
   RELAY_XRAY_VERSION,
   renderPinnedXrayInstallBlock,
 } from "./relayXrayBinary";
+import { buildBackupScript } from "./relayApplyPaths";
 import { buildExitStatsProbeScript } from "./relayTrafficCollector";
 import { ensureCdnFallbackSecrets, hasUsableCdnVlessenc } from "./cdnFallback/secrets";
 import { migrate } from "../db/migrate";
@@ -50,6 +59,20 @@ import { execSync } from "node:child_process";
 
 const XRAY_BIN = join(import.meta.dir, "../../../../tools/xray/xray");
 const HAS_XRAY_BIN = existsSync(XRAY_BIN);
+
+/** Trailing noise so head|grep -q on version output fails under pipefail if reintroduced. */
+const XRAY_VERSION_EXTRA_OUTPUT = "x".repeat(70 * 1024);
+
+function fakeXrayBody(versionLine: string): string {
+  return `#!/bin/sh
+if [ "$1" = "version" ]; then
+  echo '${versionLine}'
+  printf '%s' '${XRAY_VERSION_EXTRA_OUTPUT}'
+  exit 0
+fi
+exit 0
+`;
+}
 function vlessencPublicFromDecryption(decryption: string): string {
   const seedB64 = decryption.split(".").pop()!;
   const seed = Buffer.from(seedB64, "base64url");
@@ -574,11 +597,7 @@ assert "tier6-cdn" not in swaps
   test("pinned install block: reuse existing binary", () => {
     const dir = mkdtempSync(join(tmpdir(), "vpn-xray-pin-"));
     const bin = join(dir, "xray");
-    writeFileSync(
-      bin,
-      `#!/bin/sh\necho 'Xray ${RELAY_XRAY_VERSION} Custom'\n`,
-      { mode: 0o755 },
-    );
+    writeFileSync(bin, fakeXrayBody(`Xray ${RELAY_XRAY_VERSION} Custom`), { mode: 0o755 });
     const script = `set -euo pipefail\narch=x86_64\n${renderPinnedXrayInstallBlock({ binPath: bin })}`;
     const r = spawnSync("bash", ["-c", script], { encoding: "utf8" });
     expect(r.status).toBe(0);
@@ -595,11 +614,7 @@ assert "tier6-cdn" not in swaps
     writeFileSync(join(sandbox, "stub.zip"), "zip-bytes");
 
     const fakeXraySrc = join(sandbox, "fake-xray-bin");
-    writeFileSync(
-      fakeXraySrc,
-      `#!/bin/sh\necho 'Xray ${RELAY_XRAY_VERSION} Custom'\n`,
-      { mode: 0o755 },
-    );
+    writeFileSync(fakeXraySrc, fakeXrayBody(`Xray ${RELAY_XRAY_VERSION} Custom`), { mode: 0o755 });
 
     writeFileSync(
       join(tools, "curl"),
@@ -671,6 +686,137 @@ exec /usr/bin/sha256sum "$@"
       { mode: 0o755 },
     );
     runInSandbox(true);
+    rmSync(sandbox, { recursive: true, force: true });
+  });
+
+  function pinnedInstallSandbox(
+    fakeExtractedVersionLine: string,
+    opts?: { existingVersionLine?: string },
+  ) {
+    const sandbox = mkdtempSync(join(tmpdir(), "vpn-xray-sandbox-"));
+    const bin = join(sandbox, "xray");
+    const tools = join(sandbox, "tools");
+    const tmpHome = join(sandbox, "tmp");
+    mkdirSync(tools, { recursive: true });
+    mkdirSync(tmpHome, { recursive: true });
+    if (opts?.existingVersionLine) {
+      writeFileSync(bin, fakeXrayBody(opts.existingVersionLine), { mode: 0o755 });
+    }
+    writeFileSync(join(sandbox, "stub.zip"), "zip-bytes");
+    const fakeXraySrc = join(sandbox, "fake-xray-bin");
+    writeFileSync(fakeXraySrc, fakeXrayBody(fakeExtractedVersionLine), { mode: 0o755 });
+    writeFileSync(
+      join(tools, "curl"),
+      `#!/bin/sh
+out=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "-o" ]; then out="$2"; shift 2; continue; fi
+  shift
+done
+cp '${join(sandbox, "stub.zip")}' "$out"
+`,
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      join(tools, "sha256sum"),
+      `#!/bin/sh
+if [ "$1" = "-c" ]; then exit 0; fi
+exec /usr/bin/sha256sum "$@"
+`,
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      join(tools, "unzip"),
+      `#!/bin/sh
+dest=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "-d" ]; then dest="$2"; shift 2; continue; fi
+  shift
+done
+mkdir -p "$dest"
+cp '${fakeXraySrc}' "$dest/xray"
+chmod +x "$dest/xray"
+`,
+      { mode: 0o755 },
+    );
+    const script = `set -euo pipefail
+arch=x86_64
+export PATH="${tools}:$PATH"
+export TMPDIR="${tmpHome}"
+mkdir -p "$TMPDIR"
+${renderPinnedXrayInstallBlock({ binPath: bin })}
+`;
+    const r = spawnSync("bash", ["-c", script], { encoding: "utf8", cwd: sandbox });
+    return { sandbox, bin, r };
+  }
+
+  test("pinned install fails on extracted version mismatch and leaves no binary", () => {
+    const { sandbox, bin, r } = pinnedInstallSandbox("Xray 25.0.0 Custom");
+    expect(r.status).not.toBe(0);
+    expect(r.stderr || r.stdout).toContain("xray version mismatch after unzip");
+    expect(existsSync(bin)).toBe(false);
+    rmSync(sandbox, { recursive: true, force: true });
+  });
+
+  test("pinned install replaces existing binary with wrong version", () => {
+    const { sandbox, bin, r } = pinnedInstallSandbox(`Xray ${RELAY_XRAY_VERSION} Custom`, {
+      existingVersionLine: "Xray 25.0.0 stale",
+    });
+    expect(r.status).toBe(0);
+    expect(existsSync(bin)).toBe(true);
+    const ver = spawnSync(bin, ["version"], { encoding: "utf8" });
+    expect(ver.stdout).toContain(`Xray ${RELAY_XRAY_VERSION} `);
+    rmSync(sandbox, { recursive: true, force: true });
+  });
+
+  function runCompactUnitEnablementBackup(
+    systemctlBody: string,
+    unit: string,
+  ): { lines: string[]; sandbox: string } {
+    const sandbox = mkdtempSync(join(tmpdir(), "vpn-backup-compact-"));
+    const backupRoot = join(sandbox, "backups");
+    const tools = join(sandbox, "tools");
+    mkdirSync(tools, { recursive: true });
+    writeFileSync(join(tools, "systemctl"), systemctlBody, { mode: 0o755 });
+    const stamp = "test-stamp";
+    let script = buildBackupScript(stamp, [], [unit], { compactUnitEnablement: true });
+    script = script.replace("/var/backups/vpn-manager-relay/", `${backupRoot}/`);
+    script = `export PATH="${tools}:$PATH"\n${script}`;
+    const r = spawnSync("bash", ["-c", script], { encoding: "utf8" });
+    if (r.status !== 0) {
+      throw new Error(r.stderr || r.stdout);
+    }
+    const statePath = join(backupRoot, stamp, "unit-enablement.txt");
+    const text = readFileSync(statePath, "utf8").trimEnd();
+    return { lines: text === "" ? [] : text.split("\n"), sandbox };
+  }
+
+  test("compact unit enablement: systemctl disabled with exit 1", () => {
+    const { lines, sandbox } = runCompactUnitEnablementBackup(
+      `#!/bin/sh
+if [ "$1" = "is-enabled" ]; then
+  echo disabled
+  exit 1
+fi
+exit 0
+`,
+      "vpn-relay.service",
+    );
+    expect(lines).toEqual(["vpn-relay.service disabled"]);
+    rmSync(sandbox, { recursive: true, force: true });
+  });
+
+  test("compact unit enablement: empty output with exit 1 yields not-found", () => {
+    const { lines, sandbox } = runCompactUnitEnablementBackup(
+      `#!/bin/sh
+if [ "$1" = "is-enabled" ]; then
+  exit 1
+fi
+exit 0
+`,
+      "vpn-missing.service",
+    );
+    expect(lines).toEqual(["vpn-missing.service not-found"]);
     rmSync(sandbox, { recursive: true, force: true });
   });
 

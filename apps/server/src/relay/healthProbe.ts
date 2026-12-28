@@ -220,7 +220,7 @@ export function buildRelayApplyHealthGateScript(
     return `set -euo pipefail
 probe=$(${entryProbe})
 echo "$probe"
-if ! echo "$probe" | grep -q 'entry_relay:1'; then
+if [[ "$probe" != *entry_relay:1* ]]; then
   if [ -f ${tieredCfg} ]; then
     journalctl -u ${backboneUnit} --no-pager -n 15 -o cat >&2 || true
   else
@@ -249,12 +249,12 @@ fi
     return `set -euo pipefail
 probe=$(${probeScript})
 echo "$probe"
-if ! echo "$probe" | grep -q 'relay:1'; then
+if [[ "$probe" != *relay:1* ]]; then
   journalctl -u ${exitTieredUnit} --no-pager -n 15 -o cat >&2 || true
   echo "exit relay unhealthy" >&2
   exit 1
 fi
-echo "$probe" | grep -q 'tiered=1' || {
+[[ "$probe" == *tiered=1* ]] || {
   journalctl -u ${exitTieredUnit} --no-pager -n 15 -o cat >&2 || true
   echo "exit tiered backbone detection failed" >&2
   exit 1
@@ -270,11 +270,11 @@ log_exit_journal() {
 }
 cur=$(echo "$probe" | awk -F= '/^BACKBONE=/{print $2; exit}')
 [ "$cur" = v4 ] || [ "$cur" = v6 ] || { log_exit_journal; echo "missing BACKBONE" >&2; exit 1; }
-echo "$probe" | grep -q 'relay:1' || { log_exit_journal; echo "exit relay unhealthy" >&2; exit 1; }
+[[ "$probe" == *relay:1* ]] || { log_exit_journal; echo "exit relay unhealthy" >&2; exit 1; }
 if [ "$cur" = v6 ]; then
-  echo "$probe" | grep -q 'V6_OK=1' || { log_exit_journal; echo "v6 backbone probe failed" >&2; exit 1; }
+  [[ "$probe" == *V6_OK=1* ]] || { log_exit_journal; echo "v6 backbone probe failed" >&2; exit 1; }
 else
-  echo "$probe" | grep -q 'V4_OK=1' || { log_exit_journal; echo "v4 backbone probe failed" >&2; exit 1; }
+  [[ "$probe" == *V4_OK=1* ]] || { log_exit_journal; echo "v4 backbone probe failed" >&2; exit 1; }
 fi
 `;
 }

@@ -132,8 +132,12 @@ fi`}
 need_sb=0
 if ! command -v sing-box >/dev/null 2>&1; then
   need_sb=1
-elif ! sing-box version 2>/dev/null | grep -q 'with_v2ray_api'; then
-  need_sb=1
+else
+  sb_ver_out=$(sing-box version 2>/dev/null || true)
+  case "$sb_ver_out" in
+    *with_v2ray_api*) ;;
+    *) need_sb=1 ;;
+  esac
 fi
 if [ "$need_sb" = "1" ]; then
   case "$arch" in
