@@ -263,7 +263,7 @@ pre {
 
   .vm-main {
     flex: 1;
-    padding: 12px 12px calc(76px + env(safe-area-inset-bottom, 0px));
+    padding: 12px 12px calc(88px + env(safe-area-inset-bottom, 0px));
     min-width: 0;
     width: 100%;
     max-width: 100%;
@@ -271,8 +271,8 @@ pre {
 
   .vm-mobile-bottom-nav {
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 2px;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 1px;
     position: fixed;
     left: 0;
     right: 0;
@@ -291,12 +291,12 @@ pre {
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 3px;
-    min-height: 50px;
-    padding: 6px 2px;
+    gap: 2px;
+    min-height: 48px;
+    padding: 4px 1px;
     border-radius: 10px;
     text-decoration: none;
-    font-size: 11px;
+    font-size: 10px;
     font-weight: 600;
     color: #4b5563;
     background: transparent;

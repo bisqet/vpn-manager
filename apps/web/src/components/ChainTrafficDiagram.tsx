@@ -383,42 +383,51 @@ export const ChainTrafficDiagram = forwardRef<
         }
       }
 
-      const legendY = height - 28;
       const items: [string, string][] = [
         ["Backbone", COLORS.backbone],
         ["Continue", COLORS.continue],
         ["Direct", COLORS.direct],
         ["Block", COLORS.block],
       ];
+      const itemPitch = layout.narrow ? 72 : 88;
+      const legendMaxX = width - 12;
+      const legendStartY = height - (layout.narrow ? 44 : 28);
       let lx = 12;
+      let ly = legendStartY;
       const legendGroup = zoomRoot.append("g").attr("class", "legend");
       for (const [label, color] of items) {
-        legendGroup.append("circle").attr("cx", lx).attr("cy", legendY).attr("r", 4).attr("fill", color);
+        if (layout.narrow && lx + itemPitch > legendMaxX) {
+          lx = 12;
+          ly += 18;
+        }
+        legendGroup.append("circle").attr("cx", lx).attr("cy", ly).attr("r", 4).attr("fill", color);
         legendGroup
           .append("text")
           .attr("x", lx + 10)
-          .attr("y", legendY + 4)
+          .attr("y", ly + 4)
           .attr("fill", COLORS.muted)
           .attr("font-size", 10)
           .text(label);
-        lx += layout.narrow ? 72 : 88;
+        lx += itemPitch;
       }
 
       const truncated = graph.truncatedRuleCountByHopId;
       const hopIdsTrunc = Object.keys(truncated);
       if (hopIdsTrunc.length > 0) {
         const total = hopIdsTrunc.reduce((a, k) => a + (truncated[Number(k)] ?? 0), 0);
-        const noteY = layout.narrow ? height - 14 : legendY + 4;
-        const noteAnchor = layout.narrow ? "middle" : "end";
-        const noteX = layout.narrow ? width / 2 : width - 12;
+        const noteY = layout.narrow ? ly + 22 : legendStartY + 4;
         zoomRoot
           .append("text")
-          .attr("x", noteX)
+          .attr("x", layout.narrow ? 12 : width - 12)
           .attr("y", noteY)
-          .attr("text-anchor", noteAnchor)
+          .attr("text-anchor", layout.narrow ? "start" : "end")
           .attr("fill", COLORS.muted)
           .attr("font-size", 10)
-          .text(`+${total} more rule(s) — edit on Routing page`);
+          .text(
+            layout.narrow
+              ? `+${total} more rule(s) — Routing page`
+              : `+${total} more rule(s) — edit on Routing page`,
+          );
       }
 
       if (routingLoading) {

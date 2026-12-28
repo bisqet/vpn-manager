@@ -306,6 +306,7 @@ export function reconcileBusyPorts(db: Database, input: ReconcileBusyPortsInput)
 
   const tx = db.transaction(() => {
     for (const row of rows) {
+      if (/^cdn_pair/.test(row.purpose)) continue;
       const key = `${row.protocol}:${row.port}`;
       if (!rowNeedsReassign(row.protocol, row.port, busy, protectedProfile)) continue;
       const spec = getPurposeSpec(row.purpose);

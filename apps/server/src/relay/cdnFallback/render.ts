@@ -8,6 +8,7 @@ import {
   CDN_HEALTHCHECK_PROBE_DOMAINS,
   type CdnFallbackEndpoint,
 } from "./schema";
+import { cdnProbeScriptPath, cdnQuotaGuardScriptPath, cdnQuotaGuardUnitBase } from "./hostPaths";
 
 export const CDN_NGINX_CONF_PATH = "/etc/nginx/conf.d/vpn-manager-cdn-origin.conf";
 export const XRAY_CDN_CONFIG_PATH = "/etc/vpn-relay/xray-cdn.json";
@@ -192,43 +193,72 @@ if __name__ == "__main__":
 `;
 }
 
-export function renderCdnNginxOrigin(
-  cf: CdnFallbackEndpoint,
-  secrets: RelayPairSecrets,
-): string {
-  const domain = cf.deliveryDomain!;
-  const token = secrets.cdnEdgeTokenHex ?? "";
-  const upstream = `http://${cf.xrayCdnListenHost}:${cf.xrayCdnListenPort}`;
-  const pathEsc = cf.xhttpPath.replace(/'/g, "\\'");
-  const edgeLoc = cf.originLockdown === "enforced"
-    ? `
-    if ($edge_ok = 0) { return 404; }
-    proxy_pass ${upstream};
-`
-    : `
-    proxy_pass ${upstream};
-`;
-  const httpXhttpBlock =
-    cf.originLockdown === "enforced"
-      ? ""
-      : `
-  location = ${cf.xhttpPath} {
-    proxy_http_version 1.1;
-    proxy_set_header Host $host;
-    proxy_pass ${upstream};
-  }
-`;
-  return `# vpn-manager CDN origin (${cf.originLockdown})
-map $http_upgrade $connection_upgrade {
-  default upgrade;
-  '' close;
+export type CdnNginxRoute = {
+  path: string;
+  upstream: string;
+  originLockdown: "prep" | "enforced";
+};
+
+function nginxVarSuffix(domain: string): string {
+  const slug = domain.replace(/[^a-zA-Z0-9]/g, "_").slice(0, 32);
+  return slug || "cdn";
 }
 
-large_client_header_buffers 8 16k;
+function renderProxyLocationBlock(path: string, upstream: string, edgeVar: string, lockdown: "prep" | "enforced"): string {
+  const pathEsc = path.replace(/'/g, "\\'");
+  const prefix = path.endsWith("/") ? path.slice(0, -1) : path;
+  const guard =
+    lockdown === "enforced"
+      ? `
+    if ($${edgeVar} = 0) { return 404; }`
+      : "";
+  return `
+  location ^~ ${pathEsc}/ {${guard}
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_buffering off;
+    proxy_request_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 300s;
+    proxy_send_timeout 300s;
+    client_max_body_size 0;
+    proxy_pass ${upstream};
+  }
+  location = ${pathEsc} {${guard}
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header Connection "";
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_buffering off;
+    proxy_request_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 300s;
+    proxy_send_timeout 300s;
+    client_max_body_size 0;
+    proxy_pass ${upstream};
+  }`;
+}
 
-map $http_x_edge_token $edge_ok {
+export function renderCdnNginxOriginForRoutes(
+  domain: string,
+  token: string,
+  routes: CdnNginxRoute[],
+): string {
+  const suffix = nginxVarSuffix(domain);
+  const edgeVar = `edge_ok_${suffix}`;
+  const tokenEsc = token.replace(/'/g, "\\'");
+  const prepRoutes = routes.filter((r) => r.originLockdown === "prep");
+  const httpBlocks = prepRoutes
+    .map((r) => renderProxyLocationBlock(r.path, r.upstream, edgeVar, "prep"))
+    .join("");
+  const httpsLocations = routes.map((r) => renderProxyLocationBlock(r.path, r.upstream, edgeVar, r.originLockdown)).join("");
+
+  return `# vpn-manager CDN origin (${domain})
+map $http_x_edge_token $${edgeVar} {
   default 0;
-  ${token} 1;
+  ${tokenEsc} 1;
 }
 
 server {
@@ -236,7 +266,7 @@ server {
   listen [::]:80;
   server_name ${domain};
   access_log off;
-${httpXhttpBlock}
+${httpBlocks}
   location /.well-known/acme-challenge/ {
     root /var/www/certbot;
   }
@@ -249,6 +279,7 @@ server {
   server_name ${domain};
   access_log off;
   server_tokens off;
+  large_client_header_buffers 8 16k;
   ssl_protocols TLSv1.2 TLSv1.3;
   ssl_certificate /etc/letsencrypt/live/${domain}/fullchain.pem;
   ssl_certificate_key /etc/letsencrypt/live/${domain}/privkey.pem;
@@ -257,18 +288,24 @@ server {
     default_type text/html;
     return 200 '<!DOCTYPE html><html><body>OK</body></html>';
   }
-
-  location = ${pathEsc} {${edgeLoc}
-    proxy_http_version 1.1;
-    proxy_set_header Host $host;
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection $connection_upgrade;
-    client_max_body_size 0;
-  }
+${httpsLocations}
 
   location / { return 404; }
 }
 `;
+}
+
+export function renderCdnNginxOrigin(cf: CdnFallbackEndpoint, secrets: RelayPairSecrets): string {
+  const domain = cf.deliveryDomain!;
+  const token = secrets.cdnEdgeTokenHex ?? "";
+  const upstream = `http://${cf.xrayCdnListenHost}:${cf.xrayCdnListenPort}`;
+  return renderCdnNginxOriginForRoutes(domain, token, [
+    {
+      path: cf.xhttpPath,
+      upstream,
+      originLockdown: cf.originLockdown,
+    },
+  ]);
 }
 
 function renderXrayCdnService(configPath = XRAY_CDN_CONFIG_PATH): string {
@@ -294,11 +331,15 @@ export function renderCdnQuotaGuardScript(opts: {
   serviceName: string;
   monthlyQuotaGb: number;
   port: number;
+  stateFile?: string;
+  nftTable?: string;
 }): string {
   const iface = opts.wanInterface.replace(/[^a-zA-Z0-9_.-]/g, "") || "ens3";
   const svc = `${opts.serviceName}.service`;
   const limitBytes = Math.round(opts.monthlyQuotaGb * 1_000_000_000);
   const port = Math.trunc(opts.port);
+  const stateFile = opts.stateFile ?? "/var/lib/cdn-quota-guard/state.json";
+  const nftTable = (opts.nftTable ?? "cdnquota").replace(/[^a-zA-Z0-9_]/g, "_") || "cdnquota";
   return `#!/usr/bin/env python3
 """vpn-manager CDN monthly traffic quota guard (nftables counters)."""
 import datetime
@@ -306,10 +347,11 @@ import json
 import os
 import subprocess
 
-STATE = "/var/lib/cdn-quota-guard/state.json"
+STATE = "${stateFile}"
 IFACE = "${iface}"
 SVC = "${svc}"
 PORT = ${port}
+NFT_TABLE = "inet ${nftTable}"
 DEF_LIMIT = ${limitBytes}
 
 def log(m):
@@ -351,19 +393,19 @@ def save(s):
     os.replace(tmp, STATE)
 
 def ensure_rules():
-    if sh("nft", "list", "table", "inet", "cdnquota").returncode == 0:
+    if sh("nft", "list", "table", NFT_TABLE).returncode == 0:
         return
-    rules = f"""table inet cdnquota {{
+    rules = f"""table {NFT_TABLE} {{
   counter cdn_tx {{}}
   counter cdn_rx {{}}
   chain acct_out {{ type filter hook output priority -150; policy accept; oifname "{IFACE}" tcp sport {PORT} counter name "cdn_tx"; }}
   chain acct_in {{ type filter hook input priority -150; policy accept; iifname "{IFACE}" tcp dport {PORT} counter name "cdn_rx"; }}
 }}"""
     subprocess.run(["nft", "-f", "-"], input=rules, text=True, check=True)
-    log("created nft table inet cdnquota")
+    log(f"created table {NFT_TABLE}")
 
 def read_reset():
-    out = sh("nft", "-j", "reset", "counters", "table", "inet", "cdnquota", check=True).stdout
+    out = sh("nft", "-j", "reset", "counters", "table", NFT_TABLE, check=True).stdout
     vals = {}
     for obj in json.loads(out).get("nftables", []):
         c = obj.get("counter")
@@ -410,22 +452,23 @@ if __name__ == "__main__":
 `;
 }
 
-export function renderCdnQuotaGuardService(): string {
+export function renderCdnQuotaGuardService(scriptPath = CDN_QUOTA_GUARD_SCRIPT_PATH): string {
   return `[Unit]
 Description=CDN (xray-cdn) monthly traffic quota guard
 After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 ${CDN_QUOTA_GUARD_SCRIPT_PATH}
+ExecStart=/usr/bin/python3 ${scriptPath}
 `;
 }
 
-export function renderCdnQuotaGuardTimer(interval = "1h"): string {
+export function renderCdnQuotaGuardTimer(interval = "1h", serviceUnit = "cdn-quota-guard.service"): string {
   return `[Unit]
 Description=Run cdn-quota-guard periodically
 
 [Timer]
+Unit=${serviceUnit}
 OnBootSec=30s
 OnUnitActiveSec=${interval}
 AccuracySec=5s
@@ -507,24 +550,34 @@ export function appendCdnFallbackExitFiles(
     files[xrayConfigPath] = renderXrayCdnJson(cf, secrets, subscribers, { config });
     files[`${SYSTEMD}/${cf.serviceName}.service`] = renderXrayCdnService(xrayConfigPath);
   }
-  if (!cf.skipNginxOrigin) {
-    files[nginxConfPath] = renderCdnNginxOrigin(cf, secrets);
-  }
-  if (cf.hcDelayEnabled) {
+  if (cf.hcDelayEnabled && cf.scopedHostFiles !== true) {
     files[CDN_HC_DELAY_CONFIG_PATH] = renderCdnHcDelayJson(cf);
     files[CDN_HC_DELAY_SCRIPT_PATH] = renderCdnHcDelayPython(cf);
     files[`${SYSTEMD}/cdn-hc-delay.service`] = renderCdnHcDelayService();
     files[`${SYSTEMD}/cdn-hc-delay-xray.service`] = renderCdnHcDelayXrayService();
   }
+  const probePath = cdnProbeScriptPath(cf.serviceName, cf);
+  files[probePath] = renderCdnProbeScript(cf, secrets);
   if (cf.quotaGuardEnabled) {
-    files[CDN_QUOTA_GUARD_SCRIPT_PATH] = renderCdnQuotaGuardScript({
-      wanInterface: config.exitAddresses.wanInterface ?? "ens3",
+    const quotaScriptPath = cdnQuotaGuardScriptPath(cf.serviceName, cf);
+    const scoped = cf.scopedHostFiles === true;
+    files[quotaScriptPath] = renderCdnQuotaGuardScript({
+      wanInterface: scoped ? "lo" : (config.exitAddresses.wanInterface ?? "ens3"),
       serviceName: cf.serviceName,
       monthlyQuotaGb: cf.monthlyQuotaGb,
-      port: cf.quotaGuardPort,
+      port: scoped ? cf.xrayCdnListenPort : cf.quotaGuardPort,
+      stateFile: scoped
+        ? `/var/lib/cdn-quota-guard/state-${cf.serviceName}.json`
+        : "/var/lib/cdn-quota-guard/state.json",
+      nftTable: scoped
+        ? `cdnquota_${cf.serviceName.replace(/[^a-zA-Z0-9_]/g, "_")}`
+        : "cdnquota",
     });
-    files[`${SYSTEMD}/cdn-quota-guard.service`] = renderCdnQuotaGuardService();
-    files[`${SYSTEMD}/cdn-quota-guard.timer`] = renderCdnQuotaGuardTimer(cf.quotaGuardInterval);
+    const quotaUnit = cdnQuotaGuardUnitBase(cf.serviceName, cf);
+    files[`${SYSTEMD}/${quotaUnit}.service`] = renderCdnQuotaGuardService(quotaScriptPath);
+    files[`${SYSTEMD}/${quotaUnit}.timer`] = renderCdnQuotaGuardTimer(
+      cf.quotaGuardInterval,
+      `${quotaUnit}.service`,
+    );
   }
-  files["/usr/local/sbin/vpn-cdn-probe.sh"] = renderCdnProbeScript(cf, secrets);
 }

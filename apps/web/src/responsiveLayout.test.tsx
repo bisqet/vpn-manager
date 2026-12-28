@@ -145,6 +145,12 @@ describe("mobile responsive layout & navigation", () => {
     expect(shell?.contains(banner)).toBe(false);
   });
 
+  it("responsive.css keeps six bottom tabs on one row at narrow widths with extra main padding", () => {
+    const css = readFileSync(join(import.meta.dir, "styles", "responsive.css"), "utf8");
+    expect(css).toContain("grid-template-columns: repeat(6, minmax(0, 1fr))");
+    expect(css).toContain("calc(88px + env(safe-area-inset-bottom");
+  });
+
   it("responsive.css enforces safe-area padding, 44px touch targets, and 16px mobile inputs", () => {
     const css = readFileSync(join(import.meta.dir, "styles", "responsive.css"), "utf8");
     expect(css).toContain("env(safe-area-inset-bottom");

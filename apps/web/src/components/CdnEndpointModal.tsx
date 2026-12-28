@@ -6,7 +6,7 @@ import {
   type CdnEndpointDto,
 } from "../api/cdnEndpoints";
 import { ApiError, apiFetch } from "../api/client";
-import { YandexCdnVisualGuide } from "./YandexCdnVisualGuide";
+import { CdnBypassSetupGuide } from "./CdnBypassSetupGuide";
 
 type ProfileOption = { id: number; label: string; host: string };
 
@@ -16,51 +16,10 @@ export type CdnEndpointModalProps = {
   onSaved: () => void;
 };
 
-type CdnProviderGuideId = "yandex" | "vk" | "other";
-
 function getErrorMessage(err: unknown): string {
   if (err instanceof ApiError) return err.message;
   if (err instanceof Error) return err.message;
   return "Request failed";
-}
-
-async function copyText(text: string): Promise<boolean> {
-  try {
-    if (navigator?.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // fall through
-  }
-  return false;
-}
-
-function providerToGuide(provider: CdnEndpointDto["provider"]): CdnProviderGuideId {
-  if (provider === "vk-cdn") return "vk";
-  if (provider === "custom") return "other";
-  return "yandex";
-}
-
-function GuideValueCopy(props: {
-  copyKey: string;
-  value: string;
-  copiedKey: string | null;
-  onCopy: (key: string, text: string) => void;
-}) {
-  const { copyKey, value, copiedKey, onCopy } = props;
-  return (
-    <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-      <code>{value}</code>
-      <button
-        type="button"
-        onClick={() => void onCopy(copyKey, value)}
-        style={guideCopyButtonStyle}
-      >
-        {copiedKey === copyKey ? "Copied!" : "Copy"}
-      </button>
-    </span>
-  );
 }
 
 export function CdnEndpointModal({ endpoint, onClose, onSaved }: CdnEndpointModalProps) {
@@ -71,7 +30,6 @@ export function CdnEndpointModal({ endpoint, onClose, onSaved }: CdnEndpointModa
 
   const [label, setLabel] = useState(endpoint?.label ?? "");
   const [provider, setProvider] = useState<CdnEndpointDto["provider"]>(endpoint?.provider ?? "yandex-cdn");
-  const [providerGuide, setProviderGuide] = useState<CdnProviderGuideId>(providerToGuide(endpoint?.provider ?? "yandex-cdn"));
   const [originProfileId, setOriginProfileId] = useState(String(endpoint?.originProfileId ?? ""));
   const [deliveryDomain, setDeliveryDomain] = useState(endpoint?.deliveryDomain ?? "");
   const [cdnCnameTarget, setCdnCnameTarget] = useState(endpoint?.cdnCnameTarget ?? "");
@@ -83,17 +41,11 @@ export function CdnEndpointModal({ endpoint, onClose, onSaved }: CdnEndpointModa
   const [notes, setNotes] = useState(endpoint?.notes ?? "");
   const [actionError, setActionError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
-
   useEffect(() => {
     if (!endpoint && profilesQuery.data?.length && !originProfileId) {
       setOriginProfileId(String(profilesQuery.data[0]!.id));
     }
   }, [endpoint, profilesQuery.data, originProfileId]);
-
-  useEffect(() => {
-    setProviderGuide(providerToGuide(provider));
-  }, [provider]);
 
   const originHost =
     profilesQuery.data?.find((p) => String(p.id) === originProfileId)?.host ??
@@ -101,16 +53,6 @@ export function CdnEndpointModal({ endpoint, onClose, onSaved }: CdnEndpointModa
     "";
   const effectivePath =
     xhttpPath.trim() || endpoint?.xhttpPath || (endpoint ? "" : "/assets/v2/feed (auto on save)");
-  const deliveryForHeader = deliveryDomain.trim() || "<delivery domain>";
-
-  async function handleCopy(key: string, text: string) {
-    const ok = await copyText(text);
-    if (ok) {
-      setCopiedKey(key);
-      setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 2000);
-    }
-  }
-
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
     setActionError(null);
@@ -188,131 +130,19 @@ export function CdnEndpointModal({ endpoint, onClose, onSaved }: CdnEndpointModa
           <strong>Configure origin</strong> on Settings after save to push nginx on the exit server.
         </p>
 
-        <details open style={instructionsDetailsStyle} data-testid="cdn-endpoint-provider-guide">
-          <summary style={instructionsSummaryStyle}>CDN provider setup (action first)</summary>
-          <p style={hintTextStyle}>
-            Pick your provider, follow the walkthrough (console links only — no copy buttons in the
-            prose), then paste values from <strong>Copy these values</strong> into the CDN UI.
-          </p>
-          <div
-            role="tablist"
-            aria-label="CDN provider setup guide"
-            style={cdnProviderPillsStyle}
-            data-testid="cdn-provider-guide-tabs"
-          >
-            {(
-              [
-                ["yandex", "Yandex Cloud CDN"],
-                ["vk", "VK Cloud CDN"],
-                ["other", "Other whitelisted CDN"],
-              ] as const
-            ).map(([id, tabLabel]) => (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={providerGuide === id}
-                data-testid={`cdn-provider-guide-${id}`}
-                onClick={() => {
-                  setProviderGuide(id);
-                  if (id === "yandex") setProvider("yandex-cdn");
-                  else if (id === "vk") setProvider("vk-cdn");
-                  else setProvider("custom");
-                }}
-                style={providerGuide === id ? cdnProviderPillSelectedStyle : cdnProviderPillStyle}
-              >
-                {tabLabel}
-              </button>
-            ))}
-          </div>
-          {providerGuide === "yandex" ? <YandexCdnVisualGuide mode="cdn-bypass" /> : null}
-          {providerGuide === "vk" ? (
-            <ol style={providerWalkthroughStyle}>
-              <li>
-                Open the{" "}
-                <a href="https://msk.cloud.vk.com/app/" target="_blank" rel="noreferrer">
-                  VK Cloud Console
-                </a>{" "}
-                and refer to the{" "}
-                <a href="https://cloud.vk.com/docs/en/networks/cdn" target="_blank" rel="noreferrer">
-                  VK Cloud CDN docs
-                </a>
-                .
-              </li>
-              <li>
-                Go to <strong>CDN</strong> → <strong>Origin group</strong> and set the exit server as
-                origin.
-              </li>
-              <li>
-                Use <strong>HTTPS</strong> on port <strong>443</strong>.
-              </li>
-              <li>
-                Enable <strong>WebSocket</strong> for the XHTTP path below.
-              </li>
-              <li>
-                Set the <strong>Host</strong> header the edge sends to origin to your delivery domain.
-              </li>
-              <li>Copy the CDN delivery domain into <strong>Delivery domain</strong> above.</li>
-            </ol>
-          ) : null}
-          {providerGuide === "other" ? (
-            <p style={providerGenericIntroStyle}>
-              Point the CDN origin to your exit server over HTTPS on port 443, forward WebSocket upgrades
-              on the XHTTP path, set <code>Host</code> / SNI to the delivery hostname, and paste that
-              hostname into <strong>Delivery domain</strong>.
-            </p>
-          ) : null}
-          <div style={cdnCopyValuesHeadingStyle}>Copy these values</div>
-          <ul style={instructionsSubListStyle}>
-            <li>
-              Origin host:{" "}
-              <GuideValueCopy
-                copyKey="cdn-origin-host"
-                value={originHost || "<select origin server>"}
-                copiedKey={copiedKey}
-                onCopy={handleCopy}
-              />
-            </li>
-            <li>
-              Origin port:{" "}
-              <GuideValueCopy
-                copyKey="cdn-origin-port"
-                value="443"
-                copiedKey={copiedKey}
-                onCopy={handleCopy}
-              />
-            </li>
-            <li>
-              XHTTP path:{" "}
-              <GuideValueCopy
-                copyKey="cdn-xhttp-path"
-                value={effectivePath}
-                copiedKey={copiedKey}
-                onCopy={handleCopy}
-              />
-            </li>
-            <li>
-              Host / SNI to origin:{" "}
-              <GuideValueCopy
-                copyKey="cdn-host-header"
-                value={deliveryForHeader}
-                copiedKey={copiedKey}
-                onCopy={handleCopy}
-              />
-            </li>
-            {cdnCnameTarget.trim() ? (
-              <li>
-                DNS CNAME target:{" "}
-                <GuideValueCopy
-                  copyKey="cdn-cname-target"
-                  value={cdnCnameTarget.trim()}
-                  copiedKey={copiedKey}
-                  onCopy={handleCopy}
-                />
-              </li>
-            ) : null}
-          </ul>
-        </details>
+        <CdnBypassSetupGuide
+          provider={provider}
+          providerLabel={
+            provider === "yandex-cdn"
+              ? "Yandex Cloud CDN"
+              : provider === "vk-cdn"
+                ? "VK Cloud CDN"
+                : "Other CDN"
+          }
+          originHost={originHost}
+          deliveryDomain={deliveryDomain}
+          xhttpPath={xhttpPath.trim() ? xhttpPath : effectivePath}
+        />
 
         <form onSubmit={handleSubmit} style={formStyle}>
           <div style={fieldsGridStyle}>
@@ -523,100 +353,11 @@ const introTextStyle: CSSProperties = {
   lineHeight: 1.5,
 };
 
-const instructionsDetailsStyle: CSSProperties = {
-  fontSize: "13px",
-  color: "#374151",
-  background: "#f9fafb",
-  border: "1px solid #e5e7eb",
-  borderRadius: "10px",
-  padding: "10px 12px",
-};
-
-const instructionsSummaryStyle: CSSProperties = {
-  cursor: "pointer",
-  fontWeight: 600,
-  color: "#0f172a",
-};
-
 const hintTextStyle: CSSProperties = {
   fontSize: "12px",
   color: "#475569",
   lineHeight: 1.4,
   margin: "8px 0 0",
-};
-
-const instructionsSubListStyle: CSSProperties = {
-  margin: "6px 0 0",
-  paddingLeft: "18px",
-  display: "grid",
-  gap: "6px",
-  fontSize: "12px",
-  color: "#475569",
-  lineHeight: 1.5,
-};
-
-const cdnProviderPillsStyle: CSSProperties = {
-  display: "flex",
-  flexWrap: "wrap",
-  gap: "6px",
-  marginTop: "10px",
-  marginBottom: "8px",
-};
-
-const cdnProviderPillStyle: CSSProperties = {
-  borderRadius: "999px",
-  border: "1px solid #cbd5e1",
-  background: "#ffffff",
-  color: "#334155",
-  padding: "5px 12px",
-  fontSize: "11px",
-  fontWeight: 600,
-  cursor: "pointer",
-};
-
-const cdnProviderPillSelectedStyle: CSSProperties = {
-  ...cdnProviderPillStyle,
-  border: "1px solid #0f172a",
-  background: "#0f172a",
-  color: "#ffffff",
-};
-
-const providerWalkthroughStyle: CSSProperties = {
-  margin: "4px 0 0",
-  paddingLeft: "18px",
-  display: "grid",
-  gap: "6px",
-  fontSize: "12px",
-  color: "#475569",
-  lineHeight: 1.5,
-};
-
-const providerGenericIntroStyle: CSSProperties = {
-  margin: "6px 0 0",
-  fontSize: "12px",
-  color: "#475569",
-  lineHeight: 1.5,
-};
-
-const cdnCopyValuesHeadingStyle: CSSProperties = {
-  marginTop: "10px",
-  fontSize: "11px",
-  fontWeight: 700,
-  letterSpacing: "0.04em",
-  textTransform: "uppercase",
-  color: "#64748b",
-};
-
-const guideCopyButtonStyle: CSSProperties = {
-  borderRadius: "6px",
-  border: "1px solid #cbd5e1",
-  background: "#ffffff",
-  color: "#0f172a",
-  padding: "2px 8px",
-  fontSize: "11px",
-  fontWeight: 600,
-  cursor: "pointer",
-  verticalAlign: "middle",
 };
 
 const formStyle: CSSProperties = {

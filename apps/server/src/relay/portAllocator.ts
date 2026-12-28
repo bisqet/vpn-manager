@@ -243,10 +243,10 @@ type AllocationRow = {
 };
 
 function pairAlreadyAllocated(db: Database, pairId: number): boolean {
-  const row = db
-    .query<{ ok: number }, [number]>(`SELECT 1 AS ok FROM host_port_allocations WHERE relay_pair_id = ? LIMIT 1`)
-    .get(pairId);
-  return row !== null;
+  const rows = db
+    .query<{ purpose: string }, [number]>(`SELECT purpose FROM host_port_allocations WHERE relay_pair_id = ?`)
+    .all(pairId);
+  return rows.some((r) => !/^cdn_pair/.test(r.purpose));
 }
 
 function rowsToAllocatedPorts(

@@ -164,7 +164,7 @@ export async function buildRelayDesiredState(opts: {
       effectiveBackboneMode,
     ).files,
   };
-  let exitDesired = {
+    let exitDesired = {
     ...renderExitRelayFiles(
       opts.config,
       secrets,
