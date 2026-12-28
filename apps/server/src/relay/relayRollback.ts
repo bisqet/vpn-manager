@@ -19,6 +19,8 @@ export function buildRelayRollbackScript(
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
   opts?: {
+    /** Paths backed up for this apply (includes CDN nginx); overrides default relayBackupPathsForSide list. */
+    backupPaths?: string[];
     createdPaths?: string[];
     dockerE2e?: boolean;
     changedPaths?: Set<string>;
@@ -27,7 +29,10 @@ export function buildRelayRollbackScript(
     xrayTieredBackbone?: boolean;
   },
 ): string {
-  const paths = relayBackupPathsForSide(side, config, secrets);
+  const paths =
+    opts?.backupPaths && opts.backupPaths.length > 0
+      ? [...new Set(opts.backupPaths)]
+      : relayBackupPathsForSide(side, config, secrets);
   const dockerE2e = opts?.dockerE2e ?? config.relayE2eDockerMode === true;
   const changed = opts?.changedPaths ?? new Set<string>();
   const xrayTieredBackbone = opts?.xrayTieredBackbone ?? usesXrayTieredBackbone(config);
@@ -52,7 +57,11 @@ export function buildRelayRollbackScript(
   const nginxReload =
     side === "entry"
       ? entryNginxPathsChanged(changed)
-      : side === "exit" && relayNginxConfPathsChanged(changed);
+      : side === "exit" &&
+        (relayNginxConfPathsChanged(changed) ||
+          paths.some(
+            (p) => p.startsWith("/etc/nginx/conf.d/vpn-manager-cdn") && p.endsWith(".conf"),
+          ));
   return buildRollbackScript(stamp, paths, units, {
     createdPaths: opts?.createdPaths,
     unitNames,

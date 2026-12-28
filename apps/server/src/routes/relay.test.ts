@@ -124,8 +124,14 @@ describe("relay API", () => {
       body: JSON.stringify({ cdnFallback: null }),
     });
     expect(patchRes.status).toBe(200);
-    const body = (await patchRes.json()) as { relayPair: { config: { cdnFallback?: { enabled: boolean } } } };
-    expect(body.relayPair.config.cdnFallback?.enabled).toBe(false);
+    const body = (await patchRes.json()) as { relayPair: { id: number } };
+    const stored = db
+      .query<{ config_json: string }, [number]>("SELECT config_json FROM relay_pairs WHERE id = ?")
+      .get(body.relayPair.id)!;
+    const storedConfig = JSON.parse(stored.config_json) as {
+      cdnFallback?: { enabled: boolean };
+    };
+    expect(storedConfig.cdnFallback?.enabled).toBe(false);
   });
 
   test("exit-panel-credentials stores panel secrets after login", async () => {

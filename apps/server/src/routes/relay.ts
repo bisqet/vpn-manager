@@ -1191,7 +1191,10 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     if (!row?.secrets_ciphertext || !row.secrets_nonce) return c.json({ error: "not found" }, 404);
     let config = parseConfig(row.config_json);
     let secrets = await decryptRelaySecrets(opts.masterKey, row.secrets_ciphertext, row.secrets_nonce);
-    const patchRaw = (body as { cdnFallback?: unknown }).cdnFallback ?? body;
+    const patchRaw =
+      "cdnFallback" in (body as { cdnFallback?: unknown })
+        ? (body as { cdnFallback?: unknown }).cdnFallback
+        : body;
   try {
     const parsedPatch =
       patchRaw === null

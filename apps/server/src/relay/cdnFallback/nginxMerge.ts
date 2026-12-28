@@ -21,8 +21,16 @@ export type CdnNginxMergeResult = {
 function referencedNginxConfNames(db: Database, exitProfileId: number): Set<string> {
   const names = new Set<string>();
   for (const p of embeddedCdnPairsOnExit(db, exitProfileId)) {
-    if (p.skipNginxOrigin) continue;
     const name = p.cdnFallback.nginxConfName?.trim();
+    if (name) names.add(name);
+  }
+  const endpointRows = db
+    .query<{ nginx_conf_name: string }, [number]>(
+      "SELECT nginx_conf_name FROM cdn_endpoints WHERE origin_profile_id = ?",
+    )
+    .all(exitProfileId);
+  for (const row of endpointRows) {
+    const name = row.nginx_conf_name?.trim();
     if (name) names.add(name);
   }
   return names;

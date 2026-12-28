@@ -6,7 +6,11 @@ import { generateRelayPairSecrets } from "../keys";
 import { encryptRelaySecrets } from "../relaySecretsCrypto";
 import { relayPairConfigSchema } from "../types";
 import { CdnDomainConflictError } from "./domains";
-import { mergeCdnFallbackPatch, prepareCdnFallbackForWrite } from "./persist";
+import {
+  ensureCdnPortReservationsOnApply,
+  mergeCdnFallbackPatch,
+  prepareCdnFallbackForWrite,
+} from "./persist";
 import {
   CdnValidationError,
   validateDeliveryDomainForWrite,
@@ -230,6 +234,58 @@ describe("cdn fallback persist", () => {
     expect(prepared.secrets.cdnEdgeTokenHex).not.toBe("cc".repeat(32));
     expect(prepared.secrets.cdnTier6VlessUuid).not.toBe("22222222-2222-4222-8222-222222222222");
     expect(prepared.generated).toBe(true);
+  });
+
+  test("ensureCdnPortReservationsOnApply re-reserves missing rows for own configured ports", () => {
+    const db = new Database(":memory:");
+    migrate(db);
+    const exitId = Number(
+      db
+        .query(
+          `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+           VALUES ('exit', '203.0.113.2', 22, 'root', ?, ?)`,
+        )
+        .run(new Uint8Array(1), new Uint8Array(1)).lastInsertRowid,
+    );
+    const entryId = Number(
+      db
+        .query(
+          `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+           VALUES ('entry', '203.0.113.1', 22, 'root', ?, ?)`,
+        )
+        .run(new Uint8Array(1), new Uint8Array(1)).lastInsertRowid,
+    );
+    const pairId = 7;
+    const listenPort = 28_333;
+    const cfg = relayPairConfigSchema.parse(
+      withDefaultRelayConfig({
+        name: "scoped",
+        entryAddresses: { ipv4: "203.0.113.1" },
+        exitAddresses: { ipv4: "203.0.113.2" },
+        cdnFallback: {
+          enabled: true,
+          deliveryDomain: "edge.example.test",
+          xhttpPath: "/assets/v2/x",
+          scopedHostFiles: true,
+          serviceName: "xray-cdn-p7",
+          xrayCdnListenPort: listenPort,
+        },
+      }),
+    );
+    db.query(
+      `INSERT INTO relay_pairs (id, name, entry_profile_id, exit_profile_id, config_json, secrets_ciphertext, secrets_nonce)
+       VALUES (?, 'scoped', ?, ?, ?, ?, ?)`,
+    ).run(pairId, entryId, exitId, JSON.stringify(cfg), new Uint8Array(1), new Uint8Array(2));
+
+    const cf = cfg.cdnFallback!;
+    expect(() => ensureCdnPortReservationsOnApply(db, exitId, pairId, cf)).not.toThrow();
+    const rows = db
+      .query<{ purpose: string; port: number }, [number]>(
+        "SELECT purpose, port FROM host_port_allocations WHERE relay_pair_id = ? ORDER BY purpose",
+      )
+      .all(pairId);
+    expect(rows.length).toBe(2);
+    expect(rows.some((r) => r.port === listenPort)).toBe(true);
   });
 
   test("invalid domain throws CdnValidationError", async () => {

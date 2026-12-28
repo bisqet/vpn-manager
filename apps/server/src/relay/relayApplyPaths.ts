@@ -225,6 +225,18 @@ for f in ${quoted}; do
   mkdir -p "$(dirname "$f")"
   cp -a "$src" "$f"
 done
+while read -r status path; do
+  [ "$status" = "present" ] || continue
+  [ -n "$path" ] || continue
+  case "$path" in
+    /etc/nginx/conf.d/vpn-manager-cdn*.conf) ;;
+    *) continue ;;
+  esac
+  src="$base$path"
+  [ -f "$src" ] || continue
+  mkdir -p "$(dirname "$path")"
+  cp -a "$src" "$path"
+done < "$manifest"
 rm -rf '/usr/local/lib/vpn-backbone/__pycache__'
 ${removeCreated}${removeCreatedFile}${removeAbsentNowPresent}${restoreUnits}systemctl daemon-reload
 ${nginxBlock}${restartUnits}

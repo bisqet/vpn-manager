@@ -464,6 +464,7 @@ done
               id: "rollback",
               title: "Rollback entry",
               script: buildRelayRollbackScript(stamp, "entry", config, secrets, {
+                backupPaths: entryBackupPaths,
                 createdPaths: entryCreated,
                 dockerE2e,
                 changedPaths: entryChangedSet,
@@ -484,6 +485,7 @@ done
               id: "rollback",
               title: "Rollback exit",
               script: buildRelayRollbackScript(stamp, "exit", config, secrets, {
+                backupPaths: exitBackupPaths,
                 createdPaths: exitCreated,
                 dockerE2e,
                 changedPaths: exitChangedSet,

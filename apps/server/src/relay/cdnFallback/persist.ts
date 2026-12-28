@@ -55,8 +55,14 @@ function cdnPairStatsPurpose(pairId: number): string {
   return `cdn_pair_stats_p${pairId}`;
 }
 
-function addConfiguredCdnPortsToUsedKeys(db: Database, exitProfileId: number, usedKeys: Set<string>): void {
+function addConfiguredCdnPortsToUsedKeys(
+  db: Database,
+  exitProfileId: number,
+  usedKeys: Set<string>,
+  excludeRelayPairId?: number,
+): void {
   for (const p of embeddedCdnPairsOnExit(db, exitProfileId)) {
+    if (excludeRelayPairId != null && p.relayPairId === excludeRelayPairId) continue;
     const port = p.cdnFallback.xrayCdnListenPort;
     if (port > 0) {
       usedKeys.add(`tcp:${port}`);
@@ -142,7 +148,7 @@ export function ensureCdnPortReservationsOnApply(
   const port = cf.xrayCdnListenPort;
   const statsPort = xrayCdnStatsPort(port);
   const usedKeys = loadUsedPortKeys(db, exitProfileId);
-  addConfiguredCdnPortsToUsedKeys(db, exitProfileId, usedKeys);
+  addConfiguredCdnPortsToUsedKeys(db, exitProfileId, usedKeys, pairId);
   if (usedKeys.has(`tcp:${port}`) || usedKeys.has(`tcp:${statsPort}`)) {
     throw new Error(
       `CDN listen port ${port} or stats port ${statsPort} is already allocated on exit profile ${exitProfileId}`,
