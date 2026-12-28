@@ -12,7 +12,10 @@ import { appendHourlyTraffic, sumTrafficWindow } from "./hourlyTrafficRing";
 import { listXrayInboundTagsFromStatsOutput, parseXrayInboundStatsQueryOutput } from "./xrayInboundStats";
 import { recordDistributedProfileObservability, listDistributedProfileMetrics } from "./distributedProfileStore";
 import { listChainTunnelSegments, ensureChainSegmentMetricRows } from "./chainSegmentList";
+import { resolveChainSegmentProbePort } from "./chainSegmentProbePort";
+import { syncChainSegmentTunnelProbes } from "./chainSegmentCollector";
 import { recordChainSegmentProbe, listChainSegmentMetricsForChain, rollupChainTunnelHealth } from "./chainSegmentStore";
+import { TIER1_REALITY_PORT } from "../relay/xrayTieredBackbone/constants";
 import { relayPairConfigSchema } from "../relay/types";
 import { generateRelayPairSecrets } from "../relay/keys";
 
@@ -273,6 +276,208 @@ describe("observability persistence", () => {
       .get(seg.chainId, seg.segmentIndex);
     expect(row?.last_error).toBeNull();
     expect(row?.last_error_at).toBeNull();
+  });
+
+  test("relay-backed two-hop segment resolves exit backbone probe port", async () => {
+    const db = new Database(":memory:");
+    migrate(db);
+    const chainId = await seedChain(db, 2);
+    const segments = listChainTunnelSegments(db).filter((s) => s.chainId === chainId);
+    const seg = segments[0]!;
+    const backbonePort = 24_812;
+
+    const configJson = JSON.stringify({
+      name: "relay",
+      entryAddresses: { ipv4: "192.0.2.10" },
+      exitAddresses: { ipv4: "192.0.2.11", tlsName: "sub.example.test" },
+      allocatedPorts: {
+        exit: {
+          bb_tier1_reality: { port: backbonePort },
+        },
+      },
+    });
+    db.query(
+      `INSERT INTO relay_pairs (name, entry_profile_id, exit_profile_id, config_json) VALUES ('p', ?, ?, ?)`,
+    ).run(seg.fromProfileId, seg.toProfileId, configJson);
+
+    ensureChainSegmentMetricRows(db, segments);
+    const stored = db
+      .query<{ probe_port: number }, [number, number]>(
+        "SELECT probe_port FROM chain_segment_tunnel_metrics WHERE chain_id = ? AND segment_index = ?",
+      )
+      .get(seg.chainId, seg.segmentIndex);
+    expect(stored?.probe_port).toBe(backbonePort);
+
+    const dialedPorts: number[] = [];
+    const result = await syncChainSegmentTunnelProbes(db, {
+      tcpConnect: async (_host, port) => {
+        dialedPorts.push(port);
+        return { ok: true, latencyMs: 3 };
+      },
+    });
+    expect(result.probed).toBe(1);
+    expect(result.ok).toBe(1);
+    expect(dialedPorts).toEqual([backbonePort]);
+  });
+
+  test("stale probe_port 443 migrates to backbone port and clears failed samples", async () => {
+    const db = new Database(":memory:");
+    migrate(db);
+    const chainId = await seedChain(db, 2);
+    const segments = listChainTunnelSegments(db).filter((s) => s.chainId === chainId);
+    const seg = segments[0]!;
+    const backbonePort = 25_844;
+
+    db.query(
+      `INSERT INTO chain_segment_tunnel_metrics (
+         chain_id, segment_index, from_hop_position, to_hop_position,
+         from_profile_id, to_profile_id, probe_port, probe_samples_json,
+         last_error, last_error_at, last_probe_at
+       ) VALUES (?, ?, ?, ?, ?, ?, 443, ?, ?, datetime('now'), datetime('now'))`,
+    ).run(
+      seg.chainId,
+      seg.segmentIndex,
+      seg.fromHopPosition,
+      seg.toHopPosition,
+      seg.fromProfileId,
+      seg.toProfileId,
+      JSON.stringify([{ at: "2026-01-01T00:00:00.000Z", ok: false, latencyMs: null, error: "TCP fail" }]),
+      "TCP 192.0.2.11:443 failed",
+    );
+
+    const configJson = JSON.stringify({
+      name: "relay",
+      entryAddresses: { ipv4: "192.0.2.10" },
+      exitAddresses: { ipv4: "192.0.2.11", tlsName: "sub.example.test" },
+      allocatedPorts: {
+        exit: {
+          bb_tier2_xhttp_tls: { port: backbonePort },
+        },
+      },
+    });
+    db.query(
+      `INSERT INTO relay_pairs (name, entry_profile_id, exit_profile_id, config_json) VALUES ('p', ?, ?, ?)`,
+    ).run(seg.fromProfileId, seg.toProfileId, configJson);
+
+    ensureChainSegmentMetricRows(db, segments);
+
+    const row = db
+      .query<
+        { probe_port: number; probe_samples_json: string; last_error: string | null },
+        [number, number]
+      >(
+        `SELECT probe_port, probe_samples_json, last_error FROM chain_segment_tunnel_metrics
+         WHERE chain_id = ? AND segment_index = ?`,
+      )
+      .get(seg.chainId, seg.segmentIndex);
+    expect(row?.probe_port).toBe(backbonePort);
+    expect(row?.probe_samples_json).toBe("[]");
+    expect(row?.last_error).toBeNull();
+
+    await syncChainSegmentTunnelProbes(db, {
+      tcpConnect: async (_host, port) => {
+        expect(port).toBe(backbonePort);
+        return { ok: true, latencyMs: 5 };
+      },
+    });
+    const afterProbe = db
+      .query<{ probe_samples_json: string }, [number, number]>(
+        "SELECT probe_samples_json FROM chain_segment_tunnel_metrics WHERE chain_id = ? AND segment_index = ?",
+      )
+      .get(seg.chainId, seg.segmentIndex);
+    const samples = JSON.parse(afterProbe?.probe_samples_json ?? "[]") as Array<{ ok: boolean }>;
+    expect(samples.some((s) => s.ok)).toBe(true);
+  });
+
+  test("ensureChainSegmentMetricRows preserves probe samples when probe_port unchanged", async () => {
+    const db = new Database(":memory:");
+    migrate(db);
+    const chainId = await seedChain(db, 2);
+    const segments = listChainTunnelSegments(db).filter((s) => s.chainId === chainId);
+    const seg = segments[0]!;
+
+    const configJson = JSON.stringify({
+      name: "relay",
+      entryAddresses: { ipv4: "192.0.2.10" },
+      exitAddresses: { ipv4: "192.0.2.11", tlsName: "sub.example.test" },
+      allocatedPorts: {
+        exit: {
+          bb_tier1_reality: { port: 24_900 },
+        },
+      },
+    });
+    db.query(
+      `INSERT INTO relay_pairs (name, entry_profile_id, exit_profile_id, config_json) VALUES ('p', ?, ?, ?)`,
+    ).run(seg.fromProfileId, seg.toProfileId, configJson);
+
+    ensureChainSegmentMetricRows(db, segments);
+    recordChainSegmentProbe({
+      db,
+      segment: seg,
+      probedAt: new Date().toISOString(),
+      ok: true,
+      latencyMs: 9,
+      error: null,
+    });
+    const before = db
+      .query<{ probe_samples_json: string }, [number, number]>(
+        "SELECT probe_samples_json FROM chain_segment_tunnel_metrics WHERE chain_id = ? AND segment_index = ?",
+      )
+      .get(seg.chainId, seg.segmentIndex);
+    expect(before?.probe_samples_json).not.toBe("[]");
+
+    ensureChainSegmentMetricRows(db, segments);
+
+    const after = db
+      .query<{ probe_samples_json: string }, [number, number]>(
+        "SELECT probe_samples_json FROM chain_segment_tunnel_metrics WHERE chain_id = ? AND segment_index = ?",
+      )
+      .get(seg.chainId, seg.segmentIndex);
+    expect(after?.probe_samples_json).toBe(before?.probe_samples_json);
+  });
+
+  test("legacy relay pair without allocatedPorts uses tier-1 reality default port", async () => {
+    const db = new Database(":memory:");
+    migrate(db);
+    const chainId = await seedChain(db, 2);
+    const segments = listChainTunnelSegments(db).filter((s) => s.chainId === chainId);
+    const seg = segments[0]!;
+
+    const config = relayPairConfigSchema.parse({
+      name: "relay",
+      entryAddresses: { ipv4: "192.0.2.10" },
+      exitAddresses: { ipv4: "192.0.2.11", tlsName: "sub.example.test" },
+    });
+    db.query(
+      `INSERT INTO relay_pairs (name, entry_profile_id, exit_profile_id, config_json) VALUES ('p', ?, ?, ?)`,
+    ).run(seg.fromProfileId, seg.toProfileId, JSON.stringify(config));
+
+    expect(resolveChainSegmentProbePort(db, seg)).toBe(TIER1_REALITY_PORT);
+    ensureChainSegmentMetricRows(db, segments);
+    const stored = db
+      .query<{ probe_port: number }, [number, number]>(
+        "SELECT probe_port FROM chain_segment_tunnel_metrics WHERE chain_id = ? AND segment_index = ?",
+      )
+      .get(seg.chainId, seg.segmentIndex);
+    expect(stored?.probe_port).toBe(TIER1_REALITY_PORT);
+  });
+
+  test("generic multi-hop segment without relay pair keeps probe_port 443", async () => {
+    const db = new Database(":memory:");
+    migrate(db);
+    const chainId = await seedChain(db, 3);
+    const segments = listChainTunnelSegments(db).filter((s) => s.chainId === chainId);
+    const secondSegment = segments.find((s) => s.segmentIndex === 1);
+    expect(secondSegment).toBeDefined();
+
+    expect(resolveChainSegmentProbePort(db, secondSegment!)).toBe(443);
+    ensureChainSegmentMetricRows(db, segments);
+    const stored = db
+      .query<{ probe_port: number }, [number, number]>(
+        "SELECT probe_port FROM chain_segment_tunnel_metrics WHERE chain_id = ? AND segment_index = ?",
+      )
+      .get(secondSegment!.chainId, secondSegment!.segmentIndex);
+    expect(stored?.probe_port).toBe(443);
   });
 
   test("multi-hop chain (>2) yields independent segment rows and rollup", async () => {
