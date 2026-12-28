@@ -63,7 +63,8 @@ CREATE TABLE IF NOT EXISTS routing_profiles (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
   chain_hop_id INTEGER NOT NULL UNIQUE REFERENCES chain_hops(id) ON DELETE CASCADE,
-  default_action TEXT NOT NULL CHECK (default_action IN ('use_chain','direct','block'))
+  default_action TEXT NOT NULL CHECK (default_action IN ('use_chain','direct','block')),
+  termination_mode TEXT NOT NULL DEFAULT 'exit_only' CHECK (termination_mode IN ('exit_only', 'early_terminate'))
 );
 
 CREATE TABLE IF NOT EXISTS rules (

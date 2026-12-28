@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { migratePerHopRoutingIfNeeded } from "./migratePerHopRouting";
 import { migrateRoutingDefaultActionsIfNeeded } from "./migrateRoutingDefaultActions";
+import { migrateRoutingTerminationModeIfNeeded } from "./migrateRoutingTerminationMode";
 import { migrateVpnProfile3xUiIfNeeded } from "./migrateVpnProfile3xUi";
 import { migrateVpnProfileXuiPanelPortIfNeeded } from "./migrateVpnProfileXuiPanelPort";
 import { migrateVpnProfilePanelReachabilityIfNeeded } from "./migrateVpnProfilePanelReachability";
@@ -35,6 +36,7 @@ export function migrate(db: Database): void {
   migrateUserLimitEnforcementIfNeeded(db);
   migratePerHopRoutingIfNeeded(db);
   migrateRoutingDefaultActionsIfNeeded(db);
+  migrateRoutingTerminationModeIfNeeded(db);
   migrateVpnProfileOperationalStatusIfNeeded(db);
   migrateVpnProfile3xUiIfNeeded(db);
   migrateVpnProfileXuiPanelPortIfNeeded(db);

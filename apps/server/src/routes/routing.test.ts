@@ -112,6 +112,9 @@ describe("routingRoutes", () => {
       chainHopId: hopId,
       chainId,
       defaultAction: "use_chain",
+      terminationMode: "exit_only",
+      isTerminalHop: true,
+      hopNetworkEnvironment: "auto",
       rules: [
         {
           id: firstRuleId,
@@ -157,6 +160,9 @@ describe("routingRoutes", () => {
       chainHopId: hopId,
       chainId,
       defaultAction: "direct",
+      terminationMode: "exit_only",
+      isTerminalHop: true,
+      hopNetworkEnvironment: "auto",
       rules: [
         {
           id: 3,
@@ -386,7 +392,7 @@ describe("routingRoutes", () => {
     });
   });
 
-  test("POST apply rejects entry-hop routing profile", async () => {
+  test("POST apply accepts entry-hop routing profile", async () => {
     const app = createApp(db, env);
     const vpnProfileId0 = seedVpnProfile();
     const vpnProfileId1 = seedVpnProfile();
@@ -401,9 +407,66 @@ describe("routingRoutes", () => {
       headers: authHeaders(),
     });
 
-    expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({
-      error: "Apply to servers is only available for the exit (terminal) hop routing profile.",
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ ok: true, appliedTo: "subscriptions_only" });
+  });
+
+  test("PATCH terminationMode and hopNetworkEnvironment on entry hop", async () => {
+    const app = createApp(db, env);
+    const vpnProfileId0 = seedVpnProfile();
+    const vpnProfileId1 = seedVpnProfile();
+    const chainId = seedChain();
+    const hop0 = seedHop(chainId, 0, vpnProfileId0);
+    const hop1 = seedHop(chainId, 1, vpnProfileId1);
+    const entryRoutingProfileId = seedRoutingProfileForHop(hop0);
+    seedRoutingProfileForHop(hop1);
+    db.query("UPDATE vpn_profiles SET network_environment = ? WHERE id = ?").run("censored", vpnProfileId0);
+
+    const getRes = await app.request(`/api/routing/by-hop/${hop0}`, { headers: authHeaders() });
+    expect(getRes.status).toBe(200);
+    const getBody = (await getRes.json()) as {
+      terminationMode: string;
+      isTerminalHop: boolean;
+      hopNetworkEnvironment: string;
+    };
+    expect(getBody.terminationMode).toBe("exit_only");
+    expect(getBody.isTerminalHop).toBe(false);
+    expect(getBody.hopNetworkEnvironment).toBe("censored");
+
+    const patchRes = await app.request(`/api/routing/${entryRoutingProfileId}`, {
+      method: "PATCH",
+      headers: authHeaders(true),
+      body: JSON.stringify({
+        defaultAction: "use_chain",
+        terminationMode: "early_terminate",
+        rules: [],
+      }),
     });
+    expect(patchRes.status).toBe(200);
+    const patched = (await patchRes.json()) as { terminationMode: string };
+    expect(patched.terminationMode).toBe("early_terminate");
+  });
+
+  test("PATCH rejects early_terminate on terminal hop", async () => {
+    const app = createApp(db, env);
+    const vpnProfileId0 = seedVpnProfile();
+    const vpnProfileId1 = seedVpnProfile();
+    const chainId = seedChain();
+    const hop0 = seedHop(chainId, 0, vpnProfileId0);
+    const hop1 = seedHop(chainId, 1, vpnProfileId1);
+    seedRoutingProfileForHop(hop0);
+    const terminalRoutingProfileId = seedRoutingProfileForHop(hop1);
+
+    const res = await app.request(`/api/routing/${terminalRoutingProfileId}`, {
+      method: "PATCH",
+      headers: authHeaders(true),
+      body: JSON.stringify({
+        defaultAction: "direct",
+        terminationMode: "early_terminate",
+        rules: [],
+      }),
+    });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "Terminal hop always terminates traffic on exit." });
   });
 });

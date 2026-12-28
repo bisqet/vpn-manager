@@ -5,6 +5,8 @@ import { chainsQueryKey, fetchChains } from "../api/chains";
 import { ApiError, apiFetch } from "../api/client";
 
 type DefaultAction = "use_chain" | "direct" | "block";
+type TerminationMode = "exit_only" | "early_terminate";
+type HopNetworkEnvironment = "free" | "censored" | "auto";
 type MatchKind = "domain" | "cidr";
 type RuleAction = "direct" | "use_chain" | "block";
 
@@ -22,6 +24,9 @@ type RoutingProfile = {
   chainId: number;
   chainHopId: number;
   defaultAction: DefaultAction;
+  terminationMode: TerminationMode;
+  isTerminalHop: boolean;
+  hopNetworkEnvironment: HopNetworkEnvironment;
   rules: RoutingRule[];
 };
 
@@ -33,6 +38,7 @@ type RoutingRuleInput = {
 
 type RoutingPatchPayload = {
   defaultAction: DefaultAction;
+  terminationMode?: TerminationMode;
   rules: RoutingRuleInput[];
 };
 
@@ -83,7 +89,7 @@ function getErrorMessage(error: unknown) {
 function validateRoutingForm(
   defaultAction: DefaultAction,
   ruleRows: RuleRow[],
-  options?: { terminalHop?: boolean },
+  options?: { terminalHop?: boolean; terminationMode?: TerminationMode },
 ): { payload: RoutingPatchPayload } | { error: string } {
   if (options?.terminalHop && defaultAction === "use_chain") {
     return { error: "The last hop in a chain cannot default to use chain." };
@@ -103,12 +109,14 @@ function validateRoutingForm(
     return { error: "Each rule must include a match value." };
   }
 
-  return {
-    payload: {
-      defaultAction,
-      rules,
-    },
+  const payload: RoutingPatchPayload = {
+    defaultAction,
+    rules,
   };
+  if (!options?.terminalHop && options?.terminationMode) {
+    payload.terminationMode = options.terminationMode;
+  }
+  return { payload };
 }
 
 function hasValidationError(
@@ -140,6 +148,8 @@ export default function RoutingPage() {
   const [selectedChainHopId, setSelectedChainHopId] = useState<number | null>(null);
   const [routingProfileId, setRoutingProfileId] = useState<number | null>(null);
   const [defaultAction, setDefaultAction] = useState<DefaultAction>("use_chain");
+  const [terminationMode, setTerminationMode] = useState<TerminationMode>("exit_only");
+  const [hopNetworkEnvironment, setHopNetworkEnvironment] = useState<HopNetworkEnvironment>("auto");
   const [ruleRows, setRuleRows] = useState<RuleRow[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
@@ -219,6 +229,8 @@ export default function RoutingPage() {
 
     setRoutingProfileId(profile.id);
     setDefaultAction(nextDefaultAction);
+    setTerminationMode(profile.terminationMode);
+    setHopNetworkEnvironment(profile.hopNetworkEnvironment);
     setRuleRows(rows);
     setFormError(null);
   }, [routingProfileQuery.data, selectedChain, selectedChainHopId]);
@@ -279,6 +291,8 @@ export default function RoutingPage() {
       );
       setRoutingProfileId(profile.id);
       setDefaultAction(nextDefaultAction);
+      setTerminationMode(profile.terminationMode);
+      setHopNetworkEnvironment(profile.hopNetworkEnvironment);
       setRuleRows(rows);
       setSaveMessage("Routing rules saved.");
     },
@@ -364,6 +378,7 @@ export default function RoutingPage() {
 
     const result = validateRoutingForm(defaultAction, ruleRows, {
       terminalHop: isTerminalHop,
+      terminationMode,
     });
     if (hasValidationError(result)) {
       setFormError(result.error);
@@ -386,9 +401,8 @@ export default function RoutingPage() {
         <h2 style={pageTitleStyle}>Routing rules editor</h2>
         <p style={helperTextStyle}>
           Choose a chain and hop, define default handling for that hop, and add ordered domain or
-          CIDR overrides. Entry-hop rules apply to client subscriptions on refresh (they override
-          built-in RU-direct). Exit-hop rules apply on exit server sidecars after you save and use
-          Apply to servers.
+          CIDR overrides. Saving updates subscription JSON/YAML immediately; Apply to servers
+          pushes enforcement to exit relay sidecars for all clients (including raw-URI importers).
         </p>
       </div>
 
@@ -451,8 +465,8 @@ export default function RoutingPage() {
           {selectedHop ? (
             <p style={helperTextStyle}>
               {isTerminalHop
-                ? "Exit hop: enforced on exit server sidecars (Xray, sing-box TUIC/AnyTLS, Hysteria2) when you apply to servers."
-                : "Entry hop: applied to client subscriptions (Xray, sing-box/Hiddify, Clash) immediately when users refresh, with priority over built-in RU-direct."}
+                ? "Exit hop: save updates subscriptions; Apply to servers reloads exit sidecars (Xray, sing-box, Hysteria2)."
+                : "Entry hop: save updates client subscriptions (Xray, sing-box/Hiddify, Clash) on refresh. Apply to servers enforces entry-hop block/direct rules on exit sidecars (direct routes via reverse tunnel to this hop). Stage 2 will add local decryption on this hop when early termination is selected."}
             </p>
           ) : null}
 
@@ -469,6 +483,72 @@ export default function RoutingPage() {
             <div style={errorStyle}>{getErrorMessage(routingProfileQuery.error)}</div>
           ) : (
             <>
+              {!isTerminalHop ? (
+                <fieldset style={fieldsetStyle}>
+                  <legend style={legendStyle}>Traffic termination mode</legend>
+                  <div style={terminationOptionListStyle}>
+                    <label style={terminationOptionStyle}>
+                      <input
+                        checked={terminationMode === "exit_only"}
+                        name="terminationMode"
+                        onChange={() => {
+                          setTerminationMode("exit_only");
+                          clearFeedback();
+                        }}
+                        type="radio"
+                      />
+                      <span>
+                        <strong>Keep hop blind — terminate on exit (Recommended)</strong>
+                        <span style={terminationHintStyle}>
+                          This hop forwards encrypted traffic to the exit server. The exit decrypts
+                          traffic and enforces server-side rules for all clients (including Nekoray):
+                          block is dropped on exit, and direct rules on this hop route back to this
+                          server via the reverse tunnel (extra round-trip latency).
+                        </span>
+                      </span>
+                    </label>
+                    <label style={terminationOptionStyle}>
+                      <input
+                        checked={terminationMode === "early_terminate"}
+                        name="terminationMode"
+                        onChange={() => {
+                          setTerminationMode("early_terminate");
+                          clearFeedback();
+                        }}
+                        type="radio"
+                      />
+                      <span>
+                        <strong>Early termination — decrypt on this hop</strong>
+                        <span style={terminationHintStyle}>
+                          This hop decrypts client traffic locally so block and direct exit from this
+                          server with lowest latency, while use chain continues to the next hop. Stage 2
+                          entry-sidecar deployment is in progress; until then, server-side enforcement
+                          for block/direct still runs on the exit when you Apply to servers.
+                        </span>
+                      </span>
+                    </label>
+                  </div>
+                  {terminationMode === "early_terminate" && hopNetworkEnvironment === "censored" ? (
+                    <div role="alert" style={alertDangerStyle}>
+                      All client traffic is decrypted on this censored node. This is potentially
+                      dangerous.
+                    </div>
+                  ) : null}
+                  {terminationMode === "early_terminate" && hopNetworkEnvironment === "auto" ? (
+                    <div role="alert" style={alertWarningStyle}>
+                      This node is in auto network mode (may be in a censored network). All client
+                      traffic is decrypted on this node, which is potentially dangerous.
+                    </div>
+                  ) : null}
+                  {terminationMode === "early_terminate" && hopNetworkEnvironment === "free" ? (
+                    <p style={helperTextStyle}>
+                      Early termination decrypts traffic on this hop. Server-side apply on exit still
+                      applies until Stage 2 lands.
+                    </p>
+                  ) : null}
+                </fieldset>
+              ) : null}
+
               <fieldset style={fieldsetStyle}>
                 <legend style={legendStyle}>Default action</legend>
                 <div style={radioRowStyle}>
@@ -645,7 +725,7 @@ export default function RoutingPage() {
             >
               {saveMutation.isPending ? "Saving..." : "Save changes"}
             </button>
-            {isTerminalHop && routingProfileId !== null ? (
+            {routingProfileId !== null ? (
               <button
                 disabled={isSaving || applyMutation.isPending}
                 onClick={() => {
@@ -883,4 +963,44 @@ const successStyle: CSSProperties = {
   background: "#ecfdf5",
   color: "#047857",
   border: "1px solid #a7f3d0",
+};
+
+const terminationOptionListStyle: CSSProperties = {
+  display: "grid",
+  gap: "16px",
+};
+
+const terminationOptionStyle: CSSProperties = {
+  display: "flex",
+  alignItems: "flex-start",
+  gap: "10px",
+  color: "#111827",
+};
+
+const terminationHintStyle: CSSProperties = {
+  display: "block",
+  marginTop: "6px",
+  fontWeight: 400,
+  color: "#4b5563",
+  lineHeight: 1.5,
+};
+
+const alertDangerStyle: CSSProperties = {
+  marginTop: "14px",
+  padding: "12px 14px",
+  borderRadius: "10px",
+  background: "#fef2f2",
+  color: "#991b1b",
+  border: "1px solid #fecaca",
+  fontWeight: 600,
+};
+
+const alertWarningStyle: CSSProperties = {
+  marginTop: "14px",
+  padding: "12px 14px",
+  borderRadius: "10px",
+  background: "#fffbeb",
+  color: "#92400e",
+  border: "1px solid #fcd34d",
+  fontWeight: 600,
 };

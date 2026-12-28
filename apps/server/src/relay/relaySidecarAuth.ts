@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
-import { normalizeDomainSuffix, type HopRoutingProfile } from "./chainRoutingCompile";
+import {
+  compileEffectiveExitRouting,
+  normalizeDomainSuffix,
+  type EffectiveExitRouting,
+  type HopRoutingProfile,
+} from "./chainRoutingCompile";
 import { normalizeVlessUuid } from "./relayPanelClientMerge";
 import { requireHy2ObfsSecrets, requireTuicTlsPaths } from "./relayRenderGuards";
 import { portOnSide, portOnSideOptional, statsPort, type RelayRenderContext } from "./relayRenderContext";
@@ -75,23 +80,44 @@ export type SidecarSubscriber = {
   disabled: boolean;
 };
 
-function exitRoutingActive(exitRouting?: HopRoutingProfile | null): boolean {
+function exitRoutingActive(exitRouting?: EffectiveExitRouting | null): boolean {
   if (!exitRouting) return false;
   return exitRouting.rules.length > 0 || exitRouting.defaultAction === "block";
 }
 
-function exitHy2AclLines(exitRouting?: HopRoutingProfile | null): string[] {
+function effectiveRoutingNeedsRuExitOutbound(exitRouting?: EffectiveExitRouting | null): boolean {
+  if (!exitRouting) return false;
+  return (
+    exitRouting.defaultAction === "ru_exit" ||
+    exitRouting.rules.some((r) => r.action === "ru_exit")
+  );
+}
+
+function singboxOutboundForEffectiveAction(action: EffectiveExitRouting["rules"][number]["action"]): string {
+  if (action === "block") return "block";
+  if (action === "ru_exit") return "ru-exit";
+  return "direct";
+}
+
+function exitHy2AclLines(exitRouting?: EffectiveExitRouting | null): string[] {
   if (!exitRouting) return [];
   const lines: string[] = [];
   for (const rule of exitRouting.rules) {
-    if (rule.action === "use_chain") continue;
     if (rule.matchKind === "domain") {
       const suffix = normalizeDomainSuffix(rule.matchValue);
-      lines.push(
-        rule.action === "direct" ? `direct(suffix:${suffix})` : `reject(suffix:${suffix})`,
-      );
+      if (rule.action === "block") {
+        lines.push(`reject(suffix:${suffix})`);
+      } else if (rule.action === "ru_exit") {
+        lines.push(`ruexit(suffix:${suffix})`);
+      } else {
+        lines.push(`direct(suffix:${suffix})`);
+      }
+    } else if (rule.action === "block") {
+      lines.push(`reject(${rule.matchValue})`);
+    } else if (rule.action === "ru_exit") {
+      lines.push(`ruexit(${rule.matchValue})`);
     } else {
-      lines.push(rule.action === "direct" ? `direct(${rule.matchValue})` : `reject(${rule.matchValue})`);
+      lines.push(`direct(${rule.matchValue})`);
     }
   }
   if (exitRouting.defaultAction === "block") {
@@ -100,22 +126,27 @@ function exitHy2AclLines(exitRouting?: HopRoutingProfile | null): string[] {
   return lines;
 }
 
-function exitSingboxRouteRules(exitRouting?: HopRoutingProfile | null): Record<string, unknown>[] {
+function exitSingboxRouteRules(exitRouting?: EffectiveExitRouting | null): Record<string, unknown>[] {
   if (!exitRoutingActive(exitRouting)) return [];
   const rules: Record<string, unknown>[] = [{ action: "sniff" }];
   for (const rule of exitRouting!.rules) {
-    if (rule.action === "use_chain") continue;
     if (rule.matchKind === "domain") {
       const suffix = normalizeDomainSuffix(rule.matchValue);
       if (rule.action === "block") {
         rules.push({ domain_suffix: [suffix], action: "reject" });
       } else {
-        rules.push({ domain_suffix: [suffix], outbound: "direct" });
+        rules.push({
+          domain_suffix: [suffix],
+          outbound: singboxOutboundForEffectiveAction(rule.action),
+        });
       }
     } else if (rule.action === "block") {
       rules.push({ ip_cidr: [rule.matchValue], action: "reject" });
     } else {
-      rules.push({ ip_cidr: [rule.matchValue], outbound: "direct" });
+      rules.push({
+        ip_cidr: [rule.matchValue],
+        outbound: singboxOutboundForEffectiveAction(rule.action),
+      });
     }
   }
   if (exitRouting!.defaultAction === "block") {
@@ -124,12 +155,37 @@ function exitSingboxRouteRules(exitRouting?: HopRoutingProfile | null): Record<s
   return rules;
 }
 
-function exitXrayRoutingRules(exitRouting?: HopRoutingProfile | null): Record<string, unknown>[] {
+function exitSingboxRouteFinal(exitRouting?: EffectiveExitRouting | null): string {
+  if (!exitRouting) return "direct";
+  if (exitRouting.defaultAction === "ru_exit") return "ru-exit";
+  if (exitRouting.defaultAction === "block") return "direct";
+  return "direct";
+}
+
+function singboxOutboundsForEffective(
+  exitRouting?: EffectiveExitRouting | null,
+  ruSocksPort?: number,
+): { type: string; tag: string; server?: string; server_port?: number }[] {
+  const outbounds: { type: string; tag: string; server?: string; server_port?: number }[] = [
+    { type: "direct", tag: "direct" },
+  ];
+  if (effectiveRoutingNeedsRuExitOutbound(exitRouting) && ruSocksPort) {
+    outbounds.push({
+      type: "socks",
+      tag: "ru-exit",
+      server: "127.0.0.1",
+      server_port: ruSocksPort,
+    });
+  }
+  return outbounds;
+}
+
+function exitXrayRoutingRules(exitRouting?: EffectiveExitRouting | null): Record<string, unknown>[] {
   const extra: Record<string, unknown>[] = [];
   if (!exitRouting) return extra;
   for (const rule of exitRouting.rules) {
-    if (rule.action === "use_chain") continue;
-    const outboundTag = rule.action === "direct" ? "direct" : "blocked";
+    const outboundTag =
+      rule.action === "block" ? "blocked" : rule.action === "ru_exit" ? "ru-exit" : "direct";
     if (rule.matchKind === "domain") {
       extra.push({
         type: "field",
@@ -187,7 +243,7 @@ export function renderHy2ServerYaml(input: {
   lockSeed?: string;
   /** Optional localhost-only Hysteria2 trafficStats HTTP API. */
   trafficStats?: { listen: string; secret: string };
-  exitRouting?: HopRoutingProfile | null;
+  exitRouting?: EffectiveExitRouting | null;
 }): string {
   const userpass = hy2UserpassMap(input.subscribers);
   if (Object.keys(userpass).length === 0) {
@@ -241,7 +297,8 @@ export function renderTuicSingboxConfig(input: {
   lockSeed?: string;
   clashApi?: { listen: string; secret: string };
   v2rayApi?: { listen: string };
-  exitRouting?: HopRoutingProfile | null;
+  exitRouting?: EffectiveExitRouting | null;
+  ruSocksPort?: number;
 }): string {
   let users = input.subscribers
     .filter((s) => !s.disabled)
@@ -273,6 +330,7 @@ export function renderTuicSingboxConfig(input: {
     };
   }
   const routeRules = exitSingboxRouteRules(input.exitRouting);
+  const routeFinal = exitSingboxRouteFinal(input.exitRouting);
   const doc = mergeSingboxOnChainObservabilityLog({
     ...(Object.keys(experimental).length > 0 ? { experimental } : {}),
     inbounds: [
@@ -291,8 +349,8 @@ export function renderTuicSingboxConfig(input: {
         },
       },
     ],
-    outbounds: [{ type: "direct", tag: "direct" }],
-    route: routeRules.length > 0 ? { rules: routeRules, final: "direct" } : { final: "direct" },
+    outbounds: singboxOutboundsForEffective(input.exitRouting, input.ruSocksPort),
+    route: routeRules.length > 0 ? { rules: routeRules, final: routeFinal } : { final: routeFinal },
   });
   return JSON.stringify(doc, null, 2);
 }
@@ -326,7 +384,8 @@ export function renderVlessVisionSingboxConfig(input: {
   };
   clashApi?: { listen: string; secret: string };
   v2rayApi?: { listen: string };
-  exitRouting?: HopRoutingProfile | null;
+  exitRouting?: EffectiveExitRouting | null;
+  ruSocksPort?: number;
 }): string {
   let users = input.subscribers
     .filter((s) => !s.disabled)
@@ -404,11 +463,12 @@ export function renderVlessVisionSingboxConfig(input: {
     };
   }
   const routeRules = exitSingboxRouteRules(input.exitRouting);
+  const routeFinal = exitSingboxRouteFinal(input.exitRouting);
   const doc = mergeSingboxOnChainObservabilityLog({
     ...(Object.keys(experimental).length > 0 ? { experimental } : {}),
     inbounds,
-    outbounds: [{ type: "direct", tag: "direct" }],
-    route: routeRules.length > 0 ? { rules: routeRules, final: "direct" } : { final: "direct" },
+    outbounds: singboxOutboundsForEffective(input.exitRouting, input.ruSocksPort),
+    route: routeRules.length > 0 ? { rules: routeRules, final: routeFinal } : { final: routeFinal },
   });
   return JSON.stringify(doc, null, 2);
 }
@@ -452,7 +512,8 @@ export function renderExitXraySidecarConfig(input: {
   subscribers: SidecarSubscriber[];
   lockSeed?: string;
   ctx?: RelayRenderContext;
-  exitRouting?: HopRoutingProfile | null;
+  exitRouting?: EffectiveExitRouting | null;
+  ruSocksPort?: number;
 }): string {
   const selfsteal = input.secrets.panelRealityByTag!["relay-selfsteal"]!;
   const xhttpRel = input.secrets.panelRealityByTag!["relay-xhttp-reality"]!;
@@ -579,9 +640,19 @@ export function renderExitXraySidecarConfig(input: {
   };
 
   if (withExitRouting) {
+    const ruPort = input.ruSocksPort;
     baseDoc.outbounds = [
       { tag: "direct", protocol: "freedom" },
       { tag: "blocked", protocol: "blackhole" },
+      ...(effectiveRoutingNeedsRuExitOutbound(input.exitRouting) && ruPort
+        ? [
+            {
+              tag: "ru-exit",
+              protocol: "socks",
+              settings: { servers: [{ address: "127.0.0.1", port: ruPort }] },
+            },
+          ]
+        : []),
     ];
     baseDoc.routing = {
       domainStrategy: "IPIfNonMatch",
@@ -622,6 +693,7 @@ export function renderExitSidecarAuthFiles(input: {
   subscribers: SidecarSubscriber[];
   skipVisionSidecar?: boolean;
   ctx?: RelayRenderContext;
+  entryRouting?: HopRoutingProfile | null;
   exitRouting?: HopRoutingProfile | null;
 }): Record<string, string> {
   const obfs = requireHy2ObfsSecrets(input.secrets, input.config, "hy2");
@@ -632,16 +704,20 @@ export function renderExitSidecarAuthFiles(input: {
   const ctx = input.ctx;
   const dockerHy2 = process.env.RELAY_E2E_LOCAL_XRAY === "1" || input.config.relayE2eDockerMode === true;
   const statsSecret = !dockerHy2 && lockSeed ? deriveRelayStatsSecret(lockSeed) : null;
-  const exitRouting = input.exitRouting ?? null;
+  const ruPort = ruHubSocksPort(ctx);
+  const effectiveExitRouting = compileEffectiveExitRouting(
+    { entry: input.entryRouting ?? null, exit: input.exitRouting ?? null },
+    { ruHubSocksPort: ruPort },
+  );
   const hy2 = renderHy2ServerYaml({
     listenPort: exitClientPort(ctx, "hy2", 443),
     obfsPassword: obfs,
     subscribers: input.subscribers,
-    ruSocksPort: ruHubSocksPort(ctx),
+    ruSocksPort: ruPort,
     tlsCertPath: certPath,
     tlsKeyPath: keyPath,
     lockSeed,
-    exitRouting,
+    exitRouting: effectiveExitRouting,
     ...(statsSecret
       ? {
           trafficStats: {
@@ -655,11 +731,11 @@ export function renderExitSidecarAuthFiles(input: {
     listenPort: exitClientPort(ctx, "hy2b", 16443),
     obfsPassword: obfsB,
     subscribers: input.subscribers,
-    ruSocksPort: ruHubSocksPort(ctx),
+    ruSocksPort: ruPort,
     tlsCertPath: certPath,
     tlsKeyPath: keyPath,
     lockSeed,
-    exitRouting,
+    exitRouting: effectiveExitRouting,
     ...(statsSecret
       ? {
           trafficStats: {
@@ -685,7 +761,8 @@ export function renderExitSidecarAuthFiles(input: {
       keyPath,
       subscribers: input.subscribers,
       lockSeed,
-      exitRouting,
+      exitRouting: effectiveExitRouting,
+      ruSocksPort: ruPort,
       ...(statsSecret
         ? {
             clashApi: {
@@ -711,7 +788,8 @@ export function renderExitSidecarAuthFiles(input: {
       shortIds: vision.shortIds,
       subscribers: input.subscribers,
       lockSeed,
-      exitRouting,
+      exitRouting: effectiveExitRouting,
+      ruSocksPort: ruPort,
       tcpReality:
         tcpRel?.privateKeyB64 && tcpRel.shortIds[0]
           ? {
@@ -745,7 +823,8 @@ export function renderExitSidecarAuthFiles(input: {
       subscribers: input.subscribers,
       lockSeed,
       ctx,
-      exitRouting,
+      exitRouting: effectiveExitRouting,
+      ruSocksPort: ruPort,
     });
   }
   return out;

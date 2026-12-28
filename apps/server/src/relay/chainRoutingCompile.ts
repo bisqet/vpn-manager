@@ -11,9 +11,19 @@ export function normalizeDomainSuffix(value: string): string {
   return value.trim().replace(/^\.+/, "");
 }
 
+export type TerminationMode = "exit_only" | "early_terminate";
+
 export type HopRoutingProfile = {
   defaultAction: "use_chain" | "direct" | "block";
+  terminationMode: TerminationMode;
   rules: ChainRoutingRule[];
+};
+
+export type EffectiveExitRuleAction = "block" | "direct" | "ru_exit";
+
+export type EffectiveExitRouting = {
+  rules: { matchKind: "domain" | "cidr"; matchValue: string; action: EffectiveExitRuleAction }[];
+  defaultAction: EffectiveExitRuleAction;
 };
 
 export type CompiledChainRouting = {
@@ -25,11 +35,49 @@ type HopRow = {
   hop_id: number;
   position: number;
   default_action: "use_chain" | "direct" | "block" | null;
+  termination_mode: TerminationMode | null;
   match_kind: "domain" | "cidr" | null;
   match_value: string | null;
   rule_action: "direct" | "use_chain" | "block" | null;
   rule_position: number | null;
 };
+
+function normalizeTerminationMode(value: TerminationMode | null | undefined): TerminationMode {
+  return value === "early_terminate" ? "early_terminate" : "exit_only";
+}
+
+function mapEntryRuleActionToExit(
+  action: ChainRoutingRule["action"],
+  ruHubSocksPort?: number,
+): EffectiveExitRuleAction | null {
+  if (action === "use_chain") return null;
+  if (action === "block") return "block";
+  if (ruHubSocksPort != null && ruHubSocksPort > 0) return "ru_exit";
+  return "direct";
+}
+
+function mapExitRuleActionToExit(action: ChainRoutingRule["action"]): EffectiveExitRuleAction | null {
+  if (action === "use_chain") return null;
+  if (action === "block") return "block";
+  return "direct";
+}
+
+function mapEntryDefaultToExit(
+  action: HopRoutingProfile["defaultAction"],
+  ruHubSocksPort?: number,
+): EffectiveExitRuleAction {
+  if (action === "block") return "block";
+  if (action === "direct") {
+    if (ruHubSocksPort != null && ruHubSocksPort > 0) return "ru_exit";
+    return "direct";
+  }
+  return "direct";
+}
+
+function mapExitDefaultToExit(action: HopRoutingProfile["defaultAction"]): EffectiveExitRuleAction {
+  if (action === "block") return "block";
+  return "direct";
+}
 
 function mapHopProfile(
   rows: HopRow[],
@@ -53,7 +101,55 @@ function mapHopProfile(
       action: row.rule_action,
     });
   }
-  return { defaultAction, rules };
+  return { defaultAction, terminationMode: normalizeTerminationMode(rows[0]?.termination_mode), rules };
+}
+
+/**
+ * Merges entry-hop routing (when termination is exit_only) with exit-hop routing for server-side
+ * enforcement on exit relay sidecars. Entry rules are evaluated before exit rules.
+ */
+export function compileEffectiveExitRouting(
+  compiled: CompiledChainRouting,
+  opts?: { ruHubSocksPort?: number },
+): EffectiveExitRouting | null {
+  const exit = compiled.exit;
+  const entry = compiled.entry;
+  const ruPort = opts?.ruHubSocksPort;
+  const includeEntry = entry != null && entry.terminationMode === "exit_only";
+
+  const rules: EffectiveExitRouting["rules"] = [];
+
+  if (includeEntry) {
+    for (const rule of entry.rules) {
+      const mapped = mapEntryRuleActionToExit(rule.action, ruPort);
+      if (mapped) {
+        rules.push({ matchKind: rule.matchKind, matchValue: rule.matchValue, action: mapped });
+      }
+    }
+  }
+
+  if (exit) {
+    for (const rule of exit.rules) {
+      const mapped = mapExitRuleActionToExit(rule.action);
+      if (mapped) {
+        rules.push({ matchKind: rule.matchKind, matchValue: rule.matchValue, action: mapped });
+      }
+    }
+  }
+
+  let defaultAction: EffectiveExitRuleAction = "direct";
+  if (includeEntry && entry.defaultAction !== "use_chain") {
+    defaultAction = mapEntryDefaultToExit(entry.defaultAction, ruPort);
+  }
+  if (exit && exit.defaultAction !== "use_chain") {
+    defaultAction = mapExitDefaultToExit(exit.defaultAction);
+  }
+
+  if (rules.length === 0 && defaultAction === "direct") {
+    return null;
+  }
+
+  return { rules, defaultAction };
 }
 
 export function loadChainRoutingForRelayPair(db: Database, relayPairId: number): CompiledChainRouting {
@@ -81,6 +177,7 @@ export function loadChainRouting(db: Database, chainId: number): CompiledChainRo
          ch.id AS hop_id,
          ch.position,
          rp.default_action,
+         rp.termination_mode,
          r.match_kind,
          r.match_value,
          r.action AS rule_action,
