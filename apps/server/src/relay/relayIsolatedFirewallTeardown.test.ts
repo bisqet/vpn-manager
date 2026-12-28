@@ -16,11 +16,11 @@ import { buildChainTeardownScript, pairTeardownScope } from "./relayTeardown";
 import { prepareProtectedDb } from "../testHelpers/protectedSeed";
 import { migrate } from "../db/migrate";
 
-function gitRepoRoot(): string {
-  const r = spawnSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" });
-  expect(r.status).toBe(0);
-  return r.stdout.trim();
-}
+const LEGACY_CHAIN_TEARDOWN_FIXTURE_DIR = join(
+  import.meta.dir,
+  "fixtures",
+  "legacyChainTeardown",
+);
 
 function runWithStubs(script: string, stubDir: string, env: Record<string, string> = {}): {
   status: number | null;
@@ -233,9 +233,7 @@ echo TEARDOWN_DONE`,
     expect(script).toContain(`tag='${pairTag}'`);
   });
 
-  test(
-    "legacy buildChainTeardownScript is byte-identical to origin/master",
-    () => {
+  test("legacy buildChainTeardownScript matches master fixture", () => {
     const config = withDefaultRelayConfig({
       name: "legacy-parity",
       entryAddresses: { ipv4: "198.51.100.10" },
@@ -246,48 +244,13 @@ echo TEARDOWN_DONE`,
         nginxConfName: "vpn-manager-cdn-test.conf",
       },
     });
-    const repo = gitRepoRoot();
-    const masterRef = (() => {
-      for (const ref of ["origin/master", "master"]) {
-        const r = spawnSync("git", ["rev-parse", "--verify", ref], { cwd: repo, encoding: "utf8" });
-        if (r.status === 0) return ref;
-      }
-      throw new Error("master ref not available for legacy teardown parity");
-    })();
-    spawnSync("git", ["worktree", "prune"], { cwd: repo });
-    const wt = mkdtempSync(join(tmpdir(), "vpn-mgr-master-wt-"));
-    const wtAdd = spawnSync(
-      "git",
-      ["worktree", "add", "--detach", wt, masterRef],
-      { cwd: repo, encoding: "utf8", timeout: 90_000 },
-    );
-    expect(wtAdd.status).toBe(0);
-    const runner = `
-import { buildChainTeardownScript } from "./apps/server/src/relay/relayTeardown.ts";
-import { withDefaultRelayConfig } from "./apps/server/src/relay/defaults.ts";
-const config = withDefaultRelayConfig(JSON.parse(process.env.PARITY_CONFIG!));
-const side = process.env.PARITY_SIDE as "entry" | "exit";
-const ssh = Number(process.env.PARITY_SSH!);
-process.stdout.write(buildChainTeardownScript(config, side, ssh));
-`;
     for (const side of ["entry", "exit"] as const) {
       const ours = buildChainTeardownScript(config, side, 2222);
-      const master = spawnSync("bun", ["-e", runner], {
-        cwd: wt,
-        encoding: "utf8",
-        timeout: 90_000,
-        env: {
-          ...process.env,
-          PARITY_CONFIG: JSON.stringify(config),
-          PARITY_SIDE: side,
-          PARITY_SSH: "2222",
-        },
-      });
-      expect(master.status).toBe(0);
-      expect(ours).toBe(master.stdout);
+      const fixture = readFileSync(
+        join(LEGACY_CHAIN_TEARDOWN_FIXTURE_DIR, `legacy-chain-teardown-${side}.sh`),
+        "utf8",
+      );
+      expect(ours).toBe(fixture);
     }
-    spawnSync("git", ["worktree", "remove", "--force", wt], { cwd: repo, timeout: 60_000 });
-    },
-    120_000,
-  );
+  });
 });
