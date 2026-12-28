@@ -3,6 +3,7 @@ import {
   renderXrayCdnJson,
   xrayCdnConfigPath,
 } from "../relay/cdnFallback/render";
+import { RELAY_XRAY_BIN, renderPinnedXrayInstallBlock } from "../relay/relayXrayBinary";
 import type { RelayPairConfig, RelayPairSecrets } from "../relay/types";
 import { endpointSecretsForRelay } from "./db";
 import type { CdnEndpointRow } from "./schema";
@@ -45,7 +46,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/xray run -c ${xrayPath}
+ExecStart=${RELAY_XRAY_BIN} run -c ${xrayPath}
 Restart=always
 RestartSec=3
 NoNewPrivileges=yes
@@ -66,14 +67,32 @@ VPN_MANAGER_CDN_FILE_EOF`;
     })
     .join("\n");
 
+  const pinnedInstall = renderPinnedXrayInstallBlock();
+  const xrayPathQ = shellQuote(xrayPath);
+
   return `set -euo pipefail
+arch=$(uname -m)
+missing_apt=""
+command -v curl >/dev/null 2>&1 || missing_apt="$missing_apt curl"
+command -v unzip >/dev/null 2>&1 || missing_apt="$missing_apt unzip"
+if [ -n "$missing_apt" ] && command -v apt-get >/dev/null 2>&1; then
+  apt-get update -qq
+  DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates $missing_apt
+fi
+${pinnedInstall}
 install -d -m 755 /etc/vpn-relay
 install -d -m 755 /etc/systemd/system
 install -d -m 755 /usr/local/lib/cdn-quota-guard
 
-cat > ${shellQuote(xrayPath)} <<'VPN_MANAGER_XRAY_CDN_EOF'
+cat > ${xrayPathQ} <<'VPN_MANAGER_XRAY_CDN_EOF'
 ${xrayJson}
 VPN_MANAGER_XRAY_CDN_EOF
+
+if ! out=$("${RELAY_XRAY_BIN}" run -test -c ${xrayPathQ} 2>&1); then
+  echo "invalid CDN xray config ${xrayPath}:" >&2
+  printf '%s\\n' "$out" | tail -n 12 >&2
+  exit 1
+fi
 
 cat > ${shellQuote(`/etc/systemd/system/${row.service_name}.service`)} <<'VPN_MANAGER_SYSTEMD_EOF'
 ${systemdUnit}

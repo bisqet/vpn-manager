@@ -10,6 +10,7 @@ import {
 } from "./schema";
 import { cdnProbeScriptPath, cdnQuotaGuardScriptPath, cdnQuotaGuardUnitBase } from "./hostPaths";
 import { isTieredIsolatedPair } from "../isolatedRelay";
+import { hasUsableCdnVlessenc } from "./secrets";
 import { relayXrayBinFor } from "../relayXrayBinary";
 
 export const CDN_NGINX_CONF_PATH = "/etc/nginx/conf.d/vpn-manager-cdn-origin.conf";
@@ -543,8 +544,14 @@ export function appendCdnFallbackExitFiles(
 ): void {
   const cf = activeCdnFallback(config);
   if (!cf) return;
-  if (!secrets.cdnEdgeTokenHex || !secrets.cdnVlessencServerDecryption || !secrets.cdnVlessencClientEncryption) {
-    throw new Error("cdn fallback: missing secrets (enable via API to generate)");
+  if (!secrets.cdnEdgeTokenHex?.trim()) {
+    throw new Error("cdn fallback: missing edge token (enable via API to generate)");
+  }
+  if (
+    cf.vlessencEnabled &&
+    !hasUsableCdnVlessenc(secrets.cdnVlessencServerDecryption, secrets.cdnVlessencClientEncryption)
+  ) {
+    throw new Error("cdn fallback: missing or invalid vlessenc secrets (enable via API to generate)");
   }
   const xrayConfigPath = xrayCdnConfigPath(cf.serviceName);
   const xrayBin = isTieredIsolatedPair(config) ? relayXrayBinFor(config) : "/usr/local/bin/xray";

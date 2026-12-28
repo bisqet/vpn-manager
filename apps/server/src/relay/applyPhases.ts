@@ -177,16 +177,18 @@ fi
 `
       : ""
 }
-ensure_local_bin() {
+${
+  opts.isolatedEntry || opts.pinnedXray
+    ? `ensure_local_bin() {
   name="$1"
   if [ -x "/usr/local/bin/$name" ]; then return 0; fi
   p=$(command -v "$name" 2>/dev/null || true)
   if [ -n "$p" ] && [ -x "$p" ]; then ln -sf "$p" "/usr/local/bin/$name"; return 0; fi
   return 1
 }
-${opts.isolatedEntry ? `${opts.pinnedXray || !wantXray ? "" : `ensure_local_bin xray\n`}ensure_local_bin sing-box\n` : ""}
-${opts.pinnedXray && !opts.isolatedEntry ? "ensure_local_bin sing-box\n" : ""}
-${skipRathole ? "" : "command -v rathole >/dev/null\n"}
+${opts.isolatedEntry ? `${opts.pinnedXray || !wantXray ? "" : "ensure_local_bin xray\n"}ensure_local_bin sing-box\n` : ""}${opts.pinnedXray && !opts.isolatedEntry ? "ensure_local_bin sing-box\n" : ""}`
+    : ""
+}${skipRathole ? "" : "command -v rathole >/dev/null\n"}
 command -v sing-box >/dev/null
 ${wantXray && !opts.pinnedXray ? "command -v xray >/dev/null" : ""}
 ${wantNginx ? "command -v nginx >/dev/null" : ""}

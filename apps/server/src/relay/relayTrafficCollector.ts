@@ -411,13 +411,16 @@ export function buildExitStatsProbeScript(opts: {
 }): string {
   const ports = opts.statsPorts ?? { ...RELAY_STATS_PORTS };
   const sec = shSingleQuote(opts.statsSecret);
-  const xrayCmd =
+  const xrayBinSetup =
     opts.xrayBin != null
-      ? `xray_bin=${shSingleQuote(opts.xrayBin)}; if [ ! -x "$xray_bin" ]; then xray_bin=/usr/local/bin/xray; fi; "$xray_bin"`
-      : "/usr/local/bin/xray";
+      ? `xray_bin=${shSingleQuote(opts.xrayBin)}
+if [ ! -x "$xray_bin" ]; then xray_bin=/usr/local/bin/xray; fi`
+      : "";
+  const xrayCmd = opts.xrayBin != null ? `"$xray_bin"` : "/usr/local/bin/xray";
   const lines = [
     "#!/bin/bash",
     "set +e",
+    ...(xrayBinSetup ? [xrayBinSetup] : []),
     `echo "===SECTION:hy2_traffic==="`,
     `curl -sS -m 3 -H "Authorization: "${sec} "http://127.0.0.1:${ports.hy2}/traffic?clear=1" 2>/dev/null || true`,
     "echo",

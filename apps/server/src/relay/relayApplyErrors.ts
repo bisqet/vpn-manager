@@ -70,9 +70,17 @@ function truncateErrorTail(text: string, maxLen: number): string {
   let tailBudget = maxLen - ellipsis.length;
   if (tailBudget < 1) return text.slice(-maxLen);
   let start = text.length - tailBudget;
-  const nextLine = text.indexOf("\n", start);
-  if (nextLine !== -1 && nextLine > start) {
-    start = nextLine + 1;
+  if (start > 0 && text[start - 1]! === "\n") {
+    // cut already begins at a line boundary
+  } else {
+    const nextLine = text.indexOf("\n", start);
+    if (nextLine !== -1 && nextLine > start) {
+      const lineAligned = nextLine + 1;
+      const dropped = lineAligned - start;
+      if (dropped <= Math.floor(tailBudget / 2)) {
+        start = lineAligned;
+      }
+    }
   }
   let tail = text.slice(start);
   if (ellipsis.length + tail.length > maxLen) {

@@ -11,6 +11,7 @@ import {
   deleteCdnEndpoint,
   getCdnEndpointRow,
   listCdnEndpointRows,
+  ensureCdnEndpointVlessenc,
   patchCdnEndpoint,
 } from "../cdnEndpoints/db";
 import { toCdnEndpointDto } from "../cdnEndpoints/dto";
@@ -86,8 +87,9 @@ export function cdnEndpointsRoutes(db: Database, opts: CdnEndpointsRoutesOptions
   app.post("/:id/configure-origin", async (c) => {
     const id = parseId(c.req.param("id"));
     if (id === null) return c.json({ error: "invalid id" }, 400);
-    const row = getCdnEndpointRow(db, id);
+    let row = getCdnEndpointRow(db, id);
     if (!row) return c.json({ error: "not found" }, 404);
+    row = ensureCdnEndpointVlessenc(db, id) ?? row;
 
     const profile = db
       .query<
@@ -138,7 +140,7 @@ export function cdnEndpointsRoutes(db: Database, opts: CdnEndpointsRoutesOptions
       port: endpoint.port,
       user: profile.ssh_user,
       password,
-      timeoutMs: 120_000,
+      timeoutMs: 300_000,
       remoteScript: plan.script,
     });
     steps.push({

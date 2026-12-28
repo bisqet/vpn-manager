@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { createPublicKey, createPrivateKey } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
@@ -31,7 +32,14 @@ import {
   renderPinnedXrayInstallBlock,
 } from "./relayXrayBinary";
 import { buildExitStatsProbeScript } from "./relayTrafficCollector";
-import { ensureCdnFallbackSecrets } from "./cdnFallback/secrets";
+import { ensureCdnFallbackSecrets, hasUsableCdnVlessenc } from "./cdnFallback/secrets";
+import { migrate } from "../db/migrate";
+import { attachFieldCodec } from "../db/fieldCodec";
+import { createCdnEndpoint, ensureCdnEndpointVlessenc, patchCdnEndpoint } from "../cdnEndpoints/db";
+import { buildConfigureOriginScript } from "../cdnEndpoints/configureOrigin";
+import { encodeCdnEndpointSecretsForStorage, CDN_ENDPOINT_VLESS_DEC_COL } from "../cdnEndpoints/rowSecrets";
+import type { CdnEndpointRow } from "../cdnEndpoints/schema";
+import { mergeXrayOnChainObservabilityLog } from "../observability/onChainLogConfig";
 import { activeCdnFallback } from "./cdnFallback/schema";
 import { xrayCdnConfigPath } from "./cdnFallback/render";
 import { exitSidecarConfigPath } from "./relaySidecarAuth";
@@ -42,6 +50,70 @@ import { execSync } from "node:child_process";
 
 const XRAY_BIN = join(import.meta.dir, "../../../../tools/xray/xray");
 const HAS_XRAY_BIN = existsSync(XRAY_BIN);
+function vlessencPublicFromDecryption(decryption: string): string {
+  const seedB64 = decryption.split(".").pop()!;
+  const seed = Buffer.from(seedB64, "base64url");
+  const pkcs8Prefix = Buffer.from("302e020100300506032b656e04220420", "hex");
+  const priv = createPrivateKey({
+    key: Buffer.concat([pkcs8Prefix, seed]),
+    format: "der",
+    type: "pkcs8",
+  });
+  const pub = createPublicKey(priv).export({ format: "der", type: "spki" });
+  return Buffer.from(pub.subarray(pub.length - 32)).toString("base64url");
+}
+
+function runXrayConfigTests(opts: {
+  mode: EffectiveBackboneNetworkMode;
+  withBackboneTls: boolean;
+}): void {
+  test.skipIf(!HAS_XRAY_BIN && !process.env.CI)(
+    `isolated xray run -test (${opts.mode}${opts.withBackboneTls ? ", backbone TLS" : ""})`,
+    async () => {
+      if (process.env.CI && !HAS_XRAY_BIN) {
+        throw new Error("CI requires tools/xray/xray — run bun run download-xray");
+      }
+      const { config, ctx, secrets } = await isolatedPairFixture();
+      const plan = resolveTier2TlsPlan(config, ctx)!;
+      const baseConfig = opts.withBackboneTls ? withBackboneTlsAvailable(config, plan.domain) : config;
+      const certDir = mkdtempSync(join(tmpdir(), "vpn-certs-"));
+      const cert = join(certDir, "fullchain.pem");
+      const key = join(certDir, "key.pem");
+      const layout = backboneLayout(ctx);
+      const entryFiles = renderXrayTieredEntryFiles(baseConfig, secrets, ctx, {
+        effectiveBackboneMode: opts.mode,
+      });
+      const exitFiles = renderXrayTieredExitFiles(baseConfig, secrets, ctx, {
+        effectiveBackboneMode: opts.mode,
+      });
+      const entryCfg = substituteSelfSignedCerts(entryFiles[layout.xrayConfigPath]!, cert, key);
+      const routeCfg = entryFiles[layout.xrayActiveRoutingPath]!;
+      const exitCfg = substituteSelfSignedCerts(exitFiles[layout.xrayExitConfigPath]!, cert, key);
+      const work = mkdtempSync(join(tmpdir(), "vpn-xray-cwd-"));
+      const ep = join(work, "entry.json");
+      const rp = join(work, "route.json");
+      const xp = join(work, "exit.json");
+      writeFileSync(ep, entryCfg);
+      writeFileSync(rp, routeCfg);
+      writeFileSync(xp, exitCfg);
+      expect(
+        spawnSync(XRAY_BIN, ["run", "-test", "-c", ep, "-c", rp], { encoding: "utf8", cwd: work }).status,
+      ).toBe(0);
+      expect(spawnSync(XRAY_BIN, ["run", "-test", "-c", xp], { encoding: "utf8", cwd: work }).status).toBe(0);
+
+      const sidecarPath = exitSidecarConfigPath(ctx, "xrayExit", "json");
+      const sidecarFile = renderExitRelayFiles(baseConfig, secrets, undefined, ctx).files[sidecarPath];
+      expect(sidecarFile).toBeDefined();
+      const sp = join(work, "sidecar.json");
+      writeFileSync(sp, substituteSelfSignedCerts(sidecarFile!, cert, key));
+      expect(spawnSync(XRAY_BIN, ["run", "-test", "-c", sp], { encoding: "utf8", cwd: work }).status).toBe(0);
+      expect(readdirSync(work)).not.toContain("-");
+
+      rmSync(work, { recursive: true, force: true });
+      rmSync(certDir, { recursive: true, force: true });
+    },
+  );
+}
 
 function assertBashSyntax(script: string): void {
   const r = spawnSync("bash", ["-n"], { input: script, encoding: "utf8" });
@@ -287,7 +359,8 @@ describe("isolated relay pinned xray", () => {
     expect(legacy).toContain("/usr/local/bin/xray api statsquery");
     expect(legacy).not.toContain("xray_bin=");
     const pinned = buildExitStatsProbeScript({ statsSecret: "sec", xrayBin: RELAY_XRAY_BIN });
-    expect(pinned).toContain(RELAY_XRAY_BIN);
+    expect(pinned.indexOf(`xray_bin='${RELAY_XRAY_BIN}'`)).toBeLessThan(pinned.indexOf("api statsquery"));
+    expect(pinned).toContain('"$xray_bin" api statsquery');
     expect(pinned).toContain("xray_bin=/usr/local/bin/xray; fi");
   });
 
@@ -310,6 +383,200 @@ describe("isolated relay pinned xray", () => {
     });
     expect(phase).toContain("line2");
     expect(phase.split("\n").filter((l) => l === "line1").length).toBe(1);
+
+    const lineStart = `${"a".repeat(1400)}\nLINE-AT-CUT\n${"b".repeat(200)}`;
+    const cut = trimApplyErrorOutput(lineStart, "");
+    expect(cut).toContain("LINE-AT-CUT");
+    const idx = cut.indexOf("LINE-AT-CUT");
+    expect(idx).toBe(cut.lastIndexOf("LINE-AT-CUT"));
+    if (idx > 0) {
+      expect(cut[idx - 1]).toBe("\n");
+    }
+  });
+
+  test("on-chain xray log paths use stdout not dash file", () => {
+    const merged = mergeXrayOnChainObservabilityLog({ log: { access: "-", error: "-" } });
+    expect((merged.log as { access: string }).access).toBe("");
+    expect((merged.log as { error: string }).error).toBe("");
+  });
+
+  test("legacy core bins install matches master layout apart from xray version", () => {
+    const script = renderCoreBinsInstallScript({ dockerE2e: false, cdnPrereqs: { installXray: true } });
+    expect(script).not.toContain("ensure_local_bin");
+    expect(script).toContain(`v${RELAY_XRAY_VERSION}/Xray-linux`);
+    expect(script.indexOf("command -v rathole >/dev/null")).toBeLessThan(script.indexOf("command -v sing-box >/dev/null"));
+    expect(script.indexOf("command -v sing-box >/dev/null")).toBeLessThan(script.indexOf("command -v xray >/dev/null"));
+  });
+
+  test("ensureCdnFallbackSecrets independent vlessenc pairs", async () => {
+    const secrets = await generateRelayPairSecrets();
+    const base = {
+      ...secrets,
+      exitXrayVlessencDecryption: undefined,
+      exitXrayVlessencEncryption: undefined,
+      cdnEdgeTokenHex: "aa".repeat(16),
+      cdnVlessencServerDecryption: undefined,
+      cdnVlessencClientEncryption: undefined,
+    };
+    const gen = ensureCdnFallbackSecrets(base);
+    expect(gen.generated).toBe(true);
+    expect(gen.secrets.cdnEdgeTokenHex).toBe(base.cdnEdgeTokenHex);
+    const dec = gen.secrets.cdnVlessencServerDecryption!;
+    const enc = gen.secrets.cdnVlessencClientEncryption!;
+    expect(hasUsableCdnVlessenc(dec, enc)).toBe(true);
+    expect(enc.split(".").pop()).toBe(vlessencPublicFromDecryption(dec));
+
+    const usable = {
+      ...base,
+      cdnVlessencServerDecryption: dec,
+      cdnVlessencClientEncryption: enc,
+    };
+    expect(ensureCdnFallbackSecrets(usable).generated).toBe(false);
+
+    const broken = ensureCdnFallbackSecrets({
+      ...usable,
+      cdnVlessencServerDecryption: "mlkem768x25519plus.native.600s:bad",
+      cdnVlessencClientEncryption: enc,
+    });
+    expect(broken.generated).toBe(true);
+    expect(hasUsableCdnVlessenc(broken.secrets.cdnVlessencServerDecryption, broken.secrets.cdnVlessencClientEncryption)).toBe(
+      true,
+    );
+  });
+
+  test("cdn endpoint vlessenc create, patch, and repair", () => {
+    const db = new Database(":memory:");
+    const masterKey = new Uint8Array(32).fill(9);
+    attachFieldCodec(db, masterKey);
+    migrate(db);
+    db.run(
+      `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+       VALUES ('o', '203.0.113.9', 22, 'root', X'', X'')`,
+    );
+    const row = createCdnEndpoint(db, {
+      label: "edge",
+      provider: "custom",
+      originProfileId: 1,
+      deliveryDomain: "cdn.example.test",
+      vlessencEnabled: true,
+    });
+    const dec = row.vlessenc_server_decryption;
+    const enc = row.vlessenc_client_encryption;
+    expect(hasUsableCdnVlessenc(dec, enc)).toBe(true);
+    expect(enc.split(".").pop()).toBe(vlessencPublicFromDecryption(dec));
+
+    const rawCol = db
+      .query<Record<string, string>, [number]>(`SELECT ${CDN_ENDPOINT_VLESS_DEC_COL} AS dec FROM cdn_endpoints WHERE id = ?`)
+      .get(row.id)!;
+    expect(rawCol.dec).not.toBe(dec);
+
+    const noEnc = patchCdnEndpoint(db, row.id, { vlessencEnabled: false });
+    expect(noEnc!.vlessenc_enabled).toBeFalsy();
+    const enabled = patchCdnEndpoint(db, row.id, { vlessencEnabled: true });
+    expect(hasUsableCdnVlessenc(enabled!.vlessenc_server_decryption, enabled!.vlessenc_client_encryption)).toBe(true);
+
+    const stored = encodeCdnEndpointSecretsForStorage(db, {
+      edgeTokenHex: row.edge_token_hex,
+      vlessencServerDecryption: "mlkem768x25519plus.native.600s:broken",
+    });
+    db.query(`UPDATE cdn_endpoints SET ${CDN_ENDPOINT_VLESS_DEC_COL} = ?, vlessenc_client_encryption = ? WHERE id = ?`).run(
+      stored[CDN_ENDPOINT_VLESS_DEC_COL as keyof typeof stored],
+      "mlkem768x25519plus.native.0rtt:broken",
+      row.id,
+    );
+    const repaired = ensureCdnEndpointVlessenc(db, row.id)!;
+    expect(hasUsableCdnVlessenc(repaired.vlessenc_server_decryption, repaired.vlessenc_client_encryption)).toBe(true);
+  });
+
+  test("configure-origin script uses pinned xray and passes bash -n without vlessenc", () => {
+    const db = new Database(":memory:");
+    attachFieldCodec(db, new Uint8Array(32).fill(9));
+    migrate(db);
+    db.run(
+      `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+       VALUES ('o', '203.0.113.9', 22, 'root', X'', X'')`,
+    );
+    const row = createCdnEndpoint(db, {
+      label: "edge",
+      provider: "custom",
+      originProfileId: 1,
+      deliveryDomain: "cdn.example.test",
+      vlessencEnabled: false,
+    });
+    const secrets = {
+      cdnEdgeTokenHex: row.edge_token_hex,
+      cdnVlessencServerDecryption: "",
+      cdnVlessencClientEncryption: "",
+    } as import("./types").RelayPairSecrets;
+    const script = buildConfigureOriginScript(
+      row as CdnEndpointRow,
+      secrets,
+      { ipv4: "203.0.113.9", wanInterface: "eth0" },
+    );
+    expect(script).toContain(RELAY_XRAY_BIN);
+    expect(script).toContain("run -test");
+    assertBashSyntax(script);
+  });
+
+  test("watchdog verify_live_rules accepts free ladder mapping from lsrules JSON", () => {
+    const dir = mkdtempSync(join(tmpdir(), "vpn-wd-"));
+    const fakeXray = join(dir, "fake-xray.sh");
+    const ladder = {
+      tiers: ["free3-hy2", "tier5-reverse", "tier1-reality"],
+      forwardInboundTags: ["fwd-subs"],
+    };
+    writeFileSync(join(dir, "backbone-ladder.json"), JSON.stringify(ladder));
+    const lsrulesPath = join(dir, "lsrules.json");
+    writeFileSync(
+      lsrulesPath,
+      JSON.stringify({
+        rules: [
+          { ruleTag: "probe-tier3", tag: "free3-hy2" },
+          { ruleTag: "probe-tier5", tag: "tier5-reverse" },
+          { ruleTag: "probe-tier1", tag: "tier1-reality" },
+          { ruleTag: "active-probe-route", tag: "free3-hy2" },
+          { ruleTag: "active-backbone", tag: "free3-hy2" },
+        ],
+      }),
+    );
+    writeFileSync(
+      fakeXray,
+      `#!/bin/sh
+if [ "$1" = "api" ] && [ "$2" = "lsrules" ]; then
+  cat '${lsrulesPath}'
+  exit 0
+fi
+exit 0
+`,
+      { mode: 0o755 },
+    );
+    const py = `
+import json, os, sys
+os.environ["ETC_DIR"] = ${JSON.stringify(dir)}
+os.environ["STATE_DIR"] = ${JSON.stringify(join(dir, "state"))}
+os.environ["XRAY_BIN"] = ${JSON.stringify(fakeXray)}
+sys.path.insert(0, ${JSON.stringify(join(import.meta.dir, "xrayTieredBackbone"))})
+import watchdog
+doc = json.load(open(os.path.join(os.environ["ETC_DIR"], "backbone-ladder.json")))
+assert watchdog.verify_live_rules("free3-hy2", doc) is True
+swaps = []
+def no_probe(*a, **k):
+    return None
+def track_swap(tier, doc, reason):
+    swaps.append(tier)
+    return "mock"
+watchdog.probe_candidates_parallel = no_probe
+watchdog.hot_swap_tier = track_swap
+st = {"active_tier": "tier5-reverse", "tier_stats": {}}
+winner, _ = watchdog.run_failover(st, doc, "test", exclude="tier5-reverse", regime_doc={"regime": "FREE_PREFERRED"})
+assert winner == "tier5-reverse"
+assert "tier6-cdn" not in swaps
+`;
+    const r = spawnSync("python3", ["-c", py], { encoding: "utf8" });
+    if (r.status !== 0) {
+      throw new Error(r.stderr || r.stdout);
+    }
+    rmSync(dir, { recursive: true, force: true });
   });
 
   test("pinned install block: reuse existing binary", () => {
@@ -326,104 +593,99 @@ describe("isolated relay pinned xray", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  test("pinned install sandbox: fresh install, checksum failure cleans temp", () => {
-    const dir = mkdtempSync(join(tmpdir(), "vpn-xray-sandbox-"));
-    const bin = join(dir, "xray");
-    const stubZip = join(dir, "stub.zip");
-    writeFileSync(stubZip, "not-a-zip");
+  test("pinned install sandbox: curl -o, stub unzip, TMPDIR cleanup", () => {
+    const sandbox = mkdtempSync(join(tmpdir(), "vpn-xray-sandbox-"));
+    const bin = join(sandbox, "xray");
+    const tools = join(sandbox, "tools");
+    const tmpHome = join(sandbox, "tmp");
+    mkdirSync(tools, { recursive: true });
+    mkdirSync(tmpHome, { recursive: true });
+    writeFileSync(join(sandbox, "stub.zip"), "zip-bytes");
 
-    function writeStubSha(failChecksum: boolean) {
-      const body = failChecksum
-        ? `if [ "$1" = "-c" ]; then echo "sha256sum: mismatch" >&2; exit 1; fi`
-        : `if [ "$1" = "-c" ]; then exit 0; fi`;
-      writeFileSync(
-        join(dir, "sha256sum"),
-        `#!/bin/sh\n${body}\nexec /usr/bin/sha256sum "$@"\n`,
-        { mode: 0o755 },
-      );
-    }
-
+    const fakeXraySrc = join(sandbox, "fake-xray-bin");
     writeFileSync(
-      join(dir, "curl"),
-      `#!/bin/sh\ncp '${stubZip}' "$3"\n`,
+      fakeXraySrc,
+      `#!/bin/sh\necho 'Xray ${RELAY_XRAY_VERSION} Custom'\n`,
       { mode: 0o755 },
     );
-    writeStubSha(true);
-    const failScript = `set -euo pipefail
+
+    writeFileSync(
+      join(tools, "curl"),
+      `#!/bin/sh
+out=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "-o" ]; then out="$2"; shift 2; continue; fi
+  shift
+done
+cp '${join(sandbox, "stub.zip")}' "$out"
+`,
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      join(tools, "sha256sum"),
+      `#!/bin/sh
+if [ "$1" = "-c" ]; then
+  echo "sha256sum: mock.zip: FAILED" >&2
+  echo "sha256sum: WARNING: 1 computed checksum did NOT match" >&2
+  exit 1
+fi
+exec /usr/bin/sha256sum "$@"
+`,
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      join(tools, "unzip"),
+      `#!/bin/sh
+dest=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "-d" ]; then dest="$2"; shift 2; continue; fi
+  shift
+done
+mkdir -p "$dest"
+cp '${fakeXraySrc}' "$dest/xray"
+chmod +x "$dest/xray"
+`,
+      { mode: 0o755 },
+    );
+
+    const runInSandbox = (expectOk: boolean) => {
+      const script = `set -euo pipefail
 arch=x86_64
-export PATH="${dir}:$PATH"
+export PATH="${tools}:$PATH"
+export TMPDIR="${tmpHome}"
+mkdir -p "$TMPDIR"
 ${renderPinnedXrayInstallBlock({ binPath: bin })}
 `;
-    expect(spawnSync("bash", ["-c", failScript], { encoding: "utf8" }).status).not.toBe(0);
-    expect(existsSync(bin)).toBe(false);
+      const r = spawnSync("bash", ["-c", script], { encoding: "utf8", cwd: sandbox });
+      if (expectOk) {
+        if (r.status !== 0) throw new Error(r.stderr || r.stdout);
+        expect(existsSync(bin)).toBe(true);
+      } else {
+        expect(r.status).not.toBe(0);
+        expect((r.stderr || r.stdout).toLowerCase()).toContain("checksum");
+        expect(existsSync(bin)).toBe(false);
+      }
+      const leftover = readdirSync(tmpHome).filter((n) => n.startsWith("tmp."));
+      expect(leftover).toEqual([]);
+    };
 
-    const fakeXrayDir = mkdtempSync(join(tmpdir(), "vpn-xray-fake-"));
-    const fakeXray = join(fakeXrayDir, "xray");
+    runInSandbox(false);
     writeFileSync(
-      fakeXray,
-      `#!/bin/sh\necho 'Xray ${RELAY_XRAY_VERSION} ok'\n`,
+      join(tools, "sha256sum"),
+      `#!/bin/sh
+if [ "$1" = "-c" ]; then exit 0; fi
+exec /usr/bin/sha256sum "$@"
+`,
       { mode: 0o755 },
     );
-    const zipPath = join(dir, "good.zip");
-    spawnSync("bash", ["-c", `cd '${fakeXrayDir}' && zip -q '${zipPath}' xray`]);
-    writeStubSha(false);
-    writeFileSync(
-      join(dir, "unzip"),
-      `#!/bin/sh\nout="$5"\nmkdir -p "$out"\ncp '${fakeXray}' "$out/xray"\nchmod +x "$out/xray"\n`,
-      { mode: 0o755 },
-    );
-    writeFileSync(join(dir, "curl"), `#!/bin/sh\ncp '${zipPath}' "$3"\n`, { mode: 0o755 });
-    const okScript = `set -euo pipefail
-arch=x86_64
-export PATH="${dir}:$PATH"
-${renderPinnedXrayInstallBlock({ binPath: bin })}
-`;
-    const ok = spawnSync("bash", ["-c", okScript], { encoding: "utf8" });
-    if (ok.status !== 0) {
-      throw new Error(ok.stderr || ok.stdout);
-    }
-    rmSync(dir, { recursive: true, force: true });
-    rmSync(fakeXrayDir, { recursive: true, force: true });
+    runInSandbox(true);
+    rmSync(sandbox, { recursive: true, force: true });
   });
 
   const modes: EffectiveBackboneNetworkMode[] = ["censored", "free", "auto"];
-
   for (const mode of modes) {
-    test.skipIf(!HAS_XRAY_BIN)(`isolated xray run -test (${mode}, no backbone TLS)`, async () => {
-      const { config, ctx, secrets } = await isolatedPairFixture();
-      const certDir = mkdtempSync(join(tmpdir(), "vpn-certs-"));
-      const cert = join(certDir, "fullchain.pem");
-      const key = join(certDir, "key.pem");
-      const layout = backboneLayout(ctx);
-      const entryFiles = renderXrayTieredEntryFiles(config, secrets, ctx, { effectiveBackboneMode: mode });
-      const exitFiles = renderXrayTieredExitFiles(config, secrets, ctx, { effectiveBackboneMode: mode });
-      const entryCfg = substituteSelfSignedCerts(
-        entryFiles[layout.xrayConfigPath]!,
-        cert,
-        key,
-      );
-      const routeCfg = entryFiles[layout.xrayActiveRoutingPath]!;
-      const exitCfg = substituteSelfSignedCerts(exitFiles[layout.xrayExitConfigPath]!, cert, key);
-      const tmp = mkdtempSync(join(tmpdir(), "vpn-xray-test-"));
-      const ep = join(tmp, "entry.json");
-      const rp = join(tmp, "route.json");
-      const xp = join(tmp, "exit.json");
-      writeFileSync(ep, entryCfg);
-      writeFileSync(rp, routeCfg);
-      writeFileSync(xp, exitCfg);
-      expect(spawnSync(XRAY_BIN, ["run", "-test", "-c", ep, "-c", rp], { encoding: "utf8" }).status).toBe(0);
-      expect(spawnSync(XRAY_BIN, ["run", "-test", "-c", xp], { encoding: "utf8" }).status).toBe(0);
-
-      const sidecarPath = exitSidecarConfigPath(ctx, "xrayExit", "json");
-      const sidecarFile = renderExitRelayFiles(config, secrets, undefined, ctx).files[sidecarPath];
-      if (sidecarFile) {
-        const sp = join(tmp, "sidecar.json");
-        writeFileSync(sp, substituteSelfSignedCerts(sidecarFile, cert, key));
-        expect(spawnSync(XRAY_BIN, ["run", "-test", "-c", sp], { encoding: "utf8" }).status).toBe(0);
-      }
-      rmSync(tmp, { recursive: true, force: true });
-      rmSync(certDir, { recursive: true, force: true });
-    });
+    runXrayConfigTests({ mode, withBackboneTls: false });
+    runXrayConfigTests({ mode, withBackboneTls: true });
   }
 
   test.skipIf(!HAS_XRAY_BIN)("isolated CDN xray config passes run -test with vlessenc", async () => {
