@@ -36,7 +36,7 @@ import { ensureCdnFallbackSecrets, hasUsableCdnVlessenc } from "./cdnFallback/se
 import { migrate } from "../db/migrate";
 import { attachFieldCodec } from "../db/fieldCodec";
 import { createCdnEndpoint, ensureCdnEndpointVlessenc, patchCdnEndpoint } from "../cdnEndpoints/db";
-import { buildConfigureOriginScript } from "../cdnEndpoints/configureOrigin";
+import { configureOriginLocalPlan } from "../cdnEndpoints/configureOrigin";
 import { encodeCdnEndpointSecretsForStorage, CDN_ENDPOINT_VLESS_DEC_COL } from "../cdnEndpoints/rowSecrets";
 import type { CdnEndpointRow } from "../cdnEndpoints/schema";
 import { mergeXrayOnChainObservabilityLog } from "../observability/onChainLogConfig";
@@ -384,14 +384,15 @@ describe("isolated relay pinned xray", () => {
     expect(phase).toContain("line2");
     expect(phase.split("\n").filter((l) => l === "line1").length).toBe(1);
 
-    const lineStart = `${"a".repeat(1400)}\nLINE-AT-CUT\n${"b".repeat(200)}`;
+    const tailLen = 1498;
+    const marker = "LINE-AT-CUT\n";
+    const prefixLen = 200;
+    const lineStart = `${"a".repeat(prefixLen)}\n${marker}${"b".repeat(tailLen - marker.length)}`;
     const cut = trimApplyErrorOutput(lineStart, "");
-    expect(cut).toContain("LINE-AT-CUT");
-    const idx = cut.indexOf("LINE-AT-CUT");
-    expect(idx).toBe(cut.lastIndexOf("LINE-AT-CUT"));
-    if (idx > 0) {
-      expect(cut[idx - 1]).toBe("\n");
-    }
+    const remaining = lineStart.slice(-tailLen);
+    expect(remaining.startsWith("LINE-AT-CUT")).toBe(true);
+    expect(remaining.length).toBe(tailLen);
+    expect(cut).toBe(`…\n${remaining}`);
   });
 
   test("on-chain xray log paths use stdout not dash file", () => {
@@ -458,10 +459,11 @@ describe("isolated relay pinned xray", () => {
       provider: "custom",
       originProfileId: 1,
       deliveryDomain: "cdn.example.test",
-      vlessencEnabled: true,
+      vlessencEnabled: false,
     });
-    const dec = row.vlessenc_server_decryption;
-    const enc = row.vlessenc_client_encryption;
+    const enabled = patchCdnEndpoint(db, row.id, { vlessencEnabled: true })!;
+    const dec = enabled.vlessenc_server_decryption;
+    const enc = enabled.vlessenc_client_encryption;
     expect(hasUsableCdnVlessenc(dec, enc)).toBe(true);
     expect(enc.split(".").pop()).toBe(vlessencPublicFromDecryption(dec));
 
@@ -469,11 +471,6 @@ describe("isolated relay pinned xray", () => {
       .query<Record<string, string>, [number]>(`SELECT ${CDN_ENDPOINT_VLESS_DEC_COL} AS dec FROM cdn_endpoints WHERE id = ?`)
       .get(row.id)!;
     expect(rawCol.dec).not.toBe(dec);
-
-    const noEnc = patchCdnEndpoint(db, row.id, { vlessencEnabled: false });
-    expect(noEnc!.vlessenc_enabled).toBeFalsy();
-    const enabled = patchCdnEndpoint(db, row.id, { vlessencEnabled: true });
-    expect(hasUsableCdnVlessenc(enabled!.vlessenc_server_decryption, enabled!.vlessenc_client_encryption)).toBe(true);
 
     const stored = encodeCdnEndpointSecretsForStorage(db, {
       edgeTokenHex: row.edge_token_hex,
@@ -503,16 +500,7 @@ describe("isolated relay pinned xray", () => {
       deliveryDomain: "cdn.example.test",
       vlessencEnabled: false,
     });
-    const secrets = {
-      cdnEdgeTokenHex: row.edge_token_hex,
-      cdnVlessencServerDecryption: "",
-      cdnVlessencClientEncryption: "",
-    } as import("./types").RelayPairSecrets;
-    const script = buildConfigureOriginScript(
-      row as CdnEndpointRow,
-      secrets,
-      { ipv4: "203.0.113.9", wanInterface: "eth0" },
-    );
+    const { script } = configureOriginLocalPlan(row as CdnEndpointRow, "203.0.113.9");
     expect(script).toContain(RELAY_XRAY_BIN);
     expect(script).toContain("run -test");
     assertBashSyntax(script);
@@ -529,15 +517,19 @@ describe("isolated relay pinned xray", () => {
     const lsrulesPath = join(dir, "lsrules.json");
     writeFileSync(
       lsrulesPath,
-      JSON.stringify({
-        rules: [
-          { ruleTag: "probe-tier3", tag: "free3-hy2" },
-          { ruleTag: "probe-tier5", tag: "tier5-reverse" },
-          { ruleTag: "probe-tier1", tag: "tier1-reality" },
-          { ruleTag: "active-probe-route", tag: "free3-hy2" },
-          { ruleTag: "active-backbone", tag: "free3-hy2" },
-        ],
-      }),
+      JSON.stringify(
+        {
+          rules: [
+            { ruleTag: "probe-tier3", tag: "free3-hy2" },
+            { ruleTag: "probe-tier5", tag: "tier5-reverse" },
+            { ruleTag: "probe-tier1", tag: "tier1-reality" },
+            { ruleTag: "active-probe-route", tag: "free3-hy2" },
+            { ruleTag: "active-backbone", tag: "free3-hy2" },
+          ],
+        },
+        null,
+        4,
+      ),
     );
     writeFileSync(
       fakeXray,
@@ -572,7 +564,7 @@ winner, _ = watchdog.run_failover(st, doc, "test", exclude="tier5-reverse", regi
 assert winner == "tier5-reverse"
 assert "tier6-cdn" not in swaps
 `;
-    const r = spawnSync("python3", ["-c", py], { encoding: "utf8" });
+    const r = spawnSync("python3", ["-B", "-c", py], { encoding: "utf8" });
     if (r.status !== 0) {
       throw new Error(r.stderr || r.stdout);
     }

@@ -633,6 +633,9 @@ def startup_reconcile(st: dict[str, Any], doc: dict[str, Any]) -> None:
             }
         )
         st["open_outage_started_at"] = None
+    log_event({"type": "tier_switch", "from_tier": active, "to_tier": active, "reason": "startup", "method": method})
+
+
 def main() -> int:
     os.makedirs(STATE_DIR, exist_ok=True)
     doc = load_ladder()
@@ -656,8 +659,13 @@ def main() -> int:
         if os.path.isfile(ACTIVE_PATH):
             active = open(ACTIVE_PATH, encoding="utf-8").read().strip() or active
         if active not in tiers:
+            stale = active
             active = primary
             st["active_tier"] = active
+            hot_swap_tier(primary, doc, f"ladder_reconcile: {stale} not in ladder")
+            if os.path.isfile(ACTIVE_PATH):
+                active = open(ACTIVE_PATH, encoding="utf-8").read().strip() or active
+                st["active_tier"] = active
 
         if active == CDN_TIER:
             st["recovery_elapsed_s"] = st.get("recovery_elapsed_s", 0) + INTERVAL_S
