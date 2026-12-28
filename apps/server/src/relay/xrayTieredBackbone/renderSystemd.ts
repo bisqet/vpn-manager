@@ -14,7 +14,11 @@ ${body.trim()}
 `;
 }
 
-function watchdogEnvironment(layout: ReturnType<typeof backboneLayout>, ctx: RelayRenderContext): string {
+function watchdogEnvironment(
+  layout: ReturnType<typeof backboneLayout>,
+  ctx: RelayRenderContext,
+  opts?: { xrayBin?: string; pinnedXray?: boolean },
+): string {
   const tierProbeBase = layout.tierProbePorts[1] ?? 18082;
   const probeEntries = Object.entries(layout.tierProbePorts).sort(
     ([a], [b]) => Number(a) - Number(b),
@@ -43,17 +47,20 @@ Environment=XRAY_API_SERVER=${layout.xrayApiServer}
 Environment=BACKBONE_ACTIVE_PROBE_PORT=${layout.activeProbePort}
 Environment=BACKBONE_TIER_PROBE_BASE=${tierProbeBase}
 ${customProbeEnv}Environment=BACKBONE_UNIT=${layout.backboneUnit}
-`;
+${opts?.pinnedXray && opts.xrayBin ? `Environment=XRAY_BIN=${opts.xrayBin}\n` : ""}`;
 }
 
-export function renderXrayTieredExitSystemdUnits(ctx: RelayRenderContext): Record<string, string> {
+export function renderXrayTieredExitSystemdUnits(
+  ctx: RelayRenderContext,
+  xrayBin = "/usr/local/bin/xray",
+): Record<string, string> {
   const layout = backboneLayout(ctx);
   return {
     [`${SYSTEMD}/${layout.xrayExitUnit}`]: unitAfterNetwork(
       "vpn-manager Xray multiplex backbone (exit)",
       `[Service]
 Type=simple
-ExecStart=/usr/local/bin/xray run -c ${layout.xrayExitConfigPath}
+ExecStart=${xrayBin} run -c ${layout.xrayExitConfigPath}
 Restart=on-failure
 RestartSec=3
 AmbientCapabilities=CAP_NET_BIND_SERVICE
@@ -76,14 +83,18 @@ WantedBy=multi-user.target
   };
 }
 
-export function renderXrayTieredSystemdUnits(ctx: RelayRenderContext): Record<string, string> {
+export function renderXrayTieredSystemdUnits(
+  ctx: RelayRenderContext,
+  opts?: { xrayBin?: string; pinnedXray?: boolean },
+): Record<string, string> {
   const layout = backboneLayout(ctx);
+  const xrayBin = opts?.xrayBin ?? "/usr/local/bin/xray";
   return {
     [`${SYSTEMD}/${layout.backboneUnit}`]: unitAfterNetwork(
       "vpn-manager Xray multiplex backbone",
       `[Service]
 Type=simple
-ExecStart=/usr/local/bin/xray run -c ${layout.xrayConfigPath} -c ${layout.xrayActiveRoutingPath}
+ExecStart=${xrayBin} run -c ${layout.xrayConfigPath} -c ${layout.xrayActiveRoutingPath}
 Restart=on-failure
 RestartSec=3
 AmbientCapabilities=CAP_NET_BIND_SERVICE
@@ -106,7 +117,7 @@ WantedBy=multi-user.target
       "vpn-manager passive backbone tier watchdog",
       `[Service]
 Type=simple
-${watchdogEnvironment(layout, ctx)}ExecStart=/usr/bin/python3 ${WATCHDOG_SCRIPT_PATH}
+${watchdogEnvironment(layout, ctx, opts)}ExecStart=/usr/bin/python3 ${WATCHDOG_SCRIPT_PATH}
 Restart=always
 RestartSec=5
 [Install]

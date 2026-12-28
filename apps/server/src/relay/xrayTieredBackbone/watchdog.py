@@ -481,6 +481,21 @@ def write_active_routing_file(active_tier: str, doc: dict[str, Any]) -> None:
     os.replace(tmp, ACTIVE_ROUTING_CONFIG)
 
 
+def _ingest_lsrules_obj(rules: dict[str, str], obj: Any) -> None:
+    if not isinstance(obj, dict):
+        return
+    if obj.get("ruleTag"):
+        tag = str(obj["ruleTag"])
+        outbound = obj.get("tag") or obj.get("outboundTag")
+        if outbound:
+            rules[tag] = str(outbound)
+        return
+    inner = obj.get("rules")
+    if isinstance(inner, list):
+        for row in inner:
+            _ingest_lsrules_obj(rules, row)
+
+
 def xray_lsrules_map() -> dict[str, str]:
     proc = subprocess.run(
         [XRAY_BIN, "api", "lsrules", f"--server={API_SERVER}"],
@@ -492,17 +507,24 @@ def xray_lsrules_map() -> dict[str, str]:
     rules: dict[str, str] = {}
     if proc.returncode != 0:
         return rules
-    for line in (proc.stdout or "").splitlines():
+    stdout = (proc.stdout or "").strip()
+    if stdout:
+        try:
+            doc = json.loads(stdout)
+            _ingest_lsrules_obj(rules, doc)
+            if rules:
+                return rules
+        except json.JSONDecodeError:
+            pass
+    for line in stdout.splitlines():
         line = line.strip()
+        if not line:
+            continue
         try:
             obj = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if isinstance(obj, dict) and obj.get("ruleTag"):
-            tag = str(obj["ruleTag"])
-            outbound = obj.get("tag") or obj.get("outboundTag")
-            if outbound:
-                rules[tag] = str(outbound)
+        _ingest_lsrules_obj(rules, obj)
     return rules
 
 
@@ -516,8 +538,7 @@ def verify_live_rules(expected_active: str, doc: dict[str, Any]) -> bool:
             if n is None:
                 continue
             rule_tag = f"probe-tier{n}"
-            outbound = PROBE_RULE_MAP.get(rule_tag)
-            if outbound is not None and present.get(rule_tag) != outbound:
+            if present.get(rule_tag) != tier:
                 return False
         if present.get("active-probe-route") != expected_active:
             return False
@@ -577,8 +598,12 @@ def run_failover(
             next_regime = ar.latch_to_censored(regime_doc, time.time())
         hot_swap_tier(winner, doc, reason)
         return winner, next_regime
-    hot_swap_tier(CDN_TIER, doc, f"{reason}; all probeable failed -> blind CDN")
-    return CDN_TIER, next_regime
+    tiers = ladder_tiers(doc)
+    if CDN_TIER in tiers:
+        hot_swap_tier(CDN_TIER, doc, f"{reason}; all probeable failed -> blind CDN")
+        return CDN_TIER, next_regime
+    hold = exclude or state.get("active_tier") or primary_tier(doc)
+    return hold, next_regime
 
 
 def run_recovery_check(state: dict[str, Any], doc: dict[str, Any]) -> bool:
@@ -618,6 +643,9 @@ def main() -> int:
     active = st.get("active_tier", primary_tier(doc))
     if os.path.isfile(ACTIVE_PATH):
         active = open(ACTIVE_PATH, encoding="utf-8").read().strip() or active
+    tiers_boot = ladder_tiers(doc)
+    if active not in tiers_boot:
+        active = primary_tier(doc)
     st["active_tier"] = active
     startup_reconcile(st, doc)
 
@@ -630,6 +658,14 @@ def main() -> int:
         active = st.get("active_tier", primary)
         if os.path.isfile(ACTIVE_PATH):
             active = open(ACTIVE_PATH, encoding="utf-8").read().strip() or active
+        if active not in tiers:
+            stale = active
+            active = primary
+            st["active_tier"] = active
+            hot_swap_tier(primary, doc, f"ladder_reconcile: {stale} not in ladder")
+            if os.path.isfile(ACTIVE_PATH):
+                active = open(ACTIVE_PATH, encoding="utf-8").read().strip() or active
+                st["active_tier"] = active
 
         if active == CDN_TIER:
             st["recovery_elapsed_s"] = st.get("recovery_elapsed_s", 0) + INTERVAL_S
@@ -698,15 +734,16 @@ def main() -> int:
                     )
                     st["active_tier"] = switched
                     active = switched
-                    log_event(
-                        {
-                            "type": "tier_switch",
-                            "from_tier": prev_active,
-                            "to_tier": switched,
-                            "reason": "failover",
-                            "method": "watchdog",
-                        }
-                    )
+                    if switched != prev_active:
+                        log_event(
+                            {
+                                "type": "tier_switch",
+                                "from_tier": prev_active,
+                                "to_tier": switched,
+                                "reason": "failover",
+                                "method": "watchdog",
+                            }
+                        )
 
         if os.path.isfile(ACTIVE_PATH):
             file_tier = open(ACTIVE_PATH, encoding="utf-8").read().strip()
