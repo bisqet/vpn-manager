@@ -11,7 +11,8 @@ import { relayPairConfigSchema } from "./types";
 import {
   backboneLinkKey,
   backboneNamespace,
-  pairNamespace,
+  resolveIsolatedPaths,
+  type IsolatedPaths,
 } from "./isolation";
 import {
   allocatePortsForPair,
@@ -20,18 +21,64 @@ import {
 } from "./portAllocator";
 import { resolvePairEffectiveBackboneMode } from "./resolvePairBackboneMode";
 import {
+  allocationPurposeByPortKey,
   buildExternallyBusyFromSs,
+  buildOwnedForeignListenersMap,
   findFinalAllocationCollisions,
   formatPortCollisionError,
+  parseExitPortProbeStdout,
   parseSsListeningSockets,
   reconcileBusyPorts,
 } from "./portProbe";
 import { DEFAULT_RATHOLE_SERVICES } from "./defaults";
 import type { RelayPairConfig } from "./types";
 
-const SS_LISTEN_SCRIPT = `set -euo pipefail
+function shellSingleQuote(path: string): string {
+  return `'${path.replace(/'/g, `'\\''`)}'`;
+}
+
+/** `ss` listing; optional exit ownership markers when the pair already has allocations. */
+export function renderExitPortProbeScript(paths: IsolatedPaths, includeOwnershipEvidence: boolean): string {
+  const tier2Conf = shellSingleQuote(paths.nginxBackboneTier2Conf);
+  const caddyUnit = shellSingleQuote(paths.systemd.sidecarSelfsteal);
+  const ownershipBlock = includeOwnershipEvidence
+    ? `
+if pid="$(systemctl show -p MainPID --value ${caddyUnit} 2>/dev/null || true)"; then
+  if [ -n "$pid" ] && [ "$pid" -gt 0 ] 2>/dev/null; then
+    echo "OWN_CADDY_PID=$pid"
+  fi
+fi
+if [ -f ${tier2Conf} ]; then
+  while IFS= read -r line; do
+    case "$line" in
+      *listen*)
+        rest="\${line#*listen}"
+        rest="\${rest#[[:space:]]}"
+        if [ "\${rest#[[]}" != "$rest" ]; then
+          rest="\${rest#[[]}"
+          rest="\${rest#::]}"
+          rest="\${rest#[[:space:]]}"
+        fi
+        port="\${rest%%[[:space:]]*}"
+        port="\${port%;*}"
+        if [ -n "$port" ] && [ "$port" -eq "$port" ] 2>/dev/null; then
+          echo "OWN_TIER2_NGINX_PORT=$port"
+        fi
+        ;;
+    esac
+  done < ${tier2Conf}
+fi
+`
+    : "";
+  return `set -euo pipefail
 ss -H -tulnp 2>/dev/null || ss -H -tuln 2>/dev/null || true
-`;
+${ownershipBlock}`;
+}
+
+const SS_LISTEN_SCRIPT = renderExitPortProbeScript(
+  resolveIsolatedPaths(0, "exit", "bb-0-0"),
+  false,
+);
 
 export type RelayPairPortsApplyResult = {
   config: RelayPairConfig;
@@ -61,9 +108,10 @@ function rowsToOwnBoundPorts(
 async function readSsListeningStdout(
   sshExec: SshExecFn,
   target: ReturnType<typeof buildProfileSshTarget>,
+  remoteScript: string,
 ): Promise<string> {
   const res = await execSshWithMgmtTunnelFallback(sshExec, target, {
-    remoteScript: SS_LISTEN_SCRIPT,
+    remoteScript,
     timeoutMs: 60_000,
   });
   return res.stdout;
@@ -86,8 +134,6 @@ export async function ensureRelayPairPortsOnApply(opts: {
     exitProfileId: opts.exitProfileId,
     shareBackbone,
   });
-  const pairNs = pairNamespace(opts.relayPairId);
-
   const cdn = effectiveCdnFallback(opts.db, opts.config);
   const services = opts.config.ratholeServices ?? DEFAULT_RATHOLE_SERVICES;
   const yahoo = services.some((s) => s.name === "yahoo");
@@ -98,8 +144,11 @@ export async function ensureRelayPairPortsOnApply(opts: {
     ? rowsToOwnBoundPorts(opts.db, opts.relayPairId, opts.entryProfileId, "entry", bbKey, bbNs)
     : new Set<string>();
   const previousExitOwn = hadAllocated
-    ? rowsToOwnBoundPorts(opts.db, opts.relayPairId, opts.exitProfileId, "exit", bbKey, pairNs)
+    ? rowsToOwnBoundPorts(opts.db, opts.relayPairId, opts.exitProfileId, "exit", bbKey, bbNs)
     : new Set<string>();
+  const exitIsolatedPaths = resolveIsolatedPaths(opts.relayPairId, "exit", bbNs);
+  const exitProbeScript = renderExitPortProbeScript(exitIsolatedPaths, hadAllocated);
+  const previousExitAllocated = opts.config.allocatedPorts?.exit;
 
   const effectiveBackboneMode = resolvePairEffectiveBackboneMode(
     opts.db,
@@ -179,13 +228,30 @@ export async function ensureRelayPairPortsOnApply(opts: {
     { timeoutMs: 120_000 },
   );
 
-  const [entryStdout, exitStdout] = await Promise.all([
-    readSsListeningStdout(opts.sshExec, entryTarget),
-    readSsListeningStdout(opts.sshExec, exitTarget),
+  const [entryStdout, exitStdoutRaw] = await Promise.all([
+    readSsListeningStdout(opts.sshExec, entryTarget, SS_LISTEN_SCRIPT),
+    readSsListeningStdout(opts.sshExec, exitTarget, exitProbeScript),
   ]);
+  const exitParsed = parseExitPortProbeStdout(exitStdoutRaw);
+  const exitStdout = exitParsed.ssStdout;
+  const ownedForeignListeners =
+    hadAllocated && previousExitAllocated
+      ? buildOwnedForeignListenersMap(previousExitAllocated, previousExitOwn, {
+          caddyMainPid: exitParsed.caddyMainPid,
+          tier2NginxPorts: exitParsed.tier2NginxPorts,
+        })
+      : new Map();
+  const exitPurposeByKey = previousExitAllocated
+    ? allocationPurposeByPortKey(previousExitAllocated)
+    : new Map();
 
   const entryBusy = buildExternallyBusyFromSs({ stdout: entryStdout, ownBoundPorts: previousEntryOwn });
-  const exitBusy = buildExternallyBusyFromSs({ stdout: exitStdout, ownBoundPorts: previousExitOwn });
+  const exitBusy = buildExternallyBusyFromSs({
+    stdout: exitStdout,
+    ownBoundPorts: previousExitOwn,
+    ownedForeignListeners,
+    allocationPurposeByKey: exitPurposeByKey,
+  });
 
   const entryReassignments = reconcileBusyPorts(opts.db, {
     pairId: opts.relayPairId,
@@ -237,6 +303,7 @@ export async function ensureRelayPairPortsOnApply(opts: {
     protectedUdp: exitProtected.udp,
     sockets: exitSockets,
     ownBoundPorts: previousExitOwn,
+    ownedForeignListeners,
     allocated: finalAllocated.exit,
   }),
   ];

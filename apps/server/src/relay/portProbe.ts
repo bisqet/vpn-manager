@@ -144,22 +144,152 @@ export function parseSsListeningPorts(stdout: string): Set<string> {
   return out;
 }
 
+export type OwnedForeignListenerRule =
+  | { kind: "selfsteal_caddy"; caddyPid: number }
+  | { kind: "bb_tier2_xhttp_tls" };
+
+export type ParsedExitPortProbeEvidence = {
+  ssStdout: string;
+  caddyMainPid?: number;
+  tier2NginxPorts: Set<number>;
+};
+
+const OWN_CADDY_PID_RE = /^OWN_CADDY_PID=(\d+)\s*$/;
+const OWN_TIER2_NGINX_PORT_RE = /^OWN_TIER2_NGINX_PORT=(\d+)\s*$/;
+
+/** Split `ss` lines from exit port probe ownership markers. */
+export function parseExitPortProbeStdout(stdout: string): ParsedExitPortProbeEvidence {
+  const ssLines: string[] = [];
+  let caddyMainPid: number | undefined;
+  const tier2NginxPorts = new Set<number>();
+  for (const raw of stdout.split("\n")) {
+    const line = raw.trimEnd();
+    if (!line) continue;
+    const caddy = line.match(OWN_CADDY_PID_RE);
+    if (caddy) {
+      const pid = Number.parseInt(caddy[1]!, 10);
+      if (pid > 0) caddyMainPid = pid;
+      continue;
+    }
+    const tier2 = line.match(OWN_TIER2_NGINX_PORT_RE);
+    if (tier2) {
+      tier2NginxPorts.add(Number.parseInt(tier2[1]!, 10));
+      continue;
+    }
+    ssLines.push(line);
+  }
+  return { ssStdout: ssLines.join("\n"), caddyMainPid, tier2NginxPorts };
+}
+
+export function groupSsListeningSocketsByKey(
+  sockets: SsListeningSocket[],
+): Map<string, SsListeningSocket[]> {
+  const grouped = new Map<string, SsListeningSocket[]>();
+  for (const s of sockets) {
+    const key = `${s.protocol}:${s.port}`;
+    const list = grouped.get(key) ?? [];
+    list.push(s);
+    grouped.set(key, list);
+  }
+  return grouped;
+}
+
+export function isOwnedForeignListenerAllowed(
+  key: string,
+  socks: SsListeningSocket[],
+  ownBoundPorts: Set<string>,
+  rule: OwnedForeignListenerRule | undefined,
+  allocationPurpose: string,
+): boolean {
+  if (!ownBoundPorts.has(key) || !rule || socks.length === 0) return false;
+  if (rule.kind === "selfsteal_caddy") {
+    if (allocationPurpose !== "selfsteal_caddy") return false;
+    for (const s of socks) {
+      if (s.processNames.length === 0) return false;
+      if (!s.processNames.every((n) => n === "caddy")) return false;
+      if (!s.pids.includes(rule.caddyPid)) return false;
+    }
+    return true;
+  }
+  if (rule.kind === "bb_tier2_xhttp_tls") {
+    if (allocationPurpose !== "bb_tier2_xhttp_tls") return false;
+    const port = Number.parseInt(key.split(":")[1] ?? "", 10);
+    if (!Number.isFinite(port)) return false;
+    for (const s of socks) {
+      if (s.processNames.length === 0) return false;
+      if (!s.processNames.every((n) => n === "nginx")) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+export function buildOwnedForeignListenersMap(
+  allocated: Record<string, { port: number; protocol: PortProtocol; purpose: string } | undefined>,
+  ownBoundPorts: Set<string>,
+  evidence: { caddyMainPid?: number; tier2NginxPorts: Set<number> },
+): Map<string, OwnedForeignListenerRule> {
+  const map = new Map<string, OwnedForeignListenerRule>();
+  const caddy = allocated.selfsteal_caddy;
+  if (
+    caddy &&
+    evidence.caddyMainPid &&
+    ownBoundPorts.has(`${caddy.protocol}:${caddy.port}`)
+  ) {
+    map.set(`${caddy.protocol}:${caddy.port}`, {
+      kind: "selfsteal_caddy",
+      caddyPid: evidence.caddyMainPid,
+    });
+  }
+  const tier2 = allocated.bb_tier2_xhttp_tls;
+  if (
+    tier2 &&
+    evidence.tier2NginxPorts.has(tier2.port) &&
+    ownBoundPorts.has(`${tier2.protocol}:${tier2.port}`)
+  ) {
+    map.set(`${tier2.protocol}:${tier2.port}`, { kind: "bb_tier2_xhttp_tls" });
+  }
+  return map;
+}
+
+export function allocationPurposeByPortKey(
+  allocated: Record<string, { port: number; protocol: PortProtocol; purpose: string } | undefined>,
+): Map<string, string> {
+  const m = new Map<string, string>();
+  for (const ref of Object.values(allocated)) {
+    if (ref) m.set(`${ref.protocol}:${ref.port}`, ref.purpose);
+  }
+  return m;
+}
+
 export function buildExternallyBusyFromSs(opts: {
   stdout: string;
   ownBoundPorts: Set<string>;
+  ownedForeignListeners?: Map<string, OwnedForeignListenerRule>;
+  allocationPurposeByKey?: Map<string, string>;
 }): Set<string> {
   const sockets = parseSsListeningSockets(opts.stdout);
   const portKeys = parseSsListeningPorts(opts.stdout);
-  const foreignKeys = new Set<string>();
-  for (const s of sockets) {
-    const key = `${s.protocol}:${s.port}`;
-    if (s.processNames.some((name) => KNOWN_FOREIGN_SERVICE_NAMES.has(name))) {
-      foreignKeys.add(key);
-    }
-  }
+  const grouped = groupSsListeningSocketsByKey(sockets);
   const busy = new Set<string>();
   for (const key of portKeys) {
-    if (foreignKeys.has(key)) {
+    const socks = grouped.get(key) ?? [];
+    const purpose = opts.allocationPurposeByKey?.get(key) ?? "";
+    if (
+      isOwnedForeignListenerAllowed(
+        key,
+        socks,
+        opts.ownBoundPorts,
+        opts.ownedForeignListeners?.get(key),
+        purpose,
+      )
+    ) {
+      continue;
+    }
+    const hasForeign = socks.some((s) =>
+      s.processNames.some((name) => KNOWN_FOREIGN_SERVICE_NAMES.has(name)),
+    );
+    if (hasForeign) {
       busy.add(key);
       continue;
     }
@@ -185,12 +315,10 @@ export function findFinalAllocationCollisions(opts: {
   protectedUdp: Set<number>;
   sockets: SsListeningSocket[];
   ownBoundPorts: Set<string>;
+  ownedForeignListeners?: Map<string, OwnedForeignListenerRule>;
   allocated: Record<string, { port: number; protocol: PortProtocol; purpose: string } | undefined>;
 }): PortCollisionDetail[] {
-  const byKey = new Map<string, SsListeningSocket>();
-  for (const s of opts.sockets) {
-    byKey.set(`${s.protocol}:${s.port}`, s);
-  }
+  const grouped = groupSsListeningSocketsByKey(opts.sockets);
   const collisions: PortCollisionDetail[] = [];
   for (const ref of Object.values(opts.allocated)) {
     if (!ref) continue;
@@ -206,9 +334,21 @@ export function findFinalAllocationCollisions(opts: {
       continue;
     }
     const key = `${ref.protocol}:${ref.port}`;
-    const sock = byKey.get(key);
-    if (!sock) continue;
-    const foreign = sock.processNames.filter((n) => KNOWN_FOREIGN_SERVICE_NAMES.has(n));
+    const socks = grouped.get(key);
+    if (!socks || socks.length === 0) continue;
+    if (
+      isOwnedForeignListenerAllowed(
+        key,
+        socks,
+        opts.ownBoundPorts,
+        opts.ownedForeignListeners?.get(key),
+        ref.purpose,
+      )
+    ) {
+      continue;
+    }
+    const allNames = socks.flatMap((s) => s.processNames);
+    const foreign = [...new Set(allNames.filter((n) => KNOWN_FOREIGN_SERVICE_NAMES.has(n)))];
     if (foreign.length > 0) {
       collisions.push({
         side: opts.side,
@@ -221,7 +361,7 @@ export function findFinalAllocationCollisions(opts: {
       continue;
     }
     if (!opts.ownBoundPorts.has(key)) {
-      const names = sock.processNames.length > 0 ? sock.processNames : ["unknown"];
+      const names = allNames.length > 0 ? [...new Set(allNames)] : ["unknown"];
       collisions.push({
         side: opts.side,
         purpose: ref.purpose,
@@ -240,7 +380,7 @@ export function formatPortCollisionError(collisions: PortCollisionDetail[]): str
     if (c.reason === "protected") {
       return `${c.side} ${c.purpose} ${c.protocol}:${c.port} is a protected/reserved port`;
     }
-    const who = (c.processNames ?? ["unknown"]).join(", ");
+    const who = [...new Set(c.processNames ?? ["unknown"])].join(", ");
     return `${c.side} ${c.purpose} ${c.protocol}:${c.port} is held by ${who}`;
   });
   return `relay apply port preflight failed — re-run Apply after resolving listeners:\n${lines.join("\n")}`;
