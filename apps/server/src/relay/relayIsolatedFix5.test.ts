@@ -89,16 +89,18 @@ function runTlsScriptWithStubs(script: string, stubSetup: (bin: string) => void)
 describe("isolated relay fix-5", () => {
   test("legacy sidecar install script keeps master docker and openssl layout", () => {
     const legacy = renderExitSidecarInstallScript();
-    const master = spawnSync(
-      "git",
-      ["show", "origin/master:apps/server/src/relay/relaySidecarInstall.ts"],
-      { cwd: "/agent/repos/vpn-manager", encoding: "utf8" },
-    );
-    expect(master.status).toBe(0);
     expect(legacy).toContain("docker pull");
     expect(legacy).toContain("/opt/vpn-manager/test-tuic/tuic.crt");
+    expect(legacy).toContain('2>/dev/null || true');
     expect(legacy).not.toContain("ensure_cert");
-    expect(master.stdout).toContain("renderExitSidecarInstallScript(config?: RelayPairConfig)");
+    const withConfig = renderExitSidecarInstallScript(
+      withDefaultRelayConfig({
+        name: "legacy-sidecar",
+        entryAddresses: { ipv4: "203.0.113.1" },
+        exitAddresses: { ipv4: "203.0.113.2" },
+      }),
+    );
+    expect(withConfig).toBe(legacy);
   });
 
   test("TLS provision script passes bash -n", () => {

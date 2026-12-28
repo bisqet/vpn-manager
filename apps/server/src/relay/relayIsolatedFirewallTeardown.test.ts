@@ -16,7 +16,11 @@ import { buildChainTeardownScript, pairTeardownScope } from "./relayTeardown";
 import { prepareProtectedDb } from "../testHelpers/protectedSeed";
 import { migrate } from "../db/migrate";
 
-const REPO = "/agent/repos/vpn-manager";
+function gitRepoRoot(): string {
+  const r = spawnSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" });
+  expect(r.status).toBe(0);
+  return r.stdout.trim();
+}
 
 function runWithStubs(script: string, stubDir: string, env: Record<string, string> = {}): {
   status: number | null;
@@ -240,8 +244,11 @@ echo TEARDOWN_DONE`,
         nginxConfName: "vpn-manager-cdn-test.conf",
       },
     });
+    const repo = gitRepoRoot();
     const wt = join(tmpdir(), "vpn-mgr-master-wt");
-    spawnSync("git", ["worktree", "add", "--detach", wt, "origin/master"], { cwd: REPO });
+    spawnSync("git", ["fetch", "origin", "master"], { cwd: repo });
+    const wtAdd = spawnSync("git", ["worktree", "add", "--detach", wt, "origin/master"], { cwd: repo });
+    expect(wtAdd.status).toBe(0);
     const runner = `
 import { buildChainTeardownScript } from "./apps/server/src/relay/relayTeardown.ts";
 import { withDefaultRelayConfig } from "./apps/server/src/relay/defaults.ts";
@@ -265,6 +272,6 @@ process.stdout.write(buildChainTeardownScript(config, side, ssh));
       expect(master.status).toBe(0);
       expect(ours).toBe(master.stdout);
     }
-    spawnSync("git", ["worktree", "remove", "--force", wt], { cwd: REPO });
+    spawnSync("git", ["worktree", "remove", "--force", wt], { cwd: repo });
   });
 });
