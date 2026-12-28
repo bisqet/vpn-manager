@@ -221,6 +221,11 @@ export const relayPairConfigSchema = z.object({
       checkedAt: z.string().min(1),
     })
     .optional(),
+  /** Leaf SHA-256 (hex) of isolated sidecar TLS cert for Xray pinnedPeerCertSha256. */
+  sidecarCertSha256: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
 });
 
 export type RelayPairConfig = z.infer<typeof relayPairConfigSchema>;

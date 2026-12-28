@@ -5,6 +5,7 @@ import { allocatePortsForPair, getProtectedPortsForProfile } from "./portAllocat
 import { backboneLinkKey, pairNamespace } from "./isolation";
 import {
   buildExternallyBusyFromSs,
+  buildOwnedForeignListenersMap,
   findFinalAllocationCollisions,
   formatPortCollisionError,
   parseSsListeningPorts,
@@ -200,6 +201,108 @@ describe("getProtectedPortsForProfile", () => {
       if (prev === undefined) delete process.env.PORT;
       else process.env.PORT = prev;
     }
+  });
+});
+
+describe("owned foreign listeners (pair nginx/caddy)", () => {
+  const own = new Set(["tcp:39000", "tcp:25800"]);
+  const allocated = {
+    selfsteal_caddy: { port: 39_000, protocol: "tcp" as const, purpose: "selfsteal_caddy" },
+    bb_tier2_xhttp_tls: { port: 25_800, protocol: "tcp" as const, purpose: "bb_tier2_xhttp_tls" },
+  };
+  const ownedMap = buildOwnedForeignListenersMap(allocated, own, {
+    caddyMainPid: 99,
+    tier2NginxPorts: new Set([25_800]),
+  });
+
+  test("re-apply: own caddy and tier2 nginx on allocated ports are not busy", () => {
+    const stdout = [
+      `tcp LISTEN 0 128 127.0.0.1:39000 0.0.0.0:* users:(("caddy",pid=99,fd=3))`,
+      `tcp LISTEN 0 128 0.0.0.0:25800 0.0.0.0:* users:(("nginx",pid=1,fd=2),("nginx",pid=2,fd=2))`,
+      `tcp LISTEN 0 128 [::]:25800 [::]:* users:(("nginx",pid=1,fd=3),("nginx",pid=2,fd=3))`,
+    ].join("\n");
+    const purposeByKey = new Map([
+      ["tcp:39000", "selfsteal_caddy"],
+      ["tcp:25800", "bb_tier2_xhttp_tls"],
+    ]);
+    const busy = buildExternallyBusyFromSs({
+      stdout,
+      ownBoundPorts: own,
+      ownedForeignListeners: ownedMap,
+      allocationPurposeByKey: purposeByKey,
+    });
+    expect(busy.has("tcp:39000")).toBe(false);
+    expect(busy.has("tcp:25800")).toBe(false);
+    const sockets = parseSsListeningSockets(stdout);
+    const collisions = findFinalAllocationCollisions({
+      side: "exit",
+      protectedTcp: new Set(),
+      protectedUdp: new Set(),
+      sockets,
+      ownBoundPorts: own,
+      ownedForeignListeners: ownedMap,
+      allocated,
+    });
+    expect(collisions).toHaveLength(0);
+  });
+
+  test("wrong caddy pid still collides", () => {
+    const stdout = `tcp LISTEN 0 128 127.0.0.1:39000 0.0.0.0:* users:(("caddy",pid=100,fd=3))`;
+    const busy = buildExternallyBusyFromSs({
+      stdout,
+      ownBoundPorts: own,
+      ownedForeignListeners: ownedMap,
+      allocationPurposeByKey: new Map([["tcp:39000", "selfsteal_caddy"]]),
+    });
+    expect(busy.has("tcp:39000")).toBe(true);
+  });
+
+  test("nginx on selfsteal_caddy port still collides", () => {
+    const stdout = `tcp LISTEN 0 128 127.0.0.1:39000 0.0.0.0:* users:(("nginx",pid=1,fd=3))`;
+    const sockets = parseSsListeningSockets(stdout);
+    const collisions = findFinalAllocationCollisions({
+      side: "exit",
+      protectedTcp: new Set(),
+      protectedUdp: new Set(),
+      sockets,
+      ownBoundPorts: own,
+      ownedForeignListeners: ownedMap,
+      allocated,
+    });
+    expect(collisions.some((c) => c.purpose === "selfsteal_caddy")).toBe(true);
+  });
+
+  test("tier2 nginx without conf evidence still collides when port not in evidence set", () => {
+    const sparseMap = buildOwnedForeignListenersMap(allocated, own, { caddyMainPid: 99, tier2NginxPorts: new Set() });
+    const stdout = `tcp LISTEN 0 128 0.0.0.0:25800 0.0.0.0:* users:(("nginx",pid=1,fd=2))`;
+    const busy = buildExternallyBusyFromSs({
+      stdout,
+      ownBoundPorts: own,
+      ownedForeignListeners: sparseMap,
+      allocationPurposeByKey: new Map([["tcp:25800", "bb_tier2_xhttp_tls"]]),
+    });
+    expect(busy.has("tcp:25800")).toBe(true);
+  });
+
+  test("first-time allocation treats nginx/caddy as busy", () => {
+    const stdout = `tcp LISTEN 0 128 0.0.0.0:25800 0.0.0.0:* users:(("nginx",pid=1,fd=2))`;
+    const busy = buildExternallyBusyFromSs({ stdout, ownBoundPorts: new Set() });
+    expect(busy.has("tcp:25800")).toBe(true);
+  });
+
+  test("formatPortCollisionError deduplicates process names", () => {
+    const msg = formatPortCollisionError([
+      {
+        side: "exit",
+        purpose: "bb_tier2_xhttp_tls",
+        protocol: "tcp",
+        port: 25_800,
+        reason: "foreign_process",
+        processNames: ["nginx", "nginx"],
+      },
+    ]);
+    expect(msg).toContain("held by nginx");
+    expect(msg).not.toContain("nginx, nginx");
   });
 });
 
