@@ -2,8 +2,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { useEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { ApiError, apiFetch } from "../api/client";
+import {
+  fetchPanelTransferStatus,
+  panelTransferStatusQueryKey,
+} from "../api/panelTransfer";
 import { withAppBase } from "../basePath";
 import { attachTerminalRightClickCopyPaste } from "../lib/attachTerminalRightClickCopyPaste";
 import { ReverseTunnelModal, type MgmtTunnelSummary } from "../components/ReverseTunnelModal";
@@ -597,6 +601,22 @@ export default function VpnsPage() {
     queryFn: fetchProfiles,
   });
 
+  const panelTransferStatusQuery = useQuery({
+    queryKey: panelTransferStatusQueryKey,
+    queryFn: fetchPanelTransferStatus,
+  });
+
+  const standbyPanelUrlByProfileId = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const mirror of panelTransferStatusQuery.data?.standbyMirrors ?? []) {
+      const url = mirror.panelUrl?.trim();
+      if (url) {
+        map.set(mirror.targetProfileId, url);
+      }
+    }
+    return map;
+  }, [panelTransferStatusQuery.data?.standbyMirrors]);
+
   const createMutation = useMutation({
     mutationFn: createProfile,
     onSuccess: async (created) => {
@@ -869,6 +889,7 @@ export default function VpnsPage() {
                     const isChecking = Boolean(checkingIds[profile.id]) || checkAllMutation.isPending;
                     const deleteDisabled = deleteMutation.isPending && deletingId === profile.id;
                     const editDisabled = deleteDisabled || isSaving;
+                    const standbyPanelUrl = standbyPanelUrlByProfileId.get(profile.id);
 
                     return (
                       <tr key={profile.id}>
@@ -896,6 +917,16 @@ export default function VpnsPage() {
                             >
                               {isChecking ? "Checking…" : "Check"}
                             </button>
+                            {standbyPanelUrl ? (
+                              <a
+                                href={standbyPanelUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                style={secondaryLinkButtonStyle}
+                              >
+                                Go to standby panel
+                              </a>
+                            ) : null}
                             <button
                               disabled={editDisabled}
                               onClick={() =>
@@ -958,6 +989,7 @@ export default function VpnsPage() {
                 const isChecking = Boolean(checkingIds[profile.id]) || checkAllMutation.isPending;
                 const deleteDisabled = deleteMutation.isPending && deletingId === profile.id;
                 const editDisabled = deleteDisabled || isSaving;
+                const standbyPanelUrl = standbyPanelUrlByProfileId.get(profile.id);
 
                 return (
                   <article key={profile.id} className="vm-vpn-mobile-card">
@@ -985,6 +1017,16 @@ export default function VpnsPage() {
                       >
                         {isChecking ? "Checking…" : "Check"}
                       </button>
+                      {standbyPanelUrl ? (
+                        <a
+                          href={standbyPanelUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={secondaryLinkButtonStyle}
+                        >
+                          Go to standby panel
+                        </a>
+                      ) : null}
                       <button
                         disabled={editDisabled}
                         onClick={() => setTunnelModal({ profile, triggeredByFailure: false })}
@@ -1474,6 +1516,13 @@ const secondaryButtonStyle: CSSProperties = {
   color: "#111827",
   fontWeight: 600,
   cursor: "pointer",
+};
+
+const secondaryLinkButtonStyle: CSSProperties = {
+  ...secondaryButtonStyle,
+  display: "inline-block",
+  textDecoration: "none",
+  lineHeight: 1.25,
 };
 
 const dangerButtonStyle: CSSProperties = {

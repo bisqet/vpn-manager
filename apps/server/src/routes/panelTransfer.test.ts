@@ -78,6 +78,14 @@ describe("panelTransfer routes", () => {
     expect(body.epoch).toBe(1);
     expect(body.instanceId.length).toBeGreaterThan(5);
     expect((body as unknown as { standbyMirror: unknown }).standbyMirror).toBeNull();
+    const extended = body as unknown as {
+      standbyMirrors: unknown[];
+      autoStandbyOnNewServer: boolean;
+      autoStandby: { pendingProfileIds: unknown[] };
+    };
+    expect(extended.standbyMirrors).toEqual([]);
+    expect(extended.autoStandbyOnNewServer).toBe(false);
+    expect(extended.autoStandby.pendingProfileIds).toEqual([]);
   });
 
   test("POST preflight validates targetProfileId", async () => {

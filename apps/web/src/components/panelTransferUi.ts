@@ -46,7 +46,6 @@ export function getStandbySetupDisabledReason(opts: {
   isPrimary: boolean;
 }): string | null {
   if (!opts.isPrimary) return "Only the primary panel can set up a standby mirror.";
-  if (opts.hasMirror) return null;
   if (opts.standbyProfileId === "") return "Select a standby server first.";
   if (!opts.standbyPreflight) {
     return "Run a successful standby preflight before setting up the mirror.";

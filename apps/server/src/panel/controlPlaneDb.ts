@@ -224,66 +224,232 @@ export function setStandbySourceProfileId(db: Database, profileId: number | null
 
 export function promotePanelControlPlane(
   db: Database,
-  opts: { instanceId: string; epoch: number },
+  opts: { instanceId: string; epoch: number; selfProfileId?: number | null },
 ): PanelControlPlaneRow {
   getPanelControlPlane(db);
+  if (opts.selfProfileId != null) {
+    removeStandbyMirror(db, opts.selfProfileId);
+  }
   db.query(
     `UPDATE panel_control_plane SET
       instance_id = ?,
       role = 'primary',
       epoch = ?,
       standby_source_url = NULL,
-      standby_target_profile_id = NULL,
-      standby_panel_url = NULL,
-      standby_panel_host = NULL,
-      standby_panel_port = NULL,
       standby_source_profile_id = NULL,
       last_fenced_reason = NULL,
       updated_at = datetime('now')
      WHERE id = 1`,
   ).run(opts.instanceId, opts.epoch);
+  syncLegacyStandbyMirrorColumns(db);
   return getPanelControlPlane(db);
 }
 
-export function setStandbyMirrorConfig(db: Database, config: StandbyMirrorConfig): PanelControlPlaneRow {
+export type StandbyMirrorDto = {
+  targetProfileId: number;
+  panelUrl: string;
+  panelHost: string;
+  panelPort: number;
+  syncIntervalMin: number;
+  lastSyncAt: string | null;
+  lastSyncStatus: StandbySyncStatus;
+  lastSyncError: string | null;
+  autoProvisioned: boolean;
+};
+
+type StandbyMirrorRow = {
+  target_profile_id: number;
+  panel_url: string;
+  panel_host: string;
+  panel_port: number;
+  sync_interval_min: number;
+  last_sync_at: string | null;
+  last_sync_status: string | null;
+  last_sync_error: string | null;
+  auto_provisioned: number;
+  created_at: string;
+  updated_at: string;
+};
+
+function mirrorRowToDto(row: StandbyMirrorRow): StandbyMirrorDto {
+  const status = row.last_sync_status;
+  const lastSyncStatus: StandbySyncStatus =
+    status === "ok" || status === "error" ? status : null;
+  return {
+    targetProfileId: row.target_profile_id,
+    panelUrl: row.panel_url,
+    panelHost: row.panel_host,
+    panelPort: row.panel_port,
+    syncIntervalMin: row.sync_interval_min,
+    lastSyncAt: row.last_sync_at,
+    lastSyncStatus,
+    lastSyncError: row.last_sync_error,
+    autoProvisioned: row.auto_provisioned === 1,
+  };
+}
+
+export function listStandbyMirrors(db: Database): StandbyMirrorDto[] {
+  const rows = db
+    .query<StandbyMirrorRow, []>(
+      `SELECT * FROM panel_standby_mirrors
+       ORDER BY created_at ASC, target_profile_id ASC`,
+    )
+    .all();
+  return rows.map(mirrorRowToDto);
+}
+
+export function getStandbyMirror(db: Database, targetProfileId: number): StandbyMirrorDto | null {
+  const row = db
+    .query<StandbyMirrorRow, [number]>(
+      `SELECT * FROM panel_standby_mirrors WHERE target_profile_id = ?`,
+    )
+    .get(targetProfileId);
+  return row ? mirrorRowToDto(row) : null;
+}
+
+export function upsertStandbyMirror(
+  db: Database,
+  config: StandbyMirrorConfig & { autoProvisioned?: boolean; resetSyncState?: boolean },
+): StandbyMirrorDto {
   getPanelControlPlane(db);
   const interval = config.syncIntervalMin ?? 15;
+  const autoProvisioned = config.autoProvisioned ? 1 : 0;
+  const existing = getStandbyMirror(db, config.targetProfileId);
+  const resetSync = config.resetSyncState !== false && !existing;
+  if (existing) {
+    const auto =
+      config.autoProvisioned === true
+        ? 1
+        : db
+            .query<{ auto_provisioned: number }, [number]>(
+              `SELECT auto_provisioned FROM panel_standby_mirrors WHERE target_profile_id = ?`,
+            )
+            .get(config.targetProfileId)!.auto_provisioned;
   db.query(
-    `UPDATE panel_control_plane SET
-      standby_target_profile_id = ?,
-      standby_panel_url = ?,
-      standby_panel_host = ?,
-      standby_panel_port = ?,
-      standby_sync_interval_min = ?,
-      last_standby_sync_at = NULL,
-      last_standby_sync_status = NULL,
-      last_standby_sync_error = NULL,
+    `UPDATE panel_standby_mirrors SET
+      panel_url = ?,
+      panel_host = ?,
+      panel_port = ?,
+      sync_interval_min = ?,
+      auto_provisioned = ?,
+      last_sync_at = CASE WHEN ? THEN NULL ELSE last_sync_at END,
+      last_sync_status = CASE WHEN ? THEN NULL ELSE last_sync_status END,
+      last_sync_error = CASE WHEN ? THEN NULL ELSE last_sync_error END,
       updated_at = datetime('now')
-     WHERE id = 1`,
+     WHERE target_profile_id = ?`,
   ).run(
-    config.targetProfileId,
     config.panelUrl,
     config.panelHost,
     config.panelPort,
     interval,
+    auto,
+    resetSync ? 1 : 0,
+    resetSync ? 1 : 0,
+    resetSync ? 1 : 0,
+    config.targetProfileId,
   );
+  } else {
+    db.query(
+      `INSERT INTO panel_standby_mirrors (
+        target_profile_id, panel_url, panel_host, panel_port, sync_interval_min,
+        last_sync_at, last_sync_status, last_sync_error, auto_provisioned
+      ) VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, ?)`,
+    ).run(
+      config.targetProfileId,
+      config.panelUrl,
+      config.panelHost,
+      config.panelPort,
+      interval,
+      autoProvisioned,
+    );
+  }
+  syncLegacyStandbyMirrorColumns(db);
+  return getStandbyMirror(db, config.targetProfileId)!;
+}
+
+export function removeStandbyMirror(db: Database, targetProfileId: number): boolean {
+  const result = db
+    .query(`DELETE FROM panel_standby_mirrors WHERE target_profile_id = ?`)
+    .run(targetProfileId);
+  syncLegacyStandbyMirrorColumns(db);
+  return result.changes > 0;
+}
+
+export function clearAllStandbyMirrors(db: Database): void {
+  db.run(`DELETE FROM panel_standby_mirrors`);
+  syncLegacyStandbyMirrorColumns(db);
+}
+
+export function recordStandbyMirrorSyncResult(
+  db: Database,
+  targetProfileId: number,
+  result: { status: "ok" | "error"; error?: string | null },
+): void {
+  db.query(
+    `UPDATE panel_standby_mirrors SET
+      last_sync_at = datetime('now'),
+      last_sync_status = ?,
+      last_sync_error = ?,
+      updated_at = datetime('now')
+     WHERE target_profile_id = ?`,
+  ).run(
+    result.status,
+    result.status === "error" ? (result.error ?? "unknown error") : null,
+    targetProfileId,
+  );
+  syncLegacyStandbyMirrorColumns(db);
+}
+
+export function sqlSyncLegacyStandbyMirrorColumns(): string {
+  return `UPDATE panel_control_plane SET
+    standby_target_profile_id = (
+      SELECT target_profile_id FROM panel_standby_mirrors
+      ORDER BY created_at ASC, target_profile_id ASC LIMIT 1
+    ),
+    standby_panel_url = (
+      SELECT panel_url FROM panel_standby_mirrors
+      ORDER BY created_at ASC, target_profile_id ASC LIMIT 1
+    ),
+    standby_panel_host = (
+      SELECT panel_host FROM panel_standby_mirrors
+      ORDER BY created_at ASC, target_profile_id ASC LIMIT 1
+    ),
+    standby_panel_port = COALESCE((
+      SELECT panel_port FROM panel_standby_mirrors
+      ORDER BY created_at ASC, target_profile_id ASC LIMIT 1
+    ), 2053),
+    standby_sync_interval_min = COALESCE((
+      SELECT sync_interval_min FROM panel_standby_mirrors
+      ORDER BY created_at ASC, target_profile_id ASC LIMIT 1
+    ), 15),
+    last_standby_sync_at = (
+      SELECT last_sync_at FROM panel_standby_mirrors
+      ORDER BY created_at ASC, target_profile_id ASC LIMIT 1
+    ),
+    last_standby_sync_status = (
+      SELECT last_sync_status FROM panel_standby_mirrors
+      ORDER BY created_at ASC, target_profile_id ASC LIMIT 1
+    ),
+    last_standby_sync_error = (
+      SELECT last_sync_error FROM panel_standby_mirrors
+      ORDER BY created_at ASC, target_profile_id ASC LIMIT 1
+    ),
+    updated_at = datetime('now')
+   WHERE id = 1;`;
+}
+
+export function syncLegacyStandbyMirrorColumns(db: Database): void {
+  getPanelControlPlane(db);
+  db.exec(sqlSyncLegacyStandbyMirrorColumns());
+}
+
+export function setStandbyMirrorConfig(db: Database, config: StandbyMirrorConfig): PanelControlPlaneRow {
+  upsertStandbyMirror(db, { ...config, resetSyncState: true });
   return getPanelControlPlane(db);
 }
 
 export function clearStandbyMirrorConfig(db: Database): PanelControlPlaneRow {
-  getPanelControlPlane(db);
-  db.query(
-    `UPDATE panel_control_plane SET
-      standby_target_profile_id = NULL,
-      standby_panel_url = NULL,
-      standby_panel_host = NULL,
-      standby_panel_port = NULL,
-      last_standby_sync_at = NULL,
-      last_standby_sync_status = NULL,
-      last_standby_sync_error = NULL,
-      updated_at = datetime('now')
-     WHERE id = 1`,
-  ).run();
+  clearAllStandbyMirrors(db);
   return getPanelControlPlane(db);
 }
 
@@ -291,6 +457,11 @@ export function recordStandbySyncResult(
   db: Database,
   result: { status: "ok" | "error"; error?: string | null },
 ): void {
+  const first = listStandbyMirrors(db)[0];
+  if (first) {
+    recordStandbyMirrorSyncResult(db, first.targetProfileId, result);
+    return;
+  }
   getPanelControlPlane(db);
   db.query(
     `UPDATE panel_control_plane SET
@@ -302,6 +473,7 @@ export function recordStandbySyncResult(
   ).run(result.status, result.status === "error" ? (result.error ?? "unknown error") : null);
 }
 
+/** Legacy view of the first standby mirror (dual-synced on panel_control_plane.standby_*). */
 export function standbyMirrorFromRow(row: PanelControlPlaneRow) {
   if (row.standby_target_profile_id == null || !row.standby_panel_url) {
     return null;

@@ -3,14 +3,21 @@ import { randomUUID } from "node:crypto";
 import { getAppSettings, resolveEffectiveSubscriptionBaseUrl } from "../db/appSettings";
 import { normalizeWebBasePathSlug } from "../security/webBasePath";
 import {
+  clearAllStandbyMirrors,
   clearStandbyMirrorConfig,
   getPanelControlPlane,
+  getStandbyMirror,
   isPrimaryPanel,
+  listStandbyMirrors,
+  recordStandbyMirrorSyncResult,
   recordStandbySyncResult,
+  removeStandbyMirror,
   setPanelRole,
-  setStandbyMirrorConfig,
   setStandbySourceProfileId,
   sqlClearLastPromoteField,
+  sqlSyncLegacyStandbyMirrorColumns,
+  upsertStandbyMirror,
+  type StandbyMirrorDto,
 } from "./controlPlaneDb";
 import {
   captureSourcePanelState,
@@ -111,6 +118,14 @@ export function standbySyncCooldownMs(row: ReturnType<typeof getPanelControlPlan
   return intervalMin * 60_000;
 }
 
+export function standbyMirrorCooldownMs(mirror: StandbyMirrorDto): number {
+  const intervalMin = mirror.syncIntervalMin ?? 15;
+  if (mirror.lastSyncStatus === "error") {
+    return Math.min(5, intervalMin) * 60_000;
+  }
+  return intervalMin * 60_000;
+}
+
 export type StandbySyncDeps = PanelTransferDeps;
 
 export type ConfigureStandbyMirrorResult =
@@ -150,6 +165,7 @@ export async function configureStandbyMirror(
     bootstrapMissingDeps?: boolean;
     primaryPanelUrl?: string;
     syncIntervalMin?: number;
+    autoProvisioned?: boolean;
   },
 ): Promise<ConfigureStandbyMirrorResult> {
   const steps: TransferStepLog[] = [];
@@ -379,14 +395,16 @@ echo BACKUP_OK`;
   }
   recordStep(deps, steps, "stage_db_and_verify", "ok", "health ok", t);
 
-  setStandbyMirrorConfig(db, {
+  upsertStandbyMirror(db, {
     targetProfileId: opts.targetProfileId,
     panelUrl: preflight.recommendedPanelUrl,
     panelHost: preflight.targetHost,
     panelPort: preflight.targetPanelPort,
     syncIntervalMin: opts.syncIntervalMin,
+    autoProvisioned: opts.autoProvisioned,
+    resetSyncState: true,
   });
-  recordStandbySyncResult(db, { status: "ok" });
+  recordStandbyMirrorSyncResult(db, opts.targetProfileId, { status: "ok" });
 
   return {
     ok: true,
@@ -397,41 +415,17 @@ echo BACKUP_OK`;
   };
 }
 
-export async function syncStandbySnapshotOnce(
+async function syncStandbyMirrorToTarget(
   db: Database,
   deps: StandbySyncDeps,
+  mirror: StandbyMirrorDto,
+  standbySnap: string,
+  slug: string,
+  appPort: number,
+  webBasePath: string,
 ): Promise<{ ok: boolean; error?: string }> {
-  if (!isPrimaryPanel(db)) {
-    return { ok: false, error: "not primary" };
-  }
-  const row = getPanelControlPlane(db);
-  if (row.standby_target_profile_id == null || !row.standby_panel_url) {
-    return { ok: false, error: "standby mirror not configured" };
-  }
-
-  const primaryUrl = await requirePublicPrimaryPanelUrl(db, {
-    localAppPort: deps.localAppPort,
-    panelIdentityPath: deps.panelIdentityPath,
-    sourceConfigDir: deps.sourceConfigDir,
-  });
-  const identityPath = panelIdentityPathFromDeps(deps);
-  const lookupDeps = {
-    masterKey: deps.masterKey,
-    sshExec: deps.sshExec,
-    localExec: (args: { cmd: string[]; timeoutMs?: number }) =>
-      deps.localExec({ ...args, cmd: args.cmd }),
-    panelIdentityPath: identityPath,
-    sourceConfigDir: deps.sourceConfigDir,
-  };
-  const localIdentity = await tryResolveLocalPanelIdentity(db, lookupDeps);
-  const sourceProfileId = localIdentity?.profileId ?? null;
-  const standbySnap = `/tmp/vpn-manager-standby-sync-${Date.now()}.sqlite`;
-  const settings = getAppSettings(db);
-  const slug = normalizeWebBasePathSlug(settings.webBasePath);
-  const appPort = deps.localAppPort ?? DEFAULT_APP_PORT;
-
   try {
-    const ssh = await resolveProfileSshConnection(db, deps.masterKey, row.standby_target_profile_id);
+    const ssh = await resolveProfileSshConnection(db, deps.masterKey, mirror.targetProfileId);
     const localMachine = await remoteExecMachineIdWithRetry(deps, ssh);
     const localIdRes = await deps.localExec({ cmd: ["cat", "/etc/machine-id"], timeoutMs: 5_000 });
     if (
@@ -461,26 +455,111 @@ export async function syncStandbySnapshotOnce(
     await ensureRemotePanelCodeMatchesLocal(deps, ssh, repoRoot, {
       remoteArchiveBasename: "vpn-manager-standby-sync-code",
     });
+    await pushDbSnapshotToTarget(deps, ssh, standbySnap, { appPort, webBasePathSlug: slug });
+    const healthOk = await verifyPanelHealthOnTarget(deps, ssh, appPort, webBasePath);
+    if (!healthOk) {
+      throw new Error("standby health check failed after sync");
+    }
+    recordStandbyMirrorSyncResult(db, mirror.targetProfileId, { status: "ok" });
+    return { ok: true };
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    recordStandbyMirrorSyncResult(db, mirror.targetProfileId, { status: "error", error: message });
+    return { ok: false, error: message };
+  }
+}
+
+export async function syncStandbySnapshotOnce(
+  db: Database,
+  deps: StandbySyncDeps,
+  opts?: { targetProfileId?: number },
+): Promise<{
+  ok: boolean;
+  results: Array<{ targetProfileId: number; ok: boolean; error?: string }>;
+  error?: string;
+}> {
+  if (!isPrimaryPanel(db)) {
+    return { ok: false, results: [], error: "not primary" };
+  }
+  let mirrors = listStandbyMirrors(db);
+  if (opts?.targetProfileId != null) {
+    const m = getStandbyMirror(db, opts.targetProfileId);
+    if (!m) {
+      return {
+        ok: false,
+        results: [],
+        error: `standby mirror not found for profile ${opts.targetProfileId}`,
+      };
+    }
+    mirrors = [m];
+  }
+  if (mirrors.length === 0) {
+    return { ok: false, results: [], error: "standby mirror not configured" };
+  }
+
+  const primaryUrl = await requirePublicPrimaryPanelUrl(db, {
+    localAppPort: deps.localAppPort,
+    panelIdentityPath: deps.panelIdentityPath,
+    sourceConfigDir: deps.sourceConfigDir,
+  });
+  const identityPath = panelIdentityPathFromDeps(deps);
+  const lookupDeps = {
+    masterKey: deps.masterKey,
+    sshExec: deps.sshExec,
+    localExec: (args: { cmd: string[]; timeoutMs?: number }) =>
+      deps.localExec({ ...args, cmd: args.cmd }),
+    panelIdentityPath: identityPath,
+    sourceConfigDir: deps.sourceConfigDir,
+  };
+  const localIdentity = await tryResolveLocalPanelIdentity(db, lookupDeps);
+  const sourceProfileId = localIdentity?.profileId ?? null;
+  const standbySnap = `/tmp/vpn-manager-standby-sync-${Date.now()}.sqlite`;
+  const settings = getAppSettings(db);
+  const slug = normalizeWebBasePathSlug(settings.webBasePath);
+  const appPort = deps.localAppPort ?? DEFAULT_APP_PORT;
+
+  const results: Array<{ targetProfileId: number; ok: boolean; error?: string }> = [];
+  try {
     await vacuumIntoSnapshot(
       db,
       deps.databasePath,
       standbySnap,
       buildStandbyTargetSnapshotSql(primaryUrl, sourceProfileId),
     );
-    await pushDbSnapshotToTarget(deps, ssh, standbySnap, { appPort, webBasePathSlug: slug });
-    const healthOk = await verifyPanelHealthOnTarget(deps, ssh, appPort, settings.webBasePath);
-    if (!healthOk) {
-      throw new Error("standby health check failed after sync");
+    for (const mirror of mirrors) {
+      const one = await syncStandbyMirrorToTarget(
+        db,
+        deps,
+        mirror,
+        standbySnap,
+        slug,
+        appPort,
+        settings.webBasePath,
+      );
+      results.push({
+        targetProfileId: mirror.targetProfileId,
+        ok: one.ok,
+        error: one.error,
+      });
     }
-    recordStandbySyncResult(db, { status: "ok" });
-    return { ok: true };
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     recordStandbySyncResult(db, { status: "error", error: message });
-    return { ok: false, error: message };
+    return { ok: false, results, error: message };
   } finally {
     await deps.localExec({ cmd: ["rm", "-f", standbySnap], timeoutMs: 10_000 }).catch(() => {});
   }
+  const ok = results.length > 0 && results.every((r) => r.ok);
+  const firstFail = results.find((r) => !r.ok);
+  if (!ok && firstFail) {
+    recordStandbySyncResult(db, {
+      status: "error",
+      error: firstFail.error ?? "one or more standby syncs failed",
+    });
+  } else if (ok) {
+    recordStandbySyncResult(db, { status: "ok" });
+  }
+  return { ok, results, error: firstFail?.error };
 }
 
 export type SwitchPrimaryResult =
@@ -495,20 +574,84 @@ export type SwitchPrimaryResult =
     }
   | { ok: false; code: string; detail?: string; steps: TransferStepLog[]; cutoverSucceeded?: boolean };
 
+function buildSwitchPrimaryCutoverPatchSql(opts: {
+  nextEpoch: number;
+  targetInstanceId: string;
+  standbyUrl: string;
+  newPrimaryHost: string;
+  promotedTargetProfileId: number;
+  formerPrimaryProfileId: number | null;
+  formerPrimaryUrl: string;
+  formerPrimaryHost: string;
+  formerPrimaryPort: number;
+  syncIntervalMin: number;
+}): string {
+  const escUrl = opts.standbyUrl.replace(/'/g, "''");
+  const escInst = opts.targetInstanceId.replace(/'/g, "''");
+  const escFormerUrl = opts.formerPrimaryUrl.replace(/'/g, "''");
+  const escFormerHost = opts.formerPrimaryHost.replace(/'/g, "''");
+  const formerInsert =
+    opts.formerPrimaryProfileId != null && opts.formerPrimaryUrl.trim() !== ""
+      ? `INSERT OR REPLACE INTO panel_standby_mirrors (
+          target_profile_id, panel_url, panel_host, panel_port, sync_interval_min,
+          last_sync_at, last_sync_status, last_sync_error, auto_provisioned, updated_at
+        ) VALUES (
+          ${opts.formerPrimaryProfileId}, '${escFormerUrl}', '${escFormerHost}', ${opts.formerPrimaryPort},
+          ${opts.syncIntervalMin}, NULL, NULL, NULL, 0, datetime('now')
+        );`
+      : "";
+  return `DELETE FROM panel_standby_mirrors WHERE target_profile_id = ${opts.promotedTargetProfileId};
+${formerInsert}
+UPDATE panel_control_plane SET
+  role = 'primary',
+  epoch = ${opts.nextEpoch},
+  instance_id = '${escInst}',
+  primary_public_panel_url = '${escUrl}',
+  standby_source_url = NULL,
+  standby_source_profile_id = NULL,
+  ${sqlClearLastPromoteField().replace(/,$/, "")},
+  updated_at = datetime('now')
+WHERE id = 1;
+${buildMgmtTunnelPanelHostPatchSql(opts.newPrimaryHost)}
+${sqlSyncLegacyStandbyMirrorColumns()}`;
+}
+
 export async function switchPrimaryToStandby(
   db: Database,
   deps: StandbySyncDeps,
+  opts?: { targetProfileId?: number },
 ): Promise<SwitchPrimaryResult> {
   const steps: TransferStepLog[] = [];
   if (!isPrimaryPanel(db)) {
     return { ok: false, code: "NOT_PRIMARY", steps, detail: "Only primary can switch to standby" };
   }
-  const row = getPanelControlPlane(db);
-  if (row.standby_target_profile_id == null || !row.standby_panel_url) {
+  const mirrors = listStandbyMirrors(db);
+  if (mirrors.length === 0) {
     return { ok: false, code: "NO_STANDBY", steps, detail: "Standby mirror is not configured" };
   }
+  let targetMirror: StandbyMirrorDto | undefined;
+  if (opts?.targetProfileId != null) {
+    targetMirror = mirrors.find((m) => m.targetProfileId === opts.targetProfileId);
+    if (!targetMirror) {
+      return {
+        ok: false,
+        code: "NO_STANDBY",
+        steps,
+        detail: `No standby mirror for profile ${opts.targetProfileId}`,
+      };
+    }
+  } else if (mirrors.length === 1) {
+    targetMirror = mirrors[0]!;
+  } else {
+    return {
+      ok: false,
+      code: "TARGET_REQUIRED",
+      detail: "Specify targetProfileId when multiple standby mirrors are configured",
+      steps,
+    };
+  }
 
-  const standbyUrl = row.standby_panel_url;
+  const standbyUrl = targetMirror.panelUrl;
   const localPlane = getPanelControlPlane(db);
   const nextEpoch = localPlane.epoch + 1;
   const targetInstanceId = randomUUID();
@@ -529,7 +672,8 @@ export async function switchPrimaryToStandby(
   t = Date.now();
   const cutoverSnap = `/tmp/vpn-manager-switch-primary-${Date.now()}.sqlite`;
   let sshTarget: ProfileSshTarget | null = null;
-  const newPrimaryHost = row.standby_panel_host ?? new URL(standbyUrl).hostname;
+  const newPrimaryHost = targetMirror.panelHost || new URL(standbyUrl).hostname;
+  const promotedTargetProfileId = targetMirror.targetProfileId;
   let formerPrimaryUrl = "";
   const identityPath = panelIdentityPathFromDeps(deps);
   const switchLookupDeps = {
@@ -540,6 +684,8 @@ export async function switchPrimaryToStandby(
     panelIdentityPath: identityPath,
     sourceConfigDir: deps.sourceConfigDir,
   };
+  const localBeforeSwitch = await tryResolveLocalPanelIdentity(db, switchLookupDeps);
+  const oldPrimaryProfileId = localBeforeSwitch?.profileId ?? null;
   try {
     formerPrimaryUrl = await requirePublicPrimaryPanelUrl(db, {
       localAppPort: appPort,
@@ -549,25 +695,32 @@ export async function switchPrimaryToStandby(
   } catch {
     formerPrimaryUrl = "";
   }
-  const escapedStandbyUrl = standbyUrl.replace(/'/g, "''");
-  const patch = `UPDATE panel_control_plane SET
-    role = 'primary',
-    epoch = ${nextEpoch},
-    instance_id = '${targetInstanceId.replace(/'/g, "''")}',
-    primary_public_panel_url = '${escapedStandbyUrl}',
-    standby_source_url = NULL,
-    standby_target_profile_id = NULL,
-    standby_panel_url = NULL,
-    standby_panel_host = NULL,
-    standby_panel_port = NULL,
-    standby_source_profile_id = NULL,
-    ${sqlClearLastPromoteField()}
-    updated_at = datetime('now')
-  WHERE id = 1;
-  ${buildMgmtTunnelPanelHostPatchSql(newPrimaryHost)}`;
+  let formerPrimaryHost = "";
+  let formerPrimaryPort = 2053;
+  if (formerPrimaryUrl) {
+    try {
+      const parsed = panelHostPortFromUrl(formerPrimaryUrl);
+      formerPrimaryHost = parsed.host;
+      formerPrimaryPort = parsed.port;
+    } catch {
+      formerPrimaryUrl = "";
+    }
+  }
+  const patch = buildSwitchPrimaryCutoverPatchSql({
+    nextEpoch,
+    targetInstanceId,
+    standbyUrl,
+    newPrimaryHost,
+    promotedTargetProfileId,
+    formerPrimaryProfileId: oldPrimaryProfileId,
+    formerPrimaryUrl,
+    formerPrimaryHost,
+    formerPrimaryPort,
+    syncIntervalMin: targetMirror.syncIntervalMin ?? 15,
+  });
   try {
     await vacuumIntoSnapshot(db, deps.databasePath, cutoverSnap, patch);
-    sshTarget = await resolveProfileSshConnection(db, deps.masterKey, row.standby_target_profile_id);
+    sshTarget = await resolveProfileSshConnection(db, deps.masterKey, promotedTargetProfileId);
     const repoRoot = deps.repoRoot ?? process.cwd();
     const alignT = Date.now();
     try {
@@ -644,39 +797,15 @@ export async function switchPrimaryToStandby(
     standbySourceUrl: standbyUrl,
     lastFencedReason: "switched primary to hot-standby",
   });
-  if (row.standby_target_profile_id != null) {
-    setStandbySourceProfileId(db, row.standby_target_profile_id);
-  }
+  setStandbySourceProfileId(db, promotedTargetProfileId);
 
   const postCutoverWarnings: string[] = [];
-  const localBeforeSwitch = await tryResolveLocalPanelIdentity(db, switchLookupDeps);
-  const oldPrimaryProfileId = localBeforeSwitch?.profileId ?? null;
-  clearStandbyMirrorConfig(db);
+  clearAllStandbyMirrors(db);
 
-  if (oldPrimaryProfileId != null && sshTarget && formerPrimaryUrl) {
-    try {
-      const { host: formerHost, port: formerPort } = panelHostPortFromUrl(formerPrimaryUrl);
-      const syncInterval = row.standby_sync_interval_min ?? 60;
-      const escUrl = formerPrimaryUrl.replace(/'/g, "''");
-      const escHost = formerHost.replace(/'/g, "''");
-      const relinkScript = `set -e
-sqlite3 /var/lib/vpn-manager/vpn-manager.sqlite "UPDATE panel_control_plane SET standby_target_profile_id = ${oldPrimaryProfileId}, standby_panel_url = '${escUrl}', standby_panel_host = '${escHost}', standby_panel_port = ${formerPort}, standby_sync_interval_min = ${syncInterval}, updated_at = datetime('now') WHERE id = 1;"
-echo RELINK_OK`;
-      const relinkRes = await remoteExec(deps, sshTarget, relinkScript, 60_000);
-      if (relinkRes.exitCode === 0 && relinkRes.stdout.includes("RELINK_OK")) {
-        dnsReminders.push(
-          `Relinked standby mirror on new primary to former primary profile #${oldPrimaryProfileId}.`,
-        );
-      } else {
-        postCutoverWarnings.push(
-          "Cutover succeeded but failed to write standby mirror config on the new primary.",
-        );
-      }
-    } catch (e) {
-      postCutoverWarnings.push(
-        `Cutover succeeded but standby relink failed: ${e instanceof Error ? e.message : String(e)}`,
-      );
-    }
+  if (oldPrimaryProfileId != null && formerPrimaryUrl) {
+    dnsReminders.push(
+      `New primary retains sibling standbys and mirrors to former primary profile #${oldPrimaryProfileId}.`,
+    );
   } else {
     postCutoverWarnings.push(
       "Cutover succeeded; could not identify former primary profile — configure standby on the new primary manually.",
@@ -711,7 +840,7 @@ echo RELINK_OK`;
     masterKey: deps.masterKey,
     newPanelHost: newPrimaryHost,
     primarySsh: sshTarget!,
-    primaryProfileId: row.standby_target_profile_id ?? undefined,
+    primaryProfileId: promotedTargetProfileId,
     steps,
     onStepRecorded: deps.onStepRecorded,
     cutoverAlreadySucceeded: true,
@@ -737,7 +866,7 @@ echo RELINK_OK`;
   const { effectiveSubscriptionBaseUrl } = resolveEffectiveSubscriptionBaseUrl(db);
   if (effectiveSubscriptionBaseUrl.trim()) {
     dnsReminders.push(
-      `Point subscription and panel DNS to the new primary host (${row.standby_panel_host ?? "standby target"}).`,
+      `Point subscription and panel DNS to the new primary host (${targetMirror.panelHost || "standby target"}).`,
     );
   }
 
@@ -752,9 +881,13 @@ echo RELINK_OK`;
   };
 }
 
-export function unlinkStandbyMirror(db: Database): void {
+export function unlinkStandbyMirror(db: Database, targetProfileId?: number): void {
   if (!isPrimaryPanel(db)) {
     throw new Error("Only primary panel can unlink standby mirror");
+  }
+  if (targetProfileId != null) {
+    removeStandbyMirror(db, targetProfileId);
+    return;
   }
   clearStandbyMirrorConfig(db);
 }
@@ -768,18 +901,22 @@ export function startStandbySyncScheduler(db: Database, deps: StandbySyncDeps): 
     if (schedulerRunning) return;
     if (panelTransferJobBusy()) return;
     if (!isPrimaryPanel(db)) return;
-    const row = getPanelControlPlane(db);
-    if (row.standby_target_profile_id == null) return;
-    const cooldownMs = standbySyncCooldownMs(row);
-    if (row.last_standby_sync_at) {
-      const last = Date.parse(row.last_standby_sync_at.endsWith("Z") ? row.last_standby_sync_at : `${row.last_standby_sync_at}Z`);
-      if (Number.isFinite(last) && Date.now() - last < cooldownMs) {
-        return;
-      }
-    }
+    const mirrors = listStandbyMirrors(db);
+    if (mirrors.length === 0) return;
+    const due = mirrors.filter((mirror) => {
+      const cooldownMs = standbyMirrorCooldownMs(mirror);
+      if (!mirror.lastSyncAt) return true;
+      const last = Date.parse(
+        mirror.lastSyncAt.endsWith("Z") ? mirror.lastSyncAt : `${mirror.lastSyncAt}Z`,
+      );
+      return !Number.isFinite(last) || Date.now() - last >= cooldownMs;
+    });
+    if (due.length === 0) return;
     schedulerRunning = true;
     try {
-      await syncStandbySnapshotOnce(db, deps);
+      for (const mirror of due) {
+        await syncStandbySnapshotOnce(db, deps, { targetProfileId: mirror.targetProfileId });
+      }
     } catch (e) {
       console.error("standby sync scheduler tick failed", e);
     } finally {

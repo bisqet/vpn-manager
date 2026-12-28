@@ -7,8 +7,10 @@ import {
   parseLastTransfer,
   recordLastPromote,
   resolveLastPromoteForStatus,
+  listStandbyMirrors,
   standbyMirrorFromRow,
 } from "../panel/controlPlaneDb";
+import { getAutoStandbyQueueStatus } from "../panel/autoStandbyQueue";
 import {
   configureStandbyMirror,
   syncStandbySnapshotOnce,
@@ -44,8 +46,17 @@ export type PanelTransferRouteOptions = {
   sshExec?: SshExecFn;
 };
 
+function profileLabel(db: Database, profileId: number): string | null {
+  const row = db
+    .query<{ label: string }, [number]>(`SELECT label FROM vpn_profiles WHERE id = ?`)
+    .get(profileId);
+  return row?.label ?? null;
+}
+
 function statusDto(db: Database) {
   const row = getPanelControlPlane(db);
+  const mirrors = listStandbyMirrors(db);
+  const settings = getAppSettings(db);
   return {
     instanceId: row.instance_id,
     role: row.role,
@@ -57,6 +68,12 @@ function statusDto(db: Database) {
     lastPromote: resolveLastPromoteForStatus(db),
     activeJob: getActivePanelTransferJob(),
     standbyMirror: standbyMirrorFromRow(row),
+    standbyMirrors: mirrors.map((m) => ({
+      ...m,
+      targetLabel: profileLabel(db, m.targetProfileId),
+    })),
+    autoStandbyOnNewServer: settings.autoStandbyOnNewServer,
+    autoStandby: getAutoStandbyQueueStatus(),
   };
 }
 
@@ -288,12 +305,33 @@ export function panelTransferRoutes(db: Database, opts: PanelTransferRouteOption
     return c.json({ jobId, status: "running" }, 202);
   });
 
+  app.delete("/standby/:targetProfileId", (c) => {
+    if (!isPrimaryPanel(db)) {
+      return c.json({ error: "Only primary panel can unlink standby mirror" }, 400);
+    }
+    const targetProfileId = Number(c.req.param("targetProfileId"));
+    if (!Number.isInteger(targetProfileId) || targetProfileId <= 0) {
+      return c.json({ error: "Invalid targetProfileId" }, 400);
+    }
+    unlinkStandbyMirror(db, targetProfileId);
+    return c.json({ ok: true, standbyMirror: standbyMirrorFromRow(getPanelControlPlane(db)) });
+  });
+
   app.delete("/standby", (c) => {
     if (!isPrimaryPanel(db)) {
       return c.json({ error: "Only primary panel can unlink standby mirror" }, 400);
     }
-    unlinkStandbyMirror(db);
-    return c.json({ ok: true, standbyMirror: null });
+    const q = c.req.query("targetProfileId");
+  if (q != null && q !== "") {
+      const targetProfileId = Number(q);
+      if (!Number.isInteger(targetProfileId) || targetProfileId <= 0) {
+        return c.json({ error: "Invalid targetProfileId" }, 400);
+      }
+      unlinkStandbyMirror(db, targetProfileId);
+    } else {
+      unlinkStandbyMirror(db);
+    }
+    return c.json({ ok: true, standbyMirror: standbyMirrorFromRow(getPanelControlPlane(db)) });
   });
 
   app.post("/standby/sync-now", async (c) => {
@@ -317,6 +355,13 @@ export function panelTransferRoutes(db: Database, opts: PanelTransferRouteOption
     if (!isPrimaryPanel(db)) {
       return c.json({ error: "Standby sync requires primary role" }, 400);
     }
+    let syncBody: { targetProfileId?: number } = {};
+    try {
+      const text = await c.req.text();
+      if (text.trim()) syncBody = JSON.parse(text) as { targetProfileId?: number };
+    } catch {
+      return c.json({ error: "Invalid JSON" }, 400);
+    }
     const jobId = beginPanelTransferJob("standby_configure");
     const deps = defaultPanelTransferDeps({
       sshExec: opts.sshExec,
@@ -327,7 +372,9 @@ export function panelTransferRoutes(db: Database, opts: PanelTransferRouteOption
     });
     void (async () => {
       try {
-        const result = await syncStandbySnapshotOnce(db, deps);
+        const result = await syncStandbySnapshotOnce(db, deps, {
+          targetProfileId: syncBody.targetProfileId,
+        });
         finishPanelTransferJob(jobId, result, result.ok, result.ok ? undefined : result.error);
       } catch (e) {
         const detail = e instanceof Error ? e.message : String(e);
@@ -344,6 +391,13 @@ export function panelTransferRoutes(db: Database, opts: PanelTransferRouteOption
     if (panelTransferJobBusy()) {
       return c.json({ code: "PANEL_TRANSFER_BUSY", error: "Another panel transfer job is running" }, 409);
     }
+    let switchBody: { targetProfileId?: number } = {};
+    try {
+      const text = await c.req.text();
+      if (text.trim()) switchBody = JSON.parse(text) as { targetProfileId?: number };
+    } catch {
+      return c.json({ error: "Invalid JSON" }, 400);
+    }
     const jobId = beginPanelTransferJob("switch_primary");
     const deps = defaultPanelTransferDeps({
       sshExec: opts.sshExec,
@@ -353,10 +407,14 @@ export function panelTransferRoutes(db: Database, opts: PanelTransferRouteOption
     });
     void (async () => {
       try {
-        const result = await switchPrimaryToStandby(db, {
-          ...deps,
-          onStepRecorded: (step) => pushPanelTransferJobStep(jobId, step),
-        });
+        const result = await switchPrimaryToStandby(
+          db,
+          {
+            ...deps,
+            onStepRecorded: (step) => pushPanelTransferJobStep(jobId, step),
+          },
+          { targetProfileId: switchBody.targetProfileId },
+        );
         finishPanelTransferJob(jobId, result, result.ok, result.ok ? undefined : result.detail);
       } catch (e) {
         failPanelTransferJob(jobId, e instanceof Error ? e.message : String(e));

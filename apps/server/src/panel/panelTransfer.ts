@@ -14,7 +14,6 @@ import { execSshWithMgmtTunnelFallback } from "../vpn/mgmtTunnelTransport";
 import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
 import type { SshExecFn } from "../vpn/sshExec";
 import {
-  clearStandbyMirrorConfig,
   getPanelControlPlane,
   isPrimaryPanel,
   promotePanelControlPlane,
@@ -1713,7 +1712,11 @@ export async function promoteStandbyPanel(
   t = Date.now();
   record("db_promoted", "running", "Promoting control plane in database", t);
   const instanceId = opts?.instanceId ?? randomUUID();
-  const row = promotePanelControlPlane(db, { instanceId, epoch: nextEpoch });
+  const row = promotePanelControlPlane(db, {
+    instanceId,
+    epoch: nextEpoch,
+    selfProfileId: localProfileId,
+  });
   updateEnabledMgmtTunnelPanelHosts(db, panelHost);
   setPrimaryPublicPanelUrl(db, identity.panelUrl);
   await writePanelIdentityFile(
@@ -1721,14 +1724,7 @@ export async function promoteStandbyPanel(
     identityPath,
   );
 
-  const mirror = getPanelControlPlane(db);
   if (
-    mirror.standby_target_profile_id != null &&
-    ((localProfileId != null && mirror.standby_target_profile_id === localProfileId) ||
-      mirror.standby_panel_host === panelHost)
-  ) {
-    clearStandbyMirrorConfig(db);
-  } else if (
     before.standby_source_url &&
     formerPrimaryProfileId != null &&
     formerPrimaryProfileId !== localProfileId
@@ -1740,8 +1736,6 @@ export async function promoteStandbyPanel(
       panelHost: host,
       panelPort: port,
     });
-  } else if (!before.standby_source_url) {
-    clearStandbyMirrorConfig(db);
   }
   record("db_promoted", "ok", `instance ${row.instance_id}`, t);
 

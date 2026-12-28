@@ -97,8 +97,11 @@ export function createPanelApiClient(opts: {
     postStandbySyncNow() {
       return request("/panel-transfer/standby/sync-now", { method: "POST", body: "{}" });
     },
-    postSwitchPrimary() {
-      return request("/panel-transfer/standby/switch-primary", { method: "POST", body: "{}" });
+    postSwitchPrimary(body: Json = {}) {
+      return request("/panel-transfer/standby/switch-primary", {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
     },
     postPromote(body: Json = {}) {
       return request("/panel-transfer/promote", { method: "POST", body: JSON.stringify(body) });

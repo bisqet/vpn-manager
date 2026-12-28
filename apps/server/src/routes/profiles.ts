@@ -29,6 +29,10 @@ import {
   type SshReachabilityCheckFn,
 } from "../vpn/serverReachabilityProbe";
 import { mapPanelFenceError } from "../panel/panelFenceHttp";
+import { isPrimaryPanel } from "../panel/controlPlaneDb";
+import { enqueueAutoStandbyProvision } from "../panel/autoStandbyQueue";
+import { defaultPanelTransferDeps } from "../panel/panelTransfer";
+import { buildCopyFileToRemoteViaSsh } from "../panel/panelTransferCopy";
 import { assertCanMutateProfile } from "../panel/panelRemoteFence";
 import { buildSshExecUsingSpawn, type SshExecFn } from "../vpn/sshExec";
 import { withRelayPairMutationLock } from "../relay/relayPairMutationLock";
@@ -71,7 +75,7 @@ type VpnProfileSecretRow = VpnProfileRow & {
   ssh_password_nonce: Uint8Array;
 };
 
-type ProfilesEnv = Pick<Env, "masterKey">;
+type ProfilesEnv = Pick<Env, "masterKey" | "databasePath">;
 
 export type ProfilesRoutesOptions = {
   sshExec?: SshExecFn;
@@ -79,6 +83,7 @@ export type ProfilesRoutesOptions = {
   serverStatusChecker?: SshReachabilityCheckFn;
   serverStatusCheckTimeoutMs?: number;
   mgmtTunnelLocalExec?: LocalExecFn;
+  databasePath?: string;
 };
 
 function toProfileDto(row: VpnProfileRow, mgmtTunnel: ProfileMgmtTunnelSummary | null = null) {
@@ -287,6 +292,22 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
       );
 
     const newId = Number(result.lastInsertRowid);
+    const sshExec = resolveMgmtTunnelSshExec(db, options);
+    const databasePath = options.databasePath ?? env.databasePath;
+    if (
+      sshExec &&
+      databasePath &&
+      isPrimaryPanel(db) &&
+      getAppSettings(db).autoStandbyOnNewServer
+    ) {
+      const deps = defaultPanelTransferDeps({
+        sshExec,
+        databasePath,
+        masterKey: env.masterKey,
+        copyFileToRemote: buildCopyFileToRemoteViaSsh(sshExec),
+      });
+      enqueueAutoStandbyProvision(db, deps, newId);
+    }
     const created = getProfileById(db, newId);
     return c.json(toProfileDto(created!), 201);
   });

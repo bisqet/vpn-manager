@@ -161,6 +161,7 @@ export type AppSettingsDto = {
   subscriptionBaseUrl: string;
   effectiveSubscriptionBaseUrl: string;
   subscriptionBaseUrlSource: SubscriptionBaseUrlSource;
+  autoStandbyOnNewServer: boolean;
   updatedAt: string;
 };
 
@@ -183,7 +184,13 @@ export function patchSettings(
   patch: Partial<
     Pick<
       AppSettingsDto,
-      "acmeEmail" | "vpnSshEnabled" | "sshKnownHostsFile" | "webBasePath" | "ipAllowlist" | "subscriptionBaseUrl"
+      | "acmeEmail"
+      | "vpnSshEnabled"
+      | "sshKnownHostsFile"
+      | "webBasePath"
+      | "ipAllowlist"
+      | "subscriptionBaseUrl"
+      | "autoStandbyOnNewServer"
     >
   >,
 ) {

@@ -46,6 +46,7 @@ export function settingsRoutes(db: Database, deps: SettingsRouteDeps) {
       webBasePath?: string;
       ipAllowlist?: string;
       subscriptionBaseUrl?: string | null;
+      autoStandbyOnNewServer?: boolean;
     } = {};
     if (typeof body.acmeEmail === "string") patch.acmeEmail = body.acmeEmail;
     if (typeof body.vpnSshEnabled === "boolean") patch.vpnSshEnabled = body.vpnSshEnabled;
@@ -56,6 +57,9 @@ export function settingsRoutes(db: Database, deps: SettingsRouteDeps) {
     if (typeof body.ipAllowlist === "string") patch.ipAllowlist = body.ipAllowlist;
     if (body.subscriptionBaseUrl === null || typeof body.subscriptionBaseUrl === "string") {
       patch.subscriptionBaseUrl = body.subscriptionBaseUrl as string | null;
+    }
+    if (typeof body.autoStandbyOnNewServer === "boolean") {
+      patch.autoStandbyOnNewServer = body.autoStandbyOnNewServer;
     }
     try {
       const dto = patchAppSettings(db, patch);

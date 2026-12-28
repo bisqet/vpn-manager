@@ -42,6 +42,9 @@ const statusPayload = {
   lastFencedReason: null,
   lastTransfer: null,
   standbyMirror: null,
+  standbyMirrors: [],
+  autoStandbyOnNewServer: false,
+  autoStandby: { activeProfileId: null, pendingProfileIds: [], recentResults: [] },
 };
 
 function mockFetch() {
