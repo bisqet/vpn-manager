@@ -18,6 +18,7 @@ import {
   type CdnFallbackEndpoint,
 } from "./schema";
 import {
+  CdnValidationError,
   normalizeCdnXhttpPath,
   normalizeDeliveryDomain,
   validateCdnXhttpPathForWrite,
@@ -259,11 +260,11 @@ export function prepareCdnFallbackForWrite(input: ApplyCdnFallbackInput): {
 
   const domainRes = validateDeliveryDomainForWrite(merged.deliveryDomain ?? "");
   if (!domainRes.ok) {
-    throw new CdnDomainConflictError(domainRes.error);
+    throw new CdnValidationError(domainRes.error);
   }
   const pathRes = validateCdnXhttpPathForWrite(merged.xhttpPath);
   if (!pathRes.ok) {
-    throw new CdnDomainConflictError(pathRes.error);
+    throw new CdnValidationError(pathRes.error);
   }
 
   let cf = cdnFallbackEndpointSchema.parse({
@@ -302,7 +303,10 @@ export function prepareCdnFallbackForWrite(input: ApplyCdnFallbackInput): {
   const peers = embeddedPairsOnExitDomain(input.db, input.exitProfileId, domainRes.domain).filter(
     (p) => p.relayPairId !== input.relayPairId && !p.skipNginxOrigin,
   );
-  const joiningShared = peers.length > 0 && !hadDeliveryDomainBefore(existingRaw);
+  const joiningShared =
+    peers.length > 0 && (!hadDeliveryDomainBefore(existingRaw) || domainRes.domain !== existingDomain);
+  const leavingSharedForFresh =
+    existingDomain !== "" && domainRes.domain !== existingDomain && peers.length === 0;
   if (joiningShared) {
     const owner = peers[0]!;
     cf = {
@@ -328,6 +332,9 @@ export function prepareCdnFallbackForWrite(input: ApplyCdnFallbackInput): {
       cdnTier6VlessUuid: backboneVlessUuidFromSyncKey(`${secrets.subscriptionSyncKey}:cdn-tier6`),
     };
     edgeTokenCopied = secrets.cdnEdgeTokenHex !== input.secrets.cdnEdgeTokenHex;
+  } else if (leavingSharedForFresh) {
+    const { cdnTier6VlessUuid: _tier, cdnEdgeTokenHex: _edge, ...restSecrets } = secrets;
+    secrets = restSecrets;
   }
 
   const generatedSecrets = ensureCdnFallbackSecrets(secrets);

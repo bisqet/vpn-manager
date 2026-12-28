@@ -11,7 +11,12 @@ import {
 import { renderCdnNginxOriginForRoutes, type CdnNginxRoute } from "./render";
 import { activeCdnFallback, cdnDeliveryDomainResolved } from "./schema";
 
-const CDN_NGINX_HEADER = "# vpn-manager CDN origin (";
+export const CDN_NGINX_MANAGED_HEADER = "# vpn-manager CDN origin (";
+
+export type CdnNginxMergeResult = {
+  touchedPaths: string[];
+  removedPaths: string[];
+};
 
 function referencedNginxConfNames(db: Database, exitProfileId: number): Set<string> {
   const names = new Set<string>();
@@ -23,6 +28,12 @@ function referencedNginxConfNames(db: Database, exitProfileId: number): Set<stri
   return names;
 }
 
+function isManagedCdnNginxPath(path: string, content: string | undefined): boolean {
+  if (!path.startsWith("/etc/nginx/conf.d/vpn-manager-cdn") || !path.endsWith(".conf")) return false;
+  const first = (content ?? "").split("\n")[0] ?? "";
+  return first.startsWith(CDN_NGINX_MANAGED_HEADER);
+}
+
 export async function mergeCdnNginxIntoExitDesired(
   db: Database,
   masterKey: MasterKey,
@@ -32,14 +43,15 @@ export async function mergeCdnNginxIntoExitDesired(
   applyingSecrets: RelayPairSecrets,
   exitDesired: Record<string, string>,
   exitActual?: Record<string, string>,
-): Promise<string[]> {
+): Promise<CdnNginxMergeResult> {
   const touchedPaths: string[] = [];
+  const removedPaths: string[] = [];
   const applyingCf = effectiveCdnFallback(db, applyingConfig);
   if (applyingConfig.cdnEndpointId != null && applyingConfig.cdnEndpointId > 0) {
-    return touchedPaths;
+    return { touchedPaths, removedPaths };
   }
   if (applyingCf?.skipNginxOrigin) {
-    return touchedPaths;
+    return { touchedPaths, removedPaths };
   }
 
   const domainsToMerge = new Set<string>();
@@ -97,8 +109,11 @@ export async function mergeCdnNginxIntoExitDesired(
         .map((p) => p.cdnFallback.nginxConfName);
       for (const name of new Set(confNames)) {
         const p = `/etc/nginx/conf.d/${name}`;
-        delete exitDesired[p];
-        touchedPaths.push(p);
+        if (exitActual?.[p] && isManagedCdnNginxPath(p, exitActual[p])) {
+          delete exitDesired[p];
+          touchedPaths.push(p);
+          removedPaths.push(p);
+        }
       }
       continue;
     }
@@ -119,16 +134,29 @@ export async function mergeCdnNginxIntoExitDesired(
   const refs = referencedNginxConfNames(db, exitProfileId);
   if (exitActual) {
     for (const [path, content] of Object.entries(exitActual)) {
-      if (!path.startsWith("/etc/nginx/conf.d/vpn-manager-cdn") || !path.endsWith(".conf")) continue;
-      const first = content.split("\n")[0] ?? "";
-      if (!first.startsWith(CDN_NGINX_HEADER)) continue;
+      if (!isManagedCdnNginxPath(path, content)) continue;
       const base = path.slice("/etc/nginx/conf.d/".length);
       if (!refs.has(base)) {
         delete exitDesired[path];
         touchedPaths.push(path);
+        removedPaths.push(path);
       }
     }
   }
 
-  return touchedPaths;
+  return { touchedPaths, removedPaths };
+}
+
+export function buildCdnNginxDeletionShell(paths: readonly string[]): string {
+  const lines = paths.map((p) => {
+    const q = `'${p.replace(/'/g, "'\\''")}'`;
+    return `if [ -f ${q} ]; then
+  first=$(head -n1 ${q})
+  case "$first" in
+    '${CDN_NGINX_MANAGED_HEADER}'*) rm -f ${q} ;;
+  esac
+fi`;
+  });
+  if (lines.length === 0) return "";
+  return `set -euo pipefail\n${lines.join("\n")}`;
 }

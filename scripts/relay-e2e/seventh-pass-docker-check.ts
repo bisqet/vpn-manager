@@ -2,10 +2,9 @@
 /**
  * Docker seventh-pass: import + cosmetic live files, first apply noop, forced failure + full rollback.
  */
-import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { migrate } from "../../apps/server/src/db/migrate";
+import { openE2eDatabase } from "./e2eDb";
 import { loadEnv } from "../../apps/server/src/env";
 import { encryptVpnPassword } from "../../apps/server/src/crypto/vpnSecret";
 import { generateRelayPairSecrets } from "../../apps/server/src/relay/keys";
@@ -105,10 +104,8 @@ async function main() {
 
   const dbPath = join(ROOT, "scripts/relay-e2e/.tmp/seventh-pass-docker.db");
   mkdirSync(join(ROOT, "scripts/relay-e2e/.tmp"), { recursive: true });
-  const db = new Database(dbPath);
-  migrate(db);
-
   const env = loadEnv();
+  const db = openE2eDatabase(dbPath, env.masterKey);
   const encPass = await encryptVpnPassword(env.masterKey, "e2e");
   const mkProfile = (label: string, host: string, port: number) => {
     const r = db

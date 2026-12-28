@@ -2,10 +2,11 @@ import type { Database } from "bun:sqlite";
 import { decryptRelaySecrets, encryptRelaySecrets } from "../relaySecretsCrypto";
 import type { RelayPairConfig, RelayPairSecrets } from "../types";
 import { CdnDomainConflictError, embeddedPairsOnExitDomain } from "./domains";
+import { CdnValidationError } from "./validation";
 import { applyCdnFallbackPatchToRelayPair, prepareCdnFallbackForWrite } from "./persist";
 import type { CdnFallbackEndpoint } from "./schema";
 
-export { CdnDomainConflictError };
+export { CdnDomainConflictError, CdnValidationError };
 
 export function stripClientOnlyCdnPatch(
   patch: Partial<CdnFallbackEndpoint> | null | undefined,
@@ -145,7 +146,12 @@ export async function persistRelayPairCdnUpdate(
           (p) => p.relayPairId !== input.relayPairId && !p.skipNginxOrigin,
         ).length
       : 0;
-  const sharingUpdate = peerCount > 0 && sanitizedPatch != null;
+  const prevDomain =
+    input.config.cdnFallback?.enabled
+      ? (input.config.cdnFallback.deliveryDomain?.trim().toLowerCase() ?? "")
+      : "";
+  const domainUnchanged = Boolean(domain && prevDomain === domain);
+  const sharingUpdate = peerCount > 0 && sanitizedPatch != null && domainUnchanged;
   if (sharingUpdate && prepared.cdnFallback?.enabled && domain) {
     await propagateSharedCdnFieldsToPeers(
       db,

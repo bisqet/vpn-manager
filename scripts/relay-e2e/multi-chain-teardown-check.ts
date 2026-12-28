@@ -2,10 +2,9 @@
 /**
  * Multi-chain docker e2e: two pairs sharing the same entry host, tear down pair 2, pair 1 stays healthy.
  */
-import { Database } from "bun:sqlite";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { migrate } from "../../apps/server/src/db/migrate";
+import { openE2eDatabase } from "./e2eDb";
 import { encryptVpnPassword } from "../../apps/server/src/crypto/vpnSecret";
 import { loadEnv } from "../../apps/server/src/env";
 import { generateRelayPairSecrets } from "../../apps/server/src/relay/keys";
@@ -120,9 +119,8 @@ async function main() {
   const state = JSON.parse(readFileSync(statePath, "utf8")) as { pairId: number };
   const pair1 = state.pairId;
 
-  const db = new Database(dbPath);
-  db.exec("PRAGMA foreign_keys = ON;");
-  migrate(db);
+  const env = loadEnv();
+  const db = openE2eDatabase(dbPath, env.masterKey);
 
   const pair1Row = db
     .query<{ entry_profile_id: number; exit_profile_id: number }, [number]>(
@@ -131,7 +129,6 @@ async function main() {
     .get(pair1);
   if (!pair1Row) throw new Error(`pair1 ${pair1} missing from e2e db`);
 
-  const env = loadEnv();
   const enc = await encryptVpnPassword(env.masterKey, "e2e");
   db.run(
     `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce, operational_status)

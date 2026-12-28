@@ -453,8 +453,12 @@ export function exitRestartUnitsForChangedPaths(
   return [...units];
 }
 
-export function entryNginxPathsChanged(changed: Set<string>): boolean {
+export function relayNginxConfPathsChanged(changed: Set<string>): boolean {
   return [...changed].some((p) => p.includes("nginx") && p.endsWith(".conf"));
+}
+
+export function entryNginxPathsChanged(changed: Set<string>): boolean {
+  return relayNginxConfPathsChanged(changed);
 }
 
 export function systemdEnableNowShell(changed: Set<string>): string {

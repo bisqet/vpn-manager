@@ -20,6 +20,7 @@ import {
 import { decryptRelaySecrets, encryptRelaySecrets } from "./relaySecretsCrypto";
 import { probeRelayPairHealth, recordRelayBackupRows } from "./relayHealth";
 import { buildRelayDesiredState } from "./relayDesiredState";
+import { getRelaySubscriberRowById } from "../db/relaySubscriberSecrets";
 import { listRelaySubscribers } from "./relaySubscriberDb";
 import { provisionRelayExitPanel, syncRelayExitPanelSubscribers } from "./relayPanelProvision";
 import type { RelaySubscriberMutation } from "./relaySubscriberDesired";
@@ -38,6 +39,7 @@ import { exitActiveStackDriftPaths, filterChangedFiles, relayBackupPathsForSide 
 import { activeCdnFallback } from "./cdnFallback/schema";
 import { effectiveCdnSecrets, withEffectiveCdnConfig } from "../cdnEndpoints/effective";
 import { mergeCdnNginxIntoExitDesired } from "./cdnFallback/nginxMerge";
+import { fetchRemoteGlobFiles } from "./relayRemote";
 import { renderCdnOriginPreflightShell } from "./cdnFallback/originPreflight";
 import { ensureCdnPortReservationsOnApply } from "./cdnFallback/persist";
 import { ensureCdnFallbackSecrets } from "./cdnFallback/secrets";
@@ -264,7 +266,26 @@ export async function applyRelayPair(opts: {
   if (activeCfForPorts?.scopedHostFiles === true) {
     ensureCdnPortReservationsOnApply(opts.db, row.exit_profile_id, opts.relayPairId, activeCfForPorts);
   }
-  const cdnNginxTouched = await mergeCdnNginxIntoExitDesired(
+  const activeCdn = activeCdnFallback(config);
+  if (
+    opts.sshExec &&
+    !dockerE2e &&
+    config.cdnEndpointId == null &&
+    activeCdn &&
+    !activeCdn.skipNginxOrigin
+  ) {
+    const onHostCdnConfs = await fetchRemoteGlobFiles(
+      opts.sshExec,
+      exitConn,
+      "/etc/nginx/conf.d/vpn-manager-cdn*.conf",
+      120_000,
+      { sshTarget: exitTarget },
+    );
+    for (const [path, content] of Object.entries(onHostCdnConfs)) {
+      exitActual[path] = content;
+    }
+  }
+  const cdnNginxMerge = await mergeCdnNginxIntoExitDesired(
     opts.db,
     opts.masterKey,
     row.exit_profile_id,
@@ -274,6 +295,8 @@ export async function applyRelayPair(opts: {
     exitDesired,
     exitActual,
   );
+  const cdnNginxTouched = cdnNginxMerge.touchedPaths;
+  const cdnNginxRemoved = cdnNginxMerge.removedPaths;
   const backboneActive = desiredState.backboneActive;
   const renderCtx = config.allocatedPorts
     ? buildRelayRenderContext({
@@ -290,13 +313,21 @@ export async function applyRelayPair(opts: {
   };
   const entryBackupPaths = relayBackupPathsForSide("entry", config, secrets, renderCtx, pairIds);
   const exitBackupPaths = [
-    ...new Set([...relayBackupPathsForSide("exit", config, secrets, renderCtx, pairIds), ...cdnNginxTouched]),
+    ...new Set([
+      ...relayBackupPathsForSide("exit", config, secrets, renderCtx, pairIds),
+      ...cdnNginxTouched,
+      ...cdnNginxRemoved,
+    ]),
   ].sort();
 
   const entryChanged = filterChangedFiles(entryDesired, entryActual);
   const exitChanged = filterChangedFiles(exitDesired, exitActual);
   const entryChangedSet = new Set(Object.keys(entryChanged));
   const exitChangedSet = new Set(Object.keys(exitChanged));
+  for (const p of cdnNginxRemoved) {
+    if (exitActual[p] !== undefined) exitChangedSet.add(p);
+  }
+  const exitDeletedPaths = new Set(cdnNginxRemoved);
 
   const exitActiveDrift = exitActiveStackDriftPaths(exitDesired, exitActual, backboneActive);
   for (const p of exitActiveDrift) exitChangedSet.add(p);
@@ -312,7 +343,6 @@ export async function applyRelayPair(opts: {
     return { backupStamp: null, noop: true };
   }
 
-  const activeCdn = activeCdnFallback(config);
   const cdnPrereqs = activeCdn
     ? {
         installXray: !activeCdn.skipXrayService,
@@ -520,12 +550,8 @@ done
         if (m.kind === "remove") {
           return { token: m.token, displayName: m.displayName, disabled: false };
         }
-        const subRow = opts.db
-          .query<{ display_name: string; token: string; disabled: number }, [number, number]>(
-            `SELECT display_name, token, disabled FROM relay_subscribers WHERE id = ? AND relay_pair_id = ?`,
-          )
-          .get(m.subId, opts.relayPairId);
-        if (!subRow) return null;
+        const subRow = getRelaySubscriberRowById(opts.db, m.subId);
+        if (!subRow || subRow.relay_pair_id !== opts.relayPairId) return null;
         return { token: subRow.token, displayName: subRow.display_name, disabled: subRow.disabled === 1 };
       })();
       if (!targetRow) {
@@ -640,6 +666,7 @@ done
       backupStamp: stamp,
       backupPaths: exitBackupPaths,
       changedPaths: exitChangedSet,
+      deletedPaths: exitDeletedPaths,
       ...phaseOpts,
     }).filter((p) => p.id !== "backup");
     if (dockerE2e) {

@@ -3,6 +3,12 @@ import type { Context } from "hono";
 import { Hono } from "hono";
 import { resolveEffectiveSubscriptionBaseUrl } from "../db/appSettings";
 import { backfillVpnUsersFromRelaySubscribers } from "../db/migrateVpnUsers";
+import {
+  getVpnUserWithTokenById,
+  insertVpnUserWithToken,
+  updateVpnUserSubscriptionToken,
+  type VpnUserWithTokenRow,
+} from "../db/vpnUserTokens";
 import { activeCdnFallback } from "../relay/cdnFallback/schema";
 import { syncAllRelayTrafficStats } from "../relay/relayTrafficCollector";
 import { relayPairConfigSchema } from "../relay/types";
@@ -22,21 +28,7 @@ export type UsersRoutesOptions = {
   webBasePathSlug?: string;
 };
 
-type VpnUserRow = {
-  id: string;
-  name: string;
-  subscription_token: string;
-  enabled: number;
-  upload_bytes: number;
-  download_bytes: number;
-  traffic_limit_bytes: number;
-  expire_at: number;
-  last_seen_at: string | null;
-  online_connections: number;
-  stats_updated_at: string | null;
-  created_at: string;
-  updated_at: string;
-};
+type VpnUserRow = VpnUserWithTokenRow;
 
 export type VpnUserStatus = "online" | "active" | "disabled" | "over_limit" | "expired";
 
@@ -175,15 +167,7 @@ function loadUserDto(
   userId: string,
   webBasePathSlug: string,
 ): VpnUserDto | null {
-  const row = db
-    .query<VpnUserRow, [string]>(
-      `SELECT id, name, subscription_token, enabled,
-              upload_bytes, download_bytes, traffic_limit_bytes, expire_at,
-              last_seen_at, online_connections, stats_updated_at,
-              created_at, updated_at
-       FROM vpn_users WHERE id = ?`,
-    )
-    .get(userId);
+  const row = getVpnUserWithTokenById(db, userId);
   if (!row) return null;
 
   const chainRows = db
@@ -328,10 +312,14 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
     const id = crypto.randomUUID();
     const subscriptionToken = crypto.randomUUID();
 
-    db.query(
-      `INSERT INTO vpn_users (id, name, subscription_token, enabled, traffic_limit_bytes, expire_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-    ).run(id, name, subscriptionToken, enabled ? 1 : 0, trafficLimitBytes, expireAt);
+    insertVpnUserWithToken(db, {
+      id,
+      name,
+      subscriptionToken,
+      enabled,
+      trafficLimitBytes,
+      expireAt,
+    });
 
     const syncResults: ChainSyncResult[] = [];
     for (const chainId of chainIds) {
@@ -404,15 +392,7 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
 
   app.patch("/:id", async (c) => {
     const id = c.req.param("id");
-    const existing = db
-      .query<VpnUserRow, [string]>(
-        `SELECT id, name, subscription_token, enabled,
-                upload_bytes, download_bytes, traffic_limit_bytes, expire_at,
-                last_seen_at, online_connections, stats_updated_at,
-                created_at, updated_at
-         FROM vpn_users WHERE id = ?`,
-      )
-      .get(id);
+    const existing = getVpnUserWithTokenById(db, id);
     if (!existing) return c.json({ error: "User not found" }, 404);
 
     const body = await readJson(c);
@@ -585,21 +565,11 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
 
   app.post("/:id/rotate-token", async (c) => {
     const id = c.req.param("id");
-    const existing = db
-      .query<VpnUserRow, [string]>(
-        `SELECT id, name, subscription_token, enabled,
-              upload_bytes, download_bytes, traffic_limit_bytes, expire_at,
-              last_seen_at, online_connections, stats_updated_at,
-              created_at, updated_at
-       FROM vpn_users WHERE id = ?`,
-      )
-      .get(id);
+    const existing = getVpnUserWithTokenById(db, id);
     if (!existing) return c.json({ error: "User not found" }, 404);
 
     const newToken = crypto.randomUUID();
-    db.query(
-      "UPDATE vpn_users SET subscription_token = ?, updated_at = datetime('now') WHERE id = ?",
-    ).run(newToken, id);
+    updateVpnUserSubscriptionToken(db, id, newToken);
 
     const syncResults = await rotateUserTokensOnChains({
       db,
@@ -616,15 +586,7 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
 
   app.post("/:id/sync", async (c) => {
     const id = c.req.param("id");
-    const existing = db
-      .query<VpnUserRow, [string]>(
-        `SELECT id, name, subscription_token, enabled,
-              upload_bytes, download_bytes, traffic_limit_bytes, expire_at,
-              last_seen_at, online_connections, stats_updated_at,
-              created_at, updated_at
-       FROM vpn_users WHERE id = ?`,
-      )
-      .get(id);
+    const existing = getVpnUserWithTokenById(db, id);
     if (!existing) return c.json({ error: "User not found" }, 404);
 
     const assigned = db

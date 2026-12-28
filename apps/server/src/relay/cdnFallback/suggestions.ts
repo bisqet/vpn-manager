@@ -94,13 +94,11 @@ export function buildCdnDomainsResponse(
     if (seenDomains.has(entry.domain)) continue;
     seenDomains.add(entry.domain);
 
-    const managedPeers = embeddedPairsOnExitDomain(db, exitProfileId, entry.domain).filter(
-      (p) => !p.skipNginxOrigin,
-    );
+    const peersOnDomain = embeddedPairsOnExitDomain(db, exitProfileId, entry.domain);
     const onlyRequestingPair =
       relayPairRow != null &&
-      managedPeers.length === 1 &&
-      managedPeers[0]!.relayPairId === relayPairRow.id;
+      peersOnDomain.length === 1 &&
+      peersOnDomain[0]!.relayPairId === relayPairRow.id;
     if (onlyRequestingPair) continue;
 
     const usedPaths = [...entry.usedPaths];

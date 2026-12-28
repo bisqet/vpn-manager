@@ -112,7 +112,7 @@ export function buildCdnProviderInstructions(
         id: "yandex-headers",
         title: "Origin headers and allowed methods",
         body:
-          "Origin request header X-Edge-Token (static). Allowed methods GET, HEAD, OPTIONS. There is no WebSockets toggle in Yandex Cloud CDN — upgrades work without enabling a switch.",
+          "Origin request header X-Edge-Token (static). Allowed methods GET, HEAD, OPTIONS.",
         copyValues: [
           { label: "Header name", value: "X-Edge-Token" },
           { label: "Header value", value: tokenDisplay, secret: !reveal },

@@ -689,6 +689,8 @@ fi`);
 export type ChainTeardownScriptExtras = {
   /** Inserted on exit side before nginx cleanup (e.g. managed CDN nginx rewrite). */
   exitAppendShell?: string;
+  /** Nginx conf paths handled by exitAppendShell — omit from generic nginx cleanup. */
+  skipNginxPaths?: string[];
 };
 
 export function buildChainTeardownScript(
@@ -718,6 +720,9 @@ export function buildChainTeardownScript(
 
   const exitCdn =
     side === "exit" && extras?.exitAppendShell?.trim() ? extras.exitAppendShell.trim() : "";
+  const skipNginx = new Set(extras?.skipNginxPaths ?? []);
+  const nginxPaths =
+    skipNginx.size > 0 ? plan.nginxPaths.filter((p) => !skipNginx.has(p)) : plan.nginxPaths;
 
   return [
     "#!/usr/bin/env bash",
@@ -727,7 +732,7 @@ export function buildChainTeardownScript(
     buildStaticUnitsShell(plan.units),
     buildPathsShell(plan.paths),
     exitCdn,
-    buildNginxCleanupShell(plan.nginxPaths, isolated),
+    buildNginxCleanupShell(nginxPaths, isolated),
     firewall,
     "systemctl daemon-reload 2>/dev/null || true",
     "systemctl reset-failed 2>/dev/null || true",

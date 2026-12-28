@@ -50,6 +50,15 @@ export function validateCdnXhttpPathForWrite(
   return { ok: true, path };
 }
 
+export class CdnValidationError extends Error {
+  readonly status = 400;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "CdnValidationError";
+  }
+}
+
 export function pathsConflict(a: string, b: string): boolean {
   const pa = normalizeCdnXhttpPath(a);
   const pb = normalizeCdnXhttpPath(b);

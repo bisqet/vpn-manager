@@ -5,6 +5,7 @@ import { upgradeWebSocket, websocket } from "hono/bun";
 import { getCookie } from "hono/cookie";
 import "./types";
 import { openDatabase } from "./db/client";
+import { prepareDatabaseForRuntime } from "./db/client";
 import { ensureAutoWebBasePath, getAppSettings } from "./db/appSettings";
 import type { Env } from "./env";
 import { loadEnv } from "./env";
@@ -70,6 +71,8 @@ export function createApp(
     security?: ResolvedSecurityConfig;
   },
 ) {
+  prepareDatabaseForRuntime(db, env.masterKey);
+
   const security = options?.security ?? DEFAULT_TEST_SECURITY;
 
   const site = new Hono();
@@ -216,7 +219,7 @@ function getServerState() {
   }
 
   const env = loadEnv();
-  const db = openDatabase(env.databasePath);
+  const db = openDatabase(env.databasePath, env.masterKey);
   ensureAutoWebBasePath(db);
   const appSettings = getAppSettings(db);
   const security = resolveSecurityConfig(db);

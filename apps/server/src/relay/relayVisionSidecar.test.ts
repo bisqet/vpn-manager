@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { migrateTestDatabase } from "../db/testDatabase";
+import {
+  getRelaySubscriberRowByPairAndToken,
+  insertRelaySubscriber,
+} from "../db/relaySubscriberSecrets";
+import { encryptVpnPassword } from "../crypto/vpnSecret";
 import { withDefaultRelayConfig } from "./defaults";
 import { ensureVisionRealityMaterial, generateRelayPairSecrets } from "./keys";
 import { renderExitProvisionExtras } from "./provisionTemplates";
@@ -128,40 +134,35 @@ describe("out-of-the-box VLESS Reality Vision", () => {
   });
 
   test("buildExitDeploySftpFiles backfills missing Reality keys and upgrades legacy subscriber rows", async () => {
+    const masterKey = new Uint8Array(32).fill(4);
     const db = new Database(":memory:");
-    db.exec(`
-      CREATE TABLE relay_subscribers (
-        id INTEGER PRIMARY KEY,
-        relay_pair_id INTEGER NOT NULL,
-        display_name TEXT NOT NULL,
-        token TEXT NOT NULL,
-        disabled INTEGER NOT NULL DEFAULT 0,
-        links_b64_lines TEXT,
-        xray_json TEXT,
-        singbox_json TEXT,
-        clash_json TEXT,
-        amneziawg_config TEXT,
-        traffic_upload INTEGER NOT NULL DEFAULT 0,
-        traffic_download INTEGER NOT NULL DEFAULT 0,
-        traffic_total INTEGER NOT NULL DEFAULT 0,
-        traffic_expire INTEGER NOT NULL DEFAULT 0,
-        updated_at TEXT
-      );
-    `);
+    db.exec("PRAGMA foreign_keys = ON;");
+    migrateTestDatabase(db, masterKey);
+    const sshEnc = await encryptVpnPassword(masterKey, "pw");
+    for (const label of ["entry", "exit"]) {
+      db.query(
+        `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce, operational_status)
+         VALUES (?, ?, 22, 'root', ?, ?, 'working')`,
+      ).run(label, `${label}.test`, sshEnc.ciphertext, sshEnc.nonce);
+    }
+    db.query(
+      `INSERT INTO relay_pairs (id, name, entry_profile_id, exit_profile_id, config_json, apply_status)
+       VALUES (1, 'lab', 1, 2, ?, 'applied')`,
+    ).run(JSON.stringify(baseConfig));
 
     const secretsNoReality = await generateRelayPairSecrets();
     delete secretsNoReality.panelRealityByTag;
     const legacy = buildRelaySubscriberArtifacts(baseConfig, secretsNoReality, { displayName: "alice", token });
-    db.query(
-      `INSERT INTO relay_subscribers (relay_pair_id, display_name, token, links_b64_lines, xray_json, singbox_json, clash_json)
-       VALUES (1, 'alice', ?, ?, ?, ?, ?)`,
-    ).run(
+    insertRelaySubscriber(db, {
+      relayPairId: 1,
+      displayName: "alice",
       token,
-      legacy.linksB64Lines,
-      JSON.stringify(legacy.xray),
-      JSON.stringify(legacy.singbox),
-      JSON.stringify(legacy.clash),
-    );
+      linksB64Lines: legacy.linksB64Lines,
+      xrayJson: JSON.stringify(legacy.xray),
+      singboxJson: JSON.stringify(legacy.singbox),
+      clashJson: JSON.stringify(legacy.clash),
+      disabled: 0,
+    });
 
     const { files, secrets } = await buildExitDeploySftpFiles({
       db,
@@ -176,11 +177,7 @@ describe("out-of-the-box VLESS Reality Vision", () => {
     expect(files[`/root/vpn-subs/users/${token}/sing-box.json`]).toContain(vision!.publicKeyB64);
     expect(files[`/root/vpn-subs/users/${token}/clash.yaml`]).toContain(vision!.publicKeyB64);
 
-    const updated = db
-      .query<{ links_b64_lines: string; singbox_json: string; clash_json: string }, [string]>(
-        "SELECT links_b64_lines, singbox_json, clash_json FROM relay_subscribers WHERE token = ?",
-      )
-      .get(token)!;
+    const updated = getRelaySubscriberRowByPairAndToken(db, 1, token)!;
     expect(Buffer.from(updated.links_b64_lines, "base64").toString("utf8")).toContain("pbk=");
     expect(updated.singbox_json).toContain(vision!.publicKeyB64);
     expect(updated.clash_json).toContain(vision!.publicKeyB64);

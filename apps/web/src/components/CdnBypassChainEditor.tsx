@@ -202,8 +202,8 @@ export function CdnBypassChainEditor({
 
   const trimmedDomain = deliveryDomain.trim().toLowerCase();
   const suggestions = domainsQuery.data?.domainsOnExit ?? [];
-  const matchingShareable = suggestions.find(
-    (s) => s.shareable && s.domain.toLowerCase() === trimmedDomain && trimmedDomain.length > 0,
+  const reusableSuggestions = suggestions.filter(
+    (s) => s.shareable && s.domain.toLowerCase() !== trimmedDomain,
   );
   const otherOriginMatch =
     trimmedDomain.length > 0
@@ -247,22 +247,26 @@ export function CdnBypassChainEditor({
         </a>
       ) : null}
 
-      {matchingShareable && matchingShareable.usedPaths.length > 0 ? (
-        <div style={reuseBannerStyle} data-testid="cdn-domain-reuse-banner">
+      {reusableSuggestions.map((s) => (
+        <div
+          key={s.domain}
+          style={reuseBannerStyle}
+          data-testid={`cdn-domain-reuse-banner-${s.domain}`}
+        >
           <span>
-            <code>{matchingShareable.domain}</code> is already used on <strong>{exitLabel}</strong>.
+            <code>{s.domain}</code> is already used on <strong>{exitLabel}</strong>.
           </span>
           <button
             type="button"
             disabled={disabled}
             style={reuseButtonStyle}
-            data-testid="cdn-use-domain-button"
-            onClick={() => applyReuseSuggestion(matchingShareable)}
+            data-testid={`cdn-use-domain-button-${s.domain}`}
+            onClick={() => applyReuseSuggestion(s)}
           >
             Use this domain
           </button>
         </div>
-      ) : null}
+      ))}
 
       {otherOriginMatch ? (
         <div style={warnBoxStyle} data-testid="cdn-other-origin-warning">

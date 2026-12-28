@@ -89,11 +89,15 @@ describe("CdnBypassChainEditor", () => {
     const root = ReactDOM.createRoot(container);
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     try {
-      await renderWithDomain(container, root, queryClient, "cdn.test.example");
-      expect(container.querySelector('[data-testid="cdn-domain-reuse-banner"]')).toBeTruthy();
+      await renderWithDomain(container, root, queryClient, "");
+      expect(
+        container.querySelector('[data-testid="cdn-domain-reuse-banner-cdn.test.example"]'),
+      ).toBeTruthy();
       expect(container.textContent ?? "").toContain("Test exit");
       expect(container.querySelector('[data-testid="cdn-setup-guide"]')).toBeTruthy();
-      const useBtn = container.querySelector('[data-testid="cdn-use-domain-button"]') as HTMLButtonElement;
+      const useBtn = container.querySelector(
+        '[data-testid="cdn-use-domain-button-cdn.test.example"]',
+      ) as HTMLButtonElement;
       await act(async () => {
         useBtn.click();
       });

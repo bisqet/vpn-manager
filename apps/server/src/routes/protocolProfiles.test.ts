@@ -9,6 +9,8 @@ import { withDefaultRelayConfig } from "../relay/defaults";
 import { relayPairConfigSchema } from "../relay/types";
 import { buildProtocolProfilesCatalog } from "./protocolProfiles";
 import { createCdnEndpoint } from "../cdnEndpoints/db";
+import { prepareProtectedDb } from "../testHelpers/protectedSeed";
+import { seedTestSession } from "../testHelpers/session";
 
 const env: Env = {
   port: 3000,
@@ -24,11 +26,7 @@ describe("protocolProfilesRoutes", () => {
     db.exec("PRAGMA foreign_keys = ON;");
     migrate(db);
     db.query("INSERT INTO users (username, password_hash) VALUES (?, ?)").run("alice", "hash");
-    db.query("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)").run(
-      "session-token",
-      1,
-      Date.now() + 60_000,
-    );
+    seedTestSession(db, { token: "session-token", userId: 1, expiresAt: Date.now() + 60_000 });
   });
 
   test("GET /api/protocol-profiles returns catalog entries", async () => {
@@ -103,6 +101,7 @@ describe("protocolProfilesRoutes", () => {
   });
 
   test("whitelist bypass catalog uses cdn_endpoints row when cdnEndpointId is set", () => {
+    prepareProtectedDb(db, env.masterKey);
     const exitId = seedVpnProfile("exit-only", "203.0.113.30");
     const endpoint = createCdnEndpoint(db, {
       label: "Shared edge",

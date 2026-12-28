@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { decryptVpnPassword } from "../crypto/vpnSecret";
+import { upsertRelaySubscriberImportRow } from "../db/relaySubscriberSecrets";
 import { resolveProfileSshEndpoint } from "../vpn/mgmtTunnelTransport";
 import { diffFileMaps } from "../relay/fileDiff";
 import { redactRelayDiffPath } from "../relay/relayDiffRedact";
@@ -235,33 +236,19 @@ export async function relayImportLive(opts: {
       dockerProbe,
     );
     for (const s of subs) {
-      opts.db
-        .query(
-          `INSERT INTO relay_subscribers (
-             relay_pair_id, display_name, token, links_b64_lines, xray_json, singbox_json, clash_json,
-             traffic_upload, traffic_download, traffic_total, traffic_expire
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(token) DO UPDATE SET
-             traffic_upload = excluded.traffic_upload,
-             traffic_download = excluded.traffic_download,
-             traffic_total = excluded.traffic_total,
-             traffic_expire = excluded.traffic_expire,
-             updated_at = datetime('now')
-           WHERE relay_pair_id = excluded.relay_pair_id`,
-        )
-        .run(
-          opts.relayPairId,
-          s.displayName,
-          s.token,
-          s.linksB64Lines,
-          s.xrayJson,
-          s.singboxJson,
-          s.clashJson,
-          s.trafficUpload,
-          s.trafficDownload,
-          s.trafficTotal,
-          s.trafficExpire,
-        );
+      upsertRelaySubscriberImportRow(opts.db, {
+        relayPairId: opts.relayPairId,
+        displayName: s.displayName,
+        token: s.token,
+        linksB64Lines: s.linksB64Lines,
+        xrayJson: s.xrayJson,
+        singboxJson: s.singboxJson,
+        clashJson: s.clashJson,
+        trafficUpload: s.trafficUpload,
+        trafficDownload: s.trafficDownload,
+        trafficTotal: s.trafficTotal,
+        trafficExpire: s.trafficExpire,
+      });
       imported += 1;
     }
   }

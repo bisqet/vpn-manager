@@ -62,7 +62,7 @@ function seedAuthedCookie(db: ReturnType<typeof openDatabase>): string {
 
 describe("mgmtTunnelConfig & DB", () => {
   it("renders valid Xray reverse portal and bridge configs for VLESS-Reality and CDN-WS", async () => {
-    const db = openDatabase(":memory:");
+    const db = openDatabase(":memory:", TEST_MASTER_KEY);
     const p1 = await seedProfile(db, { label: "DE Exit", host: "198.51.100.10", sshPort: 22 });
     const p2 = await seedProfile(db, { label: "NL Exit", host: "198.51.100.20", sshPort: 2222 });
 
@@ -110,7 +110,7 @@ describe("mgmtTunnelConfig & DB", () => {
     expect(realityIn?.listen).toBe("0.0.0.0");
     expect(realityIn?.port).toBe(24443);
     expect((realityIn?.settings as { clients: Array<{ id: string; reverse: { tag: string } }> }).clients).toEqual([
-      { id: t1.client_uuid, reverse: { tag: `portal-${p1}` } },
+      { id: t1.clientUuid, reverse: { tag: `portal-${p1}` } },
     ]);
 
     const cdnIn = portal.inbounds.find((i) => i.tag === "mgmt-cdn-in-24444");
@@ -121,7 +121,7 @@ describe("mgmtTunnelConfig & DB", () => {
 
     // Bridge configs
     const cdnClients = (cdnIn?.settings as { clients: Array<{ id: string; reverse: { tag: string } }> }).clients;
-    expect(cdnClients).toEqual([{ id: t2.client_uuid, reverse: { tag: `portal-${p2}` } }]);
+    expect(cdnClients).toEqual([{ id: t2.clientUuid, reverse: { tag: `portal-${p2}` } }]);
 
     const b1 = renderMgmtBridgeXrayConfig({ tunnel: t1, sshPort: 22, panel });
     expect(b1.reverse).toBeUndefined();
@@ -156,7 +156,7 @@ describe("mgmtTunnelConfig & DB", () => {
     // Bootstrap script never contains SSH password
     const script = renderMgmtBridgeBootstrapScript({ tunnel: t1, sshPort: 22, panel });
     expect(script).toContain("vpn-manager-mgmt-bridge.service");
-    expect(script).toContain(t1.client_uuid);
+    expect(script).toContain(t1.clientUuid);
     expect(script).not.toContain("test-secret-pw");
 
     const inline = renderMgmtBootstrapInlineCommand(script);
@@ -190,7 +190,7 @@ describe("mgmtTunnelConfig & DB", () => {
   });
 
   test.skipIf(!HAS_XRAY_BIN)("generated portal and bridge configs pass xray run -test (no legacy reverse)", async () => {
-    const db = openDatabase(":memory:");
+    const db = openDatabase(":memory:", TEST_MASTER_KEY);
     const p1 = await seedProfile(db, { label: "DE Exit", host: "198.51.100.10", sshPort: 22 });
     const p2 = await seedProfile(db, { label: "NL Exit", host: "198.51.100.20", sshPort: 2222 });
     const panel = await ensureMgmtTunnelPanelSettings(db, TEST_MASTER_KEY);
@@ -237,7 +237,7 @@ describe("mgmtTunnelConfig & DB", () => {
   });
 
   it("enforces single-use and TTL on bootstrap tokens", async () => {
-    const db = openDatabase(":memory:");
+    const db = openDatabase(":memory:", TEST_MASTER_KEY);
     const p1 = await seedProfile(db, { label: "S1", host: "198.51.100.10" });
 
     const now = 1_700_000_000_000;
@@ -265,7 +265,7 @@ describe("mgmtTunnelConfig & DB", () => {
 
 describe("mgmtTunnelTransport & serverReachabilityProbe", () => {
   it("resolves to localhost tunnel when enabled and listening, otherwise direct", async () => {
-    const db = openDatabase(":memory:");
+    const db = openDatabase(":memory:", TEST_MASTER_KEY);
     const p1 = await seedProfile(db, { label: "DE", host: "198.51.100.10", sshPort: 22 });
 
     const directRes = await resolveProfileSshEndpoint(db, p1, { host: "198.51.100.10", port: 22 });
@@ -311,7 +311,7 @@ describe("mgmtTunnelTransport & serverReachabilityProbe", () => {
     expect(isNetworkUnreachableSshError("All configured authentication methods failed")).toBe(false);
     expect(isNetworkUnreachableSshError("Permission denied")).toBe(false);
 
-    const db = openDatabase(":memory:");
+    const db = openDatabase(":memory:", TEST_MASTER_KEY);
     const p1 = await seedProfile(db, { label: "DE", host: "198.51.100.10" });
 
     // Network timeout -> suggestReverseTunnel: true
@@ -362,7 +362,7 @@ describe("mgmtTunnelTransport & serverReachabilityProbe", () => {
 
 describe("mgmtTunnel HTTP routes", () => {
   it("supports configure, token regen, single-use bootstrap fetch, and disable", async () => {
-    const db = openDatabase(":memory:");
+    const db = openDatabase(":memory:", TEST_MASTER_KEY);
     const cookie = seedAuthedCookie(db);
     const p1 = await seedProfile(db, { label: "DE Exit", host: "198.51.100.10", sshPort: 22 });
 
@@ -500,7 +500,7 @@ describe("mgmtTunnel HTTP routes", () => {
   });
 
   it("returns 409 when a second cdn-ws tunnel requests a different shared path", async () => {
-    const db = openDatabase(":memory:");
+    const db = openDatabase(":memory:", TEST_MASTER_KEY);
     const cookie = seedAuthedCookie(db);
     const p1 = await seedProfile(db, { label: "DE Exit", host: "198.51.100.10" });
     const p2 = await seedProfile(db, { label: "NL Exit", host: "198.51.100.20" });

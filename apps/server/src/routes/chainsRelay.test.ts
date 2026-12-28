@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { SESSION_COOKIE } from "../auth/cookie";
-import { migrate } from "../db/migrate";
+import { migrateTestDatabase } from "../db/testDatabase";
 import type { Env } from "../env";
 import { createApp } from "../index";
 import { decryptRelaySecrets } from "../relay/relaySecretsCrypto";
+import { seedVpnUser } from "../testHelpers/protectedSeed";
+import { seedTestSession } from "../testHelpers/session";
 
 const env: Env = {
   port: 3000,
@@ -18,13 +20,9 @@ describe("chains <-> relay unified API", () => {
   beforeEach(() => {
     db = new Database(":memory:");
     db.exec("PRAGMA foreign_keys = ON;");
-    migrate(db);
+    migrateTestDatabase(db, env.masterKey);
     db.query("INSERT INTO users (username, password_hash) VALUES (?, ?)").run("alice", "hash");
-    db.query("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)").run(
-      "session-token",
-      1,
-      Date.now() + 60_000,
-    );
+    seedTestSession(db, { token: "session-token", userId: 1, expiresAt: Date.now() + 60_000 });
   });
 
   function seedProfile(label: string, host: string) {
@@ -161,10 +159,7 @@ describe("chains <-> relay unified API", () => {
 
     const userBeforePair = crypto.randomUUID();
     const tokenBefore = crypto.randomUUID();
-    db.query(
-      `INSERT INTO vpn_users (id, name, subscription_token, enabled, traffic_limit_bytes, expire_at)
-       VALUES (?, ?, ?, 1, 0, 0)`,
-    ).run(userBeforePair, "BeforePair", tokenBefore);
+    seedVpnUser(db, { id: userBeforePair, name: "BeforePair", subscriptionToken: tokenBefore });
     db.query(
       `INSERT INTO vpn_user_chains (user_id, chain_id, relay_subscriber_id) VALUES (?, ?, NULL)`,
     ).run(userBeforePair, chain.id);
@@ -190,10 +185,11 @@ describe("chains <-> relay unified API", () => {
 
     const userExistingPair = crypto.randomUUID();
     const tokenExisting = crypto.randomUUID();
-    db.query(
-      `INSERT INTO vpn_users (id, name, subscription_token, enabled, traffic_limit_bytes, expire_at)
-       VALUES (?, ?, ?, 1, 0, 0)`,
-    ).run(userExistingPair, "ExistingPair", tokenExisting);
+    seedVpnUser(db, {
+      id: userExistingPair,
+      name: "ExistingPair",
+      subscriptionToken: tokenExisting,
+    });
     db.query(
       `INSERT INTO vpn_user_chains (user_id, chain_id, relay_subscriber_id) VALUES (?, ?, NULL)`,
     ).run(userExistingPair, chain.id);
@@ -314,8 +310,8 @@ describe("chains <-> relay unified API", () => {
       }),
     );
 
-    migrate(db);
-    migrate(db); // idempotent
+    migrateTestDatabase(db, env.masterKey);
+    migrateTestDatabase(db, env.masterKey); // idempotent
 
     const chains = db.query<{ name: string }, []>("SELECT name FROM chains").all();
     expect(chains).toEqual([{ name: "legacy-pair" }]);

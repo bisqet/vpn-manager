@@ -261,7 +261,7 @@ describe("cdn fallback instructions", () => {
     const originStep = doc?.steps.find((s) => s.id === "yandex-origin-group");
     expect(originStep?.copyValues?.some((c) => c.label === "Origin type" && c.value === "Server")).toBe(true);
     const headerStep = doc?.steps.find((s) => s.id === "yandex-headers");
-    expect(headerStep?.body).toContain("no WebSockets toggle");
+    expect(headerStep?.body).toContain("GET, HEAD, OPTIONS");
     expect(headerStep?.copyValues?.some((c) => c.label === "Header name" && c.value === "X-Edge-Token")).toBe(
       true,
     );
@@ -305,6 +305,7 @@ describe("cdn fallback provision merge", () => {
         monthlyQuotaGb: 500,
         xrayCdnListenPort: 20444,
         skipNginxOrigin: true,
+        scopedHostFiles: true,
       },
     });
     const secrets = await secretsWithCdn();
@@ -312,8 +313,8 @@ describe("cdn fallback provision merge", () => {
     appendCdnFallbackExitFiles(files, config, secrets, []);
     expect(files["/etc/vpn-relay/xray-cdn-alt.json"]).toContain('"port": 20444');
     expect(files["/etc/systemd/system/xray-cdn-alt.service"]).toContain("xray-cdn-alt.json");
-    expect(files["/etc/nginx/conf.d/cdn-alt.conf"]).toBeUndefined();
-    expect(files["/usr/local/lib/cdn-quota-guard/guard-xray-cdn-alt.py"]).toContain('IFACE = "eth0"');
+    expect("/etc/nginx/conf.d/cdn-alt.conf" in files).toBe(false);
+    expect(files["/usr/local/lib/cdn-quota-guard/guard-xray-cdn-alt.py"]).toContain('IFACE = "lo"');
     expect(files["/usr/local/lib/cdn-quota-guard/guard-xray-cdn-alt.py"]).toContain('SVC = "xray-cdn-alt.service"');
     expect(files["/usr/local/lib/cdn-quota-guard/guard-xray-cdn-alt.py"]).toContain("DEF_LIMIT = 500000000000");
     expect(files["/etc/systemd/system/cdn-quota-guard-xray-cdn-alt.service"]).toContain("guard-xray-cdn-alt.py");

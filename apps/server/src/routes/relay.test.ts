@@ -5,16 +5,14 @@ import { migrate } from "../db/migrate";
 import { createApp } from "../index";
 import { decryptRelaySecrets, encryptRelaySecrets } from "../relay/relaySecretsCrypto";
 import { XRAY_BACKBONE_EXIT_SYSTEMD_UNIT } from "../relay/xrayTieredBackbone/constants";
+import { seedTestSession } from "../testHelpers/session";
 
 const masterKey = crypto.getRandomValues(new Uint8Array(32));
 
 function seedDb(db: Database) {
   migrate(db);
   db.query(`INSERT INTO users (username, password_hash) VALUES ('admin', 'hash')`).run();
-  db.query("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, 1, ?)").run(
-    "session-token",
-    Date.now() + 3_600_000,
-  );
+  seedTestSession(db, { token: "session-token", userId: 1, expiresAt: Date.now() + 3_600_000 });
   db.query(
     `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce, operational_status)
      VALUES ('entry', 'entry.test', 22, 'root', x'00', x'00', 'working')`,
@@ -111,6 +109,23 @@ describe("relay API", () => {
     expect(exitSystemd?.script).toContain(XRAY_BACKBONE_EXIT_SYSTEMD_UNIT);
     expect(exitSystemd?.script).not.toContain("systemctl restart 'vpn-fast.service'");
     expect(exitSystemd?.script).toContain("systemctl stop 'vpn-fast.service'");
+  });
+
+  test("PATCH cdn-fallback with null disables CDN", async () => {
+    const app = createApp(db, { masterKey, staticDir: null });
+    const row = db.query<{ id: number }, []>("SELECT id FROM relay_pairs LIMIT 1").get();
+    if (!row) throw new Error("expected relay pair from prior test");
+    const patchRes = await app.request(`/api/relay-pairs/${row.id}/cdn-fallback`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: `${SESSION_COOKIE}=session-token`,
+      },
+      body: JSON.stringify({ cdnFallback: null }),
+    });
+    expect(patchRes.status).toBe(200);
+    const body = (await patchRes.json()) as { relayPair: { config: { cdnFallback?: { enabled: boolean } } } };
+    expect(body.relayPair.config.cdnFallback?.enabled).toBe(false);
   });
 
   test("exit-panel-credentials stores panel secrets after login", async () => {

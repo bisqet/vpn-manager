@@ -8,6 +8,7 @@ import { decryptRelaySecrets, encryptRelaySecrets } from "../relay/relaySecretsC
 import { cdnFallbackEndpointSchema, type CdnFallbackEndpoint } from "../relay/cdnFallback/schema";
 import {
   CdnDomainConflictError,
+  CdnValidationError,
   persistRelayPairCdnUpdate,
   stripClientOnlyCdnPatch,
   writeRelayPairConfigAndSecrets,
@@ -24,7 +25,10 @@ import { withDefaultRelayConfig } from "../relay/defaults";
 import { ensureVisionRealityMaterial, generateRelayPairSecrets } from "../relay/keys";
 import { relayPairConfigSchema } from "../relay/types";
 import { releasePortsForPair } from "../relay/portAllocator";
-import { renderManagedCdnTeardownShellForExit } from "../relay/cdnFallback/cdnTeardown";
+import {
+  buildEmbeddedCdnTeardownPlan,
+  renderManagedCdnTeardownShellForExit,
+} from "../relay/cdnFallback/cdnTeardown";
 import {
   buildChainTeardownScript,
   pairTeardownScope,
@@ -718,6 +722,9 @@ export function chainsRoutes(
             await writeRelayPairConfigOnly(db, existingPair.id, config);
           }
         } catch (e) {
+          if (e instanceof CdnValidationError) {
+            return c.json({ error: e.message }, 400);
+          }
           if (e instanceof CdnDomainConflictError) {
             return c.json({ error: e.message }, 409);
           }
@@ -790,6 +797,9 @@ export function chainsRoutes(
         await writeRelayPairConfigAndSecrets(db, env.masterKey, inserted.id, createConfig, secrets);
       } catch (e) {
         db.query("DELETE FROM relay_pairs WHERE id = ?").run(inserted.id);
+        if (e instanceof CdnValidationError) {
+          return c.json({ error: e.message }, 400);
+        }
         if (e instanceof CdnDomainConflictError) {
           return c.json({ error: e.message }, 409);
         }
@@ -1020,6 +1030,8 @@ export function chainsRoutes(
     }
 
     if (exitHop && exitHop.id !== entryHop?.id) {
+      const cdnPlan =
+        pairRow != null ? buildEmbeddedCdnTeardownPlan(db, pairRow.id, parsedConfig) : null;
       const cdnExitShell =
         pairRow != null
           ? await renderManagedCdnTeardownShellForExit(
@@ -1030,12 +1042,16 @@ export function chainsRoutes(
               parsedConfig,
             )
           : "";
+      const skipNginxPaths =
+        cdnPlan?.managed && cdnPlan.nginxConfName
+          ? [`/etc/nginx/conf.d/${cdnPlan.nginxConfName}`]
+          : undefined;
       const exitScript = buildChainTeardownScript(
         parsedConfig,
         "exit",
         exitHop.ssh_port,
         teardownScope,
-        { exitAppendShell: cdnExitShell },
+        { exitAppendShell: cdnExitShell, skipNginxPaths },
       );
       tasks.push(
         decryptVpnPassword(
