@@ -54,14 +54,15 @@ export function buildRelayRollbackScript(
     ? `# docker e2e: restore files only (stack left to proof harness)\n`
     : buildRestartUnitsShell(restarted, { daemonReload: false, skipMissingUnits: true });
   const unitNames = side === "entry" ? entryRelayUnitNames() : exitRelayUnitNames();
-  const nginxReload =
-    side === "entry"
+  const manualRollback = opts == null || !("changedPaths" in opts);
+  const nginxReload: boolean | "manifest" = manualRollback
+    ? "manifest"
+    : side === "entry"
       ? entryNginxPathsChanged(changed)
-      : side === "exit" &&
-        (relayNginxConfPathsChanged(changed) ||
-          paths.some(
-            (p) => p.startsWith("/etc/nginx/conf.d/vpn-manager-cdn") && p.endsWith(".conf"),
-          ));
+      : relayNginxConfPathsChanged(changed) ||
+        paths.some(
+          (p) => p.startsWith("/etc/nginx/conf.d/vpn-manager-cdn") && p.endsWith(".conf"),
+        );
   return buildRollbackScript(stamp, paths, units, {
     createdPaths: opts?.createdPaths,
     unitNames,

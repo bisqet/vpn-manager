@@ -56,7 +56,53 @@ function orderedHopIdsFromBackbone(links: { sourceId: string; targetId: string; 
   return ids;
 }
 
-function layoutNodes(
+const NARROW_DIAGRAM_MAX_WIDTH = 420;
+
+function layoutNodesNarrow(
+  graph: ReturnType<typeof buildChainRoutingGraph>,
+  width: number,
+): { positions: Map<string, { x: number; y: number }>; height: number } {
+  const padding = 16;
+  const centerX = Math.max(padding + 58, width / 2);
+  const hopOrder = orderedHopIdsFromBackbone(graph.links);
+  let y = 36;
+  const positions = new Map<string, { x: number; y: number }>();
+
+  positions.set("entry", { x: centerX, y });
+  y += 56;
+
+  for (const hid of hopOrder) {
+    positions.set(hopNodeId(hid), { x: centerX, y });
+    y += 52;
+    const directId = `sink:${hid}:direct`;
+    const blockId = `sink:${hid}:block`;
+    const hasDirect = graph.nodes.some((x) => x.id === directId);
+    const hasBlock = graph.nodes.some((x) => x.id === blockId);
+    if (hasDirect) {
+      positions.set(directId, { x: centerX - (hasBlock ? 48 : 0), y });
+    }
+    if (hasBlock) {
+      positions.set(blockId, { x: centerX + (hasDirect ? 48 : 0), y });
+    }
+    y += hasDirect || hasBlock ? 44 : 12;
+  }
+
+  const legendRows = 2;
+  const height = Math.max(280, y + 24 + legendRows * 18);
+  return { positions, height };
+}
+
+export function layoutChainTrafficNodes(
+  graph: ReturnType<typeof buildChainRoutingGraph>,
+  width: number,
+): { positions: Map<string, { x: number; y: number }>; height: number } {
+  if (width > 0 && width < NARROW_DIAGRAM_MAX_WIDTH) {
+    return layoutNodesNarrow(graph, width);
+  }
+  return layoutNodesWide(graph, width);
+}
+
+function layoutNodesWide(
   graph: ReturnType<typeof buildChainRoutingGraph>,
   width: number,
 ): { positions: Map<string, { x: number; y: number }>; height: number } {
@@ -242,7 +288,7 @@ export const ChainTrafficDiagram = forwardRef<
         .attr("font-size", 12)
         .text("Save the chain to load per-hop routing on this diagram.");
     } else if (graph) {
-      const { positions, height } = layoutNodes(graph, width);
+      const { positions, height } = layoutChainTrafficNodes(graph, width);
       svg.attr("viewBox", `0 0 ${width} ${height}`);
 
       const linkGroup = zoomRoot.append("g").attr("class", "links");
@@ -390,38 +436,47 @@ export const ChainTrafficDiagram = forwardRef<
         }
       }
 
-      const legendY = height - 28;
+      const narrow = width < NARROW_DIAGRAM_MAX_WIDTH;
+      const legendStartY = height - (narrow ? 44 : 28);
       const items: [string, string][] = [
         ["Backbone", COLORS.backbone],
         ["Continue", COLORS.continue],
         ["Direct", COLORS.direct],
         ["Block", COLORS.block],
       ];
+      const itemPitch = narrow ? 72 : 88;
+      const legendMaxX = width - 12;
       let lx = 12;
+      let ly = legendStartY;
       for (const [label, color] of items) {
-        zoomRoot.append("circle").attr("cx", lx).attr("cy", legendY).attr("r", 4).attr("fill", color);
+        if (narrow && lx + itemPitch > legendMaxX) {
+          lx = 12;
+          ly += 18;
+        }
+        zoomRoot.append("circle").attr("cx", lx).attr("cy", ly).attr("r", 4).attr("fill", color);
         zoomRoot
           .append("text")
           .attr("x", lx + 10)
-          .attr("y", legendY + 4)
+          .attr("y", ly + 4)
           .attr("fill", COLORS.muted)
           .attr("font-size", 10)
           .text(label);
-        lx += 88;
+        lx += itemPitch;
       }
 
       const truncated = graph.truncatedRuleCountByHopId;
       const hopIdsTrunc = Object.keys(truncated);
       if (hopIdsTrunc.length > 0) {
         const total = hopIdsTrunc.reduce((a, k) => a + (truncated[Number(k)] ?? 0), 0);
+        const noteY = narrow ? ly + 22 : legendStartY + 4;
         zoomRoot
           .append("text")
-          .attr("x", width - 12)
-          .attr("y", legendY + 4)
-          .attr("text-anchor", "end")
+          .attr("x", narrow ? 12 : width - 12)
+          .attr("y", noteY)
+          .attr("text-anchor", narrow ? "start" : "end")
           .attr("fill", COLORS.muted)
           .attr("font-size", 10)
-          .text(`+${total} more rule(s) — edit on Routing page`);
+          .text(narrow ? `+${total} more rule(s) — Routing page` : `+${total} more rule(s) — edit on Routing page`);
       }
 
       if (routingLoading) {
@@ -486,7 +541,7 @@ export const ChainTrafficDiagram = forwardRef<
       <svg
         ref={svgRef}
         width={width}
-        height={showEmpty ? 48 : showDraftOnly ? 200 : 240}
+        height={showEmpty ? 48 : showDraftOnly ? 200 : width < NARROW_DIAGRAM_MAX_WIDTH ? 300 : 240}
         style={{ display: "block" }}
       />
     </div>

@@ -90,9 +90,15 @@ describe("applyRelayPair CDN rollback", () => {
     await expect(
       applyRelayPair({ db, masterKey, relayPairId: 1, sshExec, force: true }),
     ).rejects.toThrow();
-    const combined = phaseScripts.join("\n");
-    expect(combined).toContain(cdnPath);
-    expect(combined).toContain("while read -r status path");
-    expect(combined).toMatch(/reload nginx|systemctl reload nginx/);
+
+    const rollbackScripts = phaseScripts.filter(
+      (s) => s.includes('manifest="$base/MANIFEST"') && s.includes('cp -a "$src" "$f"'),
+    );
+    expect(rollbackScripts.length).toBeGreaterThan(0);
+    const exitRollback = rollbackScripts[rollbackScripts.length - 1]!;
+    expect(exitRollback).toContain(`'${cdnPath}'`);
+    expect(exitRollback).toContain('/etc/nginx/conf.d/vpn-manager-cdn*.conf');
+    expect(exitRollback).toMatch(/systemctl reload nginx/);
+    expect(exitRollback).not.toContain("reload_nginx=0");
   });
 });

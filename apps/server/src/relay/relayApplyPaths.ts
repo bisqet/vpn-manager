@@ -147,19 +147,41 @@ export function buildRollbackScript(
   stamp: string,
   paths: string[],
   restartUnits: string,
-  opts?: { createdPaths?: string[]; unitNames?: string[]; nginxReload?: boolean },
+  opts?: { createdPaths?: string[]; unitNames?: string[]; nginxReload?: boolean | "manifest" },
 ): string {
   const quoted = paths.map((p) => `'${p.replace(/'/g, "'\\''")}'`).join(" ");
   const created = (opts?.createdPaths ?? []).map((p) => `'${p.replace(/'/g, "'\\''")}'`).join(" ");
   const units = (opts?.unitNames ?? []).map((u) => `'${u.replace(/'/g, "'\\''")}'`).join(" ");
-  const nginxBlock = opts?.nginxReload
-    ? `if command -v nginx >/dev/null 2>&1; then
+  const nginxBlockStatic = `if command -v nginx >/dev/null 2>&1; then
   if nginx -t >/dev/null 2>&1; then
     (command -v systemctl >/dev/null 2>&1 && systemctl reload nginx) || true
   fi
 fi
-`
-    : "";
+`;
+  const nginxBlockManifest = `reload_nginx=0
+if grep -E '^(present|absent) /etc/nginx/.*\\.conf$' "$manifest" >/dev/null 2>&1; then
+  reload_nginx=1
+fi
+if [ -f "$base/CREATED" ]; then
+  while read -r f; do
+    [ -n "$f" ] || continue
+    case "$f" in
+      /etc/nginx/*.conf) reload_nginx=1 ;;
+    esac
+  done < "$base/CREATED"
+fi
+if [ "$reload_nginx" -eq 1 ] && command -v nginx >/dev/null 2>&1; then
+  if nginx -t >/dev/null 2>&1; then
+    (command -v systemctl >/dev/null 2>&1 && systemctl reload nginx) || true
+  fi
+fi
+`;
+  const nginxBlock =
+    opts?.nginxReload === "manifest"
+      ? nginxBlockManifest
+      : opts?.nginxReload
+        ? nginxBlockStatic
+        : "";
   const removeCreated =
     created.length > 0
       ? `for f in ${created}; do
@@ -229,6 +251,8 @@ while read -r status path; do
   [ "$status" = "present" ] || continue
   [ -n "$path" ] || continue
   case "$path" in
+    *..*) continue ;;
+    /etc/nginx/conf.d/*/*) continue ;;
     /etc/nginx/conf.d/vpn-manager-cdn*.conf) ;;
     *) continue ;;
   esac

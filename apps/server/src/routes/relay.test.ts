@@ -115,6 +115,30 @@ describe("relay API", () => {
     const app = createApp(db, { masterKey, staticDir: null });
     const row = db.query<{ id: number }, []>("SELECT id FROM relay_pairs LIMIT 1").get();
     if (!row) throw new Error("expected relay pair from prior test");
+    const enableRes = await app.request(`/api/relay-pairs/${row.id}/cdn-fallback`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Cookie: `${SESSION_COOKIE}=session-token`,
+      },
+      body: JSON.stringify({
+        cdnFallback: {
+          enabled: true,
+          deliveryDomain: "cdn-disable-test.example",
+          xhttpPath: "/assets/v2/abcd1234",
+          provider: "yandex-cdn",
+        },
+      }),
+    });
+    expect(enableRes.status).toBe(200);
+    const afterEnable = db
+      .query<{ config_json: string }, [number]>("SELECT config_json FROM relay_pairs WHERE id = ?")
+      .get(row.id)!;
+    expect(
+      (JSON.parse(afterEnable.config_json) as { cdnFallback?: { enabled: boolean } }).cdnFallback
+        ?.enabled,
+    ).toBe(true);
+
     const patchRes = await app.request(`/api/relay-pairs/${row.id}/cdn-fallback`, {
       method: "PATCH",
       headers: {
@@ -124,10 +148,9 @@ describe("relay API", () => {
       body: JSON.stringify({ cdnFallback: null }),
     });
     expect(patchRes.status).toBe(200);
-    const body = (await patchRes.json()) as { relayPair: { id: number } };
     const stored = db
       .query<{ config_json: string }, [number]>("SELECT config_json FROM relay_pairs WHERE id = ?")
-      .get(body.relayPair.id)!;
+      .get(row.id)!;
     const storedConfig = JSON.parse(stored.config_json) as {
       cdnFallback?: { enabled: boolean };
     };
