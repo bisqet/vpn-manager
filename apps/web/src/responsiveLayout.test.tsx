@@ -151,6 +151,21 @@ describe("mobile responsive layout & navigation", () => {
     expect(css).toContain("calc(88px + env(safe-area-inset-bottom");
   });
 
+  it("responsive.css gives desktop vm-sidebar full shell height and top-grouped nav", () => {
+    const css = readFileSync(join(import.meta.dir, "styles", "responsive.css"), "utf8");
+    const desktopSidebar = css.match(/\.vm-sidebar\s*\{[^}]+\}/)?.[0] ?? "";
+    const desktopShell = css.match(/\.vm-shell\s*\{[^}]+\}/)?.[0] ?? "";
+    const desktopMain = css.match(/\.vm-main\s*\{[^}]+\}/)?.[0] ?? "";
+    expect(desktopSidebar).toContain("height: 100%");
+    expect(desktopSidebar).toContain("justify-content: flex-start");
+    expect(desktopSidebar).toContain("gap: 24px");
+    expect(desktopSidebar).not.toContain("align-self: start");
+    expect(desktopSidebar).not.toContain("justify-content: space-between");
+    expect(desktopShell).toContain("overflow: hidden");
+    expect(desktopShell).toContain("grid-template-rows: minmax(0, 1fr)");
+    expect(desktopMain).toContain("overflow-y: auto");
+  });
+
   it("responsive.css enforces safe-area padding, 44px touch targets, and 16px mobile inputs", () => {
     const css = readFileSync(join(import.meta.dir, "styles", "responsive.css"), "utf8");
     expect(css).toContain("env(safe-area-inset-bottom");
