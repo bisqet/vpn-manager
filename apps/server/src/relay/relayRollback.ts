@@ -37,15 +37,21 @@ export function buildRelayRollbackScript(
   const restartMgmtPortal =
     changed.has(MGMT_PORTAL_CONFIG_PATH) ||
     changed.has(`/etc/systemd/system/${MGMT_PORTAL_SERVICE_NAME}`);
+  const manualIsolatedRollback = renderCtx != null && opts?.changedPaths === undefined;
   const pathBased =
     opts?.restartedUnits ??
-    (side === "entry"
-      ? entryRestartUnitsForChangedPaths(changed, renderCtx)
-      : exitRestartUnitsForChangedPaths(changed, {
-          backboneActive: opts?.backboneActive,
-          xrayTieredBackbone,
-          renderCtx,
-        }));
+    (manualIsolatedRollback
+      ? side === "entry"
+        ? entryRelayUnitNamesForContext(renderCtx)
+        : exitRelayUnitNamesForContext(renderCtx, config)
+      : side === "entry"
+        ? entryRestartUnitsForChangedPaths(changed, renderCtx)
+        : exitRestartUnitsForChangedPaths(changed, {
+            backboneActive: opts?.backboneActive,
+            xrayTieredBackbone,
+            renderCtx,
+            config,
+          }));
   const restarted = [
     ...new Set([
       ...rollbackStackRestartUnits(side, {
