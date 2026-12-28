@@ -422,6 +422,27 @@ fi
 `,
     });
   }
+  if (tieredIsolated && opts.renderCtx) {
+    const exitFwScript = pairFwScriptPath(opts.renderCtx, "exit");
+    const exitEtc = opts.renderCtx.exit.configDir;
+    const exitDeployTouched = hasChanged(
+      opts,
+      (p) =>
+        p === exitFwScript ||
+        p.startsWith(`${exitEtc}/`) ||
+        (p.includes("nginx") && p.endsWith(".conf")),
+    );
+    if (exitDeployTouched) {
+      phases.push({
+        id: "exit_firewall",
+        title: "Exit backbone firewall (UFW)",
+        script: `set -euo pipefail
+chmod +x ${exitFwScript}
+${exitFwScript}
+`,
+      });
+    }
+  }
   const exitChanged = opts.changedPaths ?? new Set<string>();
   const exitRestartUnits = exitRestartUnitsForChangedPaths(exitChanged, {
     backboneActive: opts.backboneActive,

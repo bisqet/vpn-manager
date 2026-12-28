@@ -7,7 +7,7 @@ function shellShQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-function ipv4TcpPortRules(
+export function ipv4TcpPortRules(
   table: "iptables" | "ip6tables",
   chain: string,
   port: number,
@@ -24,7 +24,7 @@ ${dropMatch} 2>/dev/null || ${dropAdd}
 `;
 }
 
-function ipv4UdpPortRules(
+export function ipv4UdpPortRules(
   table: "iptables" | "ip6tables",
   chain: string,
   port: number,
@@ -41,7 +41,7 @@ ${dropMatch} 2>/dev/null || ${dropAdd}
 `;
 }
 
-function ipv6TcpPortRules(
+export function ipv6TcpPortRules(
   table: "ip6tables",
   chain: string,
   port: number,
@@ -58,7 +58,7 @@ ${dropMatch} 2>/dev/null || ${dropAdd}
 `;
 }
 
-function ipv6UdpPortRules(
+export function ipv6UdpPortRules(
   table: "ip6tables",
   chain: string,
   port: number,

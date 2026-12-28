@@ -2,6 +2,11 @@ import { RELAY_ETC_DIR } from "./defaults";
 import { renderEntryProvisionExtras, renderExitProvisionExtras } from "./provisionTemplates";
 import { renderBackboneWatchShell } from "./backboneWatch";
 import { renderEntryRelayFirewallScript } from "./entryRelayFirewall";
+import { isTieredIsolatedPair } from "./isolatedRelay";
+import {
+  renderIsolatedEntryFirewallScript,
+  renderIsolatedExitFirewallScript,
+} from "./isolatedRelayFirewall";
 import { renderRatholeClientToml, renderRatholeServerToml, validateRatholeServicePorts } from "./ratholeToml";
 import { entryRoutingListsFromConfig, isSidecarPathSkipped, type EntryRoutingLists } from "./liveImportMerge";
 import type { SidecarSubscriber } from "./relaySidecarAuth";
@@ -49,17 +54,19 @@ function renderEntryFirewallFiles(
   const fwScript =
     fwSnap !== undefined && fwSnap !== ""
       ? fwSnap
-      : renderEntryRelayFirewallScript({
-          exitIpv4: config.exitAddresses.ipv4,
-          exitIpv6: config.exitAddresses.ipv6,
-          ratholeControlPort: backbone.ratholeControlPort,
-          ...(pathCtx
-            ? {
-                iptablesChain: renderCtx.entry.iptablesChain,
-                ufwCommentTag: renderCtx.entry.ufwCommentTag,
-              }
-            : {}),
-        });
+      : pathCtx && isTieredIsolatedPair(config)
+        ? renderIsolatedEntryFirewallScript({ config, ctx: renderCtx })
+        : renderEntryRelayFirewallScript({
+            exitIpv4: config.exitAddresses.ipv4,
+            exitIpv6: config.exitAddresses.ipv6,
+            ratholeControlPort: backbone.ratholeControlPort,
+            ...(pathCtx
+              ? {
+                  iptablesChain: renderCtx.entry.iptablesChain,
+                  ufwCommentTag: renderCtx.entry.ufwCommentTag,
+                }
+              : {}),
+          });
   const out: Record<string, string> = { [fwScriptPath]: fwScript };
   if (pathCtx) {
     const fwUnit = renderCtx.entry.systemd.entryRelayFw;
@@ -166,6 +173,12 @@ export function renderExitRelayFiles(
         renderExitProvisionExtras(config, secrets, [], opts, pathCtx, skipPerPairSubs),
       ),
     );
+    if (pathCtx && isTieredIsolatedPair(config)) {
+      files[pairFwScriptPath(renderCtx, "exit")] = renderIsolatedExitFirewallScript({
+        config,
+        ctx: renderCtx,
+      });
+    }
     return { files };
   }
 

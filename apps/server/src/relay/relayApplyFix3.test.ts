@@ -265,7 +265,7 @@ ${body}`;
     const script = buildChainTeardownScript(iso.config, "exit", 22, scope);
     assertBashSyntax(script);
     expect(script).toContain("ruexit_awg_p9");
-    expect(script).not.toContain("VPNMGR_");
+    expect(script).not.toContain("10.67.67.0/24");
     const noBbScope = { ...scope, includeSharedBackbone: false };
     const scoped = buildChainTeardownScript(iso.config, "entry", 22, noBbScope);
     expect(scoped).not.toContain("24680");
