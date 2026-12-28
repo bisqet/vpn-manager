@@ -24,6 +24,7 @@ import {
   shareLinkFragment,
   type RelayProfileKind,
 } from "./relayProfileNames";
+import { needsSidecarCertPin } from "./sidecarCertPin";
 
 export const E2E_STUB_RU_DOMAIN = "stub-ru.e2e";
 export const E2E_STUB_FOREIGN_DOMAIN = "stub-foreign.e2e";
@@ -123,6 +124,7 @@ export function enrichRelaySubscriberArtifacts(
   }
   const obfsB = secrets.hy2ObfsPasswordB?.trim() || undefined;
   const sidecarTls = resolveSidecarTls(config);
+  const sidecarPin = needsSidecarCertPin(config) ? config.sidecarCertSha256?.trim() : undefined;
   const hy2InsecureQuery = sidecarTls.verified ? "" : "&insecure=1";
   const tuicInsecureQuery = sidecarTls.verified ? "" : "&allow_insecure=1";
   const hy2Auth = `${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}`;
@@ -157,6 +159,7 @@ export function enrichRelaySubscriberArtifacts(
         encryption: vlessenc,
         sni: sidecarTls.hy2Sni,
         verified: sidecarTls.verified,
+        pinnedCertSha256: sidecarPin,
         name: relayProfileName(config, input.displayName, "xhttpH3"),
         port: h3Port,
       }),
@@ -333,13 +336,11 @@ export function enrichRelaySubscriberArtifacts(
       tag: "xhttp-selfsteal",
       protocol: "vless",
       settings: {
-        vnext: [
-          {
-            address: host,
-            port: selfstealPort,
-            users: [{ id: uuid, encryption: vlessenc, flow: "xtls-rprx-vision" }],
-          },
-        ],
+        address: host,
+        port: selfstealPort,
+        id: uuid,
+        encryption: vlessenc,
+        flow: "xtls-rprx-vision",
       },
       streamSettings: {
         network: "xhttp",
@@ -364,13 +365,10 @@ export function enrichRelaySubscriberArtifacts(
       tag: "xhttp-reality",
       protocol: "vless",
       settings: {
-        vnext: [
-          {
-            address: host,
-            port: xhttpRealityPort,
-            users: [{ id: uuid, encryption: "none" }],
-          },
-        ],
+        address: host,
+        port: xhttpRealityPort,
+        id: uuid,
+        encryption: "none",
       },
       streamSettings: {
         network: "xhttp",
@@ -394,13 +392,10 @@ export function enrichRelaySubscriberArtifacts(
       tag: "tcp-reality",
       protocol: "vless",
       settings: {
-        vnext: [
-          {
-            address: host,
-            port: tcpRealityPort,
-            users: [{ id: uuid, encryption: "none" }],
-          },
-        ],
+        address: host,
+        port: tcpRealityPort,
+        id: uuid,
+        encryption: "none",
       },
       streamSettings: {
         network: "tcp",
@@ -451,13 +446,10 @@ export function enrichRelaySubscriberArtifacts(
       tag: "xhttp",
       protocol: "vless",
       settings: {
-        vnext: [
-          {
-            address: host,
-            port: panelXhttpPort,
-            users: [{ id: uuid, encryption: "none" }],
-          },
-        ],
+        address: host,
+        port: panelXhttpPort,
+        id: uuid,
+        encryption: "none",
       },
       streamSettings: {
         network: "xhttp",

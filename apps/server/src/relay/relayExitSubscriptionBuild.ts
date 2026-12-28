@@ -5,9 +5,16 @@ import { patchSingboxRuDirect, patchXrayRuDirect } from "./routingPatch";
 import { applyCdnFallbackToSubscriberArtifacts } from "./cdnFallback/subscription";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { includeRelayProfileKind } from "./chainEnabledRelayProfiles";
-import { buildRelayClashConfig, relayProfileName, resolveSidecarTls, shareLinkFragment } from "./relayProfileNames";
+import {
+  buildRelayClashConfig,
+  relayProfileName,
+  resolveSidecarTls,
+  shareLinkFragment,
+  type ResolvedSidecarTls,
+} from "./relayProfileNames";
 import type { RelayProfileKind } from "./relayProfileNames";
 import { clientEntryPort } from "./relayProfilePorts";
+import { needsSidecarCertPin } from "./sidecarCertPin";
 
 export type RelaySubscriberBuildInput = {
   displayName: string;
@@ -58,14 +65,36 @@ function entryHost(config: RelayPairConfig): string {
   return config.entryAddresses.ipv4;
 }
 
+type SidecarPinnedXrayTls =
+  | { include: true; tlsSettings: Record<string, unknown> }
+  | { include: false };
+
+/** TLS flags for hy2 / xhttp-h3 Xray outbounds on isolated self-signed pairs. */
+export function resolveSidecarPinnedXrayTls(
+  config: RelayPairConfig,
+  sidecarTls: ResolvedSidecarTls,
+  sni: string,
+  alpn: string[],
+): SidecarPinnedXrayTls {
+  const base = { serverName: sni, alpn };
+  if (sidecarTls.verified) {
+    return { include: true, tlsSettings: base };
+  }
+  if (needsSidecarCertPin(config)) {
+    const pin = config.sidecarCertSha256?.trim();
+    if (!pin) return { include: false };
+    return { include: true, tlsSettings: { ...base, pinnedPeerCertSha256: pin } };
+  }
+  return { include: true, tlsSettings: { ...base, allowInsecure: true } };
+}
+
 export function buildXrayHy2Outbound(input: {
   tag: string;
   host: string;
   port: number;
   auth: string;
   obfsPassword: string;
-  sni: string;
-  allowInsecure: boolean;
+  tlsSettings: Record<string, unknown>;
 }): Record<string, unknown> {
   return {
     tag: input.tag,
@@ -78,23 +107,21 @@ export function buildXrayHy2Outbound(input: {
     streamSettings: {
       network: "hysteria",
       security: "tls",
-      tlsSettings: {
-        serverName: input.sni,
-        alpn: ["h3"],
-        allowInsecure: input.allowInsecure,
-      },
+      tlsSettings: input.tlsSettings,
       hysteriaSettings: {
         version: 2,
         auth: input.auth,
       },
-      udpmask: [
-        {
-          type: "salamander",
-          settings: {
-            password: input.obfsPassword,
+      finalmask: {
+        udp: [
+          {
+            type: "salamander",
+            settings: {
+              password: input.obfsPassword,
+            },
           },
-        },
-      ],
+        ],
+      },
     },
   };
 }
@@ -129,6 +156,7 @@ export function buildXhttpH3ShareLink(input: {
   encryption: string;
   sni: string;
   verified: boolean;
+  pinnedCertSha256?: string;
   name: string;
   port?: number;
 }): string {
@@ -142,7 +170,9 @@ export function buildXhttpH3ShareLink(input: {
     path: "/live/segments",
     mode: "auto",
   });
-  if (!input.verified) {
+  if (input.pinnedCertSha256) {
+    q.set("pcs", input.pinnedCertSha256);
+  } else if (!input.verified) {
     q.set("allowInsecure", "1");
   }
   const port = input.port ?? XHTTP_H3_PORT;
@@ -154,8 +184,7 @@ export function buildXrayXhttpH3Outbound(input: {
   host: string;
   uuid: string;
   encryption: string;
-  sni: string;
-  allowInsecure: boolean;
+  tlsSettings: Record<string, unknown>;
   port?: number;
 }): Record<string, unknown> {
   const listenPort = input.port ?? XHTTP_H3_PORT;
@@ -163,22 +192,17 @@ export function buildXrayXhttpH3Outbound(input: {
     tag: input.tag,
     protocol: "vless",
     settings: {
-      vnext: [
-        {
-          address: input.host,
-          port: listenPort,
-          users: [{ id: input.uuid, encryption: input.encryption }],
-        },
-      ],
+      address: input.host,
+      port: listenPort,
+      id: input.uuid,
+      encryption: input.encryption,
     },
     streamSettings: {
       network: "xhttp",
       security: "tls",
       tlsSettings: {
-        serverName: input.sni,
-        alpn: ["h3"],
+        ...input.tlsSettings,
         fingerprint: "firefox",
-        allowInsecure: input.allowInsecure,
       },
       xhttpSettings: {
         path: "/live/segments",
@@ -210,6 +234,9 @@ export function buildRelaySubscriberArtifacts(
   const sidecarTls = resolveSidecarTls(config);
   const hy2Sni = sidecarTls.hy2Sni;
   const tuicSni = sidecarTls.tuicSni;
+  const pinnedTls = resolveSidecarPinnedXrayTls(config, sidecarTls, hy2Sni, ["h3"]);
+  const xhttpPinnedTls = resolveSidecarPinnedXrayTls(config, sidecarTls, hy2Sni, ["h3"]);
+  const sidecarPin = needsSidecarCertPin(config) ? config.sidecarCertSha256?.trim() : undefined;
   const hy2InsecureQuery = sidecarTls.verified ? "" : "&insecure=1";
   const tuicInsecureQuery = sidecarTls.verified ? "" : "&allow_insecure=1";
   const hy2Pass = `${input.token}:${input.token}`;
@@ -232,6 +259,7 @@ export function buildRelaySubscriberArtifacts(
         encryption: vlessenc,
         sni: hy2Sni,
         verified: sidecarTls.verified,
+        pinnedCertSha256: sidecarPin,
         name: relayProfileName(config, input.displayName, "xhttpH3"),
         port: h3Port,
       }),
@@ -255,7 +283,7 @@ export function buildRelaySubscriberArtifacts(
   const linksB64Lines = encodeSubTxtBody(shareLines.join("\n"));
 
   const xrayProxyOutbounds: Record<string, unknown>[] = [];
-  if (obfsB && includeRelayProfileKind(filter, "hysteria2b")) {
+  if (obfsB && includeRelayProfileKind(filter, "hysteria2b") && pinnedTls.include) {
     xrayProxyOutbounds.push(
       buildXrayHy2Outbound({
         tag: "hy2-b",
@@ -263,25 +291,23 @@ export function buildRelaySubscriberArtifacts(
         port: hy2bPort,
         auth: hy2Pass,
         obfsPassword: obfsB,
-        sni: hy2Sni,
-        allowInsecure: !sidecarTls.verified,
+        tlsSettings: pinnedTls.tlsSettings,
       }),
     );
   }
-  if (includeXhttpH3 && vlessenc && includeRelayProfileKind(filter, "xhttpH3")) {
+  if (includeXhttpH3 && vlessenc && includeRelayProfileKind(filter, "xhttpH3") && xhttpPinnedTls.include) {
     xrayProxyOutbounds.push(
       buildXrayXhttpH3Outbound({
         tag: "xhttp-h3",
         host,
         uuid: vlessId,
         encryption: vlessenc,
-        sni: hy2Sni,
-        allowInsecure: !sidecarTls.verified,
+        tlsSettings: xhttpPinnedTls.tlsSettings,
         port: h3Port,
       }),
     );
   }
-  if (includeRelayProfileKind(filter, "hysteria2")) {
+  if (includeRelayProfileKind(filter, "hysteria2") && pinnedTls.include) {
     xrayProxyOutbounds.push(
       buildXrayHy2Outbound({
         tag: "hy2",
@@ -289,8 +315,7 @@ export function buildRelaySubscriberArtifacts(
         port: hy2Port,
         auth: hy2Pass,
         obfsPassword: obfs,
-        sni: hy2Sni,
-        allowInsecure: !sidecarTls.verified,
+        tlsSettings: pinnedTls.tlsSettings,
       }),
     );
   }
@@ -299,33 +324,38 @@ export function buildRelaySubscriberArtifacts(
       tag: "vision",
       protocol: "vless",
       settings: {
-        vnext: [
-          {
-            address: host,
-            port: visionPort,
-            users: [{ id: vlessId, encryption: "none", flow: "xtls-rprx-vision" }],
-          },
-        ],
+        address: host,
+        port: visionPort,
+        id: vlessId,
+        encryption: "none",
+        flow: "xtls-rprx-vision",
       },
     });
   }
   const xrayProxyTags = xrayProxyOutbounds.map((o) => String(o.tag));
 
-  const xray = {
+  const xray: Record<string, unknown> = {
     log: {},
     dns: { servers: [{ address: "1.1.1.1" }] },
     inbounds: [{ tag: "socks-in", port: 10808, listen: "127.0.0.1", protocol: "socks" }],
     outbounds: [...xrayProxyOutbounds, { tag: "direct", protocol: "freedom" }],
-    routing: {
-      balancers: [buildXrayLeastLoadBalancer(xrayProxyTags)],
-      rules: [{ type: "field", network: "tcp,udp", balancerTag: "auto" }],
-    },
-    observatory: {
+    routing:
+      xrayProxyTags.length > 0
+        ? {
+            balancers: [buildXrayLeastLoadBalancer(xrayProxyTags)],
+            rules: [{ type: "field", network: "tcp,udp", balancerTag: "auto" }],
+          }
+        : {
+            rules: [{ type: "field", network: "tcp,udp", outboundTag: "direct" }],
+          },
+  };
+  if (xrayProxyTags.length > 0) {
+    xray.observatory = {
       subjectSelector: xrayProxyTags,
       probeUrl: "https://www.google.com/generate_204",
       probeInterval: "30s",
-    },
-  };
+    };
+  }
 
   const singboxProxyOutbounds: Record<string, unknown>[] = [];
   if (obfsB && includeRelayProfileKind(filter, "hysteria2b")) {

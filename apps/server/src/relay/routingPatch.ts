@@ -85,8 +85,11 @@ export function patchXrayRuDirect(xray: XrayConfig): XrayConfig {
   const r = x.routing;
   r.domainStrategy = "IPIfNonMatch";
   const rules = r.rules;
-  const i = rules.findIndex((v) => "balancerTag" in v);
-  if (i < 0) throw new Error("patchXrayRuDirect: no balancer rule found");
+  let i = rules.findIndex((v) => "balancerTag" in v);
+  if (i < 0) {
+    i = rules.findIndex((v) => v.outboundTag === "direct");
+    if (i < 0) throw new Error("patchXrayRuDirect: no balancer or direct rule found");
+  }
   const inserted = [
     { type: "field", ip: ROUTING_RU_DNS, outboundTag: "direct" },
     {

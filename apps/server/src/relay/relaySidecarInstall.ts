@@ -61,7 +61,7 @@ ${dockerPull}
 ${LEGACY_OPENSSL_TUIC_TAIL}`;
 }
 
-function renderIsolatedTlsBlock(config: RelayPairConfig, ctx: RelayRenderContext): string {
+export function renderIsolatedTlsBlock(config: RelayPairConfig, ctx: RelayRenderContext): string {
   const sidecar = config.sidecarTls;
   if (sidecar?.certPath?.trim() && sidecar?.keyPath?.trim()) {
     return "";

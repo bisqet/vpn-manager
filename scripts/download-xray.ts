@@ -96,12 +96,22 @@ async function main() {
     throw new Error(`Failed to unzip ${zipName}: ${e instanceof Error ? e.message : String(e)}`);
   }
 
+  const repoRoot = join(import.meta.dir, "..");
+  const outDir = join(repoRoot, "tools", "xray");
+  await mkdir(outDir, { recursive: true });
+
   let payload: Uint8Array | null = null;
+  const geodataNames = ["geoip.dat", "geosite.dat"] as const;
+  const geodataFound = new Set<string>();
   for (const [path, data] of Object.entries(files)) {
     const base = path.split("/").pop() ?? path;
     if (base === wantBin) {
       payload = data;
-      break;
+      continue;
+    }
+    if ((geodataNames as readonly string[]).includes(base) && !geodataFound.has(base)) {
+      await writeFile(join(outDir, base), data);
+      geodataFound.add(base);
     }
   }
 
@@ -110,9 +120,6 @@ async function main() {
     throw new Error(`Archive did not contain ${wantBin}. Entries: ${keys}`);
   }
 
-  const repoRoot = join(import.meta.dir, "..");
-  const outDir = join(repoRoot, "tools", "xray");
-  await mkdir(outDir, { recursive: true });
   const outPath = join(outDir, wantBin);
   await writeFile(outPath, payload);
   if (process.platform !== "win32") {

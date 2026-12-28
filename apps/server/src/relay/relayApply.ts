@@ -69,6 +69,11 @@ import { resolveTier2TlsPlan } from "./xrayTieredBackbone/tier2Domain";
 import { sidecarReloadScriptPath } from "./relayRenderContext";
 import { ensureRelayPairPortsOnApply } from "./relayPairPortsPreApply";
 import {
+  needsSidecarCertPin,
+  parseSidecarCertPinStdout,
+  renderSidecarCertPinScript,
+} from "./sidecarCertPin";
+import {
   finalizeRelayApplyErrorMessage,
   formatRelayApplyPhaseError,
   type RelayApplyErrorRedactionContext,
@@ -431,6 +436,42 @@ async function applyRelayPairInner(
       configForRender = { ...config, backboneTls: nextBackboneTls };
     }
   }
+
+  if (renderCtxEarly && needsSidecarCertPin(configForRender) && !dockerE2e) {
+    const pinScript = renderSidecarCertPinScript(configForRender, renderCtxEarly, secrets);
+    try {
+      const pinRes = await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
+        remoteScript: pinScript,
+        timeoutMs: sshTimeoutMs,
+      });
+      const parsedHash = parseSidecarCertPinStdout(pinRes.stdout);
+      if (pinRes.code === 0 && parsedHash && parsedHash !== configForRender.sidecarCertSha256) {
+        const nextPersisted = {
+          ...persistedConfig,
+          ...(configForRender.backboneTls ? { backboneTls: configForRender.backboneTls } : {}),
+          sidecarCertSha256: parsedHash,
+        };
+        opts.db
+          .query(`UPDATE relay_pairs SET config_json = ?, updated_at = datetime('now') WHERE id = ?`)
+          .run(JSON.stringify(nextPersisted), opts.relayPairId);
+        backboneTlsTracker.persisted = true;
+        backboneTlsTracker.persistedConfig = nextPersisted;
+        persistedConfig = nextPersisted;
+        configForRender = { ...configForRender, sidecarCertSha256: parsedHash };
+      } else if (pinRes.code !== 0 || !parsedHash) {
+        console.warn(
+          `relay pair ${opts.relayPairId}: sidecar cert pin probe failed or missing hash (exit ${exitProfileLabel})`,
+        );
+      }
+    } catch (err) {
+      console.warn(
+        `relay pair ${opts.relayPairId}: sidecar cert pin probe error (exit ${exitProfileLabel}): ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  }
+
   backboneTlsTracker.configForRender = configForRender;
 
   const desiredState = await buildRelayDesiredState({
@@ -1133,7 +1174,7 @@ fi
       db: opts.db,
       relayPairId: opts.relayPairId,
       subId: rotateMutation.subId,
-      config,
+      config: configForRender,
       secrets,
       previousToken: rotateMutation.previousToken,
       rotateCredentialPairs,
