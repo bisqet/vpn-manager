@@ -24,6 +24,46 @@ export function missingToolIdsFromChecks(
   return missing;
 }
 
+/** Relay-managed runtime directories under /opt/vpn-manager that must survive code staging. */
+export const RELAY_RUNTIME_OPT_SUBDIRS = ["sidecars", "geo"] as const;
+
+/**
+ * Move existing relay runtime dirs aside before wiping /opt/vpn-manager; registers an EXIT trap
+ * to restore them if a later step fails before {@link renderRelayRuntimeDirsRestoreAfterStageShell}.
+ */
+export function renderRelayRuntimeDirsPreserveBeforeWipeShell(): string {
+  return `RELAY_RUNTIME_PRESERVE_DIR=$(mktemp -d /tmp/vpn-manager-relay-preserve.XXXXXX)
+relay_runtime_stash() {
+  local name="$1"
+  if [ -e "/opt/vpn-manager/$name" ]; then
+    mv "/opt/vpn-manager/$name" "$RELAY_RUNTIME_PRESERVE_DIR/$name"
+  fi
+}
+relay_runtime_restore_all() {
+  local name
+  for name in sidecars geo; do
+    if [ -e "$RELAY_RUNTIME_PRESERVE_DIR/$name" ]; then
+      if [ -e "/opt/vpn-manager/$name" ]; then
+        rm -rf "/opt/vpn-manager/$name"
+      fi
+      mv "$RELAY_RUNTIME_PRESERVE_DIR/$name" "/opt/vpn-manager/$name"
+    fi
+  done
+  rm -rf "$RELAY_RUNTIME_PRESERVE_DIR" 2>/dev/null || true
+}
+relay_runtime_stash sidecars
+relay_runtime_stash geo
+trap relay_runtime_restore_all EXIT
+`;
+}
+
+/** Restore relay runtime dirs after new code is unpacked; clears the failure EXIT trap. */
+export function renderRelayRuntimeDirsRestoreAfterStageShell(): string {
+  return `relay_runtime_restore_all
+trap - EXIT
+`;
+}
+
 export function renderBootstrapDepsScript(missingTools: string[]): string {
   const needsApt = missingTools.some((t) => t !== "bun");
   const needsBun = missingTools.includes("bun");
@@ -66,9 +106,11 @@ if [ -d .git ]; then
 elif git clone '${escapedBundle}' . 2>/dev/null < /dev/null; then
   git checkout -f HEAD
 else
+${renderRelayRuntimeDirsPreserveBeforeWipeShell()}
   find /opt/vpn-manager -mindepth 1 -maxdepth 1 -exec rm -rf {} +
   git clone '${escapedBundle}' . < /dev/null
   git checkout -f HEAD
+${renderRelayRuntimeDirsRestoreAfterStageShell()}
 fi
 export PATH="/root/.bun/bin:/usr/local/bin:$PATH"
 if bun install --frozen-lockfile < /dev/null 2>/dev/null; then echo BUN_INSTALL_MODE=frozen; else bun install < /dev/null; fi
@@ -97,8 +139,10 @@ export function renderStageCodeFromArchiveScript(remoteArchive: string, commitSh
   const escapedSha = commitSha.replace(/'/g, "'\\''");
   return `set -euo pipefail
 mkdir -p /opt/vpn-manager
+${renderRelayRuntimeDirsPreserveBeforeWipeShell()}
 find /opt/vpn-manager -mindepth 1 -maxdepth 1 -exec rm -rf {} +
 tar -xzf '${escapedArchive}' -C /opt/vpn-manager
+${renderRelayRuntimeDirsRestoreAfterStageShell()}
 echo '${escapedSha}' > /opt/vpn-manager/.vpn-manager-staged-commit
 export PATH="/root/.bun/bin:/usr/local/bin:$PATH"
 BUN_SRC=$(command -v bun 2>/dev/null || true)
