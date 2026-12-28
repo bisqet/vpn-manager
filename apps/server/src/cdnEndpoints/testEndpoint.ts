@@ -16,7 +16,37 @@ export type CdnEndpointTestResult = {
   testedAt: string;
 };
 
-async function stepDns(domain: string): Promise<CdnTestStep> {
+export type CdnEndpointTestProbes = {
+  dns?: (domain: string) => Promise<CdnTestStep>;
+  tls?: (domain: string) => Promise<CdnTestStep>;
+  http?: (args: { domain: string; row: CdnEndpointRow }) => Promise<CdnTestStep>;
+};
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/** Normalize xhttp path for XHTTP packet-up probes: exactly one trailing slash. */
+export function normalizeCdnXhttpProbePath(path: string): string {
+  const withLeading = path.startsWith("/") ? path : `/${path}`;
+  return `${withLeading.replace(/\/+$/, "")}/`;
+}
+
+export function buildCdnPublicHttpProbeUrl(domain: string, xhttpPath: string): string {
+  return `https://${domain}${normalizeCdnXhttpProbePath(xhttpPath)}`;
+}
+
+export function cdnPublicHttpProbeRequest(domain: string, xhttpPath: string): { url: string; init: RequestInit } {
+  return {
+    url: buildCdnPublicHttpProbeUrl(domain, xhttpPath),
+    init: {
+      method: "GET",
+      redirect: "manual",
+    },
+  };
+}
+
+export async function stepDns(domain: string): Promise<CdnTestStep> {
   try {
     const parts: string[] = [];
     try {
@@ -45,48 +75,99 @@ async function stepDns(domain: string): Promise<CdnTestStep> {
   }
 }
 
-function stepTls(domain: string): Promise<CdnTestStep> {
+export function stepTls(domain: string): Promise<CdnTestStep> {
   return new Promise((resolve) => {
     const socket = connect(
       { host: domain, port: 443, servername: domain, rejectUnauthorized: false, timeout: 12_000 },
       () => {
-        const cert = socket.getPeerCertificate();
-        const valid = Boolean(cert?.valid_to);
-        socket.end();
-        resolve({
-          id: "tls",
-          ok: valid,
-          detail: valid ? `certificate valid until ${cert.valid_to}` : "no peer certificate",
-        });
+        // Handshake complete; secureConnect handler performs verification.
       },
     );
+
+    const finish = (step: CdnTestStep) => {
+      socket.removeAllListeners();
+      if (!socket.destroyed) socket.destroy();
+      resolve(step);
+    };
+
+    socket.on("secureConnect", () => {
+      const cert = socket.getPeerCertificate();
+      const notExpired = Boolean(cert?.valid_to && new Date(cert.valid_to) > new Date());
+      const ok = socket.authorized === true && notExpired;
+      if (ok) {
+        finish({
+          id: "tls",
+          ok: true,
+          detail: `certificate valid until ${cert.valid_to}`,
+        });
+        return;
+      }
+      const authErr = socket.authorizationError;
+      const detailParts: string[] = [];
+      if (authErr) detailParts.push(String(authErr));
+      if (!notExpired) {
+        detailParts.push(cert?.valid_to ? `certificate expired ${cert.valid_to}` : "certificate expired or missing");
+      } else if (socket.authorized !== true && !authErr) {
+        detailParts.push("certificate not authorized");
+      }
+      finish({
+        id: "tls",
+        ok: false,
+        detail: detailParts.join("; ") || "TLS verification failed",
+      });
+    });
+
     socket.on("error", (err) => {
-      resolve({ id: "tls", ok: false, detail: err.message });
+      finish({ id: "tls", ok: false, detail: err.message });
     });
     socket.on("timeout", () => {
-      socket.destroy();
-      resolve({ id: "tls", ok: false, detail: "TLS handshake timed out" });
+      finish({ id: "tls", ok: false, detail: "TLS handshake timed out" });
     });
   });
 }
 
-async function stepHttp(domain: string, path: string): Promise<CdnTestStep> {
-  const url = `https://${domain}${path.startsWith("/") ? path : `/${path}`}`;
+async function drainResponseBody(res: Response): Promise<void> {
   try {
-    const controller = new AbortController();
-    const t = setTimeout(() => controller.abort(), 15_000);
-    const res = await fetch(url, {
-      method: "GET",
-      signal: controller.signal,
-      redirect: "manual",
-    });
-    clearTimeout(t);
-    return {
-      id: "http",
-      ok: res.status > 0 && res.status < 600,
-      detail: `HTTP ${res.status}`,
-    };
+    await res.arrayBuffer();
+  } catch {
+    try {
+      await res.body?.cancel();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export async function stepHttp(domain: string, row: CdnEndpointRow): Promise<CdnTestStep> {
+  const { url, init } = cdnPublicHttpProbeRequest(domain, row.xhttp_path);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15_000);
+  try {
+    const res = await fetch(url, { ...init, signal: controller.signal });
+    clearTimeout(timer);
+    await drainResponseBody(res);
+
+    if (res.status === 400) {
+      return { id: "http", ok: true, detail: "HTTP 400" };
+    }
+    if (res.status === 404 && row.origin_lockdown === "enforced") {
+      return {
+        id: "http",
+        ok: false,
+        detail:
+          "HTTP 404: the CDN may not be adding the X-Edge-Token header, or the path is not routed to the origin",
+      };
+    }
+    if (res.status >= 500 && res.status < 600) {
+      return {
+        id: "http",
+        ok: false,
+        detail: `HTTP ${res.status}: the CDN cannot reach the origin`,
+      };
+    }
+    return { id: "http", ok: false, detail: `HTTP ${res.status}` };
   } catch (e) {
+    clearTimeout(timer);
     return {
       id: "http",
       ok: false,
@@ -95,20 +176,18 @@ async function stepHttp(domain: string, path: string): Promise<CdnTestStep> {
   }
 }
 
-async function stepOrigin(
-  row: CdnEndpointRow,
-  sshExec: SshExecFn | undefined,
-  sshTarget: { host: string; port: number; user: string; password: string } | null,
-): Promise<CdnTestStep> {
-  if (!sshExec || !sshTarget) {
-    return { id: "origin", ok: false, detail: "SSH not configured for origin probe" };
-  }
-  const r = await sshExec({
-    ...sshTarget,
-    timeoutMs: 30_000,
-    remoteScript: `set -euo pipefail
-SVC='${row.service_name}.service'
-systemctl is-active "$SVC" >/dev/null 2>&1 && echo "service=active" || echo "service=inactive"
+function buildOriginProbeScript(row: CdnEndpointRow): string {
+  const svc = shellQuote(`${row.service_name}.service`);
+  const probeUrl = shellQuote(
+    `http://127.0.0.1:${row.listen_port}${normalizeCdnXhttpProbePath(row.xhttp_path)}`,
+  );
+  return `set -uo pipefail
+SVC=${svc}
+if systemctl is-active "$SVC" >/dev/null 2>&1; then
+  echo "service=active"
+else
+  echo "service=inactive"
+fi
 if [ -f /var/lib/cdn-quota-guard/state.json ]; then
   python3 - <<'PY'
 import json
@@ -122,27 +201,61 @@ PY
 else
   echo "quota_state=missing"
 fi
-`,
-  });
-  const detail = `${r.stdout.trim()}${r.stderr ? ` stderr: ${r.stderr.trim()}` : ""}`.trim();
-  const active = r.code === 0 && detail.includes("service=active");
-  return {
-    id: "origin",
-    ok: active || r.code === 0,
-    detail: detail || `exit ${r.code}`,
-  };
+local_http=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 ${probeUrl} || echo "000")
+echo "local_http=$local_http"
+`;
+}
+
+function parseLocalHttp(stdout: string): string | null {
+  const m = stdout.match(/local_http=(\d+)/);
+  return m ? m[1]! : null;
+}
+
+export async function stepOrigin(
+  row: CdnEndpointRow,
+  sshExec: SshExecFn | undefined,
+  sshTarget: { host: string; port: number; user: string; password: string } | null,
+): Promise<CdnTestStep> {
+  if (!sshExec || !sshTarget) {
+    return { id: "origin", ok: false, detail: "SSH not configured for origin probe" };
+  }
+  try {
+    const r = await sshExec({
+      ...sshTarget,
+      timeoutMs: 30_000,
+      remoteScript: buildOriginProbeScript(row),
+    });
+    const detail = `${r.stdout.trim()}${r.stderr ? ` stderr: ${r.stderr.trim()}` : ""}`.trim();
+    const active = detail.includes("service=active");
+    const localHttp = parseLocalHttp(r.stdout);
+    const localOk = localHttp === "400";
+    const ok = r.code === 0 && active && localOk;
+    return {
+      id: "origin",
+      ok,
+      detail: detail || `exit ${r.code}`,
+    };
+  } catch (e) {
+    return {
+      id: "origin",
+      ok: false,
+      detail: e instanceof Error ? e.message : "SSH origin probe failed",
+    };
+  }
 }
 
 export async function runCdnEndpointTest(opts: {
   row: CdnEndpointRow;
   sshExec?: SshExecFn;
   sshTarget?: { host: string; port: number; user: string; password: string } | null;
+  probes?: CdnEndpointTestProbes;
 }): Promise<CdnEndpointTestResult> {
   const domain = opts.row.delivery_domain;
+  const probes = opts.probes;
   const steps = [
-    await stepDns(domain),
-    await stepTls(domain),
-    await stepHttp(domain, opts.row.xhttp_path),
+    probes?.dns ? await probes.dns(domain) : await stepDns(domain),
+    probes?.tls ? await probes.tls(domain) : await stepTls(domain),
+    probes?.http ? await probes.http({ domain, row: opts.row }) : await stepHttp(domain, opts.row),
     await stepOrigin(opts.row, opts.sshExec, opts.sshTarget ?? null),
   ];
   const ok = steps.every((s) => s.ok);
