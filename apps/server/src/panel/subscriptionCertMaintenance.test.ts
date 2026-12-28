@@ -482,39 +482,46 @@ describe("runSubscriptionCertMaintenance sync", () => {
 
 describe("maybeFixLocalStandaloneRenewal", () => {
   test("rolls back ACME vhost when nginx -t fails", async () => {
-    const spawnSpy = spyOn(child_process, "spawnSync").mockImplementation((cmd, args) => {
-      if (cmd === "ss") {
-        return {
-          status: 0,
-          stdout: 'users:(("nginx",pid=1,fd=1))\n',
-          stderr: "",
-          pid: 0,
-          output: [null, 'users:(("nginx")', ""],
-        } as ReturnType<typeof child_process.spawnSync>;
-      }
-      if (cmd === "nginx" && args?.[0] === "-t") {
-        return {
-          status: 1,
-          stdout: "",
-          stderr: "syntax error",
-          pid: 0,
-          output: [null, "", "syntax error"],
-        } as ReturnType<typeof child_process.spawnSync>;
-      }
-      return child_process.spawnSync(cmd, args ?? []);
-    });
+    const spawnSyncFallback = child_process.spawnSync.bind(child_process);
+    const spawnSpy = spyOn(child_process, "spawnSync").mockImplementation(
+      ((command: string, args?: readonly string[] | child_process.SpawnSyncOptions) => {
+        const argv = Array.isArray(args) ? [...args] : [];
+        if (command === "ss") {
+          return {
+            status: 0,
+            stdout: 'users:(("nginx",pid=1,fd=1))\n',
+            stderr: "",
+            pid: 0,
+            output: [null, 'users:(("nginx")', ""],
+          } as ReturnType<typeof child_process.spawnSync>;
+        }
+        if (command === "nginx" && argv[0] === "-t") {
+          return {
+            status: 1,
+            stdout: "",
+            stderr: "syntax error",
+            pid: 0,
+            output: [null, "", "syntax error"],
+          } as ReturnType<typeof child_process.spawnSync>;
+        }
+        return spawnSyncFallback(command, args as never);
+      }) as typeof child_process.spawnSync,
+    );
     const fs = await import("node:fs");
+    const existsFallback = fs.existsSync.bind(fs);
     const existsSpy = spyOn(fs, "existsSync").mockImplementation((p) => {
       const path = String(p);
       if (path.includes("/renewal/sub.example.test.conf")) return true;
       if (path === SUBSCRIPTION_ACME_NGINX_PATH) return false;
-      return existsSpy.mock.original?.call(fs, p) ?? false;
+      return existsFallback(p);
     });
     const fsp = await import("node:fs/promises");
-    const readSpy = spyOn(fsp, "readFile").mockImplementation(async (p) => {
-      if (String(p).includes("/renewal/sub.example.test.conf")) return SAMPLE_RENEWAL;
-      throw new Error("unexpected read");
-    });
+    const readSpy = spyOn(fsp, "readFile").mockImplementation(((p) => {
+      if (String(p).includes("/renewal/sub.example.test.conf")) {
+        return Promise.resolve(SAMPLE_RENEWAL);
+      }
+      return Promise.reject(new Error("unexpected read"));
+    }) as typeof fsp.readFile);
     let renewalRewritten = false;
     const copySpy = spyOn(fsp, "copyFile").mockImplementation(async (src) => {
       if (String(src).includes("/renewal/sub.example.test.conf")) renewalRewritten = true;
