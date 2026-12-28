@@ -3,6 +3,7 @@ import type { RelayPairConfig } from "./types";
 import { applyRelayPair } from "./relayApply";
 import type { SshExecFn } from "../vpn/sshExec";
 import type { RelaySubscriberMutation } from "./relaySubscriberDesired";
+import { isRelayPairStopped } from "./relayPairStopGuards";
 
 export function subscriberApplyBlockedReason(input: {
   config: RelayPairConfig;
@@ -33,11 +34,21 @@ export async function applyRelayPairAfterSubscriberChange(opts: {
   if (!row || row.apply_status !== "applied") {
     return { backupStamp: null, noop: true };
   }
-  return applyRelayPair({
-    db: opts.db,
-    masterKey: opts.masterKey,
-    relayPairId: opts.relayPairId,
-    sshExec: opts.sshExec,
-    subscriberApply: { mutation: opts.mutation },
-  });
+  if (isRelayPairStopped(opts.db, opts.relayPairId)) {
+    return { backupStamp: null, noop: true };
+  }
+  try {
+    return await applyRelayPair({
+      db: opts.db,
+      masterKey: opts.masterKey,
+      relayPairId: opts.relayPairId,
+      sshExec: opts.sshExec,
+      subscriberApply: { mutation: opts.mutation },
+    });
+  } catch (e) {
+    if (e instanceof Error && e.message === "chain_stopped") {
+      return { backupStamp: null, noop: true };
+    }
+    throw e;
+  }
 }

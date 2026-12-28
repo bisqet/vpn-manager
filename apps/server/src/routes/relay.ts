@@ -74,6 +74,17 @@ import { encryptXuiSecretsJson } from "../crypto/xuiSecrets";
 import type { SshExecFn } from "../vpn/sshExec";
 import { assertCanMutateProfile } from "../panel/panelRemoteFence";
 import { mapPanelFenceError } from "../panel/panelFenceHttp";
+import {
+  clearRelayPairStoppedState,
+  RelayPairStopStartError,
+  startRelayPair,
+  stopRelayPair,
+  removeRelayPairCdnMarkerIfPresent,
+} from "../relay/relayPairStopStart";
+import { isRelayPairStopped } from "../relay/relayPairStopGuards";
+import { listChainsSharingRelayPair } from "../relay/relayPairStopShared";
+import { relayPairStopIncomplete } from "../relay/relayPairStopTypes";
+import { withRelayPairMutationLock } from "../relay/relayPairMutationLock";
 
 type RelayRoutesOptions = {
   masterKey: Uint8Array;
@@ -93,9 +104,29 @@ type RelayPairRow = {
   health_json: string | null;
   last_apply_error: string | null;
   last_apply_at: string | null;
+  stopped_at: string | null;
+  stopped_units_json: string | null;
   created_at: string;
   updated_at: string;
 };
+
+function relayChainStoppedJson(c: Context) {
+  return c.json({ error: "chain_stopped", code: "chain_stopped" }, 409);
+}
+
+function relayPairStopStartHttpStatus(code: string): number {
+  if (code === "not_found") return 404;
+  if (
+    code === "legacy_shared_host" ||
+    code === "applying" ||
+    code === "tearing_down" ||
+    code === "not_applied" ||
+    code === "removed"
+  ) {
+    return 409;
+  }
+  return 500;
+}
 
 function exitProfilePanelReady(db: Database, exitProfileId: number): boolean {
   const row = db
@@ -122,11 +153,15 @@ async function deploySubscriberChange(
   mutation?: RelaySubscriberMutation,
 ): Promise<{ blocked?: string; error?: string; noop?: boolean }> {
   const pair = db
-    .query<{ apply_status: string; config_json: string; exit_profile_id: number }, [number]>(
-      "SELECT apply_status, config_json, exit_profile_id FROM relay_pairs WHERE id = ?",
-    )
+    .query<
+      { apply_status: string; config_json: string; exit_profile_id: number; stopped_at: string | null },
+      [number]
+    >("SELECT apply_status, config_json, exit_profile_id, stopped_at FROM relay_pairs WHERE id = ?")
     .get(relayPairId);
   const config = pair ? parseConfig(pair.config_json) : null;
+  if (pair?.stopped_at) {
+    return {};
+  }
   if (!pair || pair.apply_status !== "applied") {
     if (pair && mutation && config?.adoption?.skipExitSubsPipeline) {
       return {
@@ -212,6 +247,8 @@ function toDto(row: RelayPairRow) {
     health: healthFromRow(row),
     lastApplyError: row.last_apply_error,
     lastApplyAt: row.last_apply_at,
+    stoppedAt: row.stopped_at,
+    stopIncomplete: relayPairStopIncomplete(row.stopped_at, row.stopped_units_json),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     hasSecrets: row.secrets_ciphertext != null,
@@ -283,6 +320,23 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     if (id === null) return c.json({ error: "invalid id" }, 400);
     const row = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id);
     if (!row) return c.json({ error: "not found" }, 404);
+    if (c.req.query("previewSharedChains") === "1") {
+      const excludeChainRaw = c.req.query("chainId");
+      const excludeChainId =
+        excludeChainRaw != null && excludeChainRaw !== "" ? Number(excludeChainRaw) : undefined;
+      const excludeChain =
+        excludeChainId != null && Number.isInteger(excludeChainId) ? excludeChainId : undefined;
+      return c.json({
+        relayPair: toDto(row),
+        sharedChains: listChainsSharingRelayPair(
+          db,
+          row.id,
+          row.entry_profile_id,
+          row.exit_profile_id,
+          excludeChain,
+        ),
+      });
+    }
     return c.json({ relayPair: toDto(row) });
   });
 
@@ -385,6 +439,9 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     if (!row || !row.secrets_ciphertext || !row.secrets_nonce) {
       return c.json({ error: "not found" }, 404);
     }
+    if (row.stopped_at) {
+      return relayChainStoppedJson(c);
+    }
     if (!opts.sshExec) {
       db.query("UPDATE relay_pairs SET apply_status = ?, last_apply_error = ?, updated_at = datetime('now') WHERE id = ?").run(
         "applied",
@@ -431,6 +488,9 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       const fenced = mapPanelFenceError(c, e);
       if (fenced) return fenced;
       const msg = e instanceof Error ? e.message : String(e);
+      if (msg === "chain_stopped") {
+        return relayChainStoppedJson(c);
+      }
       const fetchPhaseFailed = /remote file fetch|missing on host|fetch incomplete/i.test(msg);
       const statusOnFail = fetchPhaseFailed ? (prevStatus ?? "applied") : "error";
       db.query("UPDATE relay_pairs SET apply_status = ?, last_apply_error = ?, updated_at = datetime('now') WHERE id = ?").run(
@@ -446,6 +506,60 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       if (stuck?.apply_status === "applying") {
         db.query("UPDATE relay_pairs SET apply_status = ? WHERE id = ?").run(prevStatus ?? "applied", id);
       }
+    }
+  });
+
+  app.post("/:id/stop", async (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) return c.json({ error: "invalid id" }, 400);
+    if (!opts.sshExec) return c.json({ error: "ssh not configured" }, 503);
+    try {
+      const result = await stopRelayPair({
+        db,
+        masterKey: opts.masterKey,
+        relayPairId: id,
+        sshExec: opts.sshExec,
+      });
+      const updated = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id)!;
+      return c.json({ relayPair: toDto(updated), ...result });
+    } catch (e) {
+      const fenced = mapPanelFenceError(c, e);
+      if (fenced) return fenced;
+      if (e instanceof RelayPairStopStartError) {
+        return c.json(
+          { error: e.message, code: e.code, side: e.side, unit: e.unit },
+          relayPairStopStartHttpStatus(e.code),
+        );
+      }
+      const msg = e instanceof Error ? e.message : String(e);
+      return c.json({ error: msg }, 500);
+    }
+  });
+
+  app.post("/:id/start", async (c) => {
+    const id = parseId(c.req.param("id"));
+    if (id === null) return c.json({ error: "invalid id" }, 400);
+    if (!opts.sshExec) return c.json({ error: "ssh not configured" }, 503);
+    try {
+      const result = await startRelayPair({
+        db,
+        masterKey: opts.masterKey,
+        relayPairId: id,
+        sshExec: opts.sshExec,
+      });
+      const updated = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id)!;
+      return c.json({ relayPair: toDto(updated), ...result });
+    } catch (e) {
+      const fenced = mapPanelFenceError(c, e);
+      if (fenced) return fenced;
+      if (e instanceof RelayPairStopStartError) {
+        return c.json(
+          { error: e.message, code: e.code, side: e.side, unit: e.unit },
+          relayPairStopStartHttpStatus(e.code),
+        );
+      }
+      const msg = e instanceof Error ? e.message : String(e);
+      return c.json({ error: msg }, 500);
     }
   });
 
@@ -471,6 +585,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     const id = parseId(c.req.param("id"));
     if (id === null) return c.json({ error: "invalid id" }, 400);
     if (!opts.sshExec) return c.json({ error: "ssh not configured" }, 503);
+    if (isRelayPairStopped(db, id)) return relayChainStoppedJson(c);
     const body = await readJson(c);
     const importSubscribers = Boolean((body as { importSubscribers?: boolean } | null)?.importSubscribers);
     try {
@@ -496,6 +611,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     if (!requireConfirm(body)) return c.json({ error: "confirm:true required" }, 400);
     const row = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id);
     if (!row) return c.json({ error: "not found" }, 404);
+    return withRelayPairMutationLock(id, async () => {
     if (opts.sshExec) {
       try {
       const entryProfile = db
@@ -546,6 +662,12 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
         for (const profileId of new Set([row.entry_profile_id, row.exit_profile_id])) {
           await assertCanMutateProfile(db, opts.masterKey, opts.sshExec, profileId);
         }
+        await removeRelayPairCdnMarkerIfPresent({
+          db,
+          masterKey: opts.masterKey,
+          relayPairId: id,
+          sshExec: opts.sshExec,
+        });
         await opts.sshExec({
           ...entrySsh,
           remoteScript: buildChainTeardownScript(config, "entry", entryProfile.ssh_port, scope),
@@ -583,8 +705,10 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
         throw e;
       }
     }
+    clearRelayPairStoppedState(db, id);
     db.query("UPDATE relay_pairs SET apply_status = ?, updated_at = datetime('now') WHERE id = ?").run("removed", id);
     return c.json({ ok: true });
+    });
   });
 
   app.get("/:id/health", async (c) => {
@@ -648,6 +772,9 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     if (!stamp) return c.json({ error: "stamp required" }, 400);
     const side = (body as { side?: string }).side ?? "both";
     if (side !== "entry" && side !== "exit" && side !== "both") return c.json({ error: "invalid side" }, 400);
+    const row = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id);
+    if (!row) return c.json({ error: "not found" }, 404);
+    if (row.stopped_at) return relayChainStoppedJson(c);
     try {
       await rollbackRelayPair({
         db,
@@ -663,6 +790,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       const fenced = mapPanelFenceError(c, e);
       if (fenced) return fenced;
       const msg = e instanceof Error ? e.message : String(e);
+      if (msg === "chain_stopped") return relayChainStoppedJson(c);
       return c.json({ error: msg }, 500);
     }
   });
@@ -1032,6 +1160,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     if (id === null || subId === null) return c.json({ error: "invalid id" }, 400);
     const pair = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id);
     if (!pair) return c.json({ error: "not found" }, 404);
+    if (pair.stopped_at) return relayChainStoppedJson(c);
     const sub = getRelaySubscriberRowById(db, subId);
     if (!sub || sub.relay_pair_id !== id) return c.json({ error: "not found" }, 404);
     const config = parseConfig(pair.config_json);
@@ -1055,6 +1184,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     const id = parseId(c.req.param("id"));
     const subId = parseId(c.req.param("subId"));
     if (id === null || subId === null) return c.json({ error: "invalid id" }, 400);
+    if (isRelayPairStopped(db, id)) return relayChainStoppedJson(c);
     const row = getRelaySubscriberRowById(db, subId);
     if (!row || row.relay_pair_id !== id) return c.json({ error: "not found" }, 404);
     return c.json({ config: row[RELAY_SUBSCRIBER_AMNEZIA_FIELD] });
@@ -1076,6 +1206,8 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     const id = parseId(c.req.param("id"));
     const subId = parseId(c.req.param("subId"));
     if (id === null || subId === null) return c.json({ error: "invalid id" }, 400);
+    const stopped = db.query<{ stopped_at: string | null }, [number]>("SELECT stopped_at FROM relay_pairs WHERE id = ?").get(id);
+    if (stopped?.stopped_at) return relayChainStoppedJson(c);
     const row = getRelaySubscriberDetailRowById(db, subId);
     if (!row || row.relay_pair_id !== id) return c.json({ error: "not found" }, 404);
     const ua = c.req.header("User-Agent") ?? "";
