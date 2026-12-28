@@ -31,14 +31,21 @@ export function resolveTier2TlsPlan(
   const exitIp = config.exitAddresses.ipv4.trim();
   const sidecar = config.sidecarTls;
   const tlsName = config.exitAddresses.tlsName?.trim();
+  const isolated = ctx && config && isTieredIsolatedPair(config);
+  const sidecarCertOverride =
+    isolated &&
+    Boolean(sidecar?.certPath?.trim()) &&
+    Boolean(sidecar?.keyPath?.trim());
   const customDomain = sidecar?.verified && sidecar.domain?.trim() ? sidecar.domain.trim() : tlsName;
   const certsBase = certsRoot(ctx, config);
 
   if (customDomain && !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(customDomain)) {
-    const certPath =
-      sidecar?.certPath?.trim() ?? `${certsBase}/${customDomain}/fullchain.pem`;
-    const keyPath =
-      sidecar?.keyPath?.trim() ?? `${certsBase}/${customDomain}/privkey.pem`;
+    const certPath = sidecarCertOverride
+      ? sidecar!.certPath!.trim()
+      : (sidecar?.certPath?.trim() ?? `${certsBase}/${customDomain}/fullchain.pem`);
+    const keyPath = sidecarCertOverride
+      ? sidecar!.keyPath!.trim()
+      : (sidecar?.keyPath?.trim() ?? `${certsBase}/${customDomain}/privkey.pem`);
     return {
       domain: customDomain,
       certDir: `${certsBase}/${customDomain}`,

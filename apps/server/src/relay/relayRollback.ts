@@ -2,6 +2,7 @@ import {
   buildRestartUnitsShell,
   buildRollbackScript,
   entryNginxPathsChanged,
+  exitNginxPathsChanged,
   entryRelayUnitNamesForContext,
   entryRestartUnitsForChangedPaths,
   exitRelayUnitNamesForContext,
@@ -79,7 +80,10 @@ export function buildRelayRollbackScript(
   const nginxReload =
     side === "entry"
       ? entryNginxPathsChanged(changed) || manualIsolatedRollback
-      : manualIsolatedRollback;
+      : manualIsolatedRollback ||
+        (renderCtx && isTieredIsolatedPair(config)
+          ? exitNginxPathsChanged(changed)
+          : false);
   let script = buildRollbackScript(stamp, paths, units, {
     createdPaths: opts?.createdPaths,
     unitNames,

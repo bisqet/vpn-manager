@@ -213,10 +213,22 @@ export function buildRelayApplyHealthGateScript(
 ): string {
   if (side === "entry") {
     const entryProbe = buildEntryHealthProbeScript(opts?.renderCtx);
+    const entryUnit = opts?.renderCtx
+      ? backboneLayout(opts.renderCtx).backboneUnit
+      : "vpn-backbone.service";
+    const fallbackUnit = opts?.renderCtx?.entry.systemd.entryRelay ?? "vpn-relay.service";
     return `set -euo pipefail
 probe=$(${entryProbe})
 echo "$probe"
-echo "$probe" | grep -q 'entry_relay:1' || { echo "entry relay unhealthy" >&2; exit 1; }
+if ! echo "$probe" | grep -q 'entry_relay:1'; then
+  if systemctl list-unit-files ${entryUnit} 2>/dev/null | grep -qE '^[^[:space:]]'; then
+    journalctl -u ${entryUnit} --no-pager -n 15 -o cat >&2 || true
+  else
+    journalctl -u ${fallbackUnit} --no-pager -n 15 -o cat >&2 || true
+  fi
+  echo "entry relay unhealthy" >&2
+  exit 1
+fi
 `;
   }
   const entryIpv4 = opts?.entryIpv4 ?? "ENTRY_IPV4";
@@ -230,11 +242,18 @@ echo "$probe" | grep -q 'entry_relay:1' || { echo "entry relay unhealthy" >&2; e
     xrayTieredBackbone: xrayTiered,
     renderCtx: opts?.renderCtx,
   });
+  const exitTieredUnit = opts?.renderCtx
+    ? backboneLayout(opts.renderCtx).xrayExitUnit
+    : XRAY_BACKBONE_EXIT_SYSTEMD_UNIT;
   if (xrayTiered) {
     return `set -euo pipefail
 probe=$(${probeScript})
 echo "$probe"
-echo "$probe" | grep -q 'relay:1' || { echo "exit relay unhealthy" >&2; exit 1; }
+if ! echo "$probe" | grep -q 'relay:1'; then
+  journalctl -u ${exitTieredUnit} --no-pager -n 15 -o cat >&2 || true
+  echo "exit relay unhealthy" >&2
+  exit 1
+fi
 echo "$probe" | grep -q 'tiered=1' || { echo "exit tiered backbone detection failed" >&2; exit 1; }
 `;
   }

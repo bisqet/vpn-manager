@@ -9,7 +9,6 @@ import {
   RELAY_EXIT_SIDECAR_PINS,
   type SidecarBinaryPin,
 } from "./sidecarPins";
-import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import type { RelayPairConfig } from "./types";
 
 function checksumMatch(filePath: string, expectedHex: string): string {
@@ -35,8 +34,7 @@ fi
 `;
 }
 
-function legacyOpenSslTuicBlock(): string {
-  return `mkdir -p /opt/vpn-manager/test-hy2 /opt/vpn-manager/test-hy2-b /opt/vpn-manager/test-tuic /opt/vpn-manager/test-vless-vision /opt/vpn-manager/test-selfsteal /opt/vpn-manager/test-xray-exit
+const LEGACY_OPENSSL_TUIC_TAIL = `mkdir -p /opt/vpn-manager/test-hy2 /opt/vpn-manager/test-hy2-b /opt/vpn-manager/test-tuic /opt/vpn-manager/test-vless-vision /opt/vpn-manager/test-selfsteal /opt/vpn-manager/test-xray-exit
 if [ ! -f /opt/vpn-manager/test-tuic/tuic.crt ] || [ ! -f /opt/vpn-manager/test-tuic/tuic.key ]; then
   openssl req -x509 -newkey rsa:2048 -nodes \\
     -keyout /opt/vpn-manager/test-tuic/tuic.key \\
@@ -44,15 +42,33 @@ if [ ! -f /opt/vpn-manager/test-tuic/tuic.crt ] || [ ! -f /opt/vpn-manager/test-
     -days 3650 -subj "/CN=relay-tuic" 2>/dev/null || true
 fi
 `;
+
+function renderLegacySidecarInstallBody(config?: RelayPairConfig): string {
+  const blocks = RELAY_EXIT_SIDECAR_PINS.map(renderDownloadSidecarBlock).join("\n");
+  const dockerPull =
+    config && isSidecarSlotAdopted(config, "awg")
+      ? ""
+      : `
+if command -v docker >/dev/null 2>&1; then
+  docker pull "${AMNEZIA_WG_IMAGE}"
+  if [ -n "${AMNEZIA_WG_REPO_DIGEST}" ]; then
+  got=$(docker inspect --format='{{index .RepoDigests 0}}' "${AMNEZIA_WG_IMAGE}" 2>/dev/null | cut -d@ -f2)
+  [ "$got" = "${AMNEZIA_WG_REPO_DIGEST}" ] || { echo "AWG digest mismatch"; exit 1; }
+  fi
+fi`;
+  return `${blocks}
+${dockerPull}
+${LEGACY_OPENSSL_TUIC_TAIL}`;
 }
 
 function renderIsolatedTlsBlock(config: RelayPairConfig, ctx: RelayRenderContext): string {
-  if (config.sidecarTls?.certPath?.trim() && config.sidecarTls?.keyPath?.trim()) {
+  const sidecar = config.sidecarTls;
+  if (sidecar?.certPath?.trim() && sidecar?.keyPath?.trim()) {
     return "";
   }
   const dir = exitSidecarDir(ctx, "tuic");
-  const certPath = config.sidecarTls?.certPath?.trim() || `${dir}/tuic.crt`;
-  const keyPath = config.sidecarTls?.keyPath?.trim() || `${dir}/tuic.key`;
+  const certPath = `${dir}/tuic.crt`;
+  const keyPath = `${dir}/tuic.key`;
   const layout = backboneLayout(ctx);
   const udpCert = `${layout.exitEtc}/udp-tls.crt`;
   const udpKey = `${layout.exitEtc}/udp-tls.key`;
@@ -68,8 +84,13 @@ ensure_cert() {
 }
 ensure_cert "${certPath}" "${keyPath}" "relay-tuic"
 ensure_cert "${udpCert}" "${udpKey}" "relay-udp-tls"
-mkdir -p /opt/vpn-manager/test-hy2 /opt/vpn-manager/test-hy2-b /opt/vpn-manager/test-vless-vision /opt/vpn-manager/test-selfsteal /opt/vpn-manager/test-xray-exit
 `;
+}
+
+function renderIsolatedSidecarInstallBody(config: RelayPairConfig, ctx: RelayRenderContext): string {
+  const blocks = RELAY_EXIT_SIDECAR_PINS.map(renderDownloadSidecarBlock).join("\n");
+  return `${blocks}
+${renderIsolatedTlsBlock(config, ctx)}`;
 }
 
 export function renderExitSidecarInstallScript(
@@ -82,28 +103,13 @@ export function renderExitSidecarInstallScript(
 exit 0
 `;
   }
-  const blocks = RELAY_EXIT_SIDECAR_PINS.map(renderDownloadSidecarBlock).join("\n");
-  const dockerPull =
-    config && isSidecarSlotAdopted(config, "awg")
-      ? ""
-      : `
-if command -v docker >/dev/null 2>&1; then
-  docker pull "${AMNEZIA_WG_IMAGE}"
-  if [ -n "${AMNEZIA_WG_REPO_DIGEST}" ]; then
-  got=$(docker inspect --format='{{index .RepoDigests 0}}' "${AMNEZIA_WG_IMAGE}" 2>/dev/null | cut -d@ -f2)
-  [ "$got" = "${AMNEZIA_WG_REPO_DIGEST}" ] || { echo "AWG digest mismatch"; exit 1; }
-  fi
-fi`;
-  const tlsBlock =
-    ctx && config && (isIsolatedRelayPair(config) || (config.allocatedPorts && usesXrayTieredBackbone(config)))
-      ? renderIsolatedTlsBlock(config, ctx)
-      : legacyOpenSslTuicBlock();
+  const isolated = config && ctx && isIsolatedRelayPair(config);
+  const body = isolated
+    ? renderIsolatedSidecarInstallBody(config, ctx)
+    : renderLegacySidecarInstallBody(config);
   return `#!/bin/bash
 set -euo pipefail
 command -v curl >/dev/null
 command -v sha256sum >/dev/null
-${blocks}
-${dockerPull}
-${tlsBlock}
-`;
+${body}`;
 }

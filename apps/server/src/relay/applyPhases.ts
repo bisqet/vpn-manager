@@ -153,8 +153,7 @@ ensure_local_bin() {
   if [ -n "$p" ] && [ -x "$p" ]; then ln -sf "$p" "/usr/local/bin/$name"; return 0; fi
   return 1
 }
-${wantXray ? `ensure_local_bin xray` : ""}
-ensure_local_bin sing-box
+${opts.isolatedEntry ? `${wantXray ? `ensure_local_bin xray\n` : ""}ensure_local_bin sing-box\n` : ""}
 ${skipRathole ? "" : "command -v rathole >/dev/null\n"}
 command -v sing-box >/dev/null
 ${wantXray ? "command -v xray >/dev/null" : ""}
@@ -515,20 +514,35 @@ fi
     });
   }
   if (hasChanged(opts, (p) => p.includes("nginx") && p.endsWith(".conf"))) {
+    const desired = opts.desiredPaths ?? new Set<string>();
+    const staleNginxDeletes = [...(opts.changedPaths ?? [])]
+      .filter((p) => p.includes("nginx") && p.endsWith(".conf") && !desired.has(p))
+      .map((p) => `'${p.replace(/'/g, `'\\''`)}'`)
+      .join(" ");
+    const isolatedNginxScript =
+      staleNginxDeletes.length > 0
+        ? `for f in ${staleNginxDeletes}; do rm -f "$f"; done\n`
+        : "";
+    const wantsNginxConf = [...desired].some((p) => p.includes("nginx") && p.endsWith(".conf"));
     phases.push({
       id: "nginx_validate_reload",
-      title: "Validate and reload nginx (CDN origin)",
+      title: tieredIsolated ? "Validate and reload nginx" : "Validate and reload nginx (CDN origin)",
       script: opts.dockerE2e
         ? `set -euo pipefail
 if command -v nginx >/dev/null 2>&1; then nginx -t >/dev/null 2>&1; fi
 `
         : tieredIsolated
           ? `set -euo pipefail
-if command -v nginx >/dev/null 2>&1; then
-  if ! systemctl is-active --quiet nginx 2>/dev/null; then systemctl start nginx || true; fi
-  nginx -t
-  systemctl reload nginx
+${isolatedNginxScript}if ! command -v nginx >/dev/null 2>&1; then
+  if [ "${wantsNginxConf ? "1" : "0"}" = "1" ]; then
+    echo "nginx is required for backbone tier2 vhost but is not installed" >&2
+    exit 1
+  fi
+  exit 0
 fi
+if ! systemctl is-active --quiet nginx 2>/dev/null; then systemctl start nginx || true; fi
+nginx -t
+systemctl reload nginx
 `
           : `set -euo pipefail
 nginx -t

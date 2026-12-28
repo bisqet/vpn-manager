@@ -29,7 +29,7 @@ import {
 } from "./relaySidecarAuth";
 import { renderExitSidecarInstallScript } from "./relaySidecarInstall";
 import { RU_HUB_SOCKS_PORT } from "./xrayTieredBackbone/constants";
-import { tieredIsolatedSkipsRuexit } from "./isolatedRelay";
+import { isIsolatedRelayPair, tieredIsolatedSkipsRuexit } from "./isolatedRelay";
 
 /** Dokodemo-door redirect port for awg-ru (distinct from ru-hub SOCKS 10881). */
 const AWG_RU_DOKODEMO_PORT = 10882;
@@ -348,7 +348,7 @@ export function renderExitProvisionExtras(
     }),
     [`${selfstealDir}/Caddyfile`]: `{
   auto_https disable_redirects
-  https_port ${ctx ? (portOnSideOptional(ctx, "exit", "selfsteal_caddy") ?? 8444) : 8444}
+  https_port ${ctx ? (portOnSideOptional(ctx, "exit", "selfsteal_caddy") ?? 8444) : 8444}${ctx && isIsolatedRelayPair(config) ? "\n  admin off\n  default_bind 127.0.0.1" : ""}
 }
 ${tls} {
   tls ${config.sidecarTls?.verified && config.sidecarTls?.domain?.trim() ? `${certPath} ${keyPath}` : "internal"}

@@ -213,7 +213,10 @@ export async function buildExitSubsSftpFiles(input: {
     traffic_expire: row.traffic_expire,
   }));
 
-  const awgKeys = await ensureAwgServerKeys(input.secrets);
+  const awgKeys = await ensureAwgServerKeys({
+    serverPrivateKeyB64: input.secrets.awgServerPrivateKeyB64,
+    serverPublicKeyB64: input.secrets.awgServerPublicKeyB64,
+  });
   const awgPort = clientEntryPort(input.config, "awg", 14723);
   const awgEndpoint = `${input.config.entryAddresses.ipv4}:${awgPort}`;
   const forceRebuildDbArtifacts = isIsolatedRelayPair(input.config);

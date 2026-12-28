@@ -9,6 +9,7 @@ import type { SshExecFn } from "../vpn/sshExec";
 import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { ensureBackboneRealityMaterial, ensureExitXrayMaterials, ensureVisionRealityMaterial } from "./keys";
+import { ensureAwgServerKeys } from "./relayAmneziaWg";
 import { resolvePairEffectiveBackboneMode } from "./resolvePairBackboneMode";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import { EXIT_DEPLOY_ACTIVE_PATHS, renderedRelayRemotePaths } from "./relayApplyPaths";
@@ -52,6 +53,17 @@ export async function ensureRelaySecretsForRender(
     if (usesXrayTieredBackbone(config)) {
       next = await ensureBackboneRealityMaterial(next);
     }
+  }
+  if (isIsolatedRelayPair(config)) {
+    const awg = await ensureAwgServerKeys({
+      serverPrivateKeyB64: next.awgServerPrivateKeyB64,
+      serverPublicKeyB64: next.awgServerPublicKeyB64,
+    });
+    next = {
+      ...next,
+      awgServerPrivateKeyB64: awg.serverPrivateKeyB64,
+      awgServerPublicKeyB64: awg.serverPublicKeyB64,
+    };
   }
   return next;
 }

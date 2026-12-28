@@ -438,7 +438,7 @@ export function renderEntryBackboneXray(
             {
               tag: "tier5-reverse-accept-in",
               listen: "0.0.0.0",
-              port: layout.tier1RealityPort,
+              port: layout.tier5ReversePort,
               protocol: "vless",
               settings: {
                 clients: [
@@ -642,7 +642,7 @@ export function renderExitBackboneXray(
           return vlessFlatOutbound({
             tag: tier5ReverseDialOutboundTag(idx),
             address: entryIp,
-            port: layout.tier1RealityPort,
+            port: layout.tier5ReversePort,
             id: uuid,
             reverse: { tag: TIER5_REVERSE_BRIDGE_INBOUND_TAG },
             streamSettings: withTier5ReverseTcpSockopt({
@@ -734,15 +734,15 @@ export function renderExitBackboneXray(
 
 export function renderBackboneLadderFile(
   config: RelayPairConfig,
-  tier2Enabled: boolean,
+  ladderOpts: { tier2Enabled: boolean; freeTlsTiersEnabled?: boolean },
   services?: RatholeServiceDef[],
   effectiveBackboneMode?: EffectiveBackboneNetworkMode,
 ): string {
   const servicesList = services ?? config.ratholeServices ?? [];
   const ladder =
     effectiveBackboneMode != null
-      ? buildBackboneLadderForMode(config, effectiveBackboneMode, { tier2Enabled })
-      : buildDefaultBackboneLadder(config, { tier2Enabled });
+      ? buildBackboneLadderForMode(config, effectiveBackboneMode, ladderOpts)
+      : buildDefaultBackboneLadder(config, ladderOpts);
   return serializeBackboneLadder(ladder, entryForwardInboundTags(servicesList));
 }
 

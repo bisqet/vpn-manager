@@ -434,7 +434,10 @@ fi
   const removeAbsentNowPresent = `while read -r status path; do
   [ "$status" = "absent" ] || continue
   [ -n "$path" ] || continue
-  if [ -e "$path" ]; then rm -f "$path"; fi
+  if [ -e "$path" ]; then
+    stop_disable_created_unit "$path"
+    rm -f "$path"
+  fi
 done < "$manifest"
 `;
   const restoreUnits =
@@ -763,6 +766,10 @@ export function exitRestartUnitsForChangedPaths(
 }
 
 export function entryNginxPathsChanged(changed: Set<string>): boolean {
+  return [...changed].some((p) => p.includes("nginx") && p.endsWith(".conf"));
+}
+
+export function exitNginxPathsChanged(changed: Set<string>): boolean {
   return [...changed].some((p) => p.includes("nginx") && p.endsWith(".conf"));
 }
 

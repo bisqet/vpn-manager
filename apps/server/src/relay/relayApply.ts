@@ -51,11 +51,15 @@ import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { compensatePanelMutations, type PanelMutationLedgerEntry } from "../xui/panelClientCompensate";
 import { isTieredIsolatedPair, isolatedSkipsPerPairSubsPipeline, pairStaysLegacyOnApply } from "./isolatedRelay";
 import {
+  backboneTlsLadderOpts,
   parseIsolatedBackboneTlsStdout,
   renderIsolatedBackboneTlsProvisionScript,
+  shouldPersistBackboneTlsState,
   shouldSkipIsolatedBackboneTlsProvision,
   validateBackboneTlsDomain,
 } from "./xrayTieredBackbone/isolatedBackboneTls";
+import { buildDefaultBackboneLadder } from "./xrayTieredBackbone/ladder";
+import { backboneLayout } from "./relayBackboneLayout";
 import { resolveTier2TlsPlan } from "./xrayTieredBackbone/tier2Domain";
 import { sidecarReloadScriptPath } from "./relayRenderContext";
 import { ensureRelayPairPortsOnApply } from "./relayPairPortsPreApply";
@@ -116,6 +120,28 @@ async function runPhases(
   }
 }
 
+type BackboneTlsApplyTracker = {
+  persisted: boolean;
+  previousBackboneTls?: RelayPairConfig["backboneTls"];
+  persistedConfig?: RelayPairConfig;
+  configForRender?: RelayPairConfig;
+};
+
+function restorePersistedBackboneTls(
+  db: Database,
+  relayPairId: number,
+  tracker: BackboneTlsApplyTracker,
+): void {
+  if (!tracker.persisted || !tracker.persistedConfig) return;
+  const current = tracker.configForRender?.backboneTls;
+  if (current === tracker.previousBackboneTls) return;
+  db.query(`UPDATE relay_pairs SET config_json = ?, updated_at = datetime('now') WHERE id = ?`)
+    .run(
+      JSON.stringify({ ...tracker.persistedConfig, backboneTls: tracker.previousBackboneTls }),
+      relayPairId,
+    );
+}
+
 export async function applyRelayPair(opts: {
   db: Database;
   masterKey: Uint8Array;
@@ -124,6 +150,27 @@ export async function applyRelayPair(opts: {
   subscriberApply?: { mutation?: RelaySubscriberMutation };
   force?: boolean;
 }): Promise<{ backupStamp: string | null; noop?: boolean }> {
+  const backboneTlsTracker: BackboneTlsApplyTracker = { persisted: false };
+  try {
+    return await applyRelayPairInner(opts, backboneTlsTracker);
+  } catch (err) {
+    restorePersistedBackboneTls(opts.db, opts.relayPairId, backboneTlsTracker);
+    if (err instanceof PanelFencedError) throw err;
+    throw err;
+  }
+}
+
+async function applyRelayPairInner(
+  opts: {
+    db: Database;
+    masterKey: Uint8Array;
+    relayPairId: number;
+    sshExec: SshExecFn;
+    subscriberApply?: { mutation?: RelaySubscriberMutation };
+    force?: boolean;
+  },
+  backboneTlsTracker: BackboneTlsApplyTracker,
+): Promise<{ backupStamp: string | null; noop?: boolean }> {
   const row = opts.db
     .query<
       {
@@ -283,6 +330,8 @@ export async function applyRelayPair(opts: {
   });
 
   const previousBackboneTls = persistedConfig.backboneTls;
+  backboneTlsTracker.previousBackboneTls = previousBackboneTls;
+  backboneTlsTracker.persistedConfig = persistedConfig;
   let configForRender = config;
   const renderCtxEarly = config.allocatedPorts
     ? buildRelayRenderContext({
@@ -330,19 +379,21 @@ export async function applyRelayPair(opts: {
           ),
         );
       }
-      configForRender = {
-        ...config,
-        backboneTls: {
-          domain: tier2Plan.domain,
-          available: parsed.available,
-          checkedAt: new Date().toISOString(),
-        },
+      const nextBackboneTls = {
+        domain: tier2Plan.domain,
+        available: parsed.available,
+        checkedAt: new Date().toISOString(),
       };
-      opts.db
-        .query(`UPDATE relay_pairs SET config_json = ?, updated_at = datetime('now') WHERE id = ?`)
-        .run(JSON.stringify({ ...persistedConfig, backboneTls: configForRender.backboneTls }), opts.relayPairId);
+      if (shouldPersistBackboneTlsState(previousBackboneTls, nextBackboneTls)) {
+        opts.db
+          .query(`UPDATE relay_pairs SET config_json = ?, updated_at = datetime('now') WHERE id = ?`)
+          .run(JSON.stringify({ ...persistedConfig, backboneTls: nextBackboneTls }), opts.relayPairId);
+        backboneTlsTracker.persisted = true;
+      }
+      configForRender = { ...config, backboneTls: nextBackboneTls };
     }
   }
+  backboneTlsTracker.configForRender = configForRender;
 
   const desiredState = await buildRelayDesiredState({
     db: opts.db,
@@ -375,8 +426,14 @@ export async function applyRelayPair(opts: {
     entryProfileId: row.entry_profile_id,
     exitProfileId: row.exit_profile_id,
   };
-  const entryBackupPaths = relayBackupPathsForSide("entry", config, secrets, renderCtx, pairIds);
-  const exitBackupPaths = relayBackupPathsForSide("exit", config, secrets, renderCtx, pairIds);
+  const entryBackupPaths = relayBackupPathsForSide(
+    "entry",
+    configForRender,
+    secrets,
+    renderCtx,
+    pairIds,
+  );
+  const exitBackupPaths = relayBackupPathsForSide("exit", configForRender, secrets, renderCtx, pairIds);
 
   const entryChanged = filterChangedFiles(entryDesired, entryActual);
   const exitChanged = filterChangedFiles(exitDesired, exitActual);
@@ -385,6 +442,13 @@ export async function applyRelayPair(opts: {
 
   const exitActiveDrift = exitActiveStackDriftPaths(exitDesired, exitActual, backboneActive);
   for (const p of exitActiveDrift) exitChangedSet.add(p);
+  if (renderCtx && isTieredIsolatedPair(configForRender)) {
+    const layout = backboneLayout(renderCtx);
+    const ladder = buildDefaultBackboneLadder(configForRender, backboneTlsLadderOpts(configForRender));
+    if (!ladder.includes("tier2-xhttp-tls") && exitActual[layout.tier2NginxConfPath] !== undefined) {
+      exitChangedSet.add(layout.tier2NginxConfPath);
+    }
+  }
   if (opts.force) {
     if (exitDesired[`${RELAY_ETC_DIR}/rathole-client.${backboneActive}.toml`] !== undefined) {
       exitChangedSet.add(`${RELAY_ETC_DIR}/rathole-client.toml`);
@@ -576,11 +640,6 @@ done
       }
     } catch (rollbackErr) {
       if (phaseErr instanceof PanelFencedError) throw phaseErr;
-      if (previousBackboneTls !== configForRender.backboneTls) {
-        opts.db
-          .query(`UPDATE relay_pairs SET config_json = ?, updated_at = datetime('now') WHERE id = ?`)
-          .run(JSON.stringify({ ...persistedConfig, backboneTls: previousBackboneTls }), opts.relayPairId);
-      }
       const applyMsg = phaseErr instanceof Error ? phaseErr.message : String(phaseErr);
       const rollbackMsg = rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr);
       const redaction = applyErrorRedaction();
