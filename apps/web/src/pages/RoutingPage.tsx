@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CSSProperties, FormEvent, MutableRefObject } from "react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { chainsQueryKey, fetchChains } from "../api/chains";
-import { applyRoutingProfileToServers } from "../api/routingApply";
+import { applyRoutingProfileToServers, isRoutingApplyAbortError } from "../api/routingApply";
 import { ApiError, apiFetch } from "../api/client";
 
 type DefaultAction = "use_chain" | "direct" | "block";
@@ -146,8 +146,15 @@ export default function RoutingPage() {
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [applyMessage, setApplyMessage] = useState<string | null>(null);
   const [applyStatusHint, setApplyStatusHint] = useState<string | null>(null);
+  const applyAbortRef = useRef<AbortController | null>(null);
 
   const chains = chainsQuery.data ?? [];
+
+  useEffect(() => {
+    return () => {
+      applyAbortRef.current?.abort();
+    };
+  }, []);
   const selectedChain = chains.find((chain) => chain.id === selectedChainId) ?? null;
   const selectedHop = selectedChain?.hops.find((h) => h.id === selectedChainHopId) ?? null;
   const isTerminalHop =
@@ -252,10 +259,19 @@ export default function RoutingPage() {
   }, [isTerminalHop, selectedChainHopId, selectedChain]);
 
   const applyMutation = useMutation({
-    mutationFn: (id: number) =>
-      applyRoutingProfileToServers(id, {
-        onPollStatus: (hint) => setApplyStatusHint(hint),
-      }),
+    mutationFn: (id: number) => {
+      applyAbortRef.current?.abort();
+      const controller = new AbortController();
+      applyAbortRef.current = controller;
+      return applyRoutingProfileToServers(id, {
+        signal: controller.signal,
+        onPollStatus: (hint) => {
+          if (!controller.signal.aborted) {
+            setApplyStatusHint(hint);
+          }
+        },
+      });
+    },
     onSuccess: (result) => {
       setApplyStatusHint(null);
       if (result.appliedTo === "subscriptions_only") {
@@ -266,7 +282,10 @@ export default function RoutingPage() {
         setApplyMessage(`Exit sidecars reloaded (${result.reloadedUnits.join(", ")}).`);
       }
     },
-    onError: () => {
+    onError: (error) => {
+      if (isRoutingApplyAbortError(error)) {
+        return;
+      }
       setApplyStatusHint(null);
     },
   });

@@ -679,13 +679,54 @@ export function renderExitXraySidecarConfig(input: {
   return JSON.stringify(baseDoc, null, 2) + "\n";
 }
 
+export type SidecarReloadTarget = {
+  unit: string;
+  configPath: string;
+  configSha256: string;
+};
+
+function shellQuoteSingle(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
 export function renderSidecarReloadScript(opts?: {
   includeVision?: boolean;
   includeExitXray?: boolean;
   ctx?: RelayRenderContext;
-  /** When set, only restart these units (e.g. configs that changed). */
+  /** Per-unit restart with applied-sha256 stamp after a successful reload. */
+  reloadTargets?: SidecarReloadTarget[];
+  /** @deprecated use reloadTargets */
   unitsToRestart?: string[];
 }): string {
+  if (opts?.reloadTargets) {
+    if (opts.reloadTargets.length === 0) {
+      return `#!/bin/bash
+set -euo pipefail
+exit 0
+`;
+    }
+    const restartLines = opts.reloadTargets
+      .map((target) => {
+        const unitQ = shellQuoteSingle(target.unit);
+        const configQ = shellQuoteSingle(target.configPath);
+        const stampQ = shellQuoteSingle(`${target.configPath}.applied-sha256`);
+        const shaQ = shellQuoteSingle(target.configSha256);
+        return `if systemctl cat ${unitQ} >/dev/null 2>&1; then
+  if systemctl try-reload-or-restart ${unitQ} || systemctl restart ${unitQ}; then
+    printf '%s\\n' ${shaQ} > ${stampQ}
+  else
+    echo "systemctl reload failed for ${target.unit}" >&2
+    exit 1
+  fi
+fi`;
+      })
+      .join("\n");
+    return `#!/bin/bash
+set -euo pipefail
+${restartLines}
+`;
+  }
+
   const systemd = opts?.ctx?.exit.systemd;
   const defaultUnitList = systemd
     ? [systemd.sidecarHy2, systemd.sidecarHy2b, systemd.sidecarTuic]
@@ -704,9 +745,12 @@ exit 0
 `;
   }
   const restartLines = unitList
-    .map(
-      (unit) => `systemctl try-reload-or-restart ${unit} 2>/dev/null || systemctl restart ${unit} 2>/dev/null || true`,
-    )
+    .map((unit) => {
+      const unitQ = shellQuoteSingle(unit);
+      return `if systemctl cat ${unitQ} >/dev/null 2>&1; then
+  systemctl try-reload-or-restart ${unitQ} || systemctl restart ${unitQ}
+fi`;
+    })
     .join("\n");
   return `#!/bin/bash
 set -euo pipefail

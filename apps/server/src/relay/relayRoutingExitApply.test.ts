@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { renderSidecarReloadScript } from "./relaySidecarAuth";
-import { buildExitSidecarConfigUploadFiles } from "./relayRoutingExitApply";
+import {
+  buildExitSidecarConfigUploadFiles,
+  exitSidecarAppliedStampPath,
+  planExitSidecarRoutingReload,
+} from "./relayRoutingExitApply";
 
 describe("relayRoutingExitApply", () => {
   test("buildExitSidecarConfigUploadFiles assigns numeric SFTP modes, never functions", () => {
@@ -39,5 +43,64 @@ describe("relayRoutingExitApply", () => {
     const script = renderSidecarReloadScript({ unitsToRestart: [] });
     expect(script).toContain("exit 0");
     expect(script).not.toContain("systemctl");
+  });
+
+  test("planExitSidecarRoutingReload skips upload but restarts when applied stamp is stale", () => {
+    const hy2Path = "/opt/vpn-manager/test-hy2/config.yaml";
+    const localSha = "abc123";
+    const uploadFiles = [{ remotePath: hy2Path, content: "listen: 443\n" }];
+    const { filesToUpload, reloadTargets } = planExitSidecarRoutingReload({
+      uploadFiles,
+      localDigestByPath: { [hy2Path]: localSha },
+      remoteConfigDigestByPath: { [hy2Path]: localSha },
+      remoteAppliedStampByConfigPath: { [hy2Path]: null },
+      renderCtx: undefined,
+      includeVision: false,
+      includeExitXray: false,
+    });
+    expect(filesToUpload).toHaveLength(0);
+    expect(reloadTargets).toHaveLength(1);
+    expect(reloadTargets[0]?.unit).toBe("test-hy2.service");
+    expect(reloadTargets[0]?.configSha256).toBe(localSha);
+  });
+
+  test("planExitSidecarRoutingReload skips upload and restart when config and stamp match", () => {
+    const hy2Path = "/opt/vpn-manager/test-hy2/config.yaml";
+    const localSha = "def456";
+    const uploadFiles = [{ remotePath: hy2Path, content: "yaml" }];
+    const { filesToUpload, reloadTargets } = planExitSidecarRoutingReload({
+      uploadFiles,
+      localDigestByPath: { [hy2Path]: localSha },
+      remoteConfigDigestByPath: { [hy2Path]: localSha },
+      remoteAppliedStampByConfigPath: { [hy2Path]: localSha },
+      renderCtx: undefined,
+      includeVision: false,
+      includeExitXray: false,
+    });
+    expect(filesToUpload).toHaveLength(0);
+    expect(reloadTargets).toHaveLength(0);
+  });
+
+  test("exitSidecarAppliedStampPath derives stamp filename from config path", () => {
+    expect(exitSidecarAppliedStampPath("/opt/vpn-manager/test-hy2/config.yaml")).toBe(
+      "/opt/vpn-manager/test-hy2/config.yaml.applied-sha256",
+    );
+  });
+
+  test("renderSidecarReloadScript with reloadTargets writes stamp and does not swallow systemctl failures", () => {
+    const script = renderSidecarReloadScript({
+      reloadTargets: [
+        {
+          unit: "test-hy2.service",
+          configPath: "/opt/vpn-manager/test-hy2/config.yaml",
+          configSha256: "deadbeef",
+        },
+      ],
+    });
+    expect(script).toContain("config.yaml.applied-sha256");
+    expect(script).toContain("deadbeef");
+    expect(script).toContain("exit 1");
+    expect(script).not.toContain("|| true");
+    expect(script).toContain("systemctl try-reload-or-restart");
   });
 });

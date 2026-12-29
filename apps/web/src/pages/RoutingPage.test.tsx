@@ -30,5 +30,7 @@ describe("RoutingPage termination mode UI", () => {
     expect(pageSource).toContain("applyRoutingProfileToServers");
     expect(pageSource).toContain("setApplyStatusHint");
     expect(pageSource).toContain("onPollStatus");
+    expect(pageSource).toContain("applyAbortRef");
+    expect(pageSource).toContain("isRoutingApplyAbortError");
   });
 });

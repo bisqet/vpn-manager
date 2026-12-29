@@ -1,4 +1,4 @@
-import { apiFetch } from "./client";
+import { ApiError, apiFetch } from "./client";
 
 export type RoutingApplyImmediateResponse =
   | { ok: true; appliedTo: "subscriptions_only"; message: string }
@@ -23,15 +23,17 @@ export type RoutingApplyJob = {
 
 export type RoutingApplyOutcome = RoutingApplyImmediateResponse;
 
-export function postRoutingApply(routingProfileId: number) {
+export function postRoutingApply(routingProfileId: number, init?: { signal?: AbortSignal }) {
   return apiFetch<RoutingApplyAsyncStartResponse | RoutingApplyImmediateResponse>(
     `/api/routing/${routingProfileId}/apply`,
-    { method: "POST" },
+    { method: "POST", signal: init?.signal },
   );
 }
 
-export function fetchRoutingApplyJob(jobId: string) {
-  return apiFetch<RoutingApplyJob>(`/api/routing/apply-jobs/${encodeURIComponent(jobId)}`);
+export function fetchRoutingApplyJob(jobId: string, init?: { signal?: AbortSignal }) {
+  return apiFetch<RoutingApplyJob>(`/api/routing/apply-jobs/${encodeURIComponent(jobId)}`, {
+    signal: init?.signal,
+  });
 }
 
 function isTransientFetchFailure(error: unknown): boolean {
@@ -47,8 +49,35 @@ function isTransientFetchFailure(error: unknown): boolean {
   );
 }
 
+export function isTransientRoutingApplyPollError(error: unknown): boolean {
+  if (isTransientFetchFailure(error)) return true;
+  if (error instanceof ApiError && (error.status === 502 || error.status === 503 || error.status === 504)) {
+    return true;
+  }
+  return false;
+}
+
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 export type RoutingApplyPollCallbacks = {
   onPollStatus?: (hint: string) => void;
+  signal?: AbortSignal;
 };
 
 export async function pollRoutingApplyJobUntilDone(
@@ -61,13 +90,20 @@ export async function pollRoutingApplyJobUntilDone(
   let reconnectHintShown = false;
 
   for (;;) {
+    if (opts?.signal?.aborted) {
+      throw new DOMException("Aborted", "AbortError");
+    }
+
     try {
-      const job = await fetchRoutingApplyJob(jobId);
+      const job = await fetchRoutingApplyJob(jobId, { signal: opts?.signal });
       if (job.status === "succeeded" || job.status === "failed") {
         return job;
       }
     } catch (error) {
-      if (!isTransientFetchFailure(error)) {
+      if (error instanceof DOMException && error.name === "AbortError") {
+        throw error;
+      }
+      if (!isTransientRoutingApplyPollError(error)) {
         throw error;
       }
       if (!reconnectHintShown) {
@@ -79,7 +115,7 @@ export async function pollRoutingApplyJobUntilDone(
     if (Date.now() - started > timeoutMs) {
       throw new Error("Routing apply timed out while waiting for exit sidecars to reload.");
     }
-    await new Promise((r) => setTimeout(r, intervalMs));
+    await delay(intervalMs, opts?.signal);
   }
 }
 
@@ -87,7 +123,7 @@ export async function applyRoutingProfileToServers(
   routingProfileId: number,
   opts?: RoutingApplyPollCallbacks,
 ): Promise<RoutingApplyOutcome> {
-  const started = await postRoutingApply(routingProfileId);
+  const started = await postRoutingApply(routingProfileId, { signal: opts?.signal });
   if (!("jobId" in started)) {
     return started;
   }
@@ -112,4 +148,8 @@ export async function applyRoutingProfileToServers(
     };
   }
   throw new Error("Routing apply started without a job id");
+}
+
+export function isRoutingApplyAbortError(error: unknown): boolean {
+  return error instanceof DOMException && error.name === "AbortError";
 }

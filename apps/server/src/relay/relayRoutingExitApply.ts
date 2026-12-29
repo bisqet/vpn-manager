@@ -20,6 +20,7 @@ import {
   renderSidecarReloadScript,
   shouldRenderExitXraySidecar,
   shouldRenderVisionSidecar,
+  type SidecarReloadTarget,
 } from "./relaySidecarAuth";
 import { effectiveRelaySftpFileMode } from "./relayRemoteFileMeta";
 import { relayPairConfigSchema } from "./types";
@@ -27,6 +28,54 @@ import { wrapPhaseScriptWithErrTrap } from "./relayApplyErrors";
 import { isIsolatedRelayPair } from "./isolatedRelay";
 
 const defaultSftpUpload = buildSftpUploadFn();
+
+export function exitSidecarAppliedStampPath(configPath: string): string {
+  return `${configPath}.applied-sha256`;
+}
+
+export function planExitSidecarRoutingReload(opts: {
+  uploadFiles: { remotePath: string; content: string }[];
+  localDigestByPath: Record<string, string>;
+  remoteConfigDigestByPath: Record<string, string | null>;
+  remoteAppliedStampByConfigPath: Record<string, string | null>;
+  renderCtx: ReturnType<typeof buildRelayRenderContext> | undefined;
+  includeVision: boolean;
+  includeExitXray: boolean;
+}): {
+  filesToUpload: { remotePath: string; content: string }[];
+  reloadTargets: SidecarReloadTarget[];
+} {
+  const filesToUpload: { remotePath: string; content: string }[] = [];
+  const reloadConfigPaths: string[] = [];
+
+  for (const file of opts.uploadFiles) {
+    const localSha = opts.localDigestByPath[file.remotePath]!;
+    const remoteConfigSha = opts.remoteConfigDigestByPath[file.remotePath] ?? null;
+    const remoteStampSha = opts.remoteAppliedStampByConfigPath[file.remotePath] ?? null;
+    const configMatches = remoteConfigSha === localSha;
+    const stampMatches = remoteStampSha === localSha;
+    if (!configMatches) {
+      filesToUpload.push(file);
+    }
+    if (!configMatches || !stampMatches) {
+      reloadConfigPaths.push(file.remotePath);
+    }
+  }
+
+  const units = unitsForConfigPaths(
+    reloadConfigPaths,
+    opts.renderCtx,
+    opts.includeVision,
+    opts.includeExitXray,
+  );
+  const reloadTargets: SidecarReloadTarget[] = reloadConfigPaths.map((configPath, index) => ({
+    unit: units[index]!,
+    configPath,
+    configSha256: opts.localDigestByPath[configPath]!,
+  }));
+
+  return { filesToUpload, reloadTargets };
+}
 
 export function buildExitSidecarConfigUploadFiles(
   configPaths: readonly string[],
@@ -97,7 +146,7 @@ function unitsForConfigPaths(
   });
 }
 
-async function readRemoteSha256HexByPath(
+export async function readRemoteSha256HexByPath(
   sshExec: SshExecFn,
   exitTarget: Parameters<typeof execSshWithMgmtTunnelFallback>[1],
   remotePaths: readonly string[],
@@ -130,6 +179,43 @@ done
   for (let i = 0; i < remotePaths.length; i++) {
     const line = lines[i];
     out[remotePaths[i]!] = line === "__MISSING__" || !line ? null : line;
+  }
+  return out;
+}
+
+async function readRemoteAppliedStampByConfigPath(
+  sshExec: SshExecFn,
+  exitTarget: Parameters<typeof execSshWithMgmtTunnelFallback>[1],
+  configPaths: readonly string[],
+): Promise<Record<string, string | null>> {
+  if (configPaths.length === 0) return {};
+  const blocks = configPaths
+    .map((configPath) => {
+      const configQ = `'${configPath.replace(/'/g, "'\\''")}'`;
+      const stampQ = `'${exitSidecarAppliedStampPath(configPath).replace(/'/g, "'\\''")}'`;
+      return `if [ -f ${stampQ} ]; then tr -d '\\n' < ${stampQ}; else echo "__MISSING__"; fi`;
+    })
+    .join("\n");
+  const remoteScript = `set -euo pipefail
+${blocks}
+`;
+  const res = await execSshWithMgmtTunnelFallback(sshExec, exitTarget, {
+    remoteScript,
+    timeoutMs: 120_000,
+  });
+  if (res.code !== 0) {
+    throw new Error(
+      `Failed to read remote applied-sha256 stamps (exit ${res.code}): ${res.stderr || res.stdout}`.trim(),
+    );
+  }
+  const lines = res.stdout
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const out: Record<string, string | null> = {};
+  for (let i = 0; i < configPaths.length; i++) {
+    const line = lines[i];
+    out[configPaths[i]!] = line === "__MISSING__" || !line ? null : line;
   }
   return out;
 }
@@ -293,29 +379,32 @@ export async function applyRoutingProfileToExitSidecars(opts: {
   const localDigestByPath = Object.fromEntries(
     uploadFiles.map((f) => [f.remotePath, sha256Hex(f.content)]),
   );
-  const remoteDigestByPath = await readRemoteSha256HexByPath(
+  const configRemotePaths = uploadFiles.map((f) => f.remotePath);
+  const remoteConfigDigestByPath = await readRemoteSha256HexByPath(
     opts.sshExec,
     exitTarget,
-    uploadFiles.map((f) => f.remotePath),
+    configRemotePaths,
   );
-  const changedUploadFiles = uploadFiles.filter(
-    (f) => remoteDigestByPath[f.remotePath] !== localDigestByPath[f.remotePath],
+  const remoteAppliedStampByConfigPath = await readRemoteAppliedStampByConfigPath(
+    opts.sshExec,
+    exitTarget,
+    configRemotePaths,
   );
-  const unitsToRestart =
-    changedUploadFiles.length > 0
-      ? unitsForConfigPaths(
-          changedUploadFiles.map((f) => f.remotePath),
-          renderCtx,
-          includeVision,
-          includeExitXray,
-        )
-      : [];
+  const { filesToUpload, reloadTargets } = planExitSidecarRoutingReload({
+    uploadFiles,
+    localDigestByPath,
+    remoteConfigDigestByPath,
+    remoteAppliedStampByConfigPath,
+    renderCtx,
+    includeVision,
+    includeExitXray,
+  });
 
-  if (changedUploadFiles.length > 0) {
-    await defaultSftpUpload(exitConn, changedUploadFiles, opts.sshExec, { parallelVerify: true });
+  if (filesToUpload.length > 0) {
+    await defaultSftpUpload(exitConn, filesToUpload, opts.sshExec, { parallelVerify: true });
   }
 
-  if (unitsToRestart.length === 0) {
+  if (reloadTargets.length === 0) {
     return {
       ok: true,
       appliedTo: "subscriptions_and_exit_sidecars",
@@ -327,10 +416,7 @@ export async function applyRoutingProfileToExitSidecars(opts: {
     ? sidecarReloadScriptPath(renderCtx)
     : "/usr/local/sbin/vpn-relay-reload-sidecars.sh";
   const reloadScriptContent = renderSidecarReloadScript({
-    includeVision,
-    includeExitXray,
-    ctx: renderCtx,
-    unitsToRestart,
+    reloadTargets,
   });
   await defaultSftpUpload(
     exitConn,
@@ -361,6 +447,6 @@ fi
   return {
     ok: true,
     appliedTo: "subscriptions_and_exit_sidecars",
-    reloadedUnits: unitsToRestart,
+    reloadedUnits: reloadTargets.map((t) => t.unit),
   };
 }
