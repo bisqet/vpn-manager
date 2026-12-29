@@ -1,9 +1,16 @@
 import { describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { buildProfileSshTarget } from "../vpn/mgmtTunnelTransport";
+import type { SshExecFn } from "../vpn/sshExec";
 import { renderSidecarReloadScript } from "./relaySidecarAuth";
 import {
   buildExitSidecarConfigUploadFiles,
   exitSidecarAppliedStampPath,
   planExitSidecarRoutingReload,
+  readRemoteAppliedStampByConfigPath,
 } from "./relayRoutingExitApply";
 
 describe("relayRoutingExitApply", () => {
@@ -85,6 +92,44 @@ describe("relayRoutingExitApply", () => {
     expect(exitSidecarAppliedStampPath("/opt/vpn-manager/test-hy2/config.yaml")).toBe(
       "/opt/vpn-manager/test-hy2/config.yaml.applied-sha256",
     );
+  });
+
+  test("readRemoteAppliedStampByConfigPath returns one digest per path when bash reads multiple stamps", async () => {
+    const base = mkdtempSync(join(tmpdir(), "exit-stamp-read-"));
+    const hy2Path = join(base, "hy2", "config.yaml");
+    const tuicPath = join(base, "tuic", "config.json");
+    const missingPath = join(base, "missing", "config.json");
+    mkdirSync(join(base, "hy2"), { recursive: true });
+    mkdirSync(join(base, "tuic"), { recursive: true });
+    mkdirSync(join(base, "missing"), { recursive: true });
+
+    const hy2Sha = "a".repeat(64);
+    const tuicSha = "b".repeat(64);
+    writeFileSync(`${hy2Path}.applied-sha256`, `${hy2Sha}\n`);
+    writeFileSync(`${tuicPath}.applied-sha256`, `${tuicSha}\r\n`);
+
+    const configPaths = [hy2Path, tuicPath, missingPath];
+    const sshExec: SshExecFn = async ({ remoteScript }) => {
+      const r = spawnSync("bash", ["-c", remoteScript], { encoding: "utf8" });
+      return {
+        code: r.status ?? 1,
+        stdout: r.stdout ?? "",
+        stderr: r.stderr ?? "",
+      };
+    };
+    const dummyTarget = {
+      host: "127.0.0.1",
+      port: 22,
+      user: "test",
+      credential: { kind: "password" as const, password: "x" },
+    };
+
+    const stamps = await readRemoteAppliedStampByConfigPath(sshExec, dummyTarget, configPaths);
+    expect(stamps).toEqual({
+      [hy2Path]: hy2Sha,
+      [tuicPath]: tuicSha,
+      [missingPath]: null,
+    });
   });
 
   test("renderSidecarReloadScript with reloadTargets writes stamp and does not swallow systemctl failures", () => {
