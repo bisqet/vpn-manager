@@ -183,7 +183,7 @@ done
   return out;
 }
 
-async function readRemoteAppliedStampByConfigPath(
+export async function readRemoteAppliedStampByConfigPath(
   sshExec: SshExecFn,
   exitTarget: Parameters<typeof execSshWithMgmtTunnelFallback>[1],
   configPaths: readonly string[],
@@ -191,9 +191,8 @@ async function readRemoteAppliedStampByConfigPath(
   if (configPaths.length === 0) return {};
   const blocks = configPaths
     .map((configPath) => {
-      const configQ = `'${configPath.replace(/'/g, "'\\''")}'`;
       const stampQ = `'${exitSidecarAppliedStampPath(configPath).replace(/'/g, "'\\''")}'`;
-      return `if [ -f ${stampQ} ]; then tr -d '\\n' < ${stampQ}; else echo "__MISSING__"; fi`;
+      return `if [ -f ${stampQ} ]; then tr -d '\\r\\n' < ${stampQ}; printf '\\n'; else echo "__MISSING__"; fi`;
     })
     .join("\n");
   const remoteScript = `set -euo pipefail
