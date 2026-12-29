@@ -2,6 +2,12 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { SESSION_COOKIE } from "../auth/cookie";
 import type { Env } from "../env";
+import { withDefaultRelayConfig } from "../relay/defaults";
+import {
+  beginRoutingApplyJob,
+  finishRoutingApplyJob,
+  resetRoutingApplyJobsForTests,
+} from "../relay/routingApplyJobs";
 import { createApp } from "../index";
 import { migrate } from "../db/migrate";
 import { seedTestSession } from "../testHelpers/session";
@@ -468,5 +474,85 @@ describe("routingRoutes", () => {
     });
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({ error: "Terminal hop always terminates traffic on exit." });
+  });
+
+  test("GET apply-jobs returns tracked job state", async () => {
+    resetRoutingApplyJobsForTests();
+    const jobId = beginRoutingApplyJob(12);
+    finishRoutingApplyJob(jobId, {
+      ok: true,
+      appliedTo: "subscriptions_and_exit_sidecars",
+      reloadedUnits: [],
+    });
+    const app = createApp(db, env);
+    const res = await app.request(`/api/routing/apply-jobs/${jobId}`, { headers: authHeaders() });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { status: string; restartedUnits?: string[] };
+    expect(body.status).toBe("succeeded");
+    expect(body.restartedUnits).toEqual([]);
+  });
+
+  test("GET apply-jobs returns 404 for unknown job", async () => {
+    resetRoutingApplyJobsForTests();
+    const app = createApp(db, env);
+    const res = await app.request("/api/routing/apply-jobs/raj_unknown_job", {
+      headers: authHeaders(),
+    });
+    expect(res.status).toBe(404);
+  });
+
+  test("POST apply returns 202 with jobId when exit sidecars are managed", async () => {
+    const vpnProfileId0 = seedVpnProfile();
+    const vpnProfileId1 = seedVpnProfile();
+    const chainId = seedChain();
+    const hop0 = seedHop(chainId, 0, vpnProfileId0);
+    seedHop(chainId, 1, vpnProfileId1);
+    const routingProfileId = seedRoutingProfileForHop(hop0);
+    const relayConfig = withDefaultRelayConfig({
+      name: "relay",
+      entryAddresses: { ipv4: "203.0.113.10" },
+      exitAddresses: { ipv4: "203.0.113.20", tlsName: "exit.example.test" },
+    });
+    db.query(
+      `INSERT INTO relay_pairs (
+        name, entry_profile_id, exit_profile_id, config_json, apply_status, secrets_ciphertext, secrets_nonce
+      ) VALUES (?, ?, ?, ?, 'applied', ?, ?)`,
+    ).run(
+      "relay",
+      vpnProfileId0,
+      vpnProfileId1,
+      JSON.stringify(relayConfig),
+      new Uint8Array([1]),
+      new Uint8Array([2]),
+    );
+
+    const app = createApp(db, env);
+    const res = await app.request(`/api/routing/${routingProfileId}/apply`, {
+      method: "POST",
+      headers: authHeaders(),
+    });
+    expect(res.status).toBe(202);
+    const body = (await res.json()) as { ok: boolean; jobId: string; status: string };
+    expect(body.ok).toBe(true);
+    expect(body.status).toBe("running");
+    expect(body.jobId.length).toBeGreaterThan(4);
+  });
+
+  test("POST apply?sync=1 remains synchronous for subscriptions_only", async () => {
+    const app = createApp(db, env);
+    const vpnProfileId0 = seedVpnProfile();
+    const vpnProfileId1 = seedVpnProfile();
+    const chainId = seedChain();
+    const hop0 = seedHop(chainId, 0, vpnProfileId0);
+    const hop1 = seedHop(chainId, 1, vpnProfileId1);
+    seedRoutingProfileForHop(hop0);
+    const terminalRoutingProfileId = seedRoutingProfileForHop(hop1, "direct");
+
+    const res = await app.request(`/api/routing/${terminalRoutingProfileId}/apply?sync=1`, {
+      method: "POST",
+      headers: authHeaders(),
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ ok: true, appliedTo: "subscriptions_only" });
   });
 });

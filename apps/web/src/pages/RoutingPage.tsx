@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CSSProperties, FormEvent, MutableRefObject } from "react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { chainsQueryKey, fetchChains } from "../api/chains";
+import { applyRoutingProfileToServers, isRoutingApplyAbortError } from "../api/routingApply";
 import { ApiError, apiFetch } from "../api/client";
 
 type DefaultAction = "use_chain" | "direct" | "block";
@@ -61,16 +62,6 @@ function updateRoutingProfile(routingProfileId: number, payload: RoutingPatchPay
   return apiFetch<RoutingProfile>(`/api/routing/${routingProfileId}`, {
     method: "PATCH",
     body: payload,
-  });
-}
-
-type RoutingApplyResponse =
-  | { ok: true; appliedTo: "subscriptions_only"; message: string }
-  | { ok: true; appliedTo: "subscriptions_and_exit_sidecars"; reloadedUnits: string[] };
-
-function applyRoutingProfileToServers(routingProfileId: number) {
-  return apiFetch<RoutingApplyResponse>(`/api/routing/${routingProfileId}/apply`, {
-    method: "POST",
   });
 }
 
@@ -154,8 +145,16 @@ export default function RoutingPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [applyMessage, setApplyMessage] = useState<string | null>(null);
+  const [applyStatusHint, setApplyStatusHint] = useState<string | null>(null);
+  const applyAbortRef = useRef<AbortController | null>(null);
 
   const chains = chainsQuery.data ?? [];
+
+  useEffect(() => {
+    return () => {
+      applyAbortRef.current?.abort();
+    };
+  }, []);
   const selectedChain = chains.find((chain) => chain.id === selectedChainId) ?? null;
   const selectedHop = selectedChain?.hops.find((h) => h.id === selectedChainHopId) ?? null;
   const isTerminalHop =
@@ -260,15 +259,34 @@ export default function RoutingPage() {
   }, [isTerminalHop, selectedChainHopId, selectedChain]);
 
   const applyMutation = useMutation({
-    mutationFn: (id: number) => applyRoutingProfileToServers(id),
+    mutationFn: (id: number) => {
+      applyAbortRef.current?.abort();
+      const controller = new AbortController();
+      applyAbortRef.current = controller;
+      return applyRoutingProfileToServers(id, {
+        signal: controller.signal,
+        onPollStatus: (hint) => {
+          if (!controller.signal.aborted) {
+            setApplyStatusHint(hint);
+          }
+        },
+      });
+    },
     onSuccess: (result) => {
+      setApplyStatusHint(null);
       if (result.appliedTo === "subscriptions_only") {
         setApplyMessage(result.message);
+      } else if (result.reloadedUnits.length === 0) {
+        setApplyMessage("Exit sidecar configs already matched; no services restarted.");
       } else {
-        setApplyMessage(
-          `Exit sidecars reloaded (${result.reloadedUnits.join(", ") || "no units listed"}).`,
-        );
+        setApplyMessage(`Exit sidecars reloaded (${result.reloadedUnits.join(", ")}).`);
       }
+    },
+    onError: (error) => {
+      if (isRoutingApplyAbortError(error)) {
+        return;
+      }
+      setApplyStatusHint(null);
     },
   });
 
@@ -311,6 +329,7 @@ export default function RoutingPage() {
     setFormError(null);
     setSaveMessage(null);
     setApplyMessage(null);
+    setApplyStatusHint(null);
   }
 
   function handleChainChange(chainId: string) {
@@ -703,6 +722,7 @@ export default function RoutingPage() {
           ) : null}
           {saveMessage ? <div style={successStyle}>{saveMessage}</div> : null}
           {applyMessage ? <div style={successStyle}>{applyMessage}</div> : null}
+          {applyStatusHint ? <div style={mutedHintStyle}>{applyStatusHint}</div> : null}
 
           <div style={editorActionsStyle}>
             <button
@@ -735,7 +755,11 @@ export default function RoutingPage() {
                 style={secondaryButtonStyle}
                 type="button"
               >
-                {applyMutation.isPending ? "Applying..." : "Apply to servers"}
+                {applyMutation.isPending
+                  ? applyStatusHint
+                    ? "Applying…"
+                    : "Applying..."
+                  : "Apply to servers"}
               </button>
             ) : null}
           </div>
@@ -963,6 +987,14 @@ const successStyle: CSSProperties = {
   background: "#ecfdf5",
   color: "#047857",
   border: "1px solid #a7f3d0",
+};
+
+const mutedHintStyle: CSSProperties = {
+  padding: "12px 14px",
+  borderRadius: "10px",
+  background: "#f3f4f6",
+  color: "#374151",
+  border: "1px solid #e5e7eb",
 };
 
 const terminationOptionListStyle: CSSProperties = {

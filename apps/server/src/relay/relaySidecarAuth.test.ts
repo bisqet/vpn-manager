@@ -52,6 +52,33 @@ describe("renderHy2ServerYaml", () => {
     expect(yaml).toContain("- ruexit(geoip:ru)");
   });
 
+  test("enables sniff when exit routing ACL rules are active", () => {
+    const yaml = renderHy2ServerYaml({
+      listenPort: 443,
+      obfsPassword: "obfs-test",
+      subscribers: [{ token: "11111111-1111-4111-8111-111111111111", disabled: false }],
+      ruSocksPort: 10881,
+      exitRouting: {
+        rules: [{ matchKind: "domain", matchValue: ".blocked.test", action: "block" }],
+        defaultAction: "direct",
+      },
+    });
+    expect(yaml).toContain("sniff:\n  enable: true");
+    expect(yaml).toContain("timeout: 2s");
+    expect(yaml).toContain("rewriteDomain: false");
+    expect(yaml).toContain("reject(suffix:blocked.test)");
+  });
+
+  test("omits sniff when no custom exit routing is active", () => {
+    const yaml = renderHy2ServerYaml({
+      listenPort: 443,
+      obfsPassword: "obfs-test",
+      subscribers: [{ token: "11111111-1111-4111-8111-111111111111", disabled: false }],
+      ruSocksPort: 10881,
+    });
+    expect(yaml).not.toContain("sniff:");
+  });
+
   test("emits quic tuning to avoid 30s idle drops and PMTUD issues over 1280 MTU tunnels", () => {
     const yaml = renderHy2ServerYaml({
       listenPort: 443,

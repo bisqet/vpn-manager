@@ -271,6 +271,13 @@ export function renderHy2ServerYaml(input: {
     "direct(all)",
   ];
   const aclInline = [...routingAcl, ...defaultAcl].map((line) => `    - ${line}`).join("\n");
+  const sniffBlock = exitRoutingActive(input.exitRouting)
+    ? `sniff:
+  enable: true
+  timeout: 2s
+  rewriteDomain: false
+`
+    : "";
   return `listen: :${input.listenPort}
 quic:
   maxIdleTimeout: 60s
@@ -282,7 +289,8 @@ obfs:
 auth:
   type: userpass
   userpass:
-${userpassBody}${input.trafficStats ? `\ntrafficStats:\n  listen: ${input.trafficStats.listen}\n  secret: ${input.trafficStats.secret}` : ""}
+${userpassBody}
+${sniffBlock}${input.trafficStats ? `trafficStats:\n  listen: ${input.trafficStats.listen}\n  secret: ${input.trafficStats.secret}\n` : ""}
 outbounds:
   - name: ruexit
     type: socks5
@@ -671,27 +679,82 @@ export function renderExitXraySidecarConfig(input: {
   return JSON.stringify(baseDoc, null, 2) + "\n";
 }
 
+export type SidecarReloadTarget = {
+  unit: string;
+  configPath: string;
+  configSha256: string;
+};
+
+function shellQuoteSingle(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
 export function renderSidecarReloadScript(opts?: {
   includeVision?: boolean;
   includeExitXray?: boolean;
   ctx?: RelayRenderContext;
+  /** Per-unit restart with applied-sha256 stamp after a successful reload. */
+  reloadTargets?: SidecarReloadTarget[];
+  /** @deprecated use reloadTargets */
+  unitsToRestart?: string[];
 }): string {
+  if (opts?.reloadTargets) {
+    if (opts.reloadTargets.length === 0) {
+      return `#!/bin/bash
+set -euo pipefail
+exit 0
+`;
+    }
+    const restartLines = opts.reloadTargets
+      .map((target) => {
+        const unitQ = shellQuoteSingle(target.unit);
+        const configQ = shellQuoteSingle(target.configPath);
+        const stampQ = shellQuoteSingle(`${target.configPath}.applied-sha256`);
+        const shaQ = shellQuoteSingle(target.configSha256);
+        return `if systemctl cat ${unitQ} >/dev/null 2>&1; then
+  if systemctl try-reload-or-restart ${unitQ} || systemctl restart ${unitQ}; then
+    printf '%s\\n' ${shaQ} > ${stampQ}
+  else
+    echo "systemctl reload failed for ${target.unit}" >&2
+    exit 1
+  fi
+fi`;
+      })
+      .join("\n");
+    return `#!/bin/bash
+set -euo pipefail
+${restartLines}
+`;
+  }
+
   const systemd = opts?.ctx?.exit.systemd;
-  const unitList = systemd
+  const defaultUnitList = systemd
     ? [systemd.sidecarHy2, systemd.sidecarHy2b, systemd.sidecarTuic]
     : ["test-hy2.service", "test-hy2-b.service", "test-tuic.service"];
   if (opts?.includeVision) {
-    unitList.push(systemd?.sidecarVision ?? "test-vless-vision.service");
+    defaultUnitList.push(systemd?.sidecarVision ?? "test-vless-vision.service");
   }
   if (opts?.includeExitXray) {
-    unitList.push(systemd?.sidecarXrayExit ?? "test-xray-exit.service");
+    defaultUnitList.push(systemd?.sidecarXrayExit ?? "test-xray-exit.service");
   }
-  const units = unitList.join(" ");
+  const unitList = opts?.unitsToRestart ?? defaultUnitList;
+  if (unitList.length === 0) {
+    return `#!/bin/bash
+set -euo pipefail
+exit 0
+`;
+  }
+  const restartLines = unitList
+    .map((unit) => {
+      const unitQ = shellQuoteSingle(unit);
+      return `if systemctl cat ${unitQ} >/dev/null 2>&1; then
+  systemctl try-reload-or-restart ${unitQ} || systemctl restart ${unitQ}
+fi`;
+    })
+    .join("\n");
   return `#!/bin/bash
 set -euo pipefail
-systemctl try-reload-or-restart ${units} 2>/dev/null || {
-  systemctl restart ${units} 2>/dev/null || true
-}
+${restartLines}
 `;
 }
 

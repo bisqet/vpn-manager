@@ -6,7 +6,7 @@ import {
   resolveProfileSshEndpoint,
 } from "../vpn/mgmtTunnelTransport";
 import type { SshExecFn } from "../vpn/sshExec";
-import { buildSftpUploadFn } from "../vpn/sshSftp";
+import { buildSftpUploadFn, sha256Hex } from "../vpn/sshSftp";
 import { decryptRelaySecrets } from "./relaySecretsCrypto";
 import { findRelayPairForChain } from "../users/userProvisioning";
 import type { HopRoutingProfile } from "./chainRoutingCompile";
@@ -20,6 +20,7 @@ import {
   renderSidecarReloadScript,
   shouldRenderExitXraySidecar,
   shouldRenderVisionSidecar,
+  type SidecarReloadTarget,
 } from "./relaySidecarAuth";
 import { effectiveRelaySftpFileMode } from "./relayRemoteFileMeta";
 import { relayPairConfigSchema } from "./types";
@@ -27,6 +28,54 @@ import { wrapPhaseScriptWithErrTrap } from "./relayApplyErrors";
 import { isIsolatedRelayPair } from "./isolatedRelay";
 
 const defaultSftpUpload = buildSftpUploadFn();
+
+export function exitSidecarAppliedStampPath(configPath: string): string {
+  return `${configPath}.applied-sha256`;
+}
+
+export function planExitSidecarRoutingReload(opts: {
+  uploadFiles: { remotePath: string; content: string }[];
+  localDigestByPath: Record<string, string>;
+  remoteConfigDigestByPath: Record<string, string | null>;
+  remoteAppliedStampByConfigPath: Record<string, string | null>;
+  renderCtx: ReturnType<typeof buildRelayRenderContext> | undefined;
+  includeVision: boolean;
+  includeExitXray: boolean;
+}): {
+  filesToUpload: { remotePath: string; content: string }[];
+  reloadTargets: SidecarReloadTarget[];
+} {
+  const filesToUpload: { remotePath: string; content: string }[] = [];
+  const reloadConfigPaths: string[] = [];
+
+  for (const file of opts.uploadFiles) {
+    const localSha = opts.localDigestByPath[file.remotePath]!;
+    const remoteConfigSha = opts.remoteConfigDigestByPath[file.remotePath] ?? null;
+    const remoteStampSha = opts.remoteAppliedStampByConfigPath[file.remotePath] ?? null;
+    const configMatches = remoteConfigSha === localSha;
+    const stampMatches = remoteStampSha === localSha;
+    if (!configMatches) {
+      filesToUpload.push(file);
+    }
+    if (!configMatches || !stampMatches) {
+      reloadConfigPaths.push(file.remotePath);
+    }
+  }
+
+  const units = unitsForConfigPaths(
+    reloadConfigPaths,
+    opts.renderCtx,
+    opts.includeVision,
+    opts.includeExitXray,
+  );
+  const reloadTargets: SidecarReloadTarget[] = reloadConfigPaths.map((configPath, index) => ({
+    unit: units[index]!,
+    configPath,
+    configSha256: opts.localDigestByPath[configPath]!,
+  }));
+
+  return { filesToUpload, reloadTargets };
+}
 
 export function buildExitSidecarConfigUploadFiles(
   configPaths: readonly string[],
@@ -60,7 +109,7 @@ function sidecarConfigPaths(
   return paths;
 }
 
-function reloadedUnitNames(
+export function reloadedUnitNames(
   renderCtx: ReturnType<typeof buildRelayRenderContext> | undefined,
   includeVision: boolean,
   includeExitXray: boolean,
@@ -80,6 +129,136 @@ function reloadedUnitNames(
   return units;
 }
 
+function unitsForConfigPaths(
+  configPaths: readonly string[],
+  renderCtx: ReturnType<typeof buildRelayRenderContext> | undefined,
+  includeVision: boolean,
+  includeExitXray: boolean,
+): string[] {
+  const allPaths = sidecarConfigPaths(renderCtx, includeVision, includeExitXray);
+  const allUnits = reloadedUnitNames(renderCtx, includeVision, includeExitXray);
+  return configPaths.map((p) => {
+    const idx = allPaths.indexOf(p);
+    if (idx < 0) {
+      throw new Error(`Unknown exit sidecar config path: ${p}`);
+    }
+    return allUnits[idx]!;
+  });
+}
+
+export async function readRemoteSha256HexByPath(
+  sshExec: SshExecFn,
+  exitTarget: Parameters<typeof execSshWithMgmtTunnelFallback>[1],
+  remotePaths: readonly string[],
+): Promise<Record<string, string | null>> {
+  if (remotePaths.length === 0) return {};
+  const quoted = remotePaths.map((p) => `'${p.replace(/'/g, "'\\''")}'`).join(" ");
+  const remoteScript = `set -euo pipefail
+for p in ${quoted}; do
+  if [ -f "$p" ]; then
+    sha256sum "$p" | awk '{print $1}'
+  else
+    echo "__MISSING__"
+  fi
+done
+`;
+  const res = await execSshWithMgmtTunnelFallback(sshExec, exitTarget, {
+    remoteScript,
+    timeoutMs: 120_000,
+  });
+  if (res.code !== 0) {
+    throw new Error(
+      `Failed to read remote config checksums (exit ${res.code}): ${res.stderr || res.stdout}`.trim(),
+    );
+  }
+  const lines = res.stdout
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const out: Record<string, string | null> = {};
+  for (let i = 0; i < remotePaths.length; i++) {
+    const line = lines[i];
+    out[remotePaths[i]!] = line === "__MISSING__" || !line ? null : line;
+  }
+  return out;
+}
+
+async function readRemoteAppliedStampByConfigPath(
+  sshExec: SshExecFn,
+  exitTarget: Parameters<typeof execSshWithMgmtTunnelFallback>[1],
+  configPaths: readonly string[],
+): Promise<Record<string, string | null>> {
+  if (configPaths.length === 0) return {};
+  const blocks = configPaths
+    .map((configPath) => {
+      const configQ = `'${configPath.replace(/'/g, "'\\''")}'`;
+      const stampQ = `'${exitSidecarAppliedStampPath(configPath).replace(/'/g, "'\\''")}'`;
+      return `if [ -f ${stampQ} ]; then tr -d '\\n' < ${stampQ}; else echo "__MISSING__"; fi`;
+    })
+    .join("\n");
+  const remoteScript = `set -euo pipefail
+${blocks}
+`;
+  const res = await execSshWithMgmtTunnelFallback(sshExec, exitTarget, {
+    remoteScript,
+    timeoutMs: 120_000,
+  });
+  if (res.code !== 0) {
+    throw new Error(
+      `Failed to read remote applied-sha256 stamps (exit ${res.code}): ${res.stderr || res.stdout}`.trim(),
+    );
+  }
+  const lines = res.stdout
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const out: Record<string, string | null> = {};
+  for (let i = 0; i < configPaths.length; i++) {
+    const line = lines[i];
+    out[configPaths[i]!] = line === "__MISSING__" || !line ? null : line;
+  }
+  return out;
+}
+
+export type RoutingExitApplyAssessment =
+  | { kind: "subscriptions_only"; message: string }
+  | { kind: "exit_sidecars"; chainId: number };
+
+export function assessRoutingExitApplyScope(opts: {
+  db: Database;
+  chainId: number;
+}): RoutingExitApplyAssessment {
+  const pair = findRelayPairForChain(opts.db, opts.chainId);
+  if (!pair) {
+    return {
+      kind: "subscriptions_only",
+      message:
+        "Subscription rules are active immediately; no managed relay exit sidecars to reload.",
+    };
+  }
+
+  const config = relayPairConfigSchema.parse(JSON.parse(pair.config_json));
+  const adoptedLegacy =
+    Boolean(config.adoption) && !isIsolatedRelayPair(config) && !config.allocatedPorts;
+  if (adoptedLegacy || pair.apply_status !== "applied" || isRelayPairStopped(opts.db, pair.pair_id)) {
+    return {
+      kind: "subscriptions_only",
+      message:
+        "Subscription rules are active immediately; no managed relay exit sidecars to reload.",
+    };
+  }
+
+  if (!pair.secrets_ciphertext || !pair.secrets_nonce) {
+    return {
+      kind: "subscriptions_only",
+      message:
+        "Subscription rules are active immediately; no managed relay exit sidecars to reload.",
+    };
+  }
+
+  return { kind: "exit_sidecars", chainId: opts.chainId };
+}
+
 export type RoutingExitApplyResult =
   | { ok: true; appliedTo: "subscriptions_only"; message: string }
   | { ok: true; appliedTo: "subscriptions_and_exit_sidecars"; reloadedUnits: string[] };
@@ -92,6 +271,15 @@ export async function applyRoutingProfileToExitSidecars(opts: {
   exitRouting: HopRoutingProfile | null;
   sshExec?: SshExecFn;
 }): Promise<RoutingExitApplyResult> {
+  const scope = assessRoutingExitApplyScope({ db: opts.db, chainId: opts.chainId });
+  if (scope.kind === "subscriptions_only") {
+    return {
+      ok: true,
+      appliedTo: "subscriptions_only",
+      message: scope.message,
+    };
+  }
+
   const pair = findRelayPairForChain(opts.db, opts.chainId);
   if (!pair) {
     return {
@@ -103,28 +291,9 @@ export async function applyRoutingProfileToExitSidecars(opts: {
   }
 
   const config = relayPairConfigSchema.parse(JSON.parse(pair.config_json));
-  const adoptedLegacy =
-    Boolean(config.adoption) && !isIsolatedRelayPair(config) && !config.allocatedPorts;
-  if (adoptedLegacy || pair.apply_status !== "applied" || isRelayPairStopped(opts.db, pair.pair_id)) {
-    return {
-      ok: true,
-      appliedTo: "subscriptions_only",
-      message:
-        "Subscription rules are active immediately; no managed relay exit sidecars to reload.",
-    };
-  }
 
   if (!opts.sshExec) {
     throw new Error("SSH is not configured; exit sidecar routing cannot be deployed.");
-  }
-
-  if (!pair.secrets_ciphertext || !pair.secrets_nonce) {
-    return {
-      ok: true,
-      appliedTo: "subscriptions_only",
-      message:
-        "Subscription rules are active immediately; no managed relay exit sidecars to reload.",
-    };
   }
 
   let secrets = await decryptRelaySecrets(opts.masterKey, pair.secrets_ciphertext, pair.secrets_nonce);
@@ -207,15 +376,47 @@ export async function applyRoutingProfileToExitSidecars(opts: {
     };
   }
 
-  await defaultSftpUpload(exitConn, uploadFiles, opts.sshExec);
+  const localDigestByPath = Object.fromEntries(
+    uploadFiles.map((f) => [f.remotePath, sha256Hex(f.content)]),
+  );
+  const configRemotePaths = uploadFiles.map((f) => f.remotePath);
+  const remoteConfigDigestByPath = await readRemoteSha256HexByPath(
+    opts.sshExec,
+    exitTarget,
+    configRemotePaths,
+  );
+  const remoteAppliedStampByConfigPath = await readRemoteAppliedStampByConfigPath(
+    opts.sshExec,
+    exitTarget,
+    configRemotePaths,
+  );
+  const { filesToUpload, reloadTargets } = planExitSidecarRoutingReload({
+    uploadFiles,
+    localDigestByPath,
+    remoteConfigDigestByPath,
+    remoteAppliedStampByConfigPath,
+    renderCtx,
+    includeVision,
+    includeExitXray,
+  });
+
+  if (filesToUpload.length > 0) {
+    await defaultSftpUpload(exitConn, filesToUpload, opts.sshExec, { parallelVerify: true });
+  }
+
+  if (reloadTargets.length === 0) {
+    return {
+      ok: true,
+      appliedTo: "subscriptions_and_exit_sidecars",
+      reloadedUnits: [],
+    };
+  }
 
   const reloadScriptPath = renderCtx
     ? sidecarReloadScriptPath(renderCtx)
     : "/usr/local/sbin/vpn-relay-reload-sidecars.sh";
   const reloadScriptContent = renderSidecarReloadScript({
-    includeVision,
-    includeExitXray,
-    ctx: renderCtx,
+    reloadTargets,
   });
   await defaultSftpUpload(
     exitConn,
@@ -246,6 +447,6 @@ fi
   return {
     ok: true,
     appliedTo: "subscriptions_and_exit_sidecars",
-    reloadedUnits: reloadedUnitNames(renderCtx, includeVision, includeExitXray),
+    reloadedUnits: reloadTargets.map((t) => t.unit),
   };
 }
