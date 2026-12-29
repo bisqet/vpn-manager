@@ -24,4 +24,11 @@ describe("RoutingPage termination mode UI", () => {
     expect(pageSource).toContain("Apply to servers");
     expect(pageSource).not.toContain("isTerminalHop && routingProfileId");
   });
+
+  test("apply flow polls async jobs and tolerates VPN reconnect hint", () => {
+    expect(pageSource).toContain("../api/routingApply");
+    expect(pageSource).toContain("applyRoutingProfileToServers");
+    expect(pageSource).toContain("setApplyStatusHint");
+    expect(pageSource).toContain("onPollStatus");
+  });
 });

@@ -106,12 +106,18 @@ async function sshExecChecked(
 /**
  * Upload files via SFTP: write to `.vpnmgr-tmp`, verify sha256, atomic `mv`.
  */
+export type SftpUploadOpts = {
+  /** Run per-file verify/mv SSH scripts in parallel after all SFTP writes complete. */
+  parallelVerify?: boolean;
+};
+
 export function buildSftpUploadFn(): (
   args: SshConnArgs,
   files: SftpUploadFile[],
   sshExec: SshExecFn,
+  uploadOpts?: SftpUploadOpts,
 ) => Promise<void> {
-  return (args, files, sshExec) =>
+  return (args, files, sshExec, uploadOpts) =>
     new Promise((resolve, reject) => {
       const conn = new Client();
       let settled = false;
@@ -138,12 +144,16 @@ export function buildSftpUploadFn(): (
           }
 
           (async () => {
+            const pendingVerify: {
+              remotePath: string;
+              verifyScript: string;
+            }[] = [];
             for (const file of files) {
               const body =
                 typeof file.content === "string" ? Buffer.from(file.content, "utf8") : Buffer.from(file.content);
               const digest = sha256Hex(body);
               const dir = file.remotePath.replace(/\/[^/]+$/, "") || "/";
-              const tmp = `${file.remotePath}.vpnmgr-tmp-${Date.now()}`;
+              const tmp = `${file.remotePath}.vpnmgr-tmp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
               const finalMode = file.mode ?? 0o600;
               const remoteQ = file.remotePath.replace(/'/g, "'\\''");
               const tmpQ = tmp.replace(/'/g, "'\\''");
@@ -159,17 +169,39 @@ test "$got" = '${digest}'
 ${ownerLine}chmod ${finalMode.toString(8)} '${tmpQ}'
 mv -f '${tmpQ}' '${remoteQ}'
 `;
-              await sshExecChecked(
-                sshExec,
-                {
-                  host: args.host,
-                  port: args.port,
-                  user: args.user,
-                  credential: args.credential,
-                  remoteScript: verifyScript,
-                  timeoutMs: args.timeoutMs,
-                },
-                `verify/mv for ${file.remotePath}`,
+              if (uploadOpts?.parallelVerify) {
+                pendingVerify.push({ remotePath: file.remotePath, verifyScript });
+              } else {
+                await sshExecChecked(
+                  sshExec,
+                  {
+                    host: args.host,
+                    port: args.port,
+                    user: args.user,
+                    credential: args.credential,
+                    remoteScript: verifyScript,
+                    timeoutMs: args.timeoutMs,
+                  },
+                  `verify/mv for ${file.remotePath}`,
+                );
+              }
+            }
+            if (uploadOpts?.parallelVerify && pendingVerify.length > 0) {
+              await Promise.all(
+                pendingVerify.map(({ remotePath, verifyScript }) =>
+                  sshExecChecked(
+                    sshExec,
+                    {
+                      host: args.host,
+                      port: args.port,
+                      user: args.user,
+                      credential: args.credential,
+                      remoteScript: verifyScript,
+                      timeoutMs: args.timeoutMs,
+                    },
+                    `verify/mv for ${remotePath}`,
+                  ),
+                ),
               );
             }
             finish();

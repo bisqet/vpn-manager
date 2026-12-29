@@ -2,7 +2,16 @@ import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { Hono } from "hono";
 import { loadChainRouting } from "../relay/chainRoutingCompile";
-import { applyRoutingProfileToExitSidecars } from "../relay/relayRoutingExitApply";
+import {
+  applyRoutingProfileToExitSidecars,
+  assessRoutingExitApplyScope,
+} from "../relay/relayRoutingExitApply";
+import {
+  beginRoutingApplyJob,
+  failRoutingApplyJob,
+  finishRoutingApplyJob,
+  getRoutingApplyJob,
+} from "../relay/routingApplyJobs";
 import { assertValidCidr } from "../rules/cidr";
 import { assertValidDomainRule, normalizeDomainSuffix } from "../rules/domain";
 import type { SshExecFn } from "../vpn/sshExec";
@@ -267,6 +276,18 @@ export function routingRoutes(
 ) {
   const app = new Hono();
 
+  app.get("/apply-jobs/:jobId", (c) => {
+    const jobId = c.req.param("jobId").trim();
+    if (!jobId) {
+      return c.json({ error: "Invalid job id" }, 400);
+    }
+    const job = getRoutingApplyJob(jobId);
+    if (!job) {
+      return c.json({ error: "Apply job not found" }, 404);
+    }
+    return c.json(job);
+  });
+
   app.get("/by-hop/:chainHopId", (c) => {
     const chainHopId = parseId(c.req.param("chainHopId"));
     if (chainHopId === null) {
@@ -369,9 +390,23 @@ export function routingRoutes(
       return c.json({ error: "Server master key is not configured" }, 500);
     }
 
+    const sync =
+      c.req.query("sync") === "1" ||
+      c.req.query("sync") === "true" ||
+      c.req.header("x-routing-apply-sync") === "1";
+
+    const scope = assessRoutingExitApplyScope({ db, chainId: profile.chainId });
+    if (scope.kind === "subscriptions_only") {
+      return c.json({
+        ok: true,
+        appliedTo: "subscriptions_only",
+        message: scope.message,
+      });
+    }
+
     const compiled = loadChainRouting(db, profile.chainId);
-    try {
-      const result = await applyRoutingProfileToExitSidecars({
+    const runApply = () =>
+      applyRoutingProfileToExitSidecars({
         db,
         masterKey,
         chainId: profile.chainId,
@@ -379,13 +414,33 @@ export function routingRoutes(
         exitRouting: compiled.exit,
         sshExec: opts?.sshExec,
       });
-      return c.json(result);
-    } catch (error) {
-      return c.json(
-        { error: error instanceof Error ? error.message : "Failed to apply routing to servers" },
-        502,
-      );
+
+    if (sync) {
+      try {
+        const result = await runApply();
+        return c.json(result);
+      } catch (error) {
+        return c.json(
+          { error: error instanceof Error ? error.message : "Failed to apply routing to servers" },
+          502,
+        );
+      }
     }
+
+    const jobId = beginRoutingApplyJob(routingProfileId);
+    void (async () => {
+      try {
+        const result = await runApply();
+        finishRoutingApplyJob(jobId, result);
+      } catch (error) {
+        failRoutingApplyJob(
+          jobId,
+          error instanceof Error ? error.message : "Failed to apply routing to servers",
+        );
+      }
+    })();
+
+    return c.json({ ok: true, jobId, status: "running" as const }, 202);
   });
 
   return app;

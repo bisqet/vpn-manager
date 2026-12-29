@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { renderSidecarReloadScript } from "./relaySidecarAuth";
 import { buildExitSidecarConfigUploadFiles } from "./relayRoutingExitApply";
 
 describe("relayRoutingExitApply", () => {
@@ -23,5 +24,20 @@ describe("relayRoutingExitApply", () => {
     }
     expect(files.find((f) => f.remotePath.includes("hy2"))?.mode).toBe(0o600);
     expect(files.find((f) => f.remotePath.includes("tuic"))?.mode).toBe(0o600);
+  });
+
+  test("renderSidecarReloadScript restarts only requested units", () => {
+    const script = renderSidecarReloadScript({
+      unitsToRestart: ["relay-hy2.service", "relay-tuic.service"],
+    });
+    expect(script).toContain("relay-hy2.service");
+    expect(script).toContain("relay-tuic.service");
+    expect(script).not.toContain("test-hy2-b.service");
+  });
+
+  test("renderSidecarReloadScript no-op when nothing to restart", () => {
+    const script = renderSidecarReloadScript({ unitsToRestart: [] });
+    expect(script).toContain("exit 0");
+    expect(script).not.toContain("systemctl");
   });
 });
