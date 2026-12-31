@@ -19,6 +19,7 @@ import { E2E_DOCKER_SSH_CREDENTIAL } from "./e2eSsh";
 import { e2eRelayConfig } from "./render-fixtures";
 import { allocatePortsForPair } from "../../apps/server/src/relay/portAllocator";
 import { relayPairConfigSchema } from "../../apps/server/src/relay/types";
+import { isolatedSkipsPerPairSubsPipeline } from "../../apps/server/src/relay/isolatedRelay";
 
 const ROOT = join(import.meta.dir, "../..");
 
