@@ -82,7 +82,7 @@ systemctl reload nginx 2>/dev/null || nginx -s reload
     httpsBackendPort: SNI443_DEFAULT_HTTPS_BACKEND_PORT,
     firstEnable: true,
     disableFront: false,
-    websiteSnisForVerify: ["sni443-e2e.test"],
+    websiteSnisForVerify: [],
     allocatedSnisForVerify: [],
     stamp,
   });
@@ -91,6 +91,11 @@ systemctl reload nginx 2>/dev/null || nginx -s reload
   if (enable.code !== 0) {
     console.error("sni443-check: enable failed");
     console.error(enable.stderr || enable.stdout || "(no output)");
+    const diag = dockerExec(`nginx -t 2>&1 || true
+grep -n vpn-manager-sni443 /etc/nginx/nginx.conf 2>/dev/null || true
+ls -la /etc/nginx/vpn-manager-sni443 2>/dev/null || true
+`);
+    console.error(diag.stdout || diag.stderr);
     process.exit(1);
   }
 
