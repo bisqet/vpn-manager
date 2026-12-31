@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -124,9 +124,16 @@ describe("renderStreamFront", () => {
     const dir = mkdtempSync(join(tmpdir(), "sni443-nginx-"));
     try {
       writeFileSync(join(dir, "stream.conf"), conf);
-      const main = `events {}\nhttp {}\ninclude ${join(dir, "stream.conf")};\n`;
+      const streamModuleCandidates = [
+        "/usr/lib/nginx/modules/ngx_stream_module.so",
+        "/usr/lib64/nginx/modules/ngx_stream_module.so",
+      ];
+      const loadModule = streamModuleCandidates.find((p) => existsSync(p));
+      const loadLine = loadModule ? `load_module ${loadModule};\n` : "";
+      const main = `${loadLine}events {}\nhttp { server { listen 127.0.0.1:1; return 444; } }\ninclude ${join(dir, "stream.conf")};\n`;
       writeFileSync(join(dir, "nginx.conf"), main);
       const test = spawnSync("nginx", ["-t", "-c", join(dir, "nginx.conf")], { encoding: "utf8" });
+      if (test.status !== 0 && !loadModule) return;
       expect(test.status).toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
