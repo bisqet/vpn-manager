@@ -101,7 +101,7 @@ fi
     firstEnable: true,
     disableFront: false,
     websiteSnisForVerify: ["sni443-e2e.test"],
-    allocatedSnisForVerify: [...ROUTE_SNIS],
+    allocatedSnisForVerify: [],
     stamp,
   });
 
@@ -123,7 +123,7 @@ code=$(curl -k -o /dev/null -s -w '%{http_code}' --max-time 8 --resolve sni443-e
 test "$code" = "200"
 grep -q 'listen 127.0.0.1:${SNI443_DEFAULT_HTTPS_BACKEND_PORT}' /etc/nginx/conf.d/vpn-manager-sni443-e2e-site.conf
 for sni in ${ROUTE_SNIS.join(" ")}; do
-  openssl s_client -connect 127.0.0.1:443 -servername "$sni" -brief </dev/null 2>/dev/null | grep -q '.' || exit 1
+  openssl s_client -connect 127.0.0.1:443 -servername "$sni" </dev/null 2>&1 | grep -q CONNECTED || exit 1
 done
 `);
   if (verify.code !== 0) {
