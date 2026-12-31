@@ -314,6 +314,7 @@ export function renderPanelNginxWithTls(input: {
   webBasePathSlug: string;
   sslCertPath: string;
   sslKeyPath: string;
+  sni443Front?: { enabled: boolean; backendPort: number };
 }): { vhostPath: string; vhost: string } {
   const vhostPath = PANEL_NGINX_VHOST_PATH;
   const vhost = renderPanelNginxVhost({
@@ -323,6 +324,7 @@ export function renderPanelNginxWithTls(input: {
     webBasePathSlug: input.webBasePathSlug,
     sslCertPath: input.sslCertPath,
     sslKeyPath: input.sslKeyPath,
+    sni443Front: input.sni443Front,
   });
   return { vhostPath, vhost };
 }

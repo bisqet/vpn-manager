@@ -88,6 +88,7 @@ import {
   shouldProvisionSubscriptionNginxVhost,
   type NginxFilePatch,
 } from "./panelNginx";
+import { sni443FrontOptsForProfile } from "../relay/sni443/frontAware";
 import {
   missingToolIdsFromChecks,
   renderBootstrapDepsScript,
@@ -945,6 +946,7 @@ export async function configurePanelNginxOnTarget(
 > {
   const warnings: string[] = [];
   const dnsReminders: string[] = [];
+  const sni443Front = sni443FrontOptsForProfile(input.db, ssh.profileId);
   const includeMgmtTunnelSnippet = listEnabledMgmtTunnelsWithSshPort(input.db).some(
     (t) => t.mode === "cdn-ws",
   );
@@ -971,6 +973,7 @@ export async function configurePanelNginxOnTarget(
     webBasePathSlug: input.webBasePathSlug,
     sslCertPath: tlsKv.SSL_CERT ?? "",
     sslKeyPath: tlsKv.SSL_KEY ?? "",
+    sni443Front,
   });
   const applyEntries: Array<{
     vhostPath: string;
@@ -1037,6 +1040,7 @@ export async function configurePanelNginxOnTarget(
       sslKeyPath: subTlsKv.SSL_KEY ?? "",
       subscriptionBaseUrl: subUrl,
       includeMgmtTunnelSnippet,
+      sni443Front,
     });
     applyEntries.push({
       vhostPath: subVhostPath,
@@ -1082,6 +1086,7 @@ export async function configurePanelNginxOnTarget(
         sslCertPath: tlsKv.SSL_CERT ?? "",
         sslKeyPath: tlsKv.SSL_KEY ?? "",
         includeMgmtTunnelSnippet: true,
+        sni443Front,
       });
       nginxPatches.push({
         path: MGMT_CDN_DEDICATED_VHOST_PATH,

@@ -1,4 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
 import { openTestDatabase, testMasterKey } from "../../db/testDatabase";
 import { encryptVpnPassword } from "../../crypto/vpnSecret";
 import { withDefaultRelayConfig } from "../defaults";
@@ -8,7 +12,11 @@ import { generateRelayPairSecrets } from "../keys";
 import { buildRelaySubscriberArtifacts } from "../relayExitSubscriptionBuild";
 import { ensureSni443Allocations } from "./sniAllocator";
 import { SNI443_POOL_PROTOCOL_ORDER } from "./constants";
-import { renderStreamFrontConf } from "./renderStreamFront";
+import {
+  renderStreamFrontConf,
+  validateStreamFrontMapKeys,
+  websiteSnisExcludingRoutes,
+} from "./renderStreamFront";
 import { rewriteNginxHttpsListensToBackend, restoreNginxHttpsListensFromManifest } from "./httpsListenMove";
 import { cloneVlessLinkToPort443 } from "./subscriptionLinks";
 import { relayPairConfigSchema } from "../types";
@@ -57,7 +65,7 @@ describe("sni443 allocator", () => {
       relayE2eDockerMode: true,
       sni443: { enabled: true },
     });
-    const result = ensureSni443Allocations(db, {
+    const result = await ensureSni443Allocations(db, {
       pairId: 1,
       entryProfileId: entry,
       config,
@@ -70,6 +78,61 @@ describe("sni443 allocator", () => {
 });
 
 describe("renderStreamFront", () => {
+  test("route SNIs are excluded from website https_local map", () => {
+    const tlsSite = "203-0-113-20.sslip.io";
+    const routes = [
+      {
+        pairId: 1,
+        purpose: "selfsteal" as const,
+        sni: tlsSite,
+        entryPort: 40001,
+        upstreamName: "p1_selfsteal",
+      },
+    ];
+    const websites = websiteSnisExcludingRoutes([tlsSite, "sub.example.test"], routes);
+    expect(websites).toEqual(["sub.example.test"]);
+    const conf = renderStreamFrontConf({ websiteSnis: [tlsSite, "sub.example.test"], routes });
+    expect(conf.match(new RegExp(`^\\s+${tlsSite.replace(/\./g, "\\.")}\\s+https_local`, "m"))).toBeNull();
+    expect(conf).toContain(`${tlsSite}                 p1_selfsteal`);
+  });
+
+  test("validateStreamFrontMapKeys rejects duplicate SNIs", () => {
+    expect(() =>
+      validateStreamFrontMapKeys({
+        websiteSnis: ["a.test", "a.test"],
+        routes: [],
+      }),
+    ).toThrow(/duplicate/);
+  });
+
+  test("rendered stream.conf passes nginx -t when nginx is available", () => {
+    const nginx = spawnSync("nginx", ["-v"], { encoding: "utf8" });
+    if (nginx.error || nginx.status !== 0) return;
+
+    const conf = renderStreamFrontConf({
+      websiteSnis: ["sub.example.test"],
+      routes: [
+        {
+          pairId: 2,
+          purpose: "vision",
+          sni: "www.samsung.com",
+          entryPort: 39592,
+          upstreamName: "p2_vision",
+        },
+      ],
+    });
+    const dir = mkdtempSync(join(tmpdir(), "sni443-nginx-"));
+    try {
+      writeFileSync(join(dir, "stream.conf"), conf);
+      const main = `events {}\nhttp {}\ninclude ${join(dir, "stream.conf")};\n`;
+      writeFileSync(join(dir, "nginx.conf"), main);
+      const test = spawnSync("nginx", ["-t", "-c", join(dir, "nginx.conf")], { encoding: "utf8" });
+      expect(test.status).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("default sni maps to https_local and vpn backends skip proxy_protocol", () => {
     const conf = renderStreamFrontConf({
       websiteSnis: ["sub.example.test"],
@@ -156,7 +219,7 @@ describe("schema", () => {
       entryAddresses: { ipv4: "1.2.3.4" },
       exitAddresses: { ipv4: "5.6.7.8", tlsName: "ok.example" },
     });
-    expect(() =>
+    await expect(
       ensureSni443Allocations(db, {
         pairId: 1,
         entryProfileId: entry,
@@ -167,6 +230,6 @@ describe("schema", () => {
         }),
         reservedWebsiteNames: new Set(),
       }),
-    ).toThrow();
+    ).rejects.toThrow();
   });
 });

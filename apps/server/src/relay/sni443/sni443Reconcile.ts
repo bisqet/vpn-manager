@@ -17,7 +17,12 @@ import {
   setHostSni443Front,
 } from "./hostSni443Db";
 import { withHostSni443MutationLock } from "./hostLock";
-import { renderStreamFrontConf, buildStreamFrontRoutesFromHost } from "./renderStreamFront";
+import {
+  renderStreamFrontConf,
+  buildStreamFrontRoutesFromHost,
+  websiteSnisExcludingRoutes,
+} from "./renderStreamFront";
+import { probeDestFromExitHost } from "./destProbe";
 import { renderSni443HostApplyScript } from "./sni443Apply";
 import {
   ensureSni443Allocations,
@@ -37,6 +42,8 @@ export async function ensureSni443ForPairApply(
     entryProfileId: number;
     exitProfileId: number;
     config: RelayPairConfig;
+    masterKey?: Uint8Array;
+    sshExec?: SshExecFn;
   },
 ): Promise<{ config: RelayPairConfig; warnings: string[] }> {
   let config = args.config;
@@ -44,11 +51,23 @@ export async function ensureSni443ForPairApply(
     return { config, warnings: [] };
   }
   assertSni443EnableAllowed(config);
-  const { allocated, warnings } = ensureSni443Allocations(db, {
+  const probeDestReachable =
+    args.masterKey && args.sshExec
+      ? (sni: string) =>
+          probeDestFromExitHost({
+            db,
+            masterKey: args.masterKey!,
+            exitProfileId: args.exitProfileId,
+            sshExec: args.sshExec!,
+            sni,
+          })
+      : undefined;
+  const { allocated, warnings } = await ensureSni443Allocations(db, {
     pairId: args.pairId,
     entryProfileId: args.entryProfileId,
     config,
     stable: true,
+    probeDestReachable,
   });
   config = syncConfigAllocatedFromDb(db, args.pairId, {
     ...config,
@@ -142,18 +161,10 @@ export async function reconcileEntryHostSni443Front(opts: {
     }
 
     const routes = buildStreamFrontRoutesFromHost(routeInputs);
-    const streamConf = shouldEnable
-      ? renderStreamFrontConf({
-          websiteSnis: [...websiteSnis],
-          httpsBackendPort: backendPort,
-          routes,
-        })
-      : "";
 
-    const endpoint = resolveProfileSshEndpoint({
+    const endpoint = await resolveProfileSshEndpoint(opts.db, opts.entryProfileId, {
       host: profile.host,
-      ssh_port: profile.ssh_port,
-      ssh_user: profile.ssh_user,
+      port: profile.ssh_port,
     });
     const password = await decryptSshCredential(
       opts.masterKey,
@@ -180,12 +191,21 @@ export async function reconcileEntryHostSni443Front(opts: {
     }
     mergeReservedWebsiteNames(websiteSnis);
 
+    const websiteForFront = websiteSnisExcludingRoutes([...websiteSnis], routes);
+    const streamConf = shouldEnable
+      ? renderStreamFrontConf({
+          websiteSnis: websiteForFront,
+          httpsBackendPort: backendPort,
+          routes,
+        })
+      : "";
+
     const script = renderSni443HostApplyScript({
       streamConf,
       httpsBackendPort: backendPort,
       firstEnable: shouldEnable && !front?.enabled,
       disableFront: !shouldEnable,
-      websiteSnisForVerify: [...websiteSnis].slice(0, 3),
+      websiteSnisForVerify: websiteForFront.slice(0, 3),
       allocatedSnisForVerify: routes.map((r) => r.sni),
       stamp: opts.stamp,
     });

@@ -89,6 +89,8 @@ import { listChainsSharingRelayPair } from "../relay/relayPairStopShared";
 import { relayPairStopIncomplete } from "../relay/relayPairStopTypes";
 import { withRelayPairMutationLock } from "../relay/relayPairMutationLock";
 import { afterSubscriptionCacheMutation } from "../subscriptions/subscriptionCacheInvalidate";
+import { deletePairSniAllocations } from "../relay/sni443/hostSni443Db";
+import { reconcileEntryHostSni443Front } from "../relay/sni443/sni443Reconcile";
 
 type RelayRoutesOptions = {
   masterKey: Uint8Array;
@@ -755,6 +757,16 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
           entryProfileId: row.entry_profile_id,
           exitProfileId: row.exit_profile_id,
         });
+        deletePairSniAllocations(db, id);
+        if (opts.sshExec && opts.masterKey) {
+          await reconcileEntryHostSni443Front({
+            db,
+            masterKey: opts.masterKey,
+            entryProfileId: row.entry_profile_id,
+            sshExec: opts.sshExec,
+            stamp: `teardown-${id}-${Date.now()}`,
+          });
+        }
       }
       } catch (e) {
         const fenced = mapPanelFenceError(c, e);

@@ -25,6 +25,45 @@ function upstreamName(pairId: number, purpose: string): string {
   return `p${pairId}_${safe}`;
 }
 
+export function routeSniSet(routes: StreamFrontRoute[]): Set<string> {
+  return new Set(routes.map((r) => r.sni.trim().toLowerCase()));
+}
+
+/** Website/default SNIs must not overlap stream route SNIs (route SNIs win). */
+export function websiteSnisExcludingRoutes(
+  websiteSnis: string[],
+  routes: StreamFrontRoute[],
+): string[] {
+  const routeSnis = routeSniSet(routes);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of websiteSnis) {
+    const sni = raw.trim().toLowerCase();
+    if (!sni || routeSnis.has(sni) || seen.has(sni)) continue;
+    seen.add(sni);
+    out.push(sni);
+  }
+  return out;
+}
+
+export function validateStreamFrontMapKeys(input: RenderStreamFrontInput): void {
+  const owners = new Map<string, string>();
+  for (const sni of input.websiteSnis) {
+    const key = sni.trim().toLowerCase();
+    if (owners.has(key)) {
+      throw new Error(`sni443 stream map duplicate key: ${key}`);
+    }
+    owners.set(key, "https_local");
+  }
+  for (const r of input.routes) {
+    const key = r.sni.trim().toLowerCase();
+    if (owners.has(key)) {
+      throw new Error(`sni443 stream map duplicate key: ${key} (route vs ${owners.get(key)})`);
+    }
+    owners.set(key, r.upstreamName);
+  }
+}
+
 export function buildStreamFrontRoutesFromHost(
   dbPairs: {
     pairId: number;
@@ -56,8 +95,10 @@ export function buildStreamFrontRoutesFromHost(
 }
 
 export function renderStreamFrontConf(input: RenderStreamFrontInput): string {
+  const websiteSnis = websiteSnisExcludingRoutes(input.websiteSnis, input.routes);
+  validateStreamFrontMapKeys({ ...input, websiteSnis });
   const backendPort = input.httpsBackendPort ?? SNI443_DEFAULT_HTTPS_BACKEND_PORT;
-  const websiteLines = input.websiteSnis
+  const websiteLines = websiteSnis
     .map((sni) => `        ${sni}                 https_local;`)
     .join("\n");
 

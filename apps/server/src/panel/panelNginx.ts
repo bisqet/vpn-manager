@@ -18,6 +18,7 @@ export type PanelNginxVhostInput = {
   webBasePathSlug: string;
   sslCertPath?: string | null;
   sslKeyPath?: string | null;
+  sni443Front?: { enabled: boolean; backendPort: number };
 };
 
 /** Hostname for a subscription TLS vhost, or null when URL is missing, invalid, or an IP literal. */
@@ -71,10 +72,21 @@ const UPGRADE_MAP = `map $http_upgrade $connection_upgrade {
 }
 `;
 
+function panelListenLines(input: PanelNginxVhostInput): string {
+  if (input.panelPort === 443 && input.sni443Front?.enabled) {
+    return renderFrontAwareHttpsListenLines({
+      frontEnabled: true,
+      backendPort: input.sni443Front.backendPort,
+    });
+  }
+  return `listen ${input.panelPort} ssl http2;\n  listen [::]:${input.panelPort} ssl http2;`;
+}
+
 export function renderPanelNginxVhost(input: PanelNginxVhostInput): string {
   const slug = input.webBasePathSlug;
   const certPath = input.sslCertPath ?? `/etc/letsencrypt/live/${input.panelHost}/fullchain.pem`;
   const keyPath = input.sslKeyPath ?? `/etc/letsencrypt/live/${input.panelHost}/privkey.pem`;
+  const listenBlock = panelListenLines(input);
   const proxyBlock = `    proxy_http_version 1.1;
     proxy_set_header Host $http_host;
     proxy_set_header X-Real-IP $remote_addr;
@@ -88,8 +100,7 @@ export function renderPanelNginxVhost(input: PanelNginxVhostInput): string {
     return `${UPGRADE_MAP}
 # vpn-manager panel (generated)
 server {
-  listen ${input.panelPort} ssl http2;
-  listen [::]:${input.panelPort} ssl http2;
+  ${listenBlock}
   server_name ${input.panelHost};
   server_tokens off;
 
@@ -110,8 +121,7 @@ ${proxyBlock}
   return `${UPGRADE_MAP}
 # vpn-manager panel (generated)
 server {
-  listen ${input.panelPort} ssl http2;
-  listen [::]:${input.panelPort} ssl http2;
+  ${listenBlock}
   server_name ${input.panelHost};
   server_tokens off;
 

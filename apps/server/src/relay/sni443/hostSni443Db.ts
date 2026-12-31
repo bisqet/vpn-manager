@@ -73,6 +73,7 @@ export function countEnabledSni443PairsOnEntry(db: Database, entryProfileId: num
     .query<{ n: number }, [number]>(
       `SELECT COUNT(*) AS n FROM relay_pairs
        WHERE entry_profile_id = ?
+         AND apply_status != 'removed'
          AND json_extract(config_json, '$.sni443.enabled') = 1`,
     )
     .get(entryProfileId);

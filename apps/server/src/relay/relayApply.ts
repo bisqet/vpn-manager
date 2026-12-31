@@ -401,6 +401,8 @@ async function applyRelayPairInner(
     entryProfileId: row.entry_profile_id,
     exitProfileId: row.exit_profile_id,
     config,
+    masterKey: opts.masterKey,
+    sshExec: opts.sshExec,
   });
   if (sni443Prep.config !== config) {
     opts.db
@@ -1061,7 +1063,6 @@ done
     .get(row.entry_profile_id);
   const needsSni443Reconcile =
     Boolean(opts.sshExec) &&
-    !dockerE2e &&
     (configForRender.sni443?.enabled === true || frontRow?.enabled === 1);
   if (needsSni443Reconcile) {
     const sniFront = await reconcileEntryHostSni443Front({

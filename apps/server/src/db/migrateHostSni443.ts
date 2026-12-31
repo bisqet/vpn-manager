@@ -20,5 +20,11 @@ CREATE TABLE IF NOT EXISTS host_sni443_front (
   installed_at TEXT,
   last_error TEXT
 );
+
+CREATE TABLE IF NOT EXISTS sni443_dest_probe_cache (
+  sni TEXT PRIMARY KEY,
+  ok INTEGER NOT NULL,
+  checked_at TEXT NOT NULL
+);
 `);
 }

@@ -19,7 +19,21 @@ export function parseHttpsMoveManifest(raw: string): HttpsListenManifestEntry[] 
     });
 }
 
-const LISTEN_LINE_RE = /^(\s*)listen\s+(\[::\]:)?443\s+ssl([^;]*);(.*)$/;
+export const LISTEN_LINE_RE = /^(\s*)listen\s+(\[::\]:)?443\s+ssl([^;]*);(.*)$/;
+
+export function loopbackListenLineFromOriginal(
+  originalTrimmed: string,
+  backendPort: number,
+  withProxyProtocol = true,
+): string | null {
+  const m = LISTEN_LINE_RE.exec(originalTrimmed.trim());
+  if (!m) return null;
+  const indent = m[1] ?? "";
+  const v6 = Boolean(m[2]);
+  const rest = m[3] ?? "";
+  const tail = m[4] ?? "";
+  return loopbackListen(indent, v6, backendPort, rest, withProxyProtocol) + tail;
+}
 
 function loopbackListen(
   indent: string,

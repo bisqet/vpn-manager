@@ -1,11 +1,13 @@
 #!/usr/bin/env bun
 /**
  * SNI:443 stream front checks (docker e2e supplement).
- * Full proof paths (xray clients against entry:443) run in relay-docker when enabled.
  */
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { renderStreamFrontConf } from "../../apps/server/src/relay/sni443/renderStreamFront";
+import { renderSni443HostApplyScript } from "../../apps/server/src/relay/sni443/sni443Apply";
+import { SNI443_DEFAULT_HTTPS_BACKEND_PORT } from "../../apps/server/src/relay/sni443/constants";
 
 const ROOT = join(import.meta.dir, "../..");
 
@@ -21,14 +23,105 @@ if (!dockerfile.includes("libnginx-mod-stream")) {
   process.exit(1);
 }
 
-if (process.env.DOCKER && process.env.SKIP_DOCKER_E2E !== "1") {
-  const D = process.env.DOCKER;
-  const ENTRY = "relay-e2e-entry-1";
-  const probe = spawnSync(D, ["exec", ENTRY, "sh", "-c", "nginx -V 2>&1 | head -1"], {
+const D = process.env.DOCKER;
+const ENTRY = "relay-e2e-entry-1";
+
+function dockerExec(script: string): { code: number | null; stdout: string; stderr: string } {
+  const res = spawnSync(D!, ["exec", "-i", ENTRY, "bash", "-s"], {
+    input: script,
     encoding: "utf8",
+    maxBuffer: 10 * 1024 * 1024,
   });
-  if (probe.status === 0 && !/stream/.test(probe.stdout ?? "")) {
-    console.warn("sni443-check: nginx in entry container may lack stream (non-fatal)");
+  return { code: res.status, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
+}
+
+if (D && process.env.SKIP_DOCKER_E2E !== "1") {
+  const prep = dockerExec(`set -euo pipefail
+command -v nginx >/dev/null
+systemctl start nginx 2>/dev/null || nginx 2>/dev/null || true
+mkdir -p /etc/nginx/conf.d
+cat > /etc/nginx/conf.d/vpn-manager-sni443-e2e-site.conf <<'EOF'
+server {
+  listen 443 ssl http2;
+  listen [::]:443 ssl http2;
+  server_name sni443-e2e.test;
+  ssl_certificate /etc/ssl/certs/ssl-cert-snakeoil.pem;
+  ssl_certificate_key /etc/ssl/private/ssl-cert-snakeoil.key;
+  location / { return 200 'ok\\n'; add_header Content-Type text/plain; }
+}
+EOF
+nginx -t
+`);
+  if (prep.code !== 0) {
+    console.error("sni443-check: prep failed", prep.stderr || prep.stdout);
+    process.exit(1);
+  }
+
+  const streamConf = renderStreamFrontConf({
+    websiteSnis: ["sni443-e2e.test"],
+    httpsBackendPort: SNI443_DEFAULT_HTTPS_BACKEND_PORT,
+    routes: [
+      {
+        pairId: 99,
+        purpose: "vision",
+        sni: "www.samsung.com",
+        entryPort: 39592,
+        upstreamName: "p99_vision",
+      },
+    ],
+  });
+
+  const stamp = `e2e-${Date.now()}`;
+  const enableScript = renderSni443HostApplyScript({
+    streamConf,
+    httpsBackendPort: SNI443_DEFAULT_HTTPS_BACKEND_PORT,
+    firstEnable: true,
+    disableFront: false,
+    websiteSnisForVerify: ["sni443-e2e.test"],
+    allocatedSnisForVerify: ["www.samsung.com"],
+    stamp,
+  });
+
+  const enable = dockerExec(enableScript);
+  if (enable.code !== 0) {
+    console.error("sni443-check: enable failed", enable.stderr || enable.stdout);
+    process.exit(1);
+  }
+
+  const verify = dockerExec(`set -euo pipefail
+code=$(curl -k -o /dev/null -s -w '%{http_code}' --max-time 8 --resolve sni443-e2e.test:443:127.0.0.1 https://sni443-e2e.test/)
+test "$code" = "200"
+openssl s_client -connect 127.0.0.1:443 -servername www.samsung.com -brief </dev/null 2>/dev/null | grep -q .
+grep -q 'listen 127.0.0.1:${SNI443_DEFAULT_HTTPS_BACKEND_PORT}' /etc/nginx/conf.d/vpn-manager-sni443-e2e-site.conf
+`);
+  if (verify.code !== 0) {
+    console.error("sni443-check: post-enable verify failed", verify.stderr || verify.stdout);
+    process.exit(1);
+  }
+
+  const disableScript = renderSni443HostApplyScript({
+    streamConf: "",
+    httpsBackendPort: SNI443_DEFAULT_HTTPS_BACKEND_PORT,
+    firstEnable: false,
+    disableFront: true,
+    websiteSnisForVerify: [],
+    allocatedSnisForVerify: [],
+    stamp: `${stamp}-off`,
+  });
+  const disable = dockerExec(disableScript);
+  if (disable.code !== 0) {
+    console.error("sni443-check: disable failed", disable.stderr || disable.stdout);
+    process.exit(1);
+  }
+
+  const restored = dockerExec(`set -euo pipefail
+grep -q 'listen 443 ssl http2' /etc/nginx/conf.d/vpn-manager-sni443-e2e-site.conf
+grep -q 'listen \\[::\\]:443 ssl http2' /etc/nginx/conf.d/vpn-manager-sni443-e2e-site.conf
+! grep -q '127.0.0.1:${SNI443_DEFAULT_HTTPS_BACKEND_PORT}' /etc/nginx/conf.d/vpn-manager-sni443-e2e-site.conf || exit 1
+`);
+  if (restored.code !== 0) {
+    console.error("sni443-check: listen restore failed", restored.stderr || restored.stdout);
+    process.exit(1);
   }
 }
 
