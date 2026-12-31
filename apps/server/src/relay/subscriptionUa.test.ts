@@ -1,9 +1,18 @@
 import { describe, expect, test } from "bun:test";
-import { pickSubscriptionFormat } from "./subscriptionUa";
+import { isThroneUserAgent, pickSubscriptionFormat } from "./subscriptionUa";
 
 describe("subscriptionUa", () => {
   test("Throne uses b64 not a custom format", () => {
     expect(pickSubscriptionFormat("Throne/1.0")).toBe("b64");
+  });
+
+  test("isThroneUserAgent matches Throne/<version> only", () => {
+    expect(isThroneUserAgent("Throne/1.4.1")).toBe(true);
+    expect(isThroneUserAgent("THRONE/2")).toBe(true);
+    expect(isThroneUserAgent("nekoray/4")).toBe(false);
+    expect(isThroneUserAgent("NekoBox/1.0")).toBe(false);
+    expect(isThroneUserAgent("Throne-custom/1")).toBe(false);
+    expect(isThroneUserAgent("")).toBe(false);
   });
 
   test("v2rayN uses json", () => {
