@@ -66,7 +66,11 @@ server {
 }
 EOF
 nginx -t
-systemctl reload nginx 2>/dev/null || nginx -s reload
+if pgrep -x nginx >/dev/null 2>&1; then
+  systemctl reload nginx 2>/dev/null || nginx -s reload
+else
+  nginx
+fi
 if command -v nc >/dev/null; then
   nohup bash -c 'while true; do nc -l -p 39592 127.0.0.1 </dev/null >/dev/null 2>&1 || sleep 0.1; done' >/dev/null 2>&1 &
 fi
