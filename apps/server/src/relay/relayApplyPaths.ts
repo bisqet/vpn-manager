@@ -580,19 +580,20 @@ export function buildRestartUnitsShell(
   if (units.length === 0) return "";
   const reload = opts?.daemonReload === false ? "" : "systemctl daemon-reload\n";
   const pre = opts?.preRestartShell ? `${opts.preRestartShell}\n` : "";
-  const restart = units
-    .map((u) => {
-      const q = `'${u.replace(/'/g, "'\\''")}'`;
-      if (opts?.skipMissingUnits) {
-        return `if systemctl list-unit-files '${u}' 2>/dev/null | grep -qE '^[^[:space:]]+'; then
+  const unique = [...new Set(units)];
+  const restartOne = (u: string) => {
+    const q = `'${u.replace(/'/g, "'\\''")}'`;
+    const restartCmd = opts?.skipMissingUnits
+      ? `if systemctl list-unit-files '${u}' 2>/dev/null | grep -qE '^[^[:space:]]+'; then
   ${shellSystemctlWithJournal("restart", q)}
-fi`;
-      }
-      return shellSystemctlWithJournal("restart", q);
-    })
-    .join("\n");
-  return `${reload}${pre}${restart}
-${buildRequireUnitsActiveShell(units, opts)}`;
+fi`
+      : shellSystemctlWithJournal("restart", q);
+    const waitActive = buildRequireUnitsActiveShell([u], opts);
+    return `${restartCmd}
+${waitActive}`;
+  };
+  const restart = unique.map(restartOne).join("\n");
+  return `${reload}${pre}${restart}`;
 }
 
 function isInactiveStackRelayPath(path: string, backboneActive: "v4" | "v6"): boolean {
@@ -637,22 +638,57 @@ export function filterChangedFiles(
   return out;
 }
 
-function changedUsesXrayBackbone(changed: Set<string>, renderCtx?: RelayRenderContext): boolean {
+export function isExitSidecarConfigPath(path: string, renderCtx?: RelayRenderContext): boolean {
+  const sidecarsRoot = renderCtx ? renderCtx.exit.exitSidecarsDir : "/opt/vpn-manager";
+  if (path.startsWith(`${sidecarsRoot}/test-hy2-b`) || path.includes("/hy2-b/")) return true;
+  if (path.startsWith(`${sidecarsRoot}/test-hy2`) || path.includes("/hy2/")) return true;
+  if (path.startsWith(`${sidecarsRoot}/test-tuic`) || path.includes("/tuic/")) return true;
+  if (path.includes("vless-vision")) return true;
+  if (path.includes("xray-exit")) return true;
+  if (path.includes("selfsteal")) return true;
+  if (!renderCtx) {
+    return (
+      path.startsWith("/opt/vpn-manager/test-hy2") ||
+      path.startsWith("/opt/vpn-manager/test-tuic") ||
+      path.startsWith("/opt/vpn-manager/test-vless-vision") ||
+      path.startsWith("/opt/vpn-manager/test-xray-exit") ||
+      path.startsWith("/opt/vpn-manager/test-selfsteal")
+    );
+  }
+  return false;
+}
+
+function entryBackboneRuntimePath(path: string, renderCtx?: RelayRenderContext): boolean {
   const ac = relayApplyPathContext(renderCtx);
-  const exitBb = renderCtx ? backboneLayout(renderCtx) : null;
+  if (renderCtx) {
+    const layout = backboneLayout(renderCtx);
+    return (
+      path === layout.xrayConfigPath ||
+      path === layout.xrayActiveRoutingPath ||
+      path === layout.udpBridgePath
+    );
+  }
   return (
-    changed.has(ac.xrayConfigPath) ||
-    changed.has(ac.xrayActiveRoutingPath) ||
-    changed.has(ac.udpBridgePath) ||
-    changed.has(ac.udpExitPath) ||
-    changed.has(ac.ladderPath) ||
-    (exitBb != null &&
-      (changed.has(exitBb.xrayExitConfigPath) || changed.has(exitBb.exitLadderPath))) ||
-    changed.has(XRAY_BACKBONE_CONFIG_PATH) ||
-    changed.has(XRAY_BACKBONE_ACTIVE_ROUTING_PATH) ||
-    changed.has(XRAY_BACKBONE_UDP_BRIDGE_PATH) ||
-    changed.has(XRAY_BACKBONE_UDP_EXIT_CONFIG_PATH) ||
-    changed.has(BACKBONE_LADDER_PATH)
+    path === ac.xrayConfigPath ||
+    path === ac.xrayActiveRoutingPath ||
+    path === ac.udpBridgePath ||
+    path === XRAY_BACKBONE_CONFIG_PATH ||
+    path === XRAY_BACKBONE_ACTIVE_ROUTING_PATH ||
+    path === XRAY_BACKBONE_UDP_BRIDGE_PATH
+  );
+}
+
+function exitBackboneRuntimePath(path: string, renderCtx?: RelayRenderContext): boolean {
+  const ac = relayApplyPathContext(renderCtx);
+  if (renderCtx) {
+    const layout = backboneLayout(renderCtx);
+    return path === layout.xrayExitConfigPath || path === layout.udpExitPath;
+  }
+  return (
+    path === ac.xrayConfigPath ||
+    path === ac.udpExitPath ||
+    path === XRAY_BACKBONE_CONFIG_PATH ||
+    path === XRAY_BACKBONE_UDP_EXIT_CONFIG_PATH
   );
 }
 
@@ -694,17 +730,32 @@ export function entryRestartUnitsForChangedPaths(
   const units = new Set<string>();
   const add = (u: string) => units.add(u);
   for (const p of changed) {
-  if (pairOwnedRelayEtcPath(p, renderCtx) || (!renderCtx && p.startsWith(`${RELAY_ETC_DIR}/`))) {
-      if (changedUsesXrayBackbone(changed, renderCtx) || p === ac.xrayConfigPath) {
-        add(ac.backboneUnit);
-        add(ac.backboneUdpBridgeUnit);
-        if (changed.has(ac.xrayActiveRoutingPath)) {
+    if (p.match(/^\/etc\/systemd\/system\/.+\.(service|timer)$/)) {
+      continue;
+    }
+    if (isExitSidecarConfigPath(p, renderCtx)) {
+      continue;
+    }
+    if (pairOwnedRelayEtcPath(p, renderCtx) || (!renderCtx && p.startsWith(`${RELAY_ETC_DIR}/`))) {
+      if (renderCtx) {
+        if (entryBackboneRuntimePath(p, renderCtx)) {
           add(ac.backboneUnit);
-        }
-        if (changed.has(ac.ladderPath)) {
+          add(ac.backboneUdpBridgeUnit);
+        } else if (
+          p === backboneLayout(renderCtx).ladderPath ||
+          p === BACKBONE_LADDER_PATH
+        ) {
           add(ac.backboneWatchdogUnit);
         }
-      } else {
+      } else if (p === BACKBONE_LADDER_PATH || p === ac.ladderPath) {
+        add(ac.backboneWatchdogUnit);
+      } else if (entryBackboneRuntimePath(p, renderCtx)) {
+        add(ac.backboneUnit);
+        add(ac.backboneUdpBridgeUnit);
+      } else if (
+        !p.includes("backbone-ladder") &&
+        (p.endsWith(".toml") || p.endsWith(".json"))
+      ) {
         add(ac.entryRelayUnit);
       }
     }
@@ -717,11 +768,6 @@ export function entryRestartUnitsForChangedPaths(
     if (p.includes("vpn-subs") && !(p.includes("nginx") && p.endsWith(".conf"))) {
       add(ac.entrySubsHttpUnit);
       add(ac.entrySubsSyncTimer);
-    }
-    const um = p.match(/^\/etc\/systemd\/system\/(.+)\.(service|timer)$/);
-    if (um) {
-      if (um[2] === "service" && changed.has(`/etc/systemd/system/${um[1]}.timer`)) continue;
-      add(`${um[1]}.${um[2]}`);
     }
   }
   return [...units];
@@ -742,9 +788,15 @@ export function exitRestartUnitsForChangedPaths(
   const xrayExitUnit = renderCtx ? renderCtx.exit.systemd.backboneXrayExit : XRAY_BACKBONE_EXIT_SYSTEMD_UNIT;
   const units = new Set<string>();
   for (const p of changed) {
+    if (p.match(/^\/etc\/systemd\/system\/.+\.(service|timer)$/)) {
+      continue;
+    }
     const cdnCfgMatch = p.match(/^\/etc\/vpn-relay\/(xray-cdn[a-zA-Z0-9_-]*)\.json$/);
     if (cdnCfgMatch) {
       units.add(`${cdnCfgMatch[1]}.service`);
+      continue;
+    }
+    if (isExitSidecarConfigPath(p, renderCtx)) {
       continue;
     }
     const relayEtc =
@@ -757,9 +809,21 @@ export function exitRestartUnitsForChangedPaths(
       (p.endsWith(".toml") || p.endsWith(".json") || p.endsWith(".nft")) &&
       !isInactiveStackRelayPath(p, backboneActive);
     if (relayEtc || legacyRelayEtc || EXIT_DEPLOY_ACTIVE_PATHS.some((ap) => ap === p)) {
-      if (changedUsesXrayBackbone(changed, renderCtx) || p === ac.xrayConfigPath) {
+      if (opts?.xrayTieredBackbone && renderCtx) {
+        if (exitBackboneRuntimePath(p, renderCtx)) {
+          units.add(xrayExitUnit);
+          if (p === backboneLayout(renderCtx).udpExitPath) {
+            units.add(ac.backboneUdpExitUnit);
+          }
+        } else if (
+          p === backboneLayout(renderCtx).exitLadderPath ||
+          p === BACKBONE_LADDER_PATH
+        ) {
+          units.add(ac.backboneWatchUnit);
+        }
+      } else if (exitBackboneRuntimePath(p, renderCtx) || p === ac.xrayConfigPath) {
         units.add(xrayExitUnit);
-        if (changed.has(ac.udpExitPath)) {
+        if (p === ac.udpExitPath) {
           units.add(ac.backboneUdpExitUnit);
         }
       } else {
@@ -776,28 +840,6 @@ export function exitRestartUnitsForChangedPaths(
         (renderCtx && p === exitRuexitNftPath(renderCtx)))
     ) {
       units.add(ac.exitRuexitFwUnit);
-    }
-    const sidecarsRoot = renderCtx ? renderCtx.exit.exitSidecarsDir : "/opt/vpn-manager";
-    if (renderCtx) {
-      const sd = renderCtx.exit.systemd;
-      if (p.startsWith(`${sidecarsRoot}/test-hy2-b`) || p.includes("/hy2-b/")) units.add(sd.sidecarHy2b);
-      else if (p.startsWith(`${sidecarsRoot}/test-hy2`) || p.includes("/hy2/")) units.add(sd.sidecarHy2);
-      if (p.startsWith(`${sidecarsRoot}/test-tuic`) || p.includes("/tuic/")) units.add(sd.sidecarTuic);
-      if (p.includes("vless-vision")) units.add(sd.sidecarVision);
-      if (p.includes("xray-exit")) units.add(sd.sidecarXrayExit);
-      if (p.includes("selfsteal")) units.add(sd.sidecarSelfsteal);
-    } else {
-      if (p.startsWith("/opt/vpn-manager/test-hy2-b")) units.add("test-hy2-b.service");
-      else if (p.startsWith("/opt/vpn-manager/test-hy2")) units.add("test-hy2.service");
-      if (p.startsWith("/opt/vpn-manager/test-tuic")) units.add("test-tuic.service");
-      if (p.startsWith("/opt/vpn-manager/test-vless-vision")) units.add("test-vless-vision.service");
-      if (p.startsWith("/opt/vpn-manager/test-xray-exit")) units.add("test-xray-exit.service");
-      if (p.startsWith("/opt/vpn-manager/test-selfsteal")) units.add("test-selfsteal-caddy.service");
-    }
-    const um = p.match(/^\/etc\/systemd\/system\/(.+)\.(service|timer)$/);
-    if (um) {
-      if (um[2] === "service" && changed.has(`/etc/systemd/system/${um[1]}.timer`)) continue;
-      units.add(`${um[1]}.${um[2]}`);
     }
   }
   return [...units];

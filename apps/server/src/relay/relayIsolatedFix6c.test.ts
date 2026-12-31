@@ -20,6 +20,7 @@ import type { SftpUploadFile } from "../vpn/sshSftp";
 import type { SshExecFn } from "../vpn/sshExec";
 import { buildRelayApplyHealthGateScript } from "./healthProbe";
 import { finalizeRelayApplyErrorMessage } from "./relayApplyErrors";
+import { mockSidecarStampProbeResponse } from "./relayRemoteMock";
 
 const masterKey = crypto.getRandomValues(new Uint8Array(32));
 
@@ -107,6 +108,8 @@ type MockSshOpts = {
 function buildMockSsh(opts: MockSshOpts): SshExecFn {
   return async ({ remoteScript }) => {
     opts.recorded.push(remoteScript);
+    const stampProbe = mockSidecarStampProbeResponse(remoteScript);
+    if (stampProbe) return stampProbe;
     if (opts.failFetch && /if \[ -f |___FILE___|___MISSING___/.test(remoteScript)) {
       throw new Error(`remote fetch failed ${opts.secrets.subscriptionSyncKey}`);
     }

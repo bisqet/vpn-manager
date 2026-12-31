@@ -69,7 +69,8 @@ import {
 import { resolvePairEffectiveBackboneMode } from "./resolvePairBackboneMode";
 import { backboneLayout } from "./relayBackboneLayout";
 import { resolveTier2TlsPlan } from "./xrayTieredBackbone/tier2Domain";
-import { sidecarReloadScriptPath } from "./relayRenderContext";
+import { loadChainRoutingForRelayPair } from "./chainRoutingCompile";
+import { applyPairExitSidecarReload } from "./relayPairExitSidecarApply";
 import { ensureRelayPairPortsOnApply } from "./relayPairPortsPreApply";
 import {
   needsSidecarCertPin,
@@ -1077,14 +1078,33 @@ ${buildEntrySubsSyncPostExitShell(renderCtx)}`,
 
   const exitE2eXrayChanged = dockerE2e && exitChangedSet.has(e2eXrayConfigPath);
   if (exitChangedSet.size > 0 && (!skipExitSubsPipeline || subscriberApply || exitE2eXrayChanged || renderCtx)) {
-    const reloadScript = renderCtx
-      ? sidecarReloadScriptPath(renderCtx)
-      : "/usr/local/sbin/vpn-relay-reload-sidecars.sh";
-    const buildExitSubs = isolatedSkipsPerPairSubsPipeline(config) ? "" : `
+  try {
+    if (renderCtx) {
+      const chainRouting = loadChainRoutingForRelayPair(opts.db, opts.relayPairId);
+      const subsRows = listRelaySubscribers(opts.db, opts.relayPairId);
+      const sidecarSubs = subsRows.map((s) => ({ token: s.token, disabled: s.disabled === 1 }));
+      await applyPairExitSidecarReload({
+        db: opts.db,
+        config: configForRender,
+        secrets,
+        renderCtx,
+        exitTarget,
+        exitConn,
+        sshExec: opts.sshExec,
+        sidecarSubs,
+        entryRouting: chainRouting.entry,
+        exitRouting: chainRouting.exit,
+        runSubsBuild: !isolatedSkipsPerPairSubsPipeline(config),
+        dockerE2e,
+        sftpUpload,
+      });
+    } else {
+      const reloadScript = "/usr/local/sbin/vpn-relay-reload-sidecars.sh";
+      const buildExitSubs = isolatedSkipsPerPairSubsPipeline(config) ? "" : `
   if [ -x /usr/local/bin/vpn-subs-build-exit ]; then
     /usr/local/bin/vpn-subs-build-exit
   fi`;
-    const reloadRemoteScript = wrapPhaseScriptWithErrTrap(`set -euo pipefail
+      const reloadRemoteScript = wrapPhaseScriptWithErrTrap(`set -euo pipefail
 if [ -f /docker/e2e-mode ]; then
   /docker/e2e-relay-activate.sh exit
 else
@@ -1093,22 +1113,40 @@ else
   fi${buildExitSubs}
 fi
 `);
-    const reload = await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
-      remoteScript: reloadRemoteScript,
-      timeoutMs: 120_000,
-    });
-    if (reload.code !== 0) {
-      const message = formatRelayApplyPhaseError({
-        side: "exit",
-        profileLabel: exitProfileLabel,
-        phaseTitle: "Reload exit sidecars and subscription bundle",
-        stdout: reload.stdout,
-        stderr: reload.stderr,
-        exitCode: reload.code,
-        redaction: applyErrorRedaction(),
+      const reload = await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
+        remoteScript: reloadRemoteScript,
+        timeoutMs: 120_000,
       });
-      throw new Error(finalizeRelayApplyErrorMessage(message, applyErrorRedaction()));
+      if (reload.code !== 0) {
+        throw new Error(
+          formatRelayApplyPhaseError({
+            side: "exit",
+            profileLabel: exitProfileLabel,
+            phaseTitle: "Reload exit sidecars and subscription bundle",
+            stdout: reload.stdout,
+            stderr: reload.stderr,
+            exitCode: reload.code,
+            redaction: applyErrorRedaction(),
+          }),
+        );
+      }
     }
+  } catch (reloadErr) {
+    const raw = reloadErr instanceof Error ? reloadErr.message : String(reloadErr);
+    const message =
+      raw.includes("Exit sidecar reload failed") || raw.includes("profileLabel")
+        ? raw
+        : formatRelayApplyPhaseError({
+            side: "exit",
+            profileLabel: exitProfileLabel,
+            phaseTitle: "Reload exit sidecars and subscription bundle",
+            stdout: "",
+            stderr: raw,
+            exitCode: 1,
+            redaction: applyErrorRedaction(),
+          });
+    throw new Error(finalizeRelayApplyErrorMessage(message, applyErrorRedaction()));
+  }
   }
 
   if (

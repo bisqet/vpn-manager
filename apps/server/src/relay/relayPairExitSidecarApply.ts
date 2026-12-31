@@ -1,0 +1,319 @@
+import type { Database } from "bun:sqlite";
+import { sha256Hex } from "../vpn/sshSftp";
+import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
+import { execSshWithMgmtTunnelFallback } from "../vpn/mgmtTunnelTransport";
+import type { SshExecFn } from "../vpn/sshExec";
+import { buildSftpUploadFn, type SftpUploadFile } from "../vpn/sshSftp";
+
+type SftpUploadFn = ReturnType<typeof buildSftpUploadFn>;
+import { wrapPhaseScriptWithErrTrap } from "./relayApplyErrors";
+import type { RelayRenderContext } from "./relayRenderContext";
+import { sidecarReloadScriptPath } from "./relayRenderContext";
+import type { HopRoutingProfile } from "./chainRoutingCompile";
+import type { RelayPairConfig, RelayPairSecrets } from "./types";
+import {
+  buildExitSidecarConfigUploadFiles,
+  planExitSidecarRoutingReload,
+  readRemoteAppliedStampByConfigPath,
+  readRemoteSha256HexByPath,
+} from "./relayRoutingExitApply";
+import {
+  exitSidecarConfigPath,
+  renderExitSidecarAuthFiles,
+  shouldRenderExitXraySidecar,
+  shouldRenderVisionSidecar,
+  type SidecarReloadTarget,
+} from "./relaySidecarAuth";
+
+const defaultSftpUpload = buildSftpUploadFn();
+
+export type PairExitSidecarApplyResult = {
+  reloadedUnits: string[];
+  skippedUnits: string[];
+  ranSubsBuild: boolean;
+};
+
+export type SidecarListenCheck = {
+  tcp: number[];
+  udp: number[];
+};
+
+function shellQuoteSingle(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+function sidecarConfigPaths(
+  renderCtx: RelayRenderContext | undefined,
+  includeVision: boolean,
+  includeExitXray: boolean,
+): string[] {
+  const paths = [
+    exitSidecarConfigPath(renderCtx, "hy2", "yaml"),
+    exitSidecarConfigPath(renderCtx, "hy2b", "yaml"),
+    exitSidecarConfigPath(renderCtx, "tuic", "json"),
+  ];
+  if (includeVision) {
+    paths.push(exitSidecarConfigPath(renderCtx, "vision", "json"));
+  }
+  if (includeExitXray) {
+    paths.push(exitSidecarConfigPath(renderCtx, "xrayExit", "json"));
+  }
+  return paths;
+}
+
+/** Best-effort client listener ports for post-restart readiness probes. */
+export function listenChecksForSidecarConfig(configPath: string, content: string): SidecarListenCheck {
+  const tcp: number[] = [];
+  const udp: number[] = [];
+  if (configPath.endsWith(".yaml")) {
+    const m = content.match(/^listen:\s*:?(\d+)\s*$/m);
+    if (m) udp.push(Number(m[1]));
+    return { tcp, udp };
+  }
+  if (configPath.endsWith(".json")) {
+    try {
+      const doc = JSON.parse(content) as {
+        inbounds?: { listen?: string; listen_port?: number; port?: number; network?: string }[];
+      };
+      for (const inb of doc.inbounds ?? []) {
+        const port = inb.listen_port ?? inb.port;
+        if (typeof port !== "number") continue;
+        const host = inb.listen ?? "";
+        if (host !== "" && host !== "::" && host !== "0.0.0.0" && !host.startsWith("127.")) {
+          continue;
+        }
+        const net = (inb.network ?? "tcp").toLowerCase();
+        if (net.includes("udp")) udp.push(port);
+        if (net.includes("tcp") || net === "tcp") tcp.push(port);
+        if (!net.includes("udp") && !net.includes("tcp")) tcp.push(port);
+      }
+    } catch {
+      /* ignore parse errors; rely on systemctl is-active only */
+    }
+  }
+  return { tcp, udp };
+}
+
+export function renderSequentialSidecarReloadScript(
+  reloadTargets: (SidecarReloadTarget & { listen?: SidecarListenCheck })[],
+): string {
+  if (reloadTargets.length === 0) {
+    return `#!/bin/bash
+set -euo pipefail
+exit 0
+`;
+  }
+  const waitBlock = (unitQ: string, listen?: SidecarListenCheck) => {
+    const lines = [
+      `if ! systemctl is-active --quiet ${unitQ}; then`,
+      `  echo "unit ${unitQ} not active after restart" >&2`,
+      `  journalctl -u ${unitQ} --no-pager -n 20 -o cat >&2 || true`,
+      `  exit 1`,
+      `fi`,
+    ];
+    if (listen && (listen.tcp.length > 0 || listen.udp.length > 0)) {
+      const portChecks: string[] = [];
+      for (const p of listen.tcp) {
+        portChecks.push(`ss -ltnH 2>/dev/null | grep -qE ':${p}([[:space:]]|$)'`);
+      }
+      for (const p of listen.udp) {
+        portChecks.push(`ss -lunH 2>/dev/null | grep -qE ':${p}([[:space:]]|$)'`);
+      }
+      lines.unshift(
+        `for _w in $(seq 1 30); do`,
+        `  if ${portChecks.join(" && ")}; then break; fi`,
+        `  sleep 0.2`,
+        `done`,
+        `if ! ${portChecks.join(" && ")}; then`,
+        `  echo "listen check failed for ${unitQ}" >&2`,
+        `  journalctl -u ${unitQ} --no-pager -n 20 -o cat >&2 || true`,
+        `  exit 1`,
+        `fi`,
+      );
+    } else {
+      lines.unshift(
+        `for _w in $(seq 1 30); do`,
+        `  if systemctl is-active --quiet ${unitQ}; then break; fi`,
+        `  sleep 0.2`,
+        `done`,
+      );
+    }
+    return lines.join("\n");
+  };
+
+  const restartBlocks = reloadTargets
+    .map((target) => {
+      const unitQ = shellQuoteSingle(target.unit);
+      const stampQ = shellQuoteSingle(`${target.configPath}.applied-sha256`);
+      const shaQ = shellQuoteSingle(target.configSha256);
+      const wait = waitBlock(unitQ, target.listen);
+      return `if systemctl cat ${unitQ} >/dev/null 2>&1; then
+  if systemctl try-reload-or-restart ${unitQ} || systemctl restart ${unitQ}; then
+    ${wait}
+    printf '%s\\n' ${shaQ} > ${stampQ}
+  else
+    echo "systemctl reload failed for ${target.unit}" >&2
+    exit 1
+  fi
+fi`;
+    })
+    .join("\n");
+
+  return `#!/bin/bash
+set -euo pipefail
+${restartBlocks}
+`;
+}
+
+export function allSidecarUnitNames(
+  renderCtx: RelayRenderContext,
+  includeVision: boolean,
+  includeExitXray: boolean,
+): string[] {
+  const sd = renderCtx.exit.systemd;
+  const units = [sd.sidecarHy2, sd.sidecarHy2b, sd.sidecarTuic];
+  if (includeVision) units.push(sd.sidecarVision);
+  if (includeExitXray) units.push(sd.sidecarXrayExit);
+  return units;
+}
+
+export async function applyPairExitSidecarReload(opts: {
+  db: Database;
+  config: RelayPairConfig;
+  secrets: RelayPairSecrets;
+  renderCtx: RelayRenderContext;
+  exitTarget: ProfileSshTarget;
+  exitConn: {
+    host: string;
+    port: number;
+    user: string;
+    credential: Parameters<typeof defaultSftpUpload>[0]["credential"];
+    timeoutMs?: number;
+  };
+  sshExec: SshExecFn;
+  sidecarSubs: { token: string; disabled: boolean }[];
+  entryRouting?: HopRoutingProfile | null;
+  exitRouting?: HopRoutingProfile | null;
+  runSubsBuild: boolean;
+  dockerE2e: boolean;
+  sftpUpload?: SftpUploadFn;
+}): Promise<PairExitSidecarApplyResult> {
+  const sftpUpload = opts.sftpUpload ?? defaultSftpUpload;
+  const reloadScriptPath = sidecarReloadScriptPath(opts.renderCtx);
+  const buildExitSubs = opts.runSubsBuild
+    ? `
+  if [ -x /usr/local/bin/vpn-subs-build-exit ]; then
+    /usr/local/bin/vpn-subs-build-exit
+  fi`
+    : "";
+
+  if (opts.dockerE2e) {
+    const reloadRemoteScript = wrapPhaseScriptWithErrTrap(`set -euo pipefail
+if [ -f /docker/e2e-mode ]; then
+  /docker/e2e-relay-activate.sh exit
+fi${buildExitSubs}
+`);
+    const reload = await execSshWithMgmtTunnelFallback(opts.sshExec, opts.exitTarget, {
+      remoteScript: reloadRemoteScript,
+      timeoutMs: 120_000,
+    });
+    if (reload.code !== 0) {
+      throw new Error(
+        `Exit sidecar reload failed (exit ${reload.code}): ${reload.stderr || reload.stdout}`.trim(),
+      );
+    }
+    return { reloadedUnits: [], skippedUnits: [], ranSubsBuild: opts.runSubsBuild };
+  }
+
+  const includeVision = shouldRenderVisionSidecar(opts.config, opts.secrets);
+  const includeExitXray = shouldRenderExitXraySidecar(opts.config, opts.secrets);
+
+  const rendered = renderExitSidecarAuthFiles({
+    config: opts.config,
+    secrets: opts.secrets,
+    subscribers: opts.sidecarSubs,
+    ctx: opts.renderCtx,
+    entryRouting: opts.entryRouting,
+    exitRouting: opts.exitRouting,
+  });
+
+  const configPaths = sidecarConfigPaths(opts.renderCtx, includeVision, includeExitXray);
+  const uploadFiles = buildExitSidecarConfigUploadFiles(configPaths, rendered);
+  const allUnits = allSidecarUnitNames(opts.renderCtx, includeVision, includeExitXray);
+
+  if (uploadFiles.length === 0) {
+    return { reloadedUnits: [], skippedUnits: allUnits, ranSubsBuild: false };
+  }
+
+  const localDigestByPath = Object.fromEntries(
+    uploadFiles.map((f) => [f.remotePath, sha256Hex(f.content)]),
+  );
+  const configRemotePaths = uploadFiles.map((f) => f.remotePath);
+  const remoteConfigDigestByPath = await readRemoteSha256HexByPath(
+    opts.sshExec,
+    opts.exitTarget,
+    configRemotePaths,
+  );
+  const remoteAppliedStampByConfigPath = await readRemoteAppliedStampByConfigPath(
+    opts.sshExec,
+    opts.exitTarget,
+    configRemotePaths,
+  );
+  const { filesToUpload, reloadTargets } = planExitSidecarRoutingReload({
+    uploadFiles,
+    localDigestByPath,
+    remoteConfigDigestByPath,
+    remoteAppliedStampByConfigPath,
+    renderCtx: opts.renderCtx,
+    includeVision,
+    includeExitXray,
+  });
+
+  const withListen = reloadTargets.map((t) => ({
+    ...t,
+    listen: listenChecksForSidecarConfig(
+      t.configPath,
+      rendered[t.configPath] ?? "",
+    ),
+  }));
+
+  if (filesToUpload.length > 0) {
+    await sftpUpload(opts.exitConn, filesToUpload, opts.sshExec, { parallelVerify: true });
+  }
+
+  const reloadScriptContent = renderSequentialSidecarReloadScript(withListen);
+  await sftpUpload(
+    opts.exitConn,
+    [{ remotePath: reloadScriptPath, content: reloadScriptContent, mode: 0o755 }],
+    opts.sshExec,
+  );
+
+  const reloadRemoteScript = wrapPhaseScriptWithErrTrap(`set -euo pipefail
+if [ -f /docker/e2e-mode ]; then
+  /docker/e2e-relay-activate.sh exit
+else
+  if [ -x ${reloadScriptPath} ]; then
+    ${reloadScriptPath}
+  fi${buildExitSubs}
+fi
+`);
+
+  if (withListen.length > 0 || opts.runSubsBuild) {
+    const reload = await execSshWithMgmtTunnelFallback(opts.sshExec, opts.exitTarget, {
+      remoteScript: reloadRemoteScript,
+      timeoutMs: 120_000,
+    });
+    if (reload.code !== 0) {
+      throw new Error(
+        `Exit sidecar reload failed (exit ${reload.code}): ${reload.stderr || reload.stdout}`.trim(),
+      );
+    }
+  }
+
+  const reloadedSet = new Set(withListen.map((t) => t.unit));
+  return {
+    reloadedUnits: withListen.map((t) => t.unit),
+    skippedUnits: allUnits.filter((u) => !reloadedSet.has(u)),
+    ranSubsBuild: opts.runSubsBuild,
+  };
+}

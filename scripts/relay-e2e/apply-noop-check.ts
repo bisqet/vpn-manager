@@ -89,12 +89,51 @@ async function main() {
   const entryConn = await loadPass(row.entry_profile_id);
   const exitConn = await loadPass(row.exit_profile_id);
 
+  const processStamp = async () => {
+    const r = await base({
+      ...exitConn,
+      remoteScript: `set -euo pipefail
+for p in /opt/vpn-manager/test-hy2/config.yaml /opt/vpn-manager/test-tuic/config.json; do
+  if [ -f "$p" ]; then
+  if pgrep -af hysteria | grep -q "$p" 2>/dev/null; then
+    pgrep -af hysteria | head -n1 | awk '{print $1}'
+  elif pgrep -af 'sing-box run' | head -n1 | awk '{print $1}'; then
+    :
+  fi
+  fi
+done
+if command -v systemctl >/dev/null 2>&1; then
+  for u in test-hy2.service test-tuic.service; do
+    if systemctl cat "$u" >/dev/null 2>&1; then
+      systemctl show -p ActiveEnterTimestamp --value "$u" 2>/dev/null | tr -d '\\n'
+      printf '\\n'
+    fi
+  done
+fi
+`,
+      timeoutMs: 60_000,
+    });
+    return r.stdout.trim();
+  };
+
+  const stampBefore = await processStamp();
+
   const result = await applyRelayPair({
     db,
     masterKey: env.masterKey,
     relayPairId: pairId,
     sshExec,
   });
+
+  const stampAfter = await processStamp();
+  if (stampBefore && stampAfter && stampBefore !== stampAfter) {
+    console.error("apply-noop-check FAILED: data-plane process stamp changed on noop apply", {
+      stampBefore,
+      stampAfter,
+    });
+    db.close();
+    process.exit(1);
+  }
 
   if (sftpUploads > 0 || restarts > 0 || !result.noop) {
     const state = await buildRelayDesiredState({
