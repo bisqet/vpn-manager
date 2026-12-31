@@ -176,6 +176,8 @@ export async function buildRelayDesiredState(opts: {
   }
 
   const sidecarSubs = subsRows.map((s) => ({ token: s.token, disabled: s.disabled === 1 }));
+  const chainRouting = loadChainRoutingForRelayPair(opts.db, opts.relayPairId);
+  const relayRenderOpts = { effectiveBackboneMode, chainRouting };
   let entryDesired = {
     ...renderEntryRelayFiles(
       opts.config,
@@ -184,7 +186,7 @@ export async function buildRelayDesiredState(opts: {
       sidecarSubs,
       renderCtx,
       pairIds,
-      effectiveBackboneMode,
+      relayRenderOpts,
     ).files,
   };
     let exitDesired = {
@@ -194,7 +196,7 @@ export async function buildRelayDesiredState(opts: {
       { skipVisionSidecar: isolatedPair ? false : exitHasWorkingPanel },
       renderCtx,
       pairIds,
-      effectiveBackboneMode,
+      relayRenderOpts,
     ).files,
   };
   if (e2eXrayJson) exitDesired[e2eXrayPath] = e2eXrayJson;
@@ -233,7 +235,6 @@ export async function buildRelayDesiredState(opts: {
         renderCtx,
       });
     }
-    const chainRouting = loadChainRoutingForRelayPair(opts.db, opts.relayPairId);
     const sidecarFiles = renderExitSidecarAuthFiles({
       config: opts.config,
       secrets,

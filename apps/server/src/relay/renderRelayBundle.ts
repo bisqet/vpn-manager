@@ -23,6 +23,8 @@ import type { EffectiveBackboneNetworkMode } from "../vpn/networkEnvironment";
 import { isolatedSkipsPerPairSubsPipeline } from "./isolatedRelay";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import { renderXrayTieredEntryFiles, renderXrayTieredExitFiles } from "./xrayTieredBackbone/renderBundle";
+import { planEntryTermination, type EntryTerminationPlan } from "./relayEntryTermination";
+import type { CompiledChainRouting } from "./chainRoutingCompile";
 
 export type RelayRenderedBundle = {
   /** Relative path under /etc/vpn-relay or install target → file contents */
@@ -88,16 +90,25 @@ WantedBy=multi-user.target
   return out;
 }
 
+export type EntryRelayRenderOpts = {
+  effectiveBackboneMode?: EffectiveBackboneNetworkMode;
+  terminationPlan?: EntryTerminationPlan;
+  chainRouting?: CompiledChainRouting;
+};
+
 export function renderEntryRelayFiles(
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
   entryLists?: EntryRoutingLists,
-  _subscribers?: SidecarSubscriber[],
+  subscribers?: SidecarSubscriber[],
   ctx?: RelayRenderContext,
   pairIds?: Partial<RelayRenderPairIds>,
-  effectiveBackboneMode?: EffectiveBackboneNetworkMode,
+  renderOpts?: EntryRelayRenderOpts,
 ): RelayRenderedBundle {
   void entryLists;
+  const effectiveBackboneMode = renderOpts?.effectiveBackboneMode;
+  const terminationPlan =
+    renderOpts?.terminationPlan ?? (renderOpts?.chainRouting ? planEntryTermination(renderOpts.chainRouting, config, secrets) : undefined);
   const backbone = bb(config);
   const reserved = config.reserved?.entryReservedTcp ?? [80, 443];
   validateRatholeServicePorts(config.ratholeServices ?? [], reserved);
@@ -113,7 +124,12 @@ export function renderEntryRelayFiles(
       files,
       filterSkippedPaths(
         config,
-        renderXrayTieredEntryFiles(config, secrets, renderCtx, { effectiveBackboneMode }),
+        renderXrayTieredEntryFiles(config, secrets, renderCtx, {
+          effectiveBackboneMode,
+          terminationPlan,
+          chainRouting: renderOpts?.chainRouting,
+          subscribers,
+        }),
       ),
     );
     if (!skipPerPairSubs) {
@@ -152,8 +168,14 @@ export function renderExitRelayFiles(
   opts?: { skipVisionSidecar?: boolean },
   ctx?: RelayRenderContext,
   pairIds?: Partial<RelayRenderPairIds>,
-  effectiveBackboneMode?: EffectiveBackboneNetworkMode,
+  exitRenderOpts?: EntryRelayRenderOpts,
 ): RelayRenderedBundle {
+  const effectiveBackboneMode = exitRenderOpts?.effectiveBackboneMode;
+  const terminationPlan =
+    exitRenderOpts?.terminationPlan ??
+    (exitRenderOpts?.chainRouting
+      ? planEntryTermination(exitRenderOpts.chainRouting, config, secrets)
+      : undefined);
   const backbone = bb(config);
   const files: Record<string, string> = {};
 
@@ -167,7 +189,11 @@ export function renderExitRelayFiles(
       files,
       filterSkippedPaths(
         config,
-        renderXrayTieredExitFiles(config, secrets, renderCtx, { effectiveBackboneMode }),
+        renderXrayTieredExitFiles(config, secrets, renderCtx, {
+          effectiveBackboneMode,
+          terminationPlan,
+          chainRouting: exitRenderOpts?.chainRouting,
+        }),
       ),
     );
     if (!skipPerPairSubs) {

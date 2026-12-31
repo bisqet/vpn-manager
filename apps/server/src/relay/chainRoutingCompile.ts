@@ -26,6 +26,18 @@ export type EffectiveExitRouting = {
   defaultAction: EffectiveExitRuleAction;
 };
 
+export type EntryLocalAction = "block" | "direct" | "chain";
+
+export type EffectiveEntryRouting = {
+  rules: { matchKind: "domain" | "cidr"; matchValue: string; action: EntryLocalAction }[];
+  defaultAction: EntryLocalAction;
+};
+
+export type EffectiveGatewayRouting = {
+  rules: { matchKind: "domain" | "cidr"; matchValue: string; action: "block" | "direct" }[];
+  defaultAction: "block" | "direct";
+};
+
 export type CompiledChainRouting = {
   entry: HopRoutingProfile | null;
   exit: HopRoutingProfile | null;
@@ -49,9 +61,11 @@ function normalizeTerminationMode(value: TerminationMode | null | undefined): Te
 function mapEntryRuleActionToExit(
   action: ChainRoutingRule["action"],
   ruHubSocksPort?: number,
+  entryTerminatesLocally?: boolean,
 ): EffectiveExitRuleAction | null {
   if (action === "use_chain") return null;
   if (action === "block") return "block";
+  if (entryTerminatesLocally) return "direct";
   if (ruHubSocksPort != null && ruHubSocksPort > 0) return "ru_exit";
   return "direct";
 }
@@ -65,9 +79,11 @@ function mapExitRuleActionToExit(action: ChainRoutingRule["action"]): EffectiveE
 function mapEntryDefaultToExit(
   action: HopRoutingProfile["defaultAction"],
   ruHubSocksPort?: number,
+  entryTerminatesLocally?: boolean,
 ): EffectiveExitRuleAction {
   if (action === "block") return "block";
   if (action === "direct") {
+    if (entryTerminatesLocally) return "direct";
     if (ruHubSocksPort != null && ruHubSocksPort > 0) return "ru_exit";
     return "direct";
   }
@@ -104,27 +120,83 @@ function mapHopProfile(
   return { defaultAction, terminationMode: normalizeTerminationMode(rows[0]?.termination_mode), rules };
 }
 
+function mapHopRuleToEntryLocal(action: ChainRoutingRule["action"]): EntryLocalAction | null {
+  if (action === "use_chain") return "chain";
+  if (action === "block") return "block";
+  if (action === "direct") return "direct";
+  return null;
+}
+
+function mapHopDefaultToEntryLocal(action: HopRoutingProfile["defaultAction"]): EntryLocalAction {
+  if (action === "block") return "block";
+  if (action === "direct") return "direct";
+  return "chain";
+}
+
+/** Entry-hop rules for local termination (early_terminate on entry sidecars). */
+export function compileEffectiveEntryRouting(compiled: CompiledChainRouting): EffectiveEntryRouting | null {
+  const entry = compiled.entry;
+  if (!entry) return null;
+  const rules: EffectiveEntryRouting["rules"] = [];
+  for (const rule of entry.rules) {
+    const mapped = mapHopRuleToEntryLocal(rule.action);
+    if (mapped) {
+      rules.push({ matchKind: rule.matchKind, matchValue: rule.matchValue, action: mapped });
+    }
+  }
+  const defaultAction = mapHopDefaultToEntryLocal(entry.defaultAction);
+  if (rules.length === 0 && defaultAction === "chain" && entry.defaultAction === "use_chain") {
+    return null;
+  }
+  return { rules, defaultAction };
+}
+
+/** Exit-hop rules only for the loopback chain gateway (use_chain → direct). */
+export function compileExitGatewayRouting(compiled: CompiledChainRouting): EffectiveGatewayRouting | null {
+  const exit = compiled.exit;
+  if (!exit) return null;
+  const rules: EffectiveGatewayRouting["rules"] = [];
+  for (const rule of exit.rules) {
+    const mapped = mapExitRuleActionToExit(rule.action);
+    if (mapped && mapped !== "ru_exit") {
+      rules.push({ matchKind: rule.matchKind, matchValue: rule.matchValue, action: mapped });
+    }
+  }
+  let defaultAction: EffectiveGatewayRouting["defaultAction"] = "direct";
+  if (exit.defaultAction === "block") {
+    defaultAction = "block";
+  }
+  if (rules.length === 0 && defaultAction === "direct" && exit.defaultAction === "use_chain") {
+    return null;
+  }
+  return { rules, defaultAction };
+}
+
 /**
  * Merges entry-hop routing with exit-hop routing for server-side enforcement on exit relay
  * sidecars. Entry rules are evaluated before exit rules.
- *
- * Stage 1: entry rules are compiled for both `exit_only` and `early_terminate` until Stage 2
- * deploys entry sidecars for early termination.
  */
 export function compileEffectiveExitRouting(
   compiled: CompiledChainRouting,
-  opts?: { ruHubSocksPort?: number },
+  opts?: {
+    ruHubSocksPort?: number;
+    /** When true, entry `direct` on exit sidecars is local freedom, not ru_exit (unused for passthrough). */
+    entryTerminatesLocally?: boolean;
+    /** When false, omit entry-hop rules (terminated protocols no longer arrive on exit sidecars). */
+    passthroughEntryRules?: boolean;
+  },
 ): EffectiveExitRouting | null {
   const exit = compiled.exit;
   const entry = compiled.entry;
   const ruPort = opts?.ruHubSocksPort;
-  const includeEntry = entry != null;
+  const includeEntry = entry != null && opts?.passthroughEntryRules !== false;
 
   const rules: EffectiveExitRouting["rules"] = [];
 
+  const entryLocal = opts?.entryTerminatesLocally === true;
   if (includeEntry) {
     for (const rule of entry.rules) {
-      const mapped = mapEntryRuleActionToExit(rule.action, ruPort);
+      const mapped = mapEntryRuleActionToExit(rule.action, ruPort, entryLocal);
       if (mapped) {
         rules.push({ matchKind: rule.matchKind, matchValue: rule.matchValue, action: mapped });
       }
@@ -142,7 +214,7 @@ export function compileEffectiveExitRouting(
 
   let defaultAction: EffectiveExitRuleAction = "direct";
   if (includeEntry && entry.defaultAction !== "use_chain") {
-    defaultAction = mapEntryDefaultToExit(entry.defaultAction, ruPort);
+    defaultAction = mapEntryDefaultToExit(entry.defaultAction, ruPort, entryLocal);
   }
   if (exit && exit.defaultAction !== "use_chain") {
     defaultAction = mapExitDefaultToExit(exit.defaultAction);

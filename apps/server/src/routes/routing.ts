@@ -6,6 +6,9 @@ import {
   applyRoutingProfileToExitSidecars,
   assessRoutingExitApplyScope,
 } from "../relay/relayRoutingExitApply";
+import { applyEntryTermination } from "../relay/relayEntryTerminationApply";
+import { withRelayPairMutationLock } from "../relay/relayPairMutationLock";
+import { findRelayPairForChain } from "../users/userProvisioning";
 import {
   beginRoutingApplyJob,
   failRoutingApplyJob,
@@ -405,14 +408,26 @@ export function routingRoutes(
     }
 
     const compiled = loadChainRouting(db, profile.chainId);
+    const pairForLock = findRelayPairForChain(db, profile.chainId);
     const runApply = () =>
-      applyRoutingProfileToExitSidecars({
-        db,
-        masterKey,
-        chainId: profile.chainId,
-        entryRouting: compiled.entry,
-        exitRouting: compiled.exit,
-        sshExec: opts?.sshExec,
+      withRelayPairMutationLock(pairForLock?.pair_id ?? 0, async () => {
+        const exitResult = await applyRoutingProfileToExitSidecars({
+          db,
+          masterKey,
+          chainId: profile.chainId,
+          entryRouting: compiled.entry,
+          exitRouting: compiled.exit,
+          sshExec: opts?.sshExec,
+        });
+        const entryResult = pairForLock
+          ? await applyEntryTermination({
+              db,
+              masterKey,
+              chainId: profile.chainId,
+              sshExec: opts?.sshExec,
+            })
+          : { mode: "exit_only" as const, changed: false, restartedUnits: [] as string[] };
+        return { ...exitResult, entryTermination: entryResult };
       });
 
     if (sync) {

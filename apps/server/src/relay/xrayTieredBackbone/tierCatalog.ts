@@ -68,6 +68,9 @@ export function backbonePurposesForMode(mode: EffectiveBackboneNetworkMode): Set
     "bb_active_probe_socks",
     "bb_ru_hub_socks",
     "bb_xray_api_in",
+    "bb_chain_socks",
+    "bb_chain_dial_local",
+    "bb_chain_gw",
   ];
   for (const p of always) purposes.add(p);
 

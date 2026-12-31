@@ -27,6 +27,12 @@ import {
   backboneVlessUuidFromSyncKey,
 } from "./vlessUuid";
 import { mergeXrayOnChainObservabilityLog } from "../../observability/onChainLogConfig";
+import {
+  entryForwardInboundTagsForPlan,
+  ratholeServicesForEntryForwards,
+  chainGatewayUuidFromSyncKey,
+  type EntryTerminationPlan,
+} from "../relayEntryTermination";
 
 type Json = Record<string, unknown>;
 
@@ -39,6 +45,7 @@ type BackboneRenderOpts = {
   activeTier?: BackboneTierId;
   effectiveBackboneMode?: EffectiveBackboneNetworkMode;
   freeTlsTiersEnabled?: boolean;
+  terminationPlan?: EntryTerminationPlan;
 };
 
 function resolveBackboneLadder(
@@ -372,8 +379,33 @@ export function renderEntryBackboneXray(
     tierOutbounds.push(tier6CdnOutbound(cdnCf, backboneTier6CdnVlessUuid(secrets), secrets));
   }
 
+  const plan = opts.terminationPlan;
+  const forwardServices = plan
+    ? ratholeServicesForEntryForwards(services, plan)
+    : services;
+  const chainSocksPort = layout.chainSocksPort;
+  const chainDialLocalPort = layout.chainDialLocalPort;
+  const chainGwPort = layout.chainGwPort;
+  const chainEarly =
+    plan?.early === true && chainSocksPort != null && chainDialLocalPort != null && chainGwPort != null;
+
+  const chainUuid = chainEarly ? chainGatewayUuidFromSyncKey(secrets.subscriptionSyncKey) : null;
+  const chainOutbounds: Json[] =
+    chainEarly && chainUuid
+      ? [
+          vlessFlatOutbound({
+            tag: "chain-link-out",
+            address: "127.0.0.1",
+            port: chainDialLocalPort!,
+            id: chainUuid,
+            streamSettings: { network: "tcp", security: "none" },
+          }),
+        ]
+      : [];
+
   const outbounds: Json[] = [
     ...tierOutbounds,
+    ...chainOutbounds,
     freedomAllowAll("direct"),
     { tag: "block", protocol: "blackhole", settings: {} },
   ];
@@ -396,6 +428,13 @@ export function renderEntryBackboneXray(
   });
 
   const routingRules: Json[] = [{ type: "field", inboundTag: ["api-in"], outboundTag: "api" }];
+  if (chainEarly) {
+    routingRules.push({
+      type: "field",
+      inboundTag: ["chain-socks-in"],
+      outboundTag: "chain-link-out",
+    });
+  }
   for (const tier of probeTiers) {
     const ruleTag = probeRuleTag(tier);
     const inbound = probeInboundTag(tier);
@@ -484,7 +523,31 @@ export function renderEntryBackboneXray(
         settings: { auth: "noauth", udp: true },
       },
       ...probeInbounds,
-      ...entryForwardInbounds(services),
+      ...(chainEarly
+        ? [
+            {
+              tag: "chain-socks-in",
+              listen: "127.0.0.1",
+              port: chainSocksPort,
+              protocol: "socks",
+              settings: { auth: "noauth", udp: true },
+            },
+            {
+              tag: "chain-dial-in",
+              listen: "127.0.0.1",
+              port: chainDialLocalPort,
+              protocol: "dokodemo-door",
+              settings: {
+                network: "tcp,udp",
+                address: "127.0.0.1",
+                port: chainGwPort,
+                followRedirect: false,
+              },
+              sniffing: { enabled: true, destOverride: ["http", "tls"], routeOnly: true },
+            },
+          ]
+        : []),
+      ...entryForwardInbounds(forwardServices),
     ],
     outbounds,
     routing: {
@@ -503,6 +566,7 @@ export function renderExitBackboneXray(
   opts: Omit<BackboneRenderOpts, "activeTier">,
 ): string {
   const layout = backboneLayout(ctx);
+  const chainGwPort = layout.chainGwPort;
   const entryIp = config.entryAddresses.ipv4;
   const uuid = backboneVlessUuidFromSyncKey(secrets.subscriptionSyncKey);
   const ruExitUuid = backboneRuExitVlessUuidFromSyncKey(secrets.subscriptionSyncKey);
@@ -642,13 +706,16 @@ export function renderExitBackboneXray(
   ];
   const tier5BridgeTag = TIER5_REVERSE_BRIDGE_INBOUND_TAG;
 
-  const localOutbounds: Json[] = services.map((svc) =>
-    freedomLoopbackRedirect(
-      `local-${svc.name}`,
-      svc.exitLocalHost ?? "127.0.0.1",
-      svc.exitLocalPort,
+  const localOutbounds: Json[] = [
+    ...services.map((svc) =>
+      freedomLoopbackRedirect(
+        `local-${svc.name}`,
+        svc.exitLocalHost ?? "127.0.0.1",
+        svc.exitLocalPort,
+      ),
     ),
-  );
+    ...(chainGwPort != null ? [freedomLoopbackRedirect("local-chain-gw", "127.0.0.1", chainGwPort)] : []),
+  ];
 
   const tier5ReverseDialOutbounds: Json[] =
     tier5Enabled && reality
@@ -694,6 +761,27 @@ export function renderExitBackboneXray(
         })
       : null;
 
+  const chainGwRules: Json[] =
+    chainGwPort != null
+      ? backboneInboundTags.map((inbound) =>
+          exitSidecarForwardRoutingRule({
+            inboundTag: [inbound],
+            port: chainGwPort,
+            outboundTag: "local-chain-gw",
+          }),
+        )
+      : [];
+  const tier5ChainGwRules: Json[] =
+    tier5Enabled && chainGwPort != null
+      ? [
+          exitSidecarForwardRoutingRule({
+            inboundTag: [tier5BridgeTag],
+            port: chainGwPort,
+            outboundTag: "local-chain-gw",
+          }),
+        ]
+      : [];
+
   const forwardPortRules = services.map((svc) =>
     exitSidecarForwardRoutingRule({
       inboundTag: backboneInboundTags,
@@ -727,6 +815,8 @@ export function renderExitBackboneXray(
           },
         ]
       : []),
+    ...tier5ChainGwRules,
+    ...chainGwRules,
     ...tier5ForwardPortRules,
     ...forwardPortRules,
     ...(tier5Enabled
@@ -777,13 +867,17 @@ export function renderBackboneLadderFile(
   ladderOpts: { tier2Enabled: boolean; freeTlsTiersEnabled?: boolean },
   services?: RatholeServiceDef[],
   effectiveBackboneMode?: EffectiveBackboneNetworkMode,
+  terminationPlan?: EntryTerminationPlan,
 ): string {
   const servicesList = services ?? config.ratholeServices ?? [];
   const ladder =
     effectiveBackboneMode != null
       ? buildBackboneLadderForMode(config, effectiveBackboneMode, ladderOpts)
       : buildDefaultBackboneLadder(config, ladderOpts);
-  return serializeBackboneLadder(ladder, entryForwardInboundTags(servicesList));
+  const fwdTags = terminationPlan
+    ? entryForwardInboundTagsForPlan(servicesList, terminationPlan)
+    : entryForwardInboundTags(servicesList);
+  return serializeBackboneLadder(ladder, fwdTags);
 }
 
 export function renderExitTier2NginxVhost(

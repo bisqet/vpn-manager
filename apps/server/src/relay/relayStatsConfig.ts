@@ -13,6 +13,15 @@ export const RELAY_STATS_PORTS = {
   singboxEntryFastV2ray: 19933,
 } as const;
 
+/** Localhost stats API ports for entry terminator sidecars (early_terminate). */
+export const RELAY_ENTRY_STATS_PORTS = {
+  hy2: 20101,
+  hy2b: 20102,
+  tuic: 20103,
+  vision: 20104,
+  xray: 20105,
+} as const;
+
 /** Derive a deterministic localhost stats API port for an xray-cdn instance from its listen port. */
 export function xrayCdnStatsPort(listenPort: number): number {
   const candidate = listenPort + 1000;

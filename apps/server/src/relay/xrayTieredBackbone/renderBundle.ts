@@ -32,12 +32,26 @@ import { renderXrayTieredExitSystemdUnits, renderXrayTieredSystemdUnits } from "
 import { resolveTier2TlsPlan, userSuppliedCustomTier2Domain } from "./tier2Domain";
 import { renderTier2CertProvisionScript } from "./tier2CertApply";
 import { relayUsesPinnedXray, relayXrayBinFor } from "../relayXrayBinary";
+import type { EntryTerminationPlan } from "../relayEntryTermination";
+import { compileExitGatewayRouting, type CompiledChainRouting } from "../chainRoutingCompile";
+import {
+  exitChainGatewayConfigPath,
+  renderExitChainGatewayConfig,
+  renderExitChainGatewaySystemdUnit,
+} from "../relayExitChainGateway";
+import { renderEntrySidecarAuthFiles } from "../relayEntrySidecarRender";
 
 export function renderXrayTieredEntryFiles(
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
   ctx: RelayRenderContext,
-  opts?: { persistedActiveTier?: string | null; effectiveBackboneMode?: EffectiveBackboneNetworkMode },
+  opts?: {
+    persistedActiveTier?: string | null;
+    effectiveBackboneMode?: EffectiveBackboneNetworkMode;
+    terminationPlan?: EntryTerminationPlan;
+    chainRouting?: CompiledChainRouting;
+    subscribers?: import("../relaySidecarAuth").SidecarSubscriber[];
+  },
 ): Record<string, string> {
   const layout = backboneLayout(ctx);
   const synced = isIsolatedRelayPair(config) ? configWithSyncedRatholePorts(ctx, config) : config;
@@ -62,7 +76,14 @@ export function renderXrayTieredEntryFiles(
     isTieredIsolatedPair(synced) && ladderTls.freeTlsTiersEnabled && tier2Plan ? tier2Plan : null;
   const xrayBin = relayXrayBinFor(synced);
   const pinnedXray = relayUsesPinnedXray(synced);
-  const ladderJson = renderBackboneLadderFile(synced, ladderOpts, services, effectiveMode);
+  const terminationPlan = opts?.terminationPlan;
+  const ladderJson = renderBackboneLadderFile(
+    synced,
+    ladderOpts,
+    services,
+    effectiveMode,
+    terminationPlan,
+  );
   const ladderDoc = parseBackboneLadderDoc(ladderJson);
   const activeTier = resolveRenderedActiveTier(ladder, opts);
 
@@ -73,6 +94,7 @@ export function renderXrayTieredEntryFiles(
       activeTier,
       effectiveBackboneMode: effectiveMode,
       freeTlsTiersEnabled: ladderTls.freeTlsTiersEnabled,
+      terminationPlan,
     }),
     [layout.xrayActiveRoutingPath]: renderBackboneActiveRoutingJson(activeTier, ladderDoc),
     [layout.udpBridgePath]: renderBackboneUdpBridgeJson(synced, secrets, ctx),
@@ -84,6 +106,19 @@ export function renderXrayTieredEntryFiles(
     [`${layout.stateDir}/.keep`]: "",
     ...renderXrayTieredSystemdUnits(ctx, { xrayBin, pinnedXray }),
   };
+  if (terminationPlan?.early && opts?.chainRouting && opts.subscribers) {
+    Object.assign(
+      files,
+      renderEntrySidecarAuthFiles({
+        config: synced,
+        secrets,
+        subscribers: opts.subscribers,
+        ctx,
+        chainRouting: opts.chainRouting,
+        plan: terminationPlan,
+      }),
+    );
+  }
   return files;
 }
 
@@ -91,7 +126,11 @@ export function renderXrayTieredExitFiles(
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
   ctx: RelayRenderContext,
-  opts?: { effectiveBackboneMode?: EffectiveBackboneNetworkMode },
+  opts?: {
+    effectiveBackboneMode?: EffectiveBackboneNetworkMode;
+    terminationPlan?: EntryTerminationPlan;
+    chainRouting?: CompiledChainRouting;
+  },
 ): Record<string, string> {
   const layout = backboneLayout(ctx);
   const synced = isIsolatedRelayPair(config) ? configWithSyncedRatholePorts(ctx, config) : config;
@@ -141,5 +180,18 @@ export function renderXrayTieredExitFiles(
   }
 
   Object.assign(files, renderXrayTieredExitSystemdUnits(ctx, xrayBin));
+  const terminationPlan = opts?.terminationPlan;
+  if (terminationPlan?.early && opts?.chainRouting) {
+    const gatewayRouting = compileExitGatewayRouting(opts.chainRouting);
+    files[exitChainGatewayConfigPath(ctx)] = renderExitChainGatewayConfig({
+      syncKey: secrets.subscriptionSyncKey,
+      ctx,
+      gatewayRouting,
+    });
+    files[`/etc/systemd/system/${ctx.exit.systemd.exitChainGw}`] = renderExitChainGatewaySystemdUnit(
+      ctx,
+      xrayBin,
+    );
+  }
   return files;
 }

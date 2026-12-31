@@ -157,6 +157,33 @@ async function main() {
     sshExec,
   });
 
+  const entryHopRp = db
+    .query<{ id: number }, [number]>(
+      `SELECT rp.id
+       FROM routing_profiles rp
+       JOIN chain_hops ch ON ch.id = rp.chain_hop_id AND ch.position = 0
+       JOIN relay_pairs p ON p.id = ?
+       JOIN chain_hops he ON he.chain_id = ch.chain_id AND he.position = 0 AND he.vpn_profile_id = p.entry_profile_id
+       LIMIT 1`,
+    )
+    .get(pairId);
+  if (entryHopRp) {
+    const patch = await api(`/routing/${entryHopRp.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ terminationMode: "early_terminate", defaultAction: "use_chain", rules: [] }),
+    });
+    if (!patch.res.ok) throw new Error(`patch early_terminate: ${patch.text}`);
+    const applyRouting = await api(`/routing/${entryHopRp.id}/apply?sync=1`, { method: "POST" });
+    if (!applyRouting.res.ok) throw new Error(`apply routing early_terminate: ${applyRouting.text}`);
+    await applyRelayPair({
+      db,
+      masterKey: env.masterKey,
+      relayPairId: pairId,
+      sshExec,
+    });
+  }
+
   let entrySyncErr = "";
   for (let attempt = 0; attempt < 90; attempt++) {
     const sync = await sshExec({

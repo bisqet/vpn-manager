@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { randomInt } from "node:crypto";
-import { RELAY_STATS_PORTS } from "./relayStatsConfig";
+import { RELAY_ENTRY_STATS_PORTS, RELAY_STATS_PORTS } from "./relayStatsConfig";
 import {
   backboneLinkKey,
   backboneNamespace,
@@ -113,6 +113,15 @@ export const CLIENT_PORT_SPECS: PortPurposeSpec[] = [
     category: "client",
     optional: true,
   },
+  {
+    purpose: "entry_selfsteal_caddy",
+    protocol: "tcp",
+    bindScope: "loopback",
+    basePort: 39_100,
+    side: "entry",
+    category: "client",
+    optional: true,
+  },
 ];
 
 export const BACKBONE_PORT_SPECS: PortPurposeSpec[] = [
@@ -171,6 +180,33 @@ export const BACKBONE_PORT_SPECS: PortPurposeSpec[] = [
     }),
   ),
   { purpose: "bb_ru_hub_socks", protocol: "tcp", bindScope: "loopback", basePort: 10_900, side: "exit", category: "backbone" },
+  {
+    purpose: "bb_chain_socks",
+    protocol: "tcp",
+    bindScope: "loopback",
+    basePort: 11_600,
+    side: "entry",
+    category: "backbone",
+    optional: true,
+  },
+  {
+    purpose: "bb_chain_dial_local",
+    protocol: "tcp",
+    bindScope: "loopback",
+    basePort: 11_650,
+    side: "entry",
+    category: "backbone",
+    optional: true,
+  },
+  {
+    purpose: "bb_chain_gw",
+    protocol: "tcp",
+    bindScope: "loopback",
+    basePort: 11_700,
+    side: "exit",
+    category: "backbone",
+    optional: true,
+  },
 ];
 
 const STATS_BASE = 20_000;
@@ -187,8 +223,27 @@ function statsPortSpecs(): PortPurposeSpec[] {
   }));
 }
 
+const ENTRY_STATS_BASE = 20_100;
+
+function entryStatsPortSpecs(): PortPurposeSpec[] {
+  return Object.keys(RELAY_ENTRY_STATS_PORTS).map((key, index) => ({
+    purpose: `stats_entry_${key}`,
+    protocol: "tcp" as const,
+    bindScope: "loopback" as const,
+    basePort: ENTRY_STATS_BASE + index,
+    side: "entry" as const,
+    category: "stats" as const,
+    optional: true,
+  }));
+}
+
 const PURPOSE_BY_NAME = new Map<string, PortPurposeSpec>();
-for (const spec of [...CLIENT_PORT_SPECS, ...BACKBONE_PORT_SPECS, ...statsPortSpecs()]) {
+for (const spec of [
+  ...CLIENT_PORT_SPECS,
+  ...BACKBONE_PORT_SPECS,
+  ...statsPortSpecs(),
+  ...entryStatsPortSpecs(),
+]) {
   PURPOSE_BY_NAME.set(spec.purpose, spec);
 }
 
@@ -435,6 +490,7 @@ function backfillMissingPortsForPair(db: Database, input: AllocatePortsForPairIn
     ...CLIENT_PORT_SPECS.filter((s) => !s.optional || !optionalPurposes.has(s.purpose)),
     ...BACKBONE_PORT_SPECS.filter((s) => allowedBackbone.has(s.purpose)),
     ...statsPortSpecs(),
+    ...entryStatsPortSpecs(),
   ];
 
   const insert = db.query<
@@ -542,6 +598,7 @@ export function allocatePortsForPair(db: Database, input: AllocatePortsForPairIn
     ...CLIENT_PORT_SPECS.filter((s) => !s.optional || !optionalPurposes.has(s.purpose)),
     ...BACKBONE_PORT_SPECS.filter((s) => allowedBackbone.has(s.purpose)),
     ...statsPortSpecs(),
+    ...entryStatsPortSpecs(),
   ];
 
   const insert = db.query<

@@ -42,6 +42,9 @@ export type BackboneLayout = {
   activeProbePort: number;
   tierProbePorts: Partial<Record<1 | 2 | 3 | 4 | 5 | 6 | 7 | 8, number>>;
   ruHubSocksPort: number;
+  chainSocksPort: number | undefined;
+  chainDialLocalPort: number | undefined;
+  chainGwPort: number | undefined;
   xrayApiServer: string;
   tier5ReverseDomain: string;
   backboneUnit: string;
@@ -96,6 +99,9 @@ export function backboneLayout(ctx: RelayRenderContext): BackboneLayout {
         .filter(([, port]) => port != null),
     ) as Partial<Record<1 | 2 | 3 | 4 | 5 | 6 | 7 | 8, number>>,
     ruHubSocksPort: portOnSide(ctx, "exit", "bb_ru_hub_socks"),
+    chainSocksPort: portOnSideOptional(ctx, "entry", "bb_chain_socks"),
+    chainDialLocalPort: portOnSideOptional(ctx, "entry", "bb_chain_dial_local"),
+    chainGwPort: portOnSideOptional(ctx, "exit", "bb_chain_gw"),
     xrayApiServer: backboneXrayApiServer(ctx),
     tier5ReverseDomain: tier5InternalDomain(ctx),
     backboneUnit: ctx.entry.systemd.backbone,

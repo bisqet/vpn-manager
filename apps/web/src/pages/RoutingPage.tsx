@@ -539,10 +539,11 @@ export default function RoutingPage() {
                       <span>
                         <strong>Early termination — decrypt on this hop</strong>
                         <span style={terminationHintStyle}>
-                          This hop decrypts client traffic locally so block and direct exit from this
-                          server with lowest latency, while use chain continues to the next hop. Stage 2
-                          entry-sidecar deployment is in progress; until then, server-side enforcement
-                          for block/direct still runs on the exit when you Apply to servers.
+                          This hop decrypts client traffic locally. Block is rejected here, direct exits
+                          from this server with lowest latency, and use chain continues to the next hop
+                          through the backbone, where the exit applies its own rules. AmneziaWG and
+                          CDN-bypass profiles are not decrypted on this hop; their entry-hop rules stay
+                          enforced on the exit (direct via reverse tunnel).
                         </span>
                       </span>
                     </label>
@@ -560,10 +561,7 @@ export default function RoutingPage() {
                     </div>
                   ) : null}
                   {terminationMode === "early_terminate" && hopNetworkEnvironment === "free" ? (
-                    <p style={helperTextStyle}>
-                      Early termination decrypts traffic on this hop. Server-side apply on exit still
-                      applies until Stage 2 lands.
-                    </p>
+                    <p style={helperTextStyle}>Early termination decrypts traffic on this hop.</p>
                   ) : null}
                 </fieldset>
               ) : null}

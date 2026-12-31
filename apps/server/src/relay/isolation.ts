@@ -65,6 +65,13 @@ export type IsolatedPaths = {
     sidecarSelfsteal: string;
     sidecarXrayExit: string;
     backboneXrayExit: string;
+    entrySidecarHy2: string;
+    entrySidecarHy2b: string;
+    entrySidecarTuic: string;
+    entrySidecarVision: string;
+    entrySidecarXray: string;
+    entrySidecarSelfsteal: string;
+    exitChainGw: string;
   };
 };
 
@@ -117,6 +124,13 @@ export function resolveIsolatedPaths(
       sidecarSelfsteal: `test-selfsteal-caddy-${pairNs}.service`,
       sidecarXrayExit: `test-xray-exit-${pairNs}.service`,
       backboneXrayExit: `vpn-backbone-xray-exit-${bbNs}.service`,
+      entrySidecarHy2: `entry-hy2-${pairNs}.service`,
+      entrySidecarHy2b: `entry-hy2-b-${pairNs}.service`,
+      entrySidecarTuic: `entry-tuic-${pairNs}.service`,
+      entrySidecarVision: `entry-vless-vision-${pairNs}.service`,
+      entrySidecarXray: `entry-xray-${pairNs}.service`,
+      entrySidecarSelfsteal: `entry-selfsteal-caddy-${pairNs}.service`,
+      exitChainGw: `exit-chain-gw-${pairNs}.service`,
     },
   };
 }
