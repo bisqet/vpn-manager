@@ -689,6 +689,28 @@ function shellQuoteSingle(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
+export function parseSidecarReloadScriptMarkers(stdout: string): {
+  restartedUnits: string[];
+  skippedUnits: string[];
+} {
+  const restartedUnits: string[] = [];
+  const skippedUnits: string[] = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const restarted = /^RESTARTED (.+)$/.exec(trimmed);
+    if (restarted) {
+      restartedUnits.push(restarted[1]!);
+      continue;
+    }
+    const skipped = /^SKIPPED_MISSING (.+)$/.exec(trimmed);
+    if (skipped) {
+      skippedUnits.push(skipped[1]!);
+    }
+  }
+  return { restartedUnits, skippedUnits };
+}
+
 export function renderSidecarReloadScript(opts?: {
   includeVision?: boolean;
   includeExitXray?: boolean;
@@ -714,10 +736,13 @@ exit 0
         return `if systemctl cat ${unitQ} >/dev/null 2>&1; then
   if systemctl try-reload-or-restart ${unitQ} || systemctl restart ${unitQ}; then
     printf '%s\\n' ${shaQ} > ${stampQ}
+    echo "RESTARTED ${target.unit}"
   else
     echo "systemctl reload failed for ${target.unit}" >&2
     exit 1
   fi
+else
+  echo "SKIPPED_MISSING ${target.unit}"
 fi`;
       })
       .join("\n");

@@ -82,6 +82,7 @@ import {
   renderPanelNginxWithTls,
   renderResolvePanelTlsScript,
   renderReadRemoteStagedCommitScript,
+  RELAY_RUNTIME_OPT_PRESERVED,
   renderStageCodeFromArchiveScript,
 } from "./panelTransferScripts";
 import { getVpnProfileRow, resolveProfileSshConnection } from "./profileSshConn";
@@ -786,6 +787,7 @@ const STAGE_ARCHIVE_TAR_EXCLUDES = [
   "*.db-journal",
   "*.tsbuildinfo",
   ".cursor/debug-*.log",
+  ...RELAY_RUNTIME_OPT_PRESERVED.map((entry) => `./${entry}`),
 ];
 
 export type RemotePanelCommitShaRead =

@@ -50,22 +50,27 @@ describe("panelTransferScripts", () => {
     expect(script).toContain("bun --cwd apps/web build");
   });
 
-  test("relay runtime preserve shell stashes and restores sidecars and geo", () => {
+  test("relay runtime preserve shell stashes and restores sidecars, geo, and test-*", () => {
     const stash = renderRelayRuntimeDirsPreserveBeforeWipeShell();
     const restore = renderRelayRuntimeDirsRestoreAfterStageShell();
     for (const sub of RELAY_RUNTIME_OPT_SUBDIRS) {
       expect(stash).toContain(`relay_runtime_stash ${sub}`);
-      expect(stash).toContain(`"/opt/vpn-manager/$name"`);
+      expect(stash).toContain('"$VM_ROOT/$name"');
       expect(restore).toContain("relay_runtime_restore_all");
     }
-    expect(stash).toContain("trap relay_runtime_restore_all EXIT");
+    expect(stash).toContain("relay_runtime_stash_test_glob");
+    expect(stash).toContain('mktemp -d "$VM_PARENT/.vpn-manager-preserve.XXXXXX"');
+    expect(stash).toContain("mv -T");
+    expect(stash.indexOf("trap relay_runtime_restore_all EXIT")).toBeLessThan(
+      stash.indexOf("relay_runtime_stash sidecars"),
+    );
     expect(restore).toContain("trap - EXIT");
   });
 
   test("renderStageCodeFromArchiveScript preserves relay runtime dirs across wipe and tar", () => {
     const script = renderStageCodeFromArchiveScript("/tmp/code.tar.gz", "abc123");
     const tarIdx = script.indexOf("tar -xzf");
-    const findIdx = script.indexOf("find /opt/vpn-manager -mindepth 1");
+    const findIdx = script.indexOf('find "$VM_ROOT" -mindepth 1');
     const stashIdx = script.indexOf("relay_runtime_stash sidecars");
     const restoreAfterTarIdx = script.indexOf("relay_runtime_restore_all\ntrap - EXIT");
     expect(stashIdx).toBeGreaterThan(-1);

@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { buildProfileSshTarget } from "../vpn/mgmtTunnelTransport";
 import type { SshExecFn } from "../vpn/sshExec";
-import { renderSidecarReloadScript } from "./relaySidecarAuth";
+import { parseSidecarReloadScriptMarkers, renderSidecarReloadScript } from "./relaySidecarAuth";
 import {
   buildExitSidecarConfigUploadFiles,
   exitSidecarAppliedStampPath,
@@ -130,6 +130,56 @@ describe("relayRoutingExitApply", () => {
       [tuicPath]: tuicSha,
       [missingPath]: null,
     });
+  });
+
+  test("parseSidecarReloadScriptMarkers splits restarted and skipped units", () => {
+    const parsed = parseSidecarReloadScriptMarkers(
+      "noise\nRESTARTED test-hy2.service\nSKIPPED_MISSING test-tuic.service\n",
+    );
+    expect(parsed.restartedUnits).toEqual(["test-hy2.service"]);
+    expect(parsed.skippedUnits).toEqual(["test-tuic.service"]);
+  });
+
+  test("renderSidecarReloadScript reloadTargets emits restart/skip markers under mocked systemctl", () => {
+    const runDir = mkdtempSync(join(tmpdir(), "reload-script-"));
+    const presentConfig = join(runDir, "present.yaml");
+    const missingConfig = join(runDir, "missing.json");
+    writeFileSync(presentConfig, "present\n");
+    try {
+      const script = renderSidecarReloadScript({
+        reloadTargets: [
+          {
+            unit: "present.service",
+            configPath: presentConfig,
+            configSha256: "abc",
+          },
+          {
+            unit: "missing.service",
+            configPath: missingConfig,
+            configSha256: "def",
+          },
+        ],
+      });
+      expect(script).toContain("RESTARTED present.service");
+      expect(script).toContain("SKIPPED_MISSING missing.service");
+      const wrapper = `systemctl() {
+  if [ "$1" = "cat" ]; then
+    case "$2" in
+      'present.service') return 0 ;;
+      *) return 1 ;;
+    esac
+  fi
+  return 0
+}
+${script.replace("#!/bin/bash\n", "")}`;
+      const r = spawnSync("bash", ["-c", wrapper], { encoding: "utf8" });
+      expect(r.status).toBe(0);
+      const parsed = parseSidecarReloadScriptMarkers(r.stdout);
+      expect(parsed.restartedUnits).toEqual(["present.service"]);
+      expect(parsed.skippedUnits).toEqual(["missing.service"]);
+    } finally {
+      rmSync(runDir, { recursive: true, force: true });
+    }
   });
 
   test("renderSidecarReloadScript with reloadTargets writes stamp and does not swallow systemctl failures", () => {

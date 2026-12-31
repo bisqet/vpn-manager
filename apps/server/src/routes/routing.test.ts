@@ -483,6 +483,7 @@ describe("routingRoutes", () => {
       ok: true,
       appliedTo: "subscriptions_and_exit_sidecars",
       reloadedUnits: [],
+      skippedUnits: [],
     });
     const app = createApp(db, env);
     const res = await app.request(`/api/routing/apply-jobs/${jobId}`, { headers: authHeaders() });

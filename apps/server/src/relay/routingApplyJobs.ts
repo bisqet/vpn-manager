@@ -10,6 +10,7 @@ export type RoutingApplyJob = {
   finishedAt?: string;
   appliedTo?: "subscriptions_only" | "subscriptions_and_exit_sidecars";
   restartedUnits?: string[];
+  skippedUnits?: string[];
   error?: string;
 };
 
@@ -47,6 +48,7 @@ export function finishRoutingApplyJob(id: string, result: RoutingExitApplyResult
   job.appliedTo = result.appliedTo;
   if (result.appliedTo === "subscriptions_and_exit_sidecars") {
     job.restartedUnits = result.reloadedUnits;
+    job.skippedUnits = result.skippedUnits;
   }
 }
 
