@@ -11,6 +11,16 @@ import { buildRelayRenderContext } from "../relayRenderContext";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "../renderRelayBundle";
 import { buildExitRelayApplyPhases } from "../applyPhases";
 import {
+  entryRestartUnitsForChangedPaths,
+  exitRestartUnitsForChangedPaths,
+} from "../relayApplyPaths";
+import { buildRelayRollbackScript } from "../relayRollback";
+import { needsSidecarCertPin, renderSidecarCertPinScript } from "../sidecarCertPin";
+import {
+  renderIsolatedBackboneTlsProvisionScript,
+} from "../xrayTieredBackbone/isolatedBackboneTls";
+import { resolveTier2TlsPlan } from "../xrayTieredBackbone/tier2Domain";
+import {
   allocatePortsForPair,
   planPortsForPair,
   releasePortsForPair,
@@ -231,22 +241,65 @@ export async function buildConversionDryRun(opts: {
     desiredPaths: new Set(Object.keys(exitFiles)),
   });
   const exitPhaseScripts = exitPhases.map((p) => p.script);
+  const exitChangedPaths = new Set(Object.keys(exitFiles));
+  const stageAuxScripts: string[] = [...exitPhaseScripts];
+  const tier2Plan = resolveTier2TlsPlan(renderConfig, renderCtx);
+  if (tier2Plan) {
+    stageAuxScripts.push(
+      renderIsolatedBackboneTlsProvisionScript(tier2Plan, renderConfig, renderCtx, {
+        effectiveBackboneMode: resolvePairEffectiveBackboneMode(
+          opts.db,
+          opts.row.entry_profile_id,
+          opts.row.exit_profile_id,
+          renderConfig,
+        ),
+      }),
+    );
+  }
+  if (needsSidecarCertPin(renderConfig)) {
+    stageAuxScripts.push(renderSidecarCertPinScript(renderConfig, renderCtx, secrets));
+  }
+  stageAuxScripts.push(
+    buildRelayRollbackScript("dry-run", "exit", renderConfig, secrets, {
+      changedPaths: exitChangedPaths,
+      xrayTieredBackbone: usesXrayTieredBackbone(renderConfig),
+      renderCtx,
+      conversionParallelStage: true,
+    }),
+  );
 
   const nginxTouched =
     exitApplyPlanTouchesNginx(Object.keys(exitFiles)) ||
-    conversionStageScriptsTouchNginx(exitPhaseScripts) ||
+    conversionStageScriptsTouchNginx(stageAuxScripts) ||
     Object.keys(exitFiles).some((p) => p.includes("nginx") && p.endsWith(".conf"));
+
+  const entryChangedPaths = new Set(Object.keys(entryFiles));
+  const unitsToStart = {
+    entry: entryRestartUnitsForChangedPaths(entryChangedPaths, renderCtx).sort(),
+    exit: exitRestartUnitsForChangedPaths(exitChangedPaths, {
+      xrayTieredBackbone: usesXrayTieredBackbone(renderConfig),
+      renderCtx,
+      config: renderConfig,
+    }).sort(),
+  };
 
   const subs = listRelaySubscriberDetailRows(opts.db, opts.row.id);
   const entryRouting = loadChainRoutingForRelayPair(opts.db, opts.row.id).entry;
   const subscriptionLinks: { subscriberId: number; links: string[] }[] = [];
-  const legacySubConfig = config;
+  const subscriptionPreviewConfig: RelayPairConfig = {
+    ...renderConfig,
+    allocatedPorts: allocated,
+    legacyConversion: {
+      ...nextConfig.legacyConversion!,
+      state: "switched",
+    },
+  };
   for (const sub of subs) {
     const built = enrichRelaySubscriberArtifacts(
-      legacySubConfig,
+      subscriptionPreviewConfig,
       secrets,
       { displayName: sub.display_name, token: sub.token },
-      buildRelaySubscriberArtifacts(legacySubConfig, secrets, {
+      buildRelaySubscriberArtifacts(subscriptionPreviewConfig, secrets, {
         displayName: sub.display_name,
         token: sub.token,
         entryRouting,
@@ -272,6 +325,7 @@ export async function buildConversionDryRun(opts: {
       exitWouldWrite: Object.keys(exitFiles).sort(),
     },
     exitNginxWouldChange: nginxTouched,
+    unitsToStart,
     legacyUnitsPreserved: {
       entry: [...LEGACY_CONVERSION_ENTRY_UNITS],
       exit: [...LEGACY_CONVERSION_EXIT_UNITS],
@@ -543,9 +597,9 @@ export async function rollbackConversion(opts: {
   }
 
   const legacyConfig = relayPairConfigSchema.parse(conv.legacySnapshot);
-  const secrets = await decryptRelaySecrets(opts.masterKey, opts.row.secrets_ciphertext, opts.row.secrets_nonce);
 
   if (conv.state === "switched" || conv.state === "done") {
+    const secrets = await decryptRelaySecrets(opts.masterKey, opts.row.secrets_ciphertext, opts.row.secrets_nonce);
     const subs = listRelaySubscriberDetailRows(opts.db, opts.row.id);
     for (const sub of subs) {
       refreshRelaySubscriberArtifactsInDb({

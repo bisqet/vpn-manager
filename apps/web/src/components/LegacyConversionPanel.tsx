@@ -153,7 +153,7 @@ export function LegacyConversionPanel({ relayPairId, legacyEligible, onUpdated }
         <button type="button" disabled={busy || state !== "switched"} onClick={() => cleanup.mutate(true)}>
           Cleanup (force)
         </button>
-        <button type="button" disabled={busy || !state || state === "done"} onClick={() => rollback.mutate()}>
+        <button type="button" disabled={busy || !state} onClick={() => rollback.mutate()}>
           Rollback
         </button>
       </div>

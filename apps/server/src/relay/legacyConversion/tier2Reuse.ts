@@ -81,10 +81,11 @@ export function remoteScriptTouchesNginx(script: string): boolean {
   const lowered = script.toLowerCase();
   return (
     /certbot|letsencrypt|acme\.sh/.test(lowered) ||
-    /systemctl\s+(reload|restart)\s+nginx/.test(lowered) ||
-    /nginx\s+-t/.test(lowered) ||
-    /\/etc\/nginx\//.test(lowered) ||
-    /vpn-manager-acme/.test(lowered)
+    /systemctl\s+(reload|restart|start|enable)\s+nginx/.test(lowered) ||
+    (/\bnginx\s+-t\b/.test(lowered) && /systemctl\s+reload\s+nginx/.test(lowered)) ||
+    /vpn-manager-acme/.test(lowered) ||
+    /write_acme_vhost|reload_nginx=1/.test(lowered) ||
+    /cat\s*>[^<\n]*\/etc\/nginx\//.test(lowered)
   );
 }
 
