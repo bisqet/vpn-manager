@@ -17,6 +17,8 @@ import { refreshRelaySubscriberArtifactsInDb } from "../../apps/server/src/relay
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
 import { E2E_DOCKER_SSH_CREDENTIAL } from "./e2eSsh";
 import { e2eRelayConfig } from "./render-fixtures";
+import { allocatePortsForPair } from "../../apps/server/src/relay/portAllocator";
+import { relayPairConfigSchema } from "../../apps/server/src/relay/types";
 
 const ROOT = join(import.meta.dir, "../..");
 
@@ -111,6 +113,18 @@ async function main() {
   if (!pairRes.res.ok) throw new Error(`create pair: ${pairRes.text}`);
   const pairId = (pairRes.json as { relayPair: { id: number } }).relayPair.id;
 
+  const allocatedPorts = allocatePortsForPair(db, {
+    pairId,
+    entryProfileId: entryId,
+    exitProfileId: exitId,
+    shareBackbone: config.shareBackbone !== false,
+  });
+  const configWithPorts = relayPairConfigSchema.parse({ ...config, allocatedPorts });
+  db.query("UPDATE relay_pairs SET config_json = ? WHERE id = ?").run(
+    JSON.stringify(configWithPorts),
+    pairId,
+  );
+
   const token = "22222222-2222-4222-8222-222222222222";
   const subRes = await api(`/relay-pairs/${pairId}/subscribers`, {
     method: "POST",
@@ -162,12 +176,17 @@ async function main() {
       `SELECT rp.id
        FROM routing_profiles rp
        JOIN chain_hops ch ON ch.id = rp.chain_hop_id AND ch.position = 0
-       JOIN relay_pairs p ON p.id = ?
-       JOIN chain_hops he ON he.chain_id = ch.chain_id AND he.position = 0 AND he.vpn_profile_id = p.entry_profile_id
+       WHERE ch.chain_id IN (
+         SELECT h0.chain_id FROM chain_hops h0
+         JOIN relay_pairs p ON p.id = ?
+         WHERE h0.vpn_profile_id = p.entry_profile_id AND h0.position = 0
+         LIMIT 1
+       )
        LIMIT 1`,
     )
     .get(pairId);
   if (entryHopRp) {
+    console.log(`api-harness: enabling early_terminate on routing profile ${entryHopRp.id}`);
     const patch = await api(`/routing/${entryHopRp.id}`, {
       method: "PATCH",
       headers: { "content-type": "application/json" },
