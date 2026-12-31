@@ -5,6 +5,7 @@ import {
 } from "../isolatedRelayFirewall";
 import { backboneLayout } from "../relayBackboneLayout";
 import type { RelayRenderContext } from "../relayRenderContext";
+import { conversionTier2LadderEnabled } from "../legacyConversion/tier2Reuse";
 import type { RelayPairConfig } from "../types";
 import type { EffectiveBackboneNetworkMode } from "../../vpn/networkEnvironment";
 import { buildBackboneLadderForMode } from "./ladder";
@@ -80,9 +81,10 @@ export function backboneTlsLadderOpts(config: RelayPairConfig): {
   const bt = config.backboneTls;
   const available =
     Boolean(plan) && Boolean(bt?.available) && bt?.domain === plan?.domain;
+  const tier2Gate = conversionTier2LadderEnabled(config);
   return {
-    tier2Enabled: available,
-    freeTlsTiersEnabled: available,
+    tier2Enabled: available && tier2Gate,
+    freeTlsTiersEnabled: available && tier2Gate,
   };
 }
 

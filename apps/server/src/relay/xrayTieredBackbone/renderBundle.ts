@@ -1,4 +1,5 @@
 import { DEFAULT_RATHOLE_SERVICES } from "../defaults";
+import { conversionReusesLegacyTier2Vhost } from "../legacyConversion/tier2Reuse";
 import { isIsolatedRelayPair, isTieredIsolatedPair } from "../isolatedRelay";
 import { backboneTlsLadderOpts } from "./isolatedBackboneTls";
 import type { RelayRenderContext } from "../relayRenderContext";
@@ -129,7 +130,7 @@ export function renderXrayTieredExitFiles(
     ),
   };
 
-  if (tier2InLadder && tier2Plan) {
+  if (tier2InLadder && tier2Plan && !conversionReusesLegacyTier2Vhost(synced)) {
     files[layout.tier2NginxConfPath] = renderExitTier2NginxVhost(tier2Plan, ctx);
     if (layout.tier2NginxConfPath.endsWith("/tier2-nginx.conf")) {
       files["/etc/nginx/conf.d/vpn-manager-backbone-tier2.conf"] =

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { cdnFallbackEndpointSchema } from "./cdnFallback/schema";
+import { legacyConversionSchema } from "./legacyConversion/schema";
 
 /** Public addressing for one relay side (entry or exit). */
 export const relayNodeAddressesSchema = z.object({
@@ -213,6 +214,8 @@ export const relayPairConfigSchema = z.object({
   backboneNetworkMode: z.enum(["inherit", "auto", "free", "censored"]).default("inherit").optional(),
   /** Persisted per-pair port plan from {@link allocatePortsForPair} (PR2+ apply consumes this). */
   allocatedPorts: pairAllocatedPortsSchema.optional(),
+  /** Explicit legacy→isolated conversion state machine (operator-driven; never auto-run). */
+  legacyConversion: legacyConversionSchema.optional(),
   /** Last isolated backbone TLS probe on exit (tier2 / free TLS tiers). */
   backboneTls: z
     .object({

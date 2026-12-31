@@ -58,6 +58,7 @@ import { assertRelayApplyHealthOrThrow } from "./healthProbe";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { compensatePanelMutations, type PanelMutationLedgerEntry } from "../xui/panelClientCompensate";
+import { conversionBlocksStandardApply } from "./legacyConversion/helpers";
 import { isTieredIsolatedPair, isolatedSkipsPerPairSubsPipeline, pairStaysLegacyOnApply } from "./isolatedRelay";
 import {
   parseIsolatedBackboneTlsStdout,
@@ -166,6 +167,7 @@ export async function applyRelayPairCore(opts: {
   subscriberApply?: { mutation?: RelaySubscriberMutation };
   force?: boolean;
   allowStopped?: boolean;
+  conversionParallelStage?: boolean;
   sftpUpload?: SftpUploadFn;
 }): Promise<{ backupStamp: string | null; noop?: boolean }> {
   const backboneTlsTracker: BackboneTlsApplyTracker = { persisted: false };
@@ -210,6 +212,7 @@ async function applyRelayPairInner(
     subscriberApply?: { mutation?: RelaySubscriberMutation };
     force?: boolean;
     allowStopped?: boolean;
+    conversionParallelStage?: boolean;
     sftpUpload?: SftpUploadFn;
   },
   backboneTlsTracker: BackboneTlsApplyTracker,
@@ -249,6 +252,11 @@ async function applyRelayPairInner(
   }
 
   const storedConfig = relayPairConfigSchema.parse(JSON.parse(row.config_json) as RelayPairConfig);
+  if (conversionBlocksStandardApply(storedConfig) && !opts.conversionParallelStage) {
+    throw new Error(
+      "relay pair has an in-progress legacy conversion; use POST /api/relay-pairs/:id/convert-to-isolated/stage instead of /apply",
+    );
+  }
   let secrets = effectiveCdnSecrets(
     opts.db,
     storedConfig,
@@ -634,6 +642,7 @@ async function applyRelayPairInner(
   const phaseOpts = {
     config: configForRender,
     renderCtx,
+    conversionParallelStage: opts.conversionParallelStage === true,
     skipSidecarInstall: config.adoption?.skipSidecarInstallScript === true,
     skipExitSubsPipeline,
     dockerE2e,
