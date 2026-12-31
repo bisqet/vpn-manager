@@ -110,8 +110,12 @@ PY
   fi
   touched="$(cat "$meta")"
   rm -f "$meta"
-  backup="$(dirname "$src")/$(basename "$src").vpn-manager.bak.$(date +%s)"
+  backup_dir="\${VPN_MANAGER_NETHEAL_BACKUP_DIR:-/var/lib/vpn-manager/netheal-interfaces-backups}"
+  mkdir -p "$backup_dir"
+  backup="$backup_dir/$(basename "$src").vpn-manager.bak.$(date +%s)"
   cp -a "$src" "$backup"
+  chmod --reference="$src" "$tmp" 2>/dev/null || chmod "$(stat -c '%a' "$src")" "$tmp"
+  chown --reference="$src" "$tmp" 2>/dev/null || chown "$(stat -c '%U:%G' "$src")" "$tmp"
   mv "$tmp" "$src"
   if ! ifquery --list >/dev/null 2>&1; then
     echo "netheal: ifquery --list failed after editing $src; restoring backup" >&2
@@ -119,6 +123,19 @@ PY
     return 1
   fi
   echo "$touched"
+  return 0
+}
+
+should_patch_interfaces_file() {
+  local base="$1"
+  case "$base" in
+    *.vpn-manager.bak.*|*.dpkg-*|*.dpkg-old|*.dpkg-dist|*.dpkg-bak|*.dpkg-new|*.ucf-*|*.save|*.orig|*.rej|*~|*.bak|*.old)
+      return 1
+      ;;
+  esac
+  case "$base" in
+    .*) return 1 ;;
+  esac
   return 0
 }`;
 }
@@ -196,7 +213,7 @@ After=network.target
 
 [Service]
 Type=oneshot
-ExecStart=${CHECK_SCRIPT_PATH}
+ExecStart=/bin/bash ${CHECK_SCRIPT_PATH}
 `;
 }
 
@@ -237,7 +254,7 @@ export function renderHostNethealInstallerScript(
   paths: HostNethealInstallerPaths = defaultHostNethealInstallerPaths(),
 ): string {
   const patchFragment = renderInterfacesPatchShellFragment();
-  const checkBody = renderHostNethealCheckScript().replace(/^#!\/bin\/bash\n/, "");
+  const checkBody = renderHostNethealCheckScript();
   const serviceUnit = renderHostNethealSystemdService();
   const timerUnit = renderHostNethealSystemdTimer();
 
@@ -282,6 +299,7 @@ if [ "$is_ifupdown" -eq 1 ] && command -v ifquery >/dev/null 2>&1; then
   if [ -d "$NETHEAL_INTERFACES_D" ]; then
     for f in "$NETHEAL_INTERFACES_D"/*; do
       [ -f "$f" ] || continue
+      should_patch_interfaces_file "$(basename "$f")" || continue
       maybe_patch_file "$f"
     done
   fi
