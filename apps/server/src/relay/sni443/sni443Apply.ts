@@ -119,9 +119,9 @@ if [ ! -f ${manifest} ]; then
     [ -f "$f" ] || continue
     grep -qE 'listen[[:space:]].*443[[:space:]].*ssl' "$f" || continue
     grep -q "127.0.0.1:${input.httpsBackendPort}" "$f" && continue
-    grep -E 'listen[[:space:]]+((\\[::\\]:443)|443)[[:space:]].*ssl' "$f" | while read -r ln; do
+    while IFS= read -r ln; do
       printf '%s\\t%s\\n' "$f" "$ln" >> ${manifest}
-    done
+    done < <(grep -E 'listen[[:space:]]+((\\[::\\]:443)|443)[[:space:]].*ssl' "$f" || true)
     sed -i 's/listen \\[::\\]:443 ssl/listen [::1]:${input.httpsBackendPort} ssl proxy_protocol/g' "$f"
     sed -i 's/listen 443 ssl/listen 127.0.0.1:${input.httpsBackendPort} ssl proxy_protocol/g' "$f"
     if ! grep -q real_ip_header "$f"; then
