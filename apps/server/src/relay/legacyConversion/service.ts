@@ -3,17 +3,23 @@ import { activeCdnFallback } from "../cdnFallback/schema";
 import { ensureCdnFallbackSecrets } from "../cdnFallback/secrets";
 import { writeRelayPairConfigOnly } from "../cdnFallback/routePersist";
 import {
+  getRelaySubscriberRowById,
   listRelaySubscriberDetailRows,
+  RELAY_SUBSCRIBER_CLASH_FIELD,
   RELAY_SUBSCRIBER_LINKS_FIELD,
+  RELAY_SUBSCRIBER_SINGBOX_FIELD,
+  RELAY_SUBSCRIBER_XRAY_FIELD,
+  RELAY_SUBSCRIBER_AMNEZIA_FIELD,
+  updateRelaySubscriberArtifacts,
 } from "../../db/relaySubscriberSecrets";
 import { decryptRelaySecrets, encryptRelaySecrets } from "../relaySecretsCrypto";
-import { buildRelayRenderContext } from "../relayRenderContext";
-import { renderEntryRelayFiles, renderExitRelayFiles } from "../renderRelayBundle";
 import { buildExitRelayApplyPhases } from "../applyPhases";
 import {
   entryRestartUnitsForChangedPaths,
   exitRestartUnitsForChangedPaths,
+  relayBackupPathsForSide,
 } from "../relayApplyPaths";
+import { buildRelayRenderedDesiredFiles } from "../relayDesiredState";
 import { buildRelayRollbackScript } from "../relayRollback";
 import { needsSidecarCertPin, renderSidecarCertPinScript } from "../sidecarCertPin";
 import {
@@ -220,19 +226,20 @@ export async function buildConversionDryRun(opts: {
 
   let secrets = await decryptRelaySecrets(opts.masterKey, opts.row.secrets_ciphertext, opts.row.secrets_nonce);
   secrets = ensureCdnFallbackSecrets(secrets).secrets;
-  const renderCtx = buildRelayRenderContext({
-    pairId: opts.row.id,
-    entryProfileId: opts.row.entry_profile_id,
-    exitProfileId: opts.row.exit_profile_id,
+  const rendered = await buildRelayRenderedDesiredFiles({
+    db: opts.db,
+    relayPairId: opts.row.id,
     config: renderConfig,
+    secrets,
   });
-
-  const entryFiles = renderEntryRelayFiles(renderConfig, secrets).files;
-  const exitFiles = renderExitRelayFiles(renderConfig, secrets).files;
+  secrets = rendered.secrets;
+  const { entryDesired: entryFiles, exitDesired: exitFiles, renderCtx, pairIds } = rendered;
+  const exitBackupPaths = relayBackupPathsForSide("exit", renderConfig, secrets, renderCtx, pairIds);
+  const entryBackupPaths = relayBackupPathsForSide("entry", renderConfig, secrets, renderCtx, pairIds);
 
   const exitPhases = buildExitRelayApplyPhases({
     backupStamp: "dry-run",
-    backupPaths: [],
+    backupPaths: exitBackupPaths,
     config: renderConfig,
     renderCtx,
     conversionParallelStage: true,
@@ -247,12 +254,7 @@ export async function buildConversionDryRun(opts: {
   if (tier2Plan) {
     stageAuxScripts.push(
       renderIsolatedBackboneTlsProvisionScript(tier2Plan, renderConfig, renderCtx, {
-        effectiveBackboneMode: resolvePairEffectiveBackboneMode(
-          opts.db,
-          opts.row.entry_profile_id,
-          opts.row.exit_profile_id,
-          renderConfig,
-        ),
+        effectiveBackboneMode: rendered.effectiveBackboneMode ?? "censored",
       }),
     );
   }
@@ -268,10 +270,16 @@ export async function buildConversionDryRun(opts: {
     }),
   );
 
+  const exitNginxPaths = [
+    ...Object.keys(exitFiles),
+    ...exitBackupPaths,
+  ].filter((p) => p.includes("nginx") && p.endsWith(".conf"));
+  const stageScriptsForNginxAudit =
+    exitNginxPaths.length > 0 ? stageAuxScripts : stageAuxScripts.slice(0, -1);
   const nginxTouched =
     exitApplyPlanTouchesNginx(Object.keys(exitFiles)) ||
-    conversionStageScriptsTouchNginx(stageAuxScripts) ||
-    Object.keys(exitFiles).some((p) => p.includes("nginx") && p.endsWith(".conf"));
+    conversionStageScriptsTouchNginx(stageScriptsForNginxAudit) ||
+    exitNginxPaths.length > 0;
 
   const entryChangedPaths = new Set(Object.keys(entryFiles));
   const unitsToStart = {
@@ -601,7 +609,21 @@ export async function rollbackConversion(opts: {
   if (conv.state === "switched" || conv.state === "done") {
     const secrets = await decryptRelaySecrets(opts.masterKey, opts.row.secrets_ciphertext, opts.row.secrets_nonce);
     const subs = listRelaySubscriberDetailRows(opts.db, opts.row.id);
+    const snapshots = conv.subscriberSnapshots;
     for (const sub of subs) {
+      const snap = snapshots?.[String(sub.id)];
+      if (snap?.linksB64Lines) {
+        const row = getRelaySubscriberRowById(opts.db, sub.id);
+        if (!row) continue;
+        updateRelaySubscriberArtifacts(opts.db, sub.id, {
+          linksB64Lines: snap.linksB64Lines,
+          xrayJson: row[RELAY_SUBSCRIBER_XRAY_FIELD] || "{}",
+          singboxJson: row[RELAY_SUBSCRIBER_SINGBOX_FIELD] || "{}",
+          clashJson: row[RELAY_SUBSCRIBER_CLASH_FIELD],
+          amneziawgConfig: row[RELAY_SUBSCRIBER_AMNEZIA_FIELD] ?? undefined,
+        });
+        continue;
+      }
       refreshRelaySubscriberArtifactsInDb({
         db: opts.db,
         relayPairId: opts.row.id,

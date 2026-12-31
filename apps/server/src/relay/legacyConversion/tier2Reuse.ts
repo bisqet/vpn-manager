@@ -79,14 +79,24 @@ export function persistLegacyTier2PortPinsInDb(
 export function remoteScriptTouchesNginx(script: string): boolean {
   if (exitApplyPlanTouchesNginx([script])) return true;
   const lowered = script.toLowerCase();
-  return (
+  if (
     /certbot|letsencrypt|acme\.sh/.test(lowered) ||
     /systemctl\s+(reload|restart|start|enable)\s+nginx/.test(lowered) ||
-    (/\bnginx\s+-t\b/.test(lowered) && /systemctl\s+reload\s+nginx/.test(lowered)) ||
-    /vpn-manager-acme/.test(lowered) ||
-    /write_acme_vhost|reload_nginx=1/.test(lowered) ||
-    /cat\s*>[^<\n]*\/etc\/nginx\//.test(lowered)
-  );
+    /\bnginx\s+-t\b/.test(lowered) ||
+    /vpn-manager-acme|write_acme_vhost|reload_nginx=1/.test(lowered) ||
+    /(?:cat\s*>|rm\s+-f|mv\s+)[^;\n]*\/etc\/nginx\//.test(lowered)
+  ) {
+    return true;
+  }
+  const forBackupRestore = script.match(/for f in ([^;]+);\s*do[\s\S]*?cp -a "\$src" "\$f"/);
+  if (forBackupRestore && /\/etc\/nginx\//.test(forBackupRestore[1]!)) return true;
+  if (
+    /grep\s+-E\s+'\^\(present\|absent\)\s+\/etc\/nginx\//.test(script) &&
+    /reload_nginx=1/.test(script)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function conversionStageScriptsTouchNginx(scripts: string[]): boolean {

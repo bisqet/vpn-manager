@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
@@ -47,6 +48,15 @@ import { enrichRelaySubscriberArtifacts } from "./relaySubscriberRealityEnrich";
 import { loadChainRoutingForRelayPair } from "./chainRoutingCompile";
 import { relayPairConfigSchema } from "./types";
 import { writeRelayPairConfigOnly } from "./cdnFallback/routePersist";
+import { buildRelayRenderedDesiredFiles } from "./relayDesiredState";
+import { refreshRelaySubscriberArtifactsInDb } from "./relaySubscriberSync";
+import { backboneLinkKey } from "./isolation";
+import { withIsolatedAllocationForApply } from "./legacyConversion/conversionConfig";
+import type { PairAllocatedPorts } from "./pairAllocatedPortsSchema";
+import {
+  RELAY_SUBSCRIBER_LINKS_FIELD,
+  getRelaySubscriberRowById,
+} from "../db/relaySubscriberSecrets";
 
 function legacyPairFixture(): {
   db: Database;
@@ -146,6 +156,34 @@ function reloadRow(db: Database): ConversionRow {
     )
     .get(1)!;
 }
+
+function hashConversionDbSlice(db: Database, pairId: number): string {
+  const pair = db.query<Record<string, unknown>, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(pairId);
+  const allocs = db
+    .query<Record<string, unknown>, [number]>(
+      `SELECT * FROM host_port_allocations WHERE relay_pair_id = ? ORDER BY purpose, rowid`,
+    )
+    .all(pairId);
+  return createHash("sha256").update(JSON.stringify({ pair, allocs })).digest("hex");
+}
+
+function plannedClientPorts(allocated: PairAllocatedPorts, panelSubHttpsPort: number): Set<number> {
+  const ports = new Set<number>([panelSubHttpsPort]);
+  for (const rec of Object.values(allocated.entry)) {
+    if (rec.bindScope === "public") ports.add(rec.port);
+  }
+  return ports;
+}
+
+function numericPortsInShareLink(link: string): number[] {
+  const found: number[] = [];
+  for (const m of link.matchAll(/:(\d{2,5})(?=[/?#]|$)/g)) {
+    found.push(Number(m[1]));
+  }
+  return found;
+}
+
+const LEGACY_CLIENT_PORTS = [HY2_PORT, HY2B_PORT, TUIC_PORT, VISION_PORT, XHTTP_REALITY_PORT];
 
 describe("legacy conversion", () => {
   test("dry-run planner writes nothing to DB and avoids legacy listener ports", () => {
@@ -280,35 +318,51 @@ describe("legacy conversion", () => {
     const secrets = await seedSecrets(db, masterKey);
     const freshRow = reloadRow(db);
     seedRelaySubscriber(db, { relayPairId: 1, displayName: "dry-alice", token: "tok-dry" });
-    const allocBefore = db
-      .query<{ n: number }, []>("SELECT COUNT(*) AS n FROM host_port_allocations WHERE relay_pair_id = 1")
-      .get()!.n;
+    const dbHashBefore = hashConversionDbSlice(db, 1);
     const baseline = relayPairConfigSchema.parse(JSON.parse(freshRow.config_json));
-    const beforeLinks = unifiedSubscriptionFingerprint(db, freshRow, baseline, secrets);
     const preview = await buildConversionDryRun({ db, masterKey, row: freshRow });
-    const allocAfter = db
-      .query<{ n: number }, []>("SELECT COUNT(*) AS n FROM host_port_allocations WHERE relay_pair_id = 1")
-      .get()!.n;
-    expect(allocAfter).toBe(allocBefore);
+    expect(hashConversionDbSlice(db, 1)).toBe(dbHashBefore);
     expect(preview.unitsToStart.entry.length).toBeGreaterThan(0);
     expect(preview.unitsToStart.exit.length).toBeGreaterThan(0);
-    const plannedHy2 = preview.allocatedPorts.entry.hy2?.port;
-    expect(plannedHy2).toBeDefined();
-    expect(plannedHy2).not.toBe(HY2_PORT);
-    const legacyPorts = [HY2_PORT, HY2B_PORT, TUIC_PORT, VISION_PORT];
+    const bbNs = backboneLinkKey(row.entry_profile_id, row.exit_profile_id);
+    const allUnits = [...preview.unitsToStart.entry, ...preview.unitsToStart.exit];
+    for (const unit of allUnits.filter((u) => u.includes("backbone"))) {
+      expect(unit).toContain(bbNs);
+      expect(unit).not.toContain("bb-0-0");
+    }
+    const renderConfig = withIsolatedAllocationForApply({
+      ...baseline,
+      shareBackbone: true,
+      legacyConversion: {
+        state: "committed",
+        reuseLegacyTier2Vhost: true,
+        committedAt: new Date().toISOString(),
+        pendingAllocatedPorts: preview.allocatedPorts,
+        legacySnapshot: structuredClone(baseline) as Record<string, unknown>,
+      },
+    });
+    const rendered = await buildRelayRenderedDesiredFiles({
+      db,
+      relayPairId: row.id,
+      config: renderConfig,
+      secrets,
+    });
+    expect([...preview.paths.exitWouldWrite].sort()).toEqual(Object.keys(rendered.exitDesired).sort());
+    expect([...preview.paths.entryWouldWrite].sort()).toEqual(Object.keys(rendered.entryDesired).sort());
     const panelSubPort = baseline.reserved?.subscriptionHttpsPort ?? 8443;
+    const allowedPorts = plannedClientPorts(preview.allocatedPorts, panelSubPort);
     const allPreviewLinks = preview.subscriptionLinks.flatMap((s) => s.links);
     expect(allPreviewLinks.length).toBeGreaterThan(0);
     for (const link of allPreviewLinks) {
-      for (const lp of legacyPorts) {
+      for (const lp of LEGACY_CLIENT_PORTS) {
         expect(link).not.toContain(`:${lp}`);
       }
-      expect(link).not.toMatch(new RegExp(`:${panelSubPort}([/?#]|$)`));
+      for (const port of numericPortsInShareLink(link)) {
+        expect(allowedPorts.has(port)).toBe(true);
+      }
     }
-    expect(allPreviewLinks.some((l) => l.includes(`:${plannedHy2}`))).toBe(true);
-    expect(beforeLinks).not.toBe(
-      JSON.stringify(preview.subscriptionLinks.map((s) => s.links)),
-    );
+    expect(allPreviewLinks.some((l) => l.includes(`:${preview.allocatedPorts.entry.hy2?.port}`))).toBe(true);
+    expect(allPreviewLinks.some((l) => l.includes(`:${preview.allocatedPorts.entry.tuic?.port}`))).toBe(true);
   });
 
   test("converted pair exit stage scripts include TLS pin and rollback but touch no nginx", async () => {
@@ -401,9 +455,22 @@ describe("legacy conversion", () => {
 
   test("rollback from staged runs isolated stop scripts on both hosts", async () => {
     const { db, row, masterKey } = legacyPairFixture();
-    await seedSecrets(db, masterKey);
+    const secrets = await seedSecrets(db, masterKey);
     await seedProfileSsh(db, masterKey);
+    const subId = seedRelaySubscriber(db, { relayPairId: 1, displayName: "staged-rollback", token: "tok-staged" });
+    const preCfg = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
+    refreshRelaySubscriberArtifactsInDb({
+      db,
+      relayPairId: 1,
+      subId,
+      config: preCfg,
+      secrets,
+    });
+    const preCommitLinks = getRelaySubscriberRowById(db, subId)![RELAY_SUBSCRIBER_LINKS_FIELD];
     await commitConversion({ db, masterKey, row: reloadRow(db) });
+    const legacySnapshot = relayPairConfigSchema.parse(
+      relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json)).legacyConversion!.legacySnapshot,
+    );
     const staged = mergeAfterStage(relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json)), {
       stagedAt: new Date().toISOString(),
       stageBackupStamp: "s1",
@@ -426,12 +493,11 @@ describe("legacy conversion", () => {
     expect(scripts.length).toBe(2);
     expect(scripts[0]).toBe(expectedStop);
     expect(scripts[1]).toBe(expectedStop);
-    const restored = relayPairConfigSchema.parse(
-      JSON.parse(
-        db.query<{ config_json: string }, [number]>("SELECT config_json FROM relay_pairs WHERE id = 1").get(1)!
-          .config_json,
-      ),
-    );
+    const restoredJson = db.query<{ config_json: string }, [number]>("SELECT config_json FROM relay_pairs WHERE id = 1").get(1)!
+      .config_json;
+    expect(relayPairConfigSchema.parse(JSON.parse(restoredJson))).toEqual(legacySnapshot);
+    expect(getRelaySubscriberRowById(db, subId)![RELAY_SUBSCRIBER_LINKS_FIELD]).toBe(preCommitLinks);
+    const restored = relayPairConfigSchema.parse(JSON.parse(restoredJson));
     expect(restored.legacyConversion).toBeUndefined();
   });
 
@@ -440,18 +506,27 @@ describe("legacy conversion", () => {
     const secrets = await seedSecrets(db, masterKey);
     await seedProfileSsh(db, masterKey);
     const freshRow = reloadRow(db);
-    seedRelaySubscriber(db, { relayPairId: 1, displayName: "done-bob", token: "tok-done" });
-    const baselineCfg = relayPairConfigSchema.parse(JSON.parse(freshRow.config_json));
-    const baselineSub = unifiedSubscriptionFingerprint(db, freshRow, baselineCfg, secrets);
+    const subId = seedRelaySubscriber(db, { relayPairId: 1, displayName: "done-bob", token: "tok-done" });
+    const preCfg = relayPairConfigSchema.parse(JSON.parse(freshRow.config_json));
+    refreshRelaySubscriberArtifactsInDb({ db, relayPairId: 1, subId, config: preCfg, secrets });
     await commitConversion({ db, masterKey, row: reloadRow(db) });
     let cfg = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
+    cfg = mergeAfterStage(cfg, { stagedAt: new Date().toISOString(), stageBackupStamp: "s-done" });
     cfg = {
       ...cfg,
       allocatedPorts: cfg.legacyConversion!.pendingAllocatedPorts,
+      legacyConversion: { ...cfg.legacyConversion!, state: "staged" as const },
+    };
+    await writeRelayPairConfigOnly(db, 1, cfg);
+    await switchConversionSubscription({ db, masterKey, row: reloadRow(db) });
+    cfg = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
+    const legacyLinksB64 = cfg.legacyConversion!.subscriberSnapshots![String(subId)]!.linksB64Lines;
+    expect(legacyLinksB64.length).toBeGreaterThan(0);
+    cfg = {
+      ...cfg,
       legacyConversion: {
         ...cfg.legacyConversion!,
         state: "done",
-        switchedAt: new Date().toISOString(),
         cleanedAt: new Date().toISOString(),
       },
     };
@@ -474,7 +549,7 @@ describe("legacy conversion", () => {
     );
     expect(afterCfg.legacyConversion).toBeUndefined();
     expect(afterCfg.allocatedPorts).toBeUndefined();
-    expect(unifiedSubscriptionFingerprint(db, reloadRow(db), afterCfg, secrets)).toBe(baselineSub);
+    expect(getRelaySubscriberRowById(db, subId)![RELAY_SUBSCRIBER_LINKS_FIELD]).toBe(legacyLinksB64);
   });
 
   test("rollback from switched restores subscriber link snapshots", async () => {
