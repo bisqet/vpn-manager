@@ -1,36 +1,93 @@
 #!/usr/bin/env bash
-# Restarts one legacy sidecar unit in docker e2e (no full systemd).
+# Restarts one sidecar unit in docker e2e (legacy or isolated per-pair names).
 set -euo pipefail
 unit="${1:?unit}"
 mkdir -p /var/lib/vpn-e2e/unit-ts
 tsfile="/var/lib/vpn-e2e/unit-ts/${unit}"
 kill_() { pkill -f "$1" 2>/dev/null || true; }
+
+restart_hy2_cfg() {
+  local cfg="$1"
+  kill_ "hysteria server -c ${cfg%/*}"
+  hysteria server -c "$cfg" >>/tmp/hy2.log 2>&1 &
+}
+
+restart_singbox_cfg() {
+  local cfg="$1"
+  kill_ "sing-box run -c ${cfg%/*}"
+  sing-box run -c "$cfg" >>/tmp/tuic-server.log 2>&1 &
+}
+
+restart_caddy_cfg() {
+  local cfg="$1"
+  kill_ "caddy run"
+  if [ -f "$cfg" ] && command -v caddy >/dev/null 2>&1; then
+    caddy run --config "$cfg" >>/tmp/caddy.log 2>&1 &
+  fi
+}
+
+restart_xray_cfg() {
+  local cfg="$1"
+  pkill -x xray 2>/dev/null || true
+  kill_ "xray run -c ${cfg%/*}"
+  if [ -f "$cfg" ] && command -v xray >/dev/null 2>&1; then
+    xray run -c "$cfg" >>/tmp/xray-exit.log 2>&1 &
+  fi
+}
+
+# Isolated units: test-<slot>-p<id>.service (matches resolveIsolatedPaths naming).
 case "$unit" in
+  test-hy2-p*.service)
+    pair_ns="${unit#test-hy2-}"
+    pair_ns="${pair_ns%.service}"
+    restart_hy2_cfg "/opt/vpn-manager/sidecars/${pair_ns}/hy2/config.yaml"
+    ;;
+  test-hy2-b-p*.service)
+    pair_ns="${unit#test-hy2-b-}"
+    pair_ns="${pair_ns%.service}"
+    cfg="/opt/vpn-manager/sidecars/${pair_ns}/hy2-b/config.yaml"
+    if [ -f "$cfg" ]; then restart_hy2_cfg "$cfg"; fi
+    ;;
+  test-tuic-p*.service)
+    pair_ns="${unit#test-tuic-}"
+    pair_ns="${pair_ns%.service}"
+    restart_singbox_cfg "/opt/vpn-manager/sidecars/${pair_ns}/tuic/config.json"
+    ;;
+  test-vless-vision-p*.service)
+    pair_ns="${unit#test-vless-vision-}"
+    pair_ns="${pair_ns%.service}"
+    cfg="/opt/vpn-manager/sidecars/${pair_ns}/vless-vision/config.json"
+    if [ -f "$cfg" ]; then restart_singbox_cfg "$cfg"; fi
+    ;;
+  test-selfsteal-caddy-p*.service)
+    pair_ns="${unit#test-selfsteal-caddy-}"
+    pair_ns="${pair_ns%.service}"
+    restart_caddy_cfg "/opt/vpn-manager/sidecars/${pair_ns}/selfsteal/Caddyfile"
+    ;;
+  test-xray-exit-p*.service)
+    pair_ns="${unit#test-xray-exit-}"
+    pair_ns="${pair_ns%.service}"
+    cfg="/opt/vpn-manager/sidecars/${pair_ns}/xray-exit/config.json"
+    if [ -f "$cfg" ]; then restart_xray_cfg "$cfg"; fi
+    ;;
   test-hy2.service)
-    kill_ "hysteria server -c /opt/vpn-manager/test-hy2"
-    hysteria server -c /opt/vpn-manager/test-hy2/config.yaml >>/tmp/hy2.log 2>&1 &
+    restart_hy2_cfg "/opt/vpn-manager/test-hy2/config.yaml"
     ;;
   test-hy2-b.service)
-    kill_ "hysteria server -c /opt/vpn-manager/test-hy2-b"
     if [ -f /opt/vpn-manager/test-hy2-b/config.yaml ]; then
-      hysteria server -c /opt/vpn-manager/test-hy2-b/config.yaml >>/tmp/hy2b.log 2>&1 &
+      restart_hy2_cfg /opt/vpn-manager/test-hy2-b/config.yaml
     fi
     ;;
   test-tuic.service)
-    kill_ "sing-box run -c /opt/vpn-manager/test-tuic"
-    sing-box run -c /opt/vpn-manager/test-tuic/config.json >>/tmp/tuic-server.log 2>&1 &
+    restart_singbox_cfg /opt/vpn-manager/test-tuic/config.json
     ;;
   test-vless-vision.service)
-    kill_ "sing-box run -c /opt/vpn-manager/test-vless-vision"
     if [ -f /opt/vpn-manager/test-vless-vision/config.json ]; then
-      sing-box run -c /opt/vpn-manager/test-vless-vision/config.json >>/tmp/vision.log 2>&1 &
+      restart_singbox_cfg /opt/vpn-manager/test-vless-vision/config.json
     fi
     ;;
   test-selfsteal-caddy.service)
-    kill_ "caddy run"
-    if [ -f /opt/vpn-manager/test-selfsteal/Caddyfile ] && command -v caddy >/dev/null 2>&1; then
-      caddy run --config /opt/vpn-manager/test-selfsteal/Caddyfile >>/tmp/caddy.log 2>&1 &
-    fi
+    restart_caddy_cfg /opt/vpn-manager/test-selfsteal/Caddyfile
     ;;
   *)
     echo "e2e restart: unknown unit $unit" >&2

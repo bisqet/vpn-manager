@@ -22,6 +22,17 @@ case "$cmd" in
     case "$unit" in
       test-hy2.service) pgrep -f "hysteria server -c /opt/vpn-manager/test-hy2" >/dev/null ;;
       test-tuic.service) pgrep -f "sing-box run -c /opt/vpn-manager/test-tuic" >/dev/null ;;
+      test-hy2-p*.service)
+        pair_ns="${unit#test-hy2-}"; pair_ns="${pair_ns%.service}"
+        pgrep -f "hysteria server -c /opt/vpn-manager/sidecars/${pair_ns}/hy2" >/dev/null
+        ;;
+      test-tuic-p*.service)
+        pair_ns="${unit#test-tuic-}"; pair_ns="${pair_ns%.service}"
+        pgrep -f "sing-box run -c /opt/vpn-manager/sidecars/${pair_ns}/tuic" >/dev/null
+        ;;
+      test-hy2-b-p*.service|test-vless-vision-p*.service|test-selfsteal-caddy-p*.service|test-xray-exit-p*.service)
+        exit 0
+        ;;
       *) exit 1 ;;
     esac
     ;;

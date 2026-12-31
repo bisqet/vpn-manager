@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { openE2eDatabase } from "./e2eDb";
 import { loadEnv } from "../../apps/server/src/env";
+import { pairNamespace } from "../../apps/server/src/relay/isolation";
 import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
 import { decryptRelaySecrets } from "../../apps/server/src/relay/relaySecretsCrypto";
 import type { RelayPairConfig } from "../../apps/server/src/relay/types";
@@ -91,12 +92,13 @@ async function main() {
     timeoutMs: 120_000,
   };
 
-  const hy2 = "test-hy2.service";
-  const tuic = "test-tuic.service";
+  const pairNs = pairNamespace(pairId);
+  const hy2 = `test-hy2-${pairNs}.service`;
+  const tuic = `test-tuic-${pairNs}.service`;
   const tsHy2Before = await readUnitTs(base, exitConn, hy2);
   const tsTuicBefore = await readUnitTs(base, exitConn, tuic);
   if (!tsHy2Before) {
-    await sshExit(base, exitConn, "/docker/e2e-restart-sidecar-unit.sh test-hy2.service");
+    await sshExit(base, exitConn, `/docker/e2e-restart-sidecar-unit.sh ${hy2}`);
   }
 
   const noop = await applyRelayPair({ db, masterKey: env.masterKey, relayPairId: pairId, sshExec: base });
@@ -111,7 +113,7 @@ async function main() {
 
   const rbTsBefore = await readUnitTs(base, exitConn, hy2);
   const tsTuicMid = await readUnitTs(base, exitConn, tuic);
-  const onlyHy2 = await sshExit(base, exitConn, '/docker/e2e-restart-sidecar-unit.sh test-hy2.service');
+  const onlyHy2 = await sshExit(base, exitConn, `/docker/e2e-restart-sidecar-unit.sh ${hy2}`);
   if (onlyHy2.code !== 0) {
     console.error("sidecar-reload-check: hy2 shim restart failed", onlyHy2.stderr);
     process.exit(1);
@@ -127,7 +129,7 @@ async function main() {
     process.exit(1);
   }
 
-  const reloadScript = "/usr/local/sbin/vpn-relay-reload-sidecars.sh";
+  const reloadScript = `/usr/local/sbin/vpn-relay-reload-sidecars-${pairNs}.sh`;
   const seq = await sshExit(
     base,
     exitConn,
