@@ -1,4 +1,5 @@
 import { isIP } from "node:net";
+import { renderFrontAwareHttpsListenLines } from "../relay/sni443/panelListen";
 import {
   MGMT_TUNNEL_NGINX_BEGIN,
   MGMT_TUNNEL_NGINX_END,
@@ -145,15 +146,23 @@ export type SubscriptionNginxVhostInput = {
   sslKeyPath: string;
   subscriptionBaseUrl: string;
   includeMgmtTunnelSnippet?: boolean;
+  /** When the entry host sni443 stream front owns public :443. */
+  sni443Front?: { enabled: boolean; backendPort: number };
 };
 
 export function renderSubscriptionNginxVhost(input: SubscriptionNginxVhostInput): string {
   const ports = parseSubscriptionNginxPorts(input.subscriptionBaseUrl);
+  const front = input.sni443Front;
   const listenLines = ports
-    .flatMap((p) => [
-      `  listen ${p} ssl http2;`,
-      `  listen [::]:${p} ssl http2;`,
-    ])
+    .flatMap((p) => {
+      if (p === 443 && front?.enabled) {
+        return [`  ${renderFrontAwareHttpsListenLines({
+          frontEnabled: true,
+          backendPort: front.backendPort,
+        }).replace(/\n/g, "\n  ")}`];
+      }
+      return [`  listen ${p} ssl http2;`, `  listen [::]:${p} ssl http2;`];
+    })
     .join("\n");
   const proxyCommon = `    proxy_http_version 1.1;
     proxy_set_header Host $http_host;
@@ -210,14 +219,20 @@ export function renderMgmtCdnDedicatedNginxVhost(input: {
   sslCertPath: string;
   sslKeyPath: string;
   includeMgmtTunnelSnippet: boolean;
+  sni443Front?: { enabled: boolean; backendPort: number };
 }): string {
   const mgmtInclude = input.includeMgmtTunnelSnippet
     ? `    ${MGMT_TUNNEL_NGINX_BEGIN}\n${buildMgmtTunnelNginxIncludeLines()}\n    ${MGMT_TUNNEL_NGINX_END}\n`
     : "";
+  const listenBlock = input.sni443Front?.enabled
+    ? renderFrontAwareHttpsListenLines({
+        frontEnabled: true,
+        backendPort: input.sni443Front.backendPort,
+      })
+    : "listen 443 ssl http2;\n  listen [::]:443 ssl http2;";
   return `# vpn-manager mgmt CDN (generated)
 server {
-  listen 443 ssl http2;
-  listen [::]:443 ssl http2;
+  ${listenBlock}
   server_name ${input.serverName};
   server_tokens off;
 

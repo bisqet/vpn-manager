@@ -15,7 +15,12 @@ import { clientEntryPort, XHTTP_H3_PORT } from "./relayProfilePorts";
 import { buildUserSubscriptionBundle, encodeSubTxtBody } from "./subscriptionBuild";
 import { applyCdnFallbackToSubscriberArtifacts } from "./cdnFallback/subscription";
 import { activeCdnFallback } from "./cdnFallback/schema";
-import { DEFAULT_TCP_REALITY_SNI, DEFAULT_XHTTP_REALITY_SNI } from "./relaySidecarAuth";
+import { DEFAULT_TCP_REALITY_SNI, DEFAULT_VISION_REALITY_SNI, DEFAULT_XHTTP_REALITY_SNI } from "./relaySidecarAuth";
+import {
+  cloneVlessLinkToPort443,
+  duplicateSingboxOutboundFor443,
+  duplicateXrayOutboundFor443,
+} from "./sni443/subscriptionLinks";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { includeRelayProfileKind } from "./chainEnabledRelayProfiles";
 import {
@@ -131,7 +136,14 @@ export function enrichRelaySubscriberArtifacts(
   const tcpRel = materials["relay-tcp-reality"];
   const panelXhttp = materials["relay-xhttp"] ?? materials["relay-yahoo_slitok"];
   const uuid = normalizeVlessUuid(input.token);
-  const visionSni = "yahoo.com";
+  const sni443On = config.sni443?.enabled === true;
+  const sniAlloc = config.sni443?.allocated;
+  const visionSni =
+    sni443On && sniAlloc?.vision ? sniAlloc.vision : "yahoo.com";
+  const xhttpRealitySni =
+    sni443On && sniAlloc?.xreality ? sniAlloc.xreality : DEFAULT_XHTTP_REALITY_SNI;
+  const tcpRealitySni =
+    sni443On && sniAlloc?.yahoo ? sniAlloc.yahoo : DEFAULT_TCP_REALITY_SNI;
 
   const obfs = secrets.hy2ObfsPassword?.trim();
   if (!obfs) {
@@ -160,6 +172,12 @@ export function enrichRelaySubscriberArtifacts(
   const panelXhttpPort = clientEntryPort(config, "yahoo_slitok", 42801);
 
   const lines: string[] = [];
+  const pushLine = (link: string) => {
+    if (sni443On && link.startsWith("vless://")) {
+      lines.push(cloneVlessLinkToPort443(link));
+    }
+    lines.push(link);
+  };
   if (obfsB && includeRelayProfileKind(filter, "hysteria2b")) {
     lines.push(
       `hysteria2://${hy2Auth}@${host}:${hy2bPort}/?obfs=salamander&obfs-password=${encodeURIComponent(obfsB)}&sni=${encodeURIComponent(sidecarTls.hy2Sni)}${hy2InsecureQuery}${shareLinkFragment(relayProfileName(config, input.displayName, "hysteria2b"))}`,
@@ -191,7 +209,7 @@ export function enrichRelaySubscriberArtifacts(
     );
   }
   if (exitXrayEnabled && selfsteal && vlessenc && includeRelayProfileKind(filter, "xhttpSelfsteal")) {
-    lines.push(
+    pushLine(
       vlessRealityLink({
         uuid,
         host,
@@ -211,14 +229,14 @@ export function enrichRelaySubscriberArtifacts(
     );
   }
   if (exitXrayEnabled && xhttpRel && includeRelayProfileKind(filter, "xhttpReality")) {
-    lines.push(
+    pushLine(
       vlessRealityLink({
         uuid,
         host,
         port: xhttpRealityPort,
         publicKeyB64: xhttpRel.publicKeyB64,
         shortId: xhttpRel.shortIds[0] ?? "",
-        sni: DEFAULT_XHTTP_REALITY_SNI,
+        sni: xhttpRealitySni,
         network: "xhttp",
         fingerprint: "firefox",
         path: "/assets/chunk",
@@ -228,7 +246,7 @@ export function enrichRelaySubscriberArtifacts(
     );
   }
   if (vision && includeRelayProfileKind(filter, "vision")) {
-    lines.push(
+    pushLine(
       vlessRealityLink({
         uuid,
         host,
@@ -243,14 +261,14 @@ export function enrichRelaySubscriberArtifacts(
     );
   }
   if (exitXrayEnabled && tcpRel && includeRelayProfileKind(filter, "tcpReality")) {
-    lines.push(
+    pushLine(
       vlessRealityLink({
         uuid,
         host,
         port: tcpRealityPort,
         publicKeyB64: tcpRel.publicKeyB64,
         shortId: tcpRel.shortIds[0] ?? "",
-        sni: DEFAULT_TCP_REALITY_SNI,
+        sni: tcpRealitySni,
         network: "tcp",
         fingerprint: "chrome",
         name: relayProfileName(config, input.displayName, "tcpReality"),
@@ -258,7 +276,7 @@ export function enrichRelaySubscriberArtifacts(
     );
   }
   if (panelXhttp && includeRelayProfileKind(filter, "xhttp")) {
-    lines.push(
+    pushLine(
       vlessRealityLink({
         uuid,
         host,
@@ -298,10 +316,11 @@ export function enrichRelaySubscriberArtifacts(
         ? {
             publicKeyB64: tcpRel.publicKeyB64,
             shortId: tcpRel.shortIds[0] ?? "",
-            sni: DEFAULT_TCP_REALITY_SNI,
+            sni: tcpRealitySni,
             fingerprint: "chrome",
           }
         : undefined,
+    sni443Port443Variants: sni443On,
   });
 
   const xray = structuredClone(built.xray) as Record<string, unknown>;
@@ -394,7 +413,7 @@ export function enrichRelaySubscriberArtifacts(
         network: "xhttp",
         security: "reality",
         realitySettings: {
-          serverName: DEFAULT_XHTTP_REALITY_SNI,
+          serverName: xhttpRealitySni,
           fingerprint: "firefox",
           publicKey: xhttpRel.publicKeyB64,
           shortId: xhttpRel.shortIds[0] ?? "",
@@ -424,7 +443,7 @@ export function enrichRelaySubscriberArtifacts(
         network: "tcp",
         security: "reality",
         realitySettings: {
-          serverName: DEFAULT_TCP_REALITY_SNI,
+          serverName: tcpRealitySni,
           fingerprint: "chrome",
           publicKey: tcpRel.publicKeyB64,
           shortId: tcpRel.shortIds[0] ?? "",
@@ -444,7 +463,7 @@ export function enrichRelaySubscriberArtifacts(
         uuid,
         tls: {
           enabled: true,
-          server_name: DEFAULT_TCP_REALITY_SNI,
+          server_name: tcpRealitySni,
           utls: { enabled: true, fingerprint: "chrome" },
           reality: {
             enabled: true,
@@ -489,6 +508,30 @@ export function enrichRelaySubscriberArtifacts(
         xhttpSettings: { path: "/", host: visionSni, mode: "auto" },
       },
     });
+  }
+
+  if (sni443On && outbounds) {
+    for (const tag of ["vision", "xhttp-reality", "tcp-reality", "xhttp-selfsteal"] as const) {
+      const ob = outbounds.find((o) => o.tag === tag);
+      if (ob) insertXrayBeforeDirect(duplicateXrayOutboundFor443(ob));
+    }
+    const singOutbounds = singbox.outbounds as Record<string, unknown>[] | undefined;
+    if (singOutbounds) {
+      for (const tag of ["vision", "tcp-reality"] as const) {
+        const ob = singOutbounds.find((o) => o.tag === tag);
+        if (ob) {
+          const dup = duplicateSingboxOutboundFor443(ob);
+          const di = singOutbounds.findIndex((o) => o.tag === "direct");
+          if (di >= 0) singOutbounds.splice(di, 0, dup);
+          else singOutbounds.push(dup);
+          for (const grp of singOutbounds) {
+            if ((grp.type === "selector" || grp.type === "urltest") && Array.isArray(grp.outbounds)) {
+              if (!grp.outbounds.includes(dup.tag)) grp.outbounds.push(dup.tag);
+            }
+          }
+        }
+      }
+    }
   }
 
   // Keep Xray balancer & observatory in sync with all proxy tags

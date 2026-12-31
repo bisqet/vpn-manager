@@ -1,0 +1,171 @@
+import { describe, expect, test } from "bun:test";
+import { openTestDatabase, testMasterKey } from "../../db/testDatabase";
+import { encryptVpnPassword } from "../../crypto/vpnSecret";
+import { withDefaultRelayConfig } from "../defaults";
+import { DEFAULT_TCP_REALITY_SNI, DEFAULT_XHTTP_REALITY_SNI } from "../relaySidecarAuth";
+import { enrichRelaySubscriberArtifacts } from "../relaySubscriberRealityEnrich";
+import { generateRelayPairSecrets } from "../keys";
+import { buildRelaySubscriberArtifacts } from "../relayExitSubscriptionBuild";
+import { ensureSni443Allocations } from "./sniAllocator";
+import { SNI443_POOL_PROTOCOL_ORDER } from "./constants";
+import { renderStreamFrontConf } from "./renderStreamFront";
+import { rewriteNginxHttpsListensToBackend, restoreNginxHttpsListensFromManifest } from "./httpsListenMove";
+import { cloneVlessLinkToPort443 } from "./subscriptionLinks";
+import { relayPairConfigSchema } from "../types";
+import { allocatePortsForPair } from "../portAllocator";
+
+describe("sni443 allocator", () => {
+  test("xreality is allocated before yahoo in pool order", () => {
+    expect(SNI443_POOL_PROTOCOL_ORDER[0]).toBe("xreality");
+    expect(SNI443_POOL_PROTOCOL_ORDER[1]).toBe("yahoo");
+  });
+
+  test("keeps default SNIs when free on host", async () => {
+    const db = openTestDatabase();
+    const masterKey = testMasterKey();
+    const sshEnc = await encryptVpnPassword(masterKey, "pw");
+    const entry = db
+      .query<{ id: number }, [Uint8Array, Uint8Array]>(
+        `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+         VALUES ('e', '203.0.113.1', 22, 'root', ?, ?) RETURNING id`,
+      )
+      .get(sshEnc.ciphertext, sshEnc.nonce)!.id;
+    const exit = db
+      .query<{ id: number }, [Uint8Array, Uint8Array]>(
+        `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+         VALUES ('x', '203.0.113.2', 22, 'root', ?, ?) RETURNING id`,
+      )
+      .get(sshEnc.ciphertext, sshEnc.nonce)!.id;
+    db.query(
+      `INSERT INTO relay_pairs (id, name, entry_profile_id, exit_profile_id, config_json, apply_status, secrets_ciphertext, secrets_nonce)
+       VALUES (1, 'p', ?, ?, '{}', 'draft', x'00', x'00')`,
+    ).run(entry, exit);
+    const allocated = allocatePortsForPair(db, {
+      pairId: 1,
+      entryProfileId: entry,
+      exitProfileId: exit,
+      shareBackbone: false,
+    });
+    let config = withDefaultRelayConfig({
+      name: "lab",
+      entryAddresses: { ipv4: "203.0.113.10" },
+      exitAddresses: { ipv4: "203.0.113.20", tlsName: "203-0-113-20.sslip.io" },
+      allocatedPorts: allocated,
+    });
+    config = relayPairConfigSchema.parse({
+      ...config,
+      sni443: { enabled: true },
+    });
+    const result = ensureSni443Allocations(db, {
+      pairId: 1,
+      entryProfileId: entry,
+      config,
+      reservedWebsiteNames: new Set<string>(),
+    });
+    expect(result.allocated.xreality).toBe(DEFAULT_XHTTP_REALITY_SNI);
+    expect(result.allocated.yahoo).not.toBe(DEFAULT_XHTTP_REALITY_SNI);
+    expect(result.allocated.selfsteal).toBe("203-0-113-20.sslip.io");
+  });
+});
+
+describe("renderStreamFront", () => {
+  test("default sni maps to https_local and vpn backends skip proxy_protocol", () => {
+    const conf = renderStreamFrontConf({
+      websiteSnis: ["sub.example.test"],
+      routes: [
+        {
+          pairId: 2,
+          purpose: "vision",
+          sni: "www.samsung.com",
+          entryPort: 39592,
+          upstreamName: "p2_vision",
+        },
+      ],
+    });
+    expect(conf).toContain("default                         https_local");
+    expect(conf).toContain("map $sni443_backend $sni443_send_proxy");
+    expect(conf).toContain("proxy_timeout 1h");
+    expect(conf).toContain("server 127.0.0.1:39592");
+    expect(conf).not.toContain("proxy_protocol $sni443_send_proxy on");
+  });
+});
+
+describe("httpsListenMove", () => {
+  test("rewrites 443 listens and restores from manifest", () => {
+    const src = `server {
+  listen 443 ssl http2;
+  listen [::]:443 ssl http2;
+}`;
+    const moved = rewriteNginxHttpsListensToBackend(src, 10443);
+    expect(moved.changed).toBe(true);
+    expect(moved.content).toContain("127.0.0.1:10443");
+    const restored = restoreNginxHttpsListensFromManifest(
+      moved.content,
+      moved.manifest,
+      10443,
+    );
+    expect(restored).toContain("listen 443 ssl http2");
+  });
+});
+
+describe("subscriptions byte-identical when sni443 off", () => {
+  test("enrich output unchanged without sni443.enabled", async () => {
+    const config = withDefaultRelayConfig({
+      name: "lab",
+      entryAddresses: { ipv4: "203.0.113.10" },
+      exitAddresses: { ipv4: "203.0.113.20", tlsName: "exit.test" },
+    });
+    const secrets = await generateRelayPairSecrets();
+    const built = buildRelaySubscriberArtifacts(config, secrets, {
+      displayName: "user",
+      token: "11111111-2222-4333-8444-555555555555",
+    });
+    const enriched = enrichRelaySubscriberArtifacts(
+      config,
+      secrets,
+      { displayName: "user", token: "11111111-2222-4333-8444-555555555555" },
+      built,
+    );
+    expect(enriched.linksB64Lines).toBe(
+      enrichRelaySubscriberArtifacts(
+        { ...config, sni443: { enabled: false } },
+        secrets,
+        { displayName: "user", token: "11111111-2222-4333-8444-555555555555" },
+        built,
+      ).linksB64Lines,
+    );
+    const linkBody = Buffer.from(enriched.linksB64Lines, "base64").toString("utf8");
+    expect(linkBody).not.toContain(":443?");
+    expect(cloneVlessLinkToPort443("vless://u@h:9443?q=1#Name")).toContain(":443?");
+  });
+});
+
+describe("schema", () => {
+  test("rejects invalid sni443 hostname in overrides", async () => {
+    const db = openTestDatabase();
+    const sshEnc = await encryptVpnPassword(testMasterKey(), "pw");
+    const entry = db
+      .query<{ id: number }, [Uint8Array, Uint8Array]>(
+        `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+         VALUES ('e', '1.2.3.4', 22, 'root', ?, ?) RETURNING id`,
+      )
+      .get(sshEnc.ciphertext, sshEnc.nonce)!.id;
+    const base = withDefaultRelayConfig({
+      name: "x",
+      entryAddresses: { ipv4: "1.2.3.4" },
+      exitAddresses: { ipv4: "5.6.7.8", tlsName: "ok.example" },
+    });
+    expect(() =>
+      ensureSni443Allocations(db, {
+        pairId: 1,
+        entryProfileId: entry,
+        config: relayPairConfigSchema.parse({
+          ...base,
+          allocatedPorts: { backboneLinkKey: "k", shareBackbone: false, entry: { vision: { port: 1, protocol: "tcp", bindScope: "public", purpose: "vision" } }, exit: {} },
+          sni443: { enabled: true, overrides: { vision: "not a host!" } },
+        }),
+        reservedWebsiteNames: new Set(),
+      }),
+    ).toThrow();
+  });
+});

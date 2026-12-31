@@ -86,6 +86,7 @@ if ! test -f "$HARNESS_STATE"; then
 fi
 bun test apps/server/src/relay/relayAdoptedImportRegression.test.ts
 bun scripts/relay-e2e/seventh-pass-check.ts
+bun scripts/relay-e2e/sni443-check.ts
 bun scripts/relay-e2e/apply-noop-check.ts
 bun scripts/relay-e2e/host-netheal-docker-check.ts
 DOCKER="$D" bash scripts/relay-e2e/docker/e2e-test.sh

@@ -226,6 +226,19 @@ export const relayPairConfigSchema = z.object({
     .string()
     .regex(/^[0-9a-f]{64}$/)
     .optional(),
+  /** Public TCP :443 SNI multiplexing on the entry host (off by default). */
+  sni443: z
+    .object({
+      enabled: z.boolean().default(false),
+      protocols: z
+        .array(z.enum(["vision", "yahoo", "xreality", "selfsteal"]))
+        .optional(),
+      /** Persisted allocation: purpose → deployed SNI (echoed in API; canonical copy in DB). */
+      allocated: z.record(z.string(), z.string()).optional(),
+      /** Operator overrides: purpose → SNI (selfsteal must be self-owned, not a pool domain). */
+      overrides: z.record(z.string(), z.string()).optional(),
+    })
+    .optional(),
 });
 
 export type RelayPairConfig = z.infer<typeof relayPairConfigSchema>;
