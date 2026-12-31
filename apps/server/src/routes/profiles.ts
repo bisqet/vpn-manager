@@ -31,6 +31,7 @@ import {
 import { mapPanelFenceError } from "../panel/panelFenceHttp";
 import { isPrimaryPanel } from "../panel/controlPlaneDb";
 import { enqueueAutoStandbyProvision } from "../panel/autoStandbyQueue";
+import { scheduleHostNethealInstallForNewProfile } from "../vpn/hostNethealApply";
 import { defaultPanelTransferDeps } from "../panel/panelTransfer";
 import { buildCopyFileToRemoteViaSsh } from "../panel/panelTransferCopy";
 import { assertCanMutateProfile } from "../panel/panelRemoteFence";
@@ -294,6 +295,14 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
     const newId = Number(result.lastInsertRowid);
     const sshExec = resolveMgmtTunnelSshExec(db, options);
     const databasePath = options.databasePath ?? env.databasePath;
+    if (sshExec && isPrimaryPanel(db)) {
+      scheduleHostNethealInstallForNewProfile({
+        db,
+        masterKey: env.masterKey,
+        profileId: newId,
+        sshExec,
+      });
+    }
     if (
       sshExec &&
       databasePath &&
