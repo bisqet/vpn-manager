@@ -54,6 +54,7 @@ describe("sni443 allocator", () => {
     });
     config = relayPairConfigSchema.parse({
       ...config,
+      relayE2eDockerMode: true,
       sni443: { enabled: true },
     });
     const result = ensureSni443Allocations(db, {
