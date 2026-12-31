@@ -188,14 +188,14 @@ if ! nginx -t >/dev/null 2>&1; then
   echo "nginx -t failed during sni443 reconcile" >&2
   exit 1
 fi
-if [ "${input.disableFront ? "1" : "0"}" = "0" ]; then
-  nginx -T 2>/dev/null | grep -q stream || { echo "stream module not loaded" >&2; exit 1; }
-fi
 ${baselineBlock}
 if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet nginx 2>/dev/null; then
   systemctl reload nginx
 else
   nginx -s reload
+fi
+if [ "${input.disableFront ? "1" : "0"}" = "0" ]; then
+  nginx -T 2>/dev/null | grep -q stream || { echo "stream module not loaded" >&2; exit 1; }
 fi
 ${postReloadVerify}
 trap - ERR
