@@ -122,8 +122,21 @@ async function main() {
     console.error("sidecar-reload-check: hy2 shim restart should advance timestamp");
     process.exit(1);
   }
-  if (tsTuicBefore && tsTuicAfterHy2Only && tsTuicAfterHy2Only !== tsTuicBefore) {
+  if (tsTuicMid && tsTuicAfterHy2Only && tsTuicAfterHy2Only !== tsTuicMid) {
     console.error("sidecar-reload-check: tuic timestamp must not change when only hy2 restarts");
+    process.exit(1);
+  }
+
+  const reloadScript = "/usr/local/sbin/vpn-relay-reload-sidecars.sh";
+  const seq = await sshExit(
+    base,
+    exitConn,
+    `set -euo pipefail
+if [ -x ${reloadScript} ]; then ${reloadScript}; else exit 0; fi
+`,
+  );
+  if (seq.code !== 0) {
+    console.error("sidecar-reload-check: reload script failed", seq.stderr || seq.stdout);
     process.exit(1);
   }
 

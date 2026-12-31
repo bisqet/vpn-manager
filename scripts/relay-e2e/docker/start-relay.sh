@@ -27,6 +27,10 @@ if [ "$ROLE" = entry ]; then
     exit 1
   fi
   chmod +x /usr/local/sbin/*.sh /usr/local/bin/* 2>/dev/null || true
+  if [ -f /docker/e2e-sidecar-systemctl ]; then
+    install -m 0755 /docker/e2e-sidecar-systemctl /usr/local/bin/systemctl
+    mkdir -p /var/lib/vpn-e2e/unit-ts
+  fi
   sysctl -w net.ipv4.ip_forward=1 >/dev/null
   sysctl -w net.ipv6.conf.all.disable_ipv6=0 2>/dev/null || true
   bash /docker/seventh-pass-seed.sh 2>/dev/null || true
