@@ -45,6 +45,15 @@ async function hy2ProofOnce(token: string, obfs: string, server: string): Promis
   return code === 0;
 }
 
+async function restartHy2ForPair(pairId: number): Promise<void> {
+  const pairNs = pairNamespace(pairId);
+  const isolated = `/opt/vpn-manager/sidecars/${pairNs}/hy2/config.yaml`;
+  const hasIsolated = (await dockerExec(`test -f '${isolated}'`)).code === 0;
+  const unit = hasIsolated ? `test-hy2-${pairNs}.service` : "test-hy2.service";
+  const r = await dockerExec(`/docker/e2e-restart-sidecar-unit.sh ${unit}`);
+  if (r.code !== 0) throw new Error(`hy2 restart failed: ${r.stderr || r.stdout}`);
+}
+
 async function hy2ProofViaEntry(token: string, obfs: string): Promise<boolean> {
   for (let attempt = 0; attempt < 45; attempt++) {
     if (await hy2ProofOnce(token, obfs, "172.30.0.10:25443")) return true;
@@ -77,6 +86,7 @@ async function main() {
   }
 
   await dockerExec("/docker/e2e-relay-activate.sh exit");
+  await restartHy2ForPair(state.pairId);
   for (let i = 0; i < 60; i++) {
     const port = await dockerExec("bash -lc 'ss -ulnp | grep -qE \":25443\\\\s\"'");
     if (port.code === 0) break;
@@ -101,6 +111,7 @@ async function main() {
   });
   if (!add.res.ok) throw new Error(`add subscriber: ${add.text}`);
 
+  await restartHy2ForPair(state.pairId);
   if (!(await hy2ProofViaEntry(addToken, obfs))) throw new Error("hy2 proof failed for added subscriber");
   if (!(await hy2ProofViaEntry(state.token, obfs))) throw new Error("original subscriber lost access after add");
 
@@ -116,6 +127,7 @@ async function main() {
   if (!rotate.res.ok) throw new Error(`rotate: ${rotate.text}`);
   const newToken = (rotate.json as { token: string }).token;
 
+  await restartHy2ForPair(state.pairId);
   if (await hy2ProofViaEntry(addToken, obfs)) throw new Error("old token still works after rotate");
   if (!(await hy2ProofViaEntry(newToken, obfs))) throw new Error("rotated token hy2 proof failed");
   if (!(await hy2ProofViaEntry(state.token, obfs))) throw new Error("original subscriber lost access after rotate");
@@ -123,6 +135,7 @@ async function main() {
   const del = await api(`/relay-pairs/${state.pairId}/subscribers/${added.id}`, { method: "DELETE" });
   if (!del.res.ok) throw new Error(`delete: ${del.text}`);
 
+  await restartHy2ForPair(state.pairId);
   if (await hy2ProofViaEntry(newToken, obfs)) throw new Error("deleted subscriber token still works");
   if (!(await hy2ProofViaEntry(state.token, obfs))) throw new Error("original subscriber lost access after delete");
 
