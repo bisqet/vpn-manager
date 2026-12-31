@@ -1,6 +1,5 @@
 import type { RenderedUnifiedSubscription } from "../users/unifiedSubscription";
-import { pickSubscriptionFormat } from "../relay/subscriptionUa";
-import { subscriptionCacheHeaderVariantSuffix } from "./subscriptionCacheVariants";
+import { resolveUnifiedFormat } from "../users/unifiedSubscription";
 
 /** Headers the public `/sub/:token` route returns (case as sent on the wire). */
 export function buildLiveSubscriptionResponseHeaders(
@@ -25,6 +24,7 @@ function normalizeSubscriptionMetadataHeaders(
     if (lower === "profile-title") out["Profile-Title"] = value;
     else if (lower === "subscription-userinfo") out["Subscription-Userinfo"] = value;
     else if (lower === "profile-update-interval") out["Profile-Update-Interval"] = value;
+    else if (lower === "routing") out["routing"] = value;
     else out[key] = value;
   }
   return out;
@@ -33,20 +33,16 @@ function normalizeSubscriptionMetadataHeaders(
 export function resolveSubscriptionCacheVariantKeyFromRequest(input: {
   path: string;
   userAgent: string | null;
-}): { formatKey: string; explicitSuffix: string | null } {
+  formatQuery?: string | null;
+}): string {
   const pathOnly = input.path.split("?")[0] ?? input.path;
-  const m = pathOnly.match(/^\/sub\/[A-Za-z0-9_-]{16,64}(?:\/(json|singbox|hiddify|clash|raw|b64|links))?\/?$/);
-  const explicitSuffix = m?.[1] ?? null;
-  const formatKey =
-    explicitSuffix === "raw"
-      ? "raw"
-      : pickSubscriptionFormat(input.userAgent, explicitSuffix);
-  return { formatKey, explicitSuffix };
-}
-
-export function cacheVariantHeaderSuffixForRendered(
-  rendered: RenderedUnifiedSubscription,
-): string {
-  const headers = buildLiveSubscriptionResponseHeaders(rendered);
-  return subscriptionCacheHeaderVariantSuffix(headers);
+  const explicitPath = pathOnly.match(
+    /^\/sub\/[A-Za-z0-9_-]{16,64}(?:\/(json|singbox|hiddify|clash|raw|b64|links|throne-routing))?\/?$/,
+  )?.[1];
+  const formatParam = input.formatQuery ?? explicitPath ?? null;
+  const throne = /^throne\/\d/i.test(input.userAgent ?? "");
+  const format = resolveUnifiedFormat(input.userAgent, formatParam);
+  const base =
+    format === "throne-routing" ? "throne-routing" : format === "raw" ? "raw" : format;
+  return throne ? `${base}.throne` : base;
 }

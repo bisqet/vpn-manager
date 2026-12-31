@@ -1,59 +1,40 @@
 import type { SubscriptionFormat } from "../relay/subscriptionUa";
 
-/** Cache variant keys: UA-selected format plus explicit suffix-style formats. */
+/**
+ * Pre-rendered cache variants: separate Throne and non-Throne profiles per format.
+ * The fallback server picks `.throne` suffix only when UA matches `^throne/\\d` (never mixes).
+ */
 export type SubscriptionCacheVariantSpec = {
-  /** Directory name under `<token>/variants/`. */
-  key: string;
-  userAgent?: string;
+  variantKey: string;
+  userAgent: string;
   formatParam?: string;
 };
 
-export const SUBSCRIPTION_CACHE_UA_VARIANTS: SubscriptionCacheVariantSpec[] = [
-  { key: "b64", userAgent: "Throne/1.0" },
-  { key: "json", userAgent: "v2rayN/6.42" },
-  { key: "singbox", userAgent: "SFI/1.0 sing-box" },
-  { key: "hiddify", userAgent: "HiddifyNext/1.0" },
-  { key: "clash", userAgent: "clash-verge/v2" },
-  { key: "raw", formatParam: "raw" },
+export const SUBSCRIPTION_CACHE_VARIANT_MATRIX: SubscriptionCacheVariantSpec[] = [
+  { variantKey: "b64", userAgent: "Nekoray/1.0" },
+  { variantKey: "json", userAgent: "v2rayN/6.42" },
+  { variantKey: "singbox", userAgent: "SFI/1.0 sing-box" },
+  { variantKey: "hiddify", userAgent: "HiddifyNext/1.0" },
+  { variantKey: "clash", userAgent: "clash-verge/v2" },
+  { variantKey: "raw", userAgent: "curl/8.0", formatParam: "raw" },
+  { variantKey: "b64.throne", userAgent: "Throne/1.4.1" },
+  { variantKey: "json.throne", userAgent: "Throne/1.4.1", formatParam: "json" },
+  { variantKey: "singbox.throne", userAgent: "Throne/1.4.1", formatParam: "singbox" },
+  { variantKey: "hiddify.throne", userAgent: "Throne/1.4.1", formatParam: "hiddify" },
+  { variantKey: "clash.throne", userAgent: "Throne/1.4.1", formatParam: "clash" },
+  { variantKey: "throne-routing.throne", userAgent: "Throne/1.4.1", formatParam: "throne-routing" },
 ];
 
-export const SUBSCRIPTION_CACHE_STANDARD_HEADER_KEYS = new Set([
-  "content-type",
-  "cache-control",
-  "vary",
-  "profile-title",
-  "subscription-userinfo",
-  "profile-update-interval",
-  "content-disposition",
-  "x-sub-format",
-]);
-
-/**
- * When another client-specific response header appears (e.g. Throne `routing`), suffix the variant
- * directory so cached responses keep header parity with the live route.
- */
-export function subscriptionCacheHeaderVariantSuffix(headers: Record<string, string>): string {
-  const extras = Object.keys(headers)
-    .filter((k) => !SUBSCRIPTION_CACHE_STANDARD_HEADER_KEYS.has(k.toLowerCase()))
-    .map((k) => k.toLowerCase())
-    .sort();
-  if (extras.length === 0) return "";
-  return extras.join("+");
-}
-
-export function subscriptionCacheVariantDirectory(formatKey: string, headerSuffix: string): string {
-  const base = formatKey.trim() || "b64";
-  return headerSuffix ? `${base}__${headerSuffix}` : base;
-}
-
 export function bodyFilenameForUnifiedFormat(
-  format: SubscriptionFormat | "raw",
+  format: SubscriptionFormat | "raw" | "throne-routing",
 ): string {
   switch (format) {
     case "b64":
       return "sub.txt";
     case "json":
       return "xray.json";
+    case "throne-routing":
+      return "throne-routing.json";
     case "singbox":
       return "singbox.json";
     case "hiddify":

@@ -10,22 +10,18 @@ KEEP_RELEASES="${VPN_MANAGER_RELEASE_KEEP:-5}"
 PANEL_PORT="${PORT:-3000}"
 STANDBY_PORT="${VPN_MANAGER_STANDBY_PORT:-3001}"
 ENV_FILE="${VPN_MANAGER_ENV_FILE:-/etc/vpn-manager/env}"
-UNIT_FILE="${VPN_MANAGER_UNIT_FILE:-/etc/systemd/system/vpn-manager.service}"
 DB_PATH=""
 
 usage() {
   cat <<'EOF'
 Usage: panel-release.sh <stage|activate|rollback|prune> [release-id]
 
-  stage <id>     Extract/build release into RELEASES_DIR/<id> (git archive + bun install + web build).
+  stage <id>     Extract/build release into RELEASES_DIR/<id> (git archive at ref + bun build).
   activate <id>  Blue/green health check on STANDBY_PORT, switch ACTIVE_LINK, restart panel, rollback on failure.
   rollback       Re-point ACTIVE_LINK to previous release and restore DB backup when needed.
-  prune          Remove old releases keeping KEEP_RELEASES newest.
+  prune          Remove old releases keeping KEEP_RELEASES newest (never current/previous).
 
-Environment overrides: VPN_MANAGER_RELEASES_DIR, VPN_MANAGER_ACTIVE_LINK,
-VPN_MANAGER_RELEASE_MARKER, VPN_MANAGER_RELEASE_KEEP, VPN_MANAGER_STANDBY_PORT.
-
-Existing directory installs are not migrated automatically. Use stage/activate only after opting in.
+Existing directory installs: first activate migrates a plain directory to RELEASES_DIR/<id> + symlink.
 EOF
 }
 
@@ -62,8 +58,36 @@ write_marker() {
   printf '%s\n' "$id" >"$MARKER_FILE"
 }
 
-previous_release_link() {
-  readlink -f "$ACTIVE_LINK" 2>/dev/null || true
+previous_release_path() {
+  if [ -f "$STATE_DIR/previous-release" ]; then
+    tr -d '[:space:]' <"$STATE_DIR/previous-release"
+  fi
+}
+
+active_release_path() {
+  if [ -L "$ACTIVE_LINK" ]; then
+    readlink -f "$ACTIVE_LINK"
+  elif [ -d "$ACTIVE_LINK" ]; then
+    printf '%s\n' "$ACTIVE_LINK"
+  fi
+}
+
+migrate_directory_install() {
+  if [ -e "$ACTIVE_LINK" ] && [ ! -L "$ACTIVE_LINK" ]; then
+    local id
+    id="$(read_marker)"
+    [ -n "$id" ] || id="migrated-$(date +%s)"
+    mkdir -p "$RELEASES_DIR"
+    local dest="$RELEASES_DIR/$id"
+    if [ -e "$dest" ]; then
+      id="migrated-$(date +%s)"
+      dest="$RELEASES_DIR/$id"
+    fi
+    log "migrating directory install $ACTIVE_LINK -> $dest"
+    mv "$ACTIVE_LINK" "$dest"
+    ln -sfn "$dest" "$ACTIVE_LINK"
+    write_marker "$id"
+  fi
 }
 
 stage_release() {
@@ -76,9 +100,15 @@ stage_release() {
   fi
   mkdir -p "$dest"
   log "staging $id into $dest"
-  git archive --format=tar HEAD | tar -x -C "$dest"
-  (cd "$dest" && bun install --frozen-lockfile 2>/dev/null || bun install)
-  (cd "$dest/apps/web" && bun run build)
+  if git rev-parse --verify "$id^{commit}" >/dev/null 2>&1; then
+    git archive --format=tar "$id" | tar -x -C "$dest"
+  else
+    die "git ref not found: $id"
+  fi
+  if [ "${VPN_MANAGER_RELEASE_TEST_SKIP_BUILD:-}" != "1" ]; then
+    (cd "$dest" && bun install --frozen-lockfile 2>/dev/null || bun install)
+    (cd "$dest/apps/web" && bun run build)
+  fi
   printf '%s\n' "$id" >"$dest/RELEASE_ID"
   log "stage complete: $dest"
 }
@@ -138,23 +168,31 @@ stop_standby_instance() {
 
 backup_db_for_activate() {
   local ts backup
+  require_cmd sqlite3
   ts="$(date +%s)"
   backup="$(dirname "$DB_PATH")/vpn-manager.sqlite.pre-release-$ts"
   mkdir -p "$(dirname "$backup")"
-  cp -a "$DB_PATH" "$backup"
+  sqlite3 "$DB_PATH" "PRAGMA wal_checkpoint(TRUNCATE);"
+  sqlite3 "$DB_PATH" ".backup '$backup'"
+  chmod 600 "$backup" || true
   printf '%s\n' "$backup" >"$STATE_DIR/last-db-backup"
   log "database backup: $backup"
 }
 
 restore_db_backup() {
-  if [ -f "$STATE_DIR/last-db-backup" ]; then
-    local backup
-    backup="$(cat "$STATE_DIR/last-db-backup")"
-    if [ -f "$backup" ]; then
-      cp -a "$backup" "$DB_PATH"
-      log "restored database from $backup"
-    fi
+  if [ ! -f "$STATE_DIR/last-db-backup" ]; then
+    return 0
   fi
+  local backup
+  backup="$(cat "$STATE_DIR/last-db-backup")"
+  if [ ! -f "$backup" ]; then
+    return 0
+  fi
+  require_cmd sqlite3
+  rm -f "$DB_PATH" "$DB_PATH-wal" "$DB_PATH-shm" "$DB_PATH-journal"
+  sqlite3 "$backup" ".backup '$DB_PATH'"
+  chmod 600 "$DB_PATH" || true
+  log "restored database from $backup"
 }
 
 activate_release() {
@@ -163,9 +201,10 @@ activate_release() {
   [ -d "$dest" ] || die "release not found: $dest"
   mkdir -p "$STATE_DIR"
   load_db_path
+  migrate_directory_install
 
   local prev
-  prev="$(previous_release_link)"
+  prev="$(active_release_path)"
   if [ -n "$prev" ]; then
     printf '%s\n' "$prev" >"$STATE_DIR/previous-release"
   fi
@@ -184,8 +223,7 @@ activate_release() {
   stop_standby_instance
 
   log "switching active symlink to $dest"
-  ln -sfn "$dest" "${ACTIVE_LINK}.next"
-  mv -Tf "${ACTIVE_LINK}.next" "$ACTIVE_LINK"
+  ln -sfn "$dest" "$ACTIVE_LINK"
 
   if [ "${VPN_MANAGER_RELEASE_TEST_MODE:-}" != "1" ]; then
     if systemctl is-active vpn-manager.service >/dev/null 2>&1; then
@@ -220,8 +258,10 @@ rollback_release() {
   prev="$(cat "$STATE_DIR/previous-release")"
   [ -d "$prev" ] || die "previous release path missing: $prev"
 
-  if systemctl is-active vpn-manager.service >/dev/null 2>&1; then
-    systemctl stop vpn-manager.service
+  if [ "${VPN_MANAGER_RELEASE_TEST_MODE:-}" != "1" ]; then
+    if systemctl is-active vpn-manager.service >/dev/null 2>&1; then
+      systemctl stop vpn-manager.service
+    fi
   fi
 
   if [ -f "$STATE_DIR/pre-user-version" ] && [ -f "$DB_PATH" ]; then
@@ -235,8 +275,7 @@ rollback_release() {
     restore_db_backup
   fi
 
-  ln -sfn "$prev" "${ACTIVE_LINK}.rollback"
-  mv -Tf "${ACTIVE_LINK}.rollback" "$ACTIVE_LINK"
+  ln -sfn "$prev" "$ACTIVE_LINK"
   if [ "${VPN_MANAGER_RELEASE_TEST_MODE:-}" != "1" ]; then
     systemctl start vpn-manager.service || true
   fi
@@ -248,16 +287,32 @@ rollback_release() {
 
 prune_releases() {
   mkdir -p "$RELEASES_DIR"
-  mapfile -t dirs < <(find "$RELEASES_DIR" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort)
+  local active prev
+  active="$(active_release_path || true)"
+  prev="$(previous_release_path || true)"
+  mapfile -t dirs < <(find "$RELEASES_DIR" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -V)
+  local protected=()
+  [ -n "$active" ] && protected+=("$active")
+  [ -n "$prev" ] && protected+=("$prev")
   local total=${#dirs[@]}
-  if [ "$total" -le "$KEEP_RELEASES" ]; then
+  local drop=$((total - KEEP_RELEASES))
+  if [ "$drop" -le 0 ]; then
     return 0
   fi
-  local drop=$((total - KEEP_RELEASES))
-  local i
-  for ((i=0; i<drop; i++)); do
-    rm -rf "$RELEASES_DIR/${dirs[$i]}"
-    log "pruned ${dirs[$i]}"
+  local i name path full
+  for ((i=0; i<total && drop>0; i++)); do
+    name="${dirs[$i]}"
+    full="$RELEASES_DIR/$name"
+    for p in "${protected[@]}"; do
+      if [ "$full" = "$p" ]; then
+        full=""
+        break
+      fi
+    done
+    [ -z "$full" ] && continue
+    rm -rf "$full"
+    log "pruned $name"
+    drop=$((drop - 1))
   done
 }
 

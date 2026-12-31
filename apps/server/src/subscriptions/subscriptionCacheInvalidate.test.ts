@@ -1,0 +1,38 @@
+import { describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import {
+  DEFAULT_TEST_MASTER_KEY,
+  prepareProtectedDb,
+  seedVpnUser,
+} from "../testHelpers/protectedSeed";
+import { setPanelRole } from "../panel/controlPlaneDb";
+import {
+  enqueueSubscriptionCacheInvalidation,
+  resetSubscriptionCacheInvalidationForTests,
+} from "./subscriptionCacheInvalidate";
+import { subscriptionCacheCurrentLink } from "./subscriptionCache";
+
+describe("subscriptionCacheInvalidate", () => {
+  test("standby skips refresh unless allowStandby", async () => {
+    const root = mkdtempSync(join(tmpdir(), "subcache-inv-"));
+    const db = prepareProtectedDb();
+    seedVpnUser(db, { id: "u1", name: "U1", subscriptionToken: "tok-standby-skip-abc" });
+    setPanelRole(db, { role: "standby", standbySourceUrl: "https://primary.test/" });
+    resetSubscriptionCacheInvalidationForTests();
+    process.env.VPN_MANAGER_SUBSCRIPTION_CACHE_DISABLED = "0";
+
+    const skipped = await enqueueSubscriptionCacheInvalidation(db, DEFAULT_TEST_MASTER_KEY, {
+      root,
+    });
+    expect(skipped).toBeUndefined();
+    expect(existsSync(subscriptionCacheCurrentLink(root))).toBe(false);
+
+    const ran = await enqueueSubscriptionCacheInvalidation(db, DEFAULT_TEST_MASTER_KEY, {
+      root,
+      allowStandby: true,
+    });
+    expect(ran?.tokenCount).toBe(1);
+  });
+});

@@ -4,7 +4,8 @@ After=network.target
 
 [Service]
 Type=simple
-DynamicUser=yes
+User=vpn-manager-subcache
+Group=vpn-manager-subcache
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict

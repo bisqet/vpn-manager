@@ -62,6 +62,7 @@ import {
   getPersistedPrimaryPublicPanelUrl,
   setPrimaryPublicPanelUrl,
 } from "./panelPublicUrl";
+import { subscriptionCacheFallbackConfigured } from "../subscriptions/subscriptionCache";
 import {
   MGMT_CDN_DEDICATED_VHOST_PATH,
   MGMT_TUNNEL_NGINX_SNIPPET_PATH,
@@ -1018,6 +1019,7 @@ export async function configurePanelNginxOnTarget(
     const subVhost = renderSubscriptionNginxVhost({
       subHost,
       appPort: input.appPort,
+      subscriptionCacheFallbackEnabled: subscriptionCacheFallbackConfigured(),
       sslCertPath: subTlsKv.SSL_CERT ?? "",
       sslKeyPath: subTlsKv.SSL_KEY ?? "",
       subscriptionBaseUrl: subUrl,

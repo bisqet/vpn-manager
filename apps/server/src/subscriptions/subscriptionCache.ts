@@ -1,5 +1,16 @@
 import type { Database } from "bun:sqlite";
-import { mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import {
   getVpnUserWithTokenBySubscriptionToken,
@@ -8,21 +19,31 @@ import {
 import { userLimitBlockReason } from "../users/userLimitEnforcement";
 import { renderUnifiedUserSubscription } from "../users/unifiedSubscription";
 import {
-  SUBSCRIPTION_CACHE_UA_VARIANTS,
+  SUBSCRIPTION_CACHE_VARIANT_MATRIX,
   bodyFilenameForUnifiedFormat,
-  subscriptionCacheVariantDirectory,
   type SubscriptionCacheVariantSpec,
 } from "./subscriptionCacheVariants";
-import {
-  buildLiveSubscriptionResponseHeaders,
-  cacheVariantHeaderSuffixForRendered,
-} from "./subscriptionCacheHeaders";
+import { buildLiveSubscriptionResponseHeaders } from "./subscriptionCacheHeaders";
+import { subscriptionCacheTokenDirKey } from "./subscriptionCacheTokenKey";
 
 export const DEFAULT_SUBSCRIPTION_CACHE_ROOT = "/var/lib/vpn-manager/subcache";
 export const DEFAULT_SUBSCRIPTION_CACHE_PORT = 3010;
+const SUBCACHE_SEQ_FILE = "release-seq";
+
+export type SubscriptionCacheInvalidateOptions = {
+  root?: string;
+  allowStandby?: boolean;
+  revokeTokens?: string[];
+};
 
 export function subscriptionCacheRootFromEnv(): string {
   return process.env.VPN_MANAGER_SUBSCRIPTION_CACHE_DIR?.trim() || DEFAULT_SUBSCRIPTION_CACHE_ROOT;
+}
+
+export function subscriptionCacheFallbackConfigured(): boolean {
+  const flag = process.env.VPN_MANAGER_SUBSCRIPTION_CACHE_FALLBACK?.trim().toLowerCase();
+  if (flag === "1" || flag === "true" || flag === "yes") return true;
+  return existsSync("/usr/local/lib/vpn-manager/subcache-server.py");
 }
 
 export function subscriptionCacheListenPortFromEnv(): number {
@@ -40,8 +61,19 @@ export function subscriptionCacheCurrentLink(root = subscriptionCacheRootFromEnv
   return join(root, "current");
 }
 
+export function subscriptionCacheStateDir(root = subscriptionCacheRootFromEnv()): string {
+  return join(root, "state");
+}
+
+export type SubscriptionCacheServeMeta = {
+  enabled: boolean;
+  expire_at: number;
+  limit_blocked: boolean;
+};
+
 export type SubscriptionCacheTokenArtifacts = {
-  token: string;
+  tokenDirKey: string;
+  meta: SubscriptionCacheServeMeta;
   variants: Record<
     string,
     {
@@ -52,6 +84,53 @@ export type SubscriptionCacheTokenArtifacts = {
   >;
 };
 
+function secureDir(path: string): void {
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  chmodSync(path, 0o700);
+}
+
+function secureFile(path: string, content: string): void {
+  writeFileSync(path, content, { mode: 0o600 });
+  chmodSync(path, 0o600);
+}
+
+function nextMonotonicReleaseId(root: string): string {
+  const state = subscriptionCacheStateDir(root);
+  secureDir(state);
+  const seqPath = join(state, SUBCACHE_SEQ_FILE);
+  let seq = 0;
+  try {
+    seq = Number.parseInt(readFileSync(seqPath, "utf8").trim(), 10) || 0;
+  } catch {
+    /* first release */
+  }
+  seq += 1;
+  secureFile(seqPath, `${seq}\n`);
+  return `${Date.now()}-${seq}`;
+}
+
+function resolveProtectedReleasePaths(root: string): Set<string> {
+  const protectedPaths = new Set<string>();
+  const current = subscriptionCacheCurrentLink(root);
+  const previousFile = join(subscriptionCacheStateDir(root), "previous-release");
+  if (existsSync(current)) {
+    try {
+      protectedPaths.add(readlinkSync(current));
+    } catch {
+      /* ignore */
+    }
+  }
+  if (existsSync(previousFile)) {
+    try {
+      const prev = readFileSync(previousFile, "utf8").trim();
+      if (prev) protectedPaths.add(prev);
+    } catch {
+      /* ignore */
+    }
+  }
+  return protectedPaths;
+}
+
 export async function buildSubscriptionCacheTokenArtifacts(
   db: Database,
   masterKey: Uint8Array,
@@ -59,24 +138,28 @@ export async function buildSubscriptionCacheTokenArtifacts(
 ): Promise<SubscriptionCacheTokenArtifacts | null> {
   const user = getVpnUserWithTokenBySubscriptionToken(db, token);
   if (!user || user.enabled !== 1) return null;
-  if (userLimitBlockReason(user) !== null) return null;
+  const limitReason = userLimitBlockReason(user);
+  const meta: SubscriptionCacheServeMeta = {
+    enabled: user.enabled === 1,
+    expire_at: user.expire_at ?? 0,
+    limit_blocked: limitReason !== null,
+  };
+  if (meta.limit_blocked) return null;
 
   const variants: SubscriptionCacheTokenArtifacts["variants"] = {};
-  const seenDirs = new Set<string>();
 
-  for (const spec of SUBSCRIPTION_CACHE_UA_VARIANTS) {
+  for (const spec of SUBSCRIPTION_CACHE_VARIANT_MATRIX) {
     await addVariantArtifacts({
       db,
       masterKey,
       token,
       spec,
       variants,
-      seenDirs,
     });
   }
 
   if (Object.keys(variants).length === 0) return null;
-  return { token, variants };
+  return { tokenDirKey: subscriptionCacheTokenDirKey(token), meta, variants };
 }
 
 async function addVariantArtifacts(input: {
@@ -85,25 +168,21 @@ async function addVariantArtifacts(input: {
   token: string;
   spec: SubscriptionCacheVariantSpec;
   variants: SubscriptionCacheTokenArtifacts["variants"];
-  seenDirs: Set<string>;
 }): Promise<void> {
   const rendered = await renderUnifiedUserSubscription({
     db: input.db,
     masterKey: input.masterKey,
     token: input.token,
-    userAgent: input.spec.userAgent ?? null,
+    userAgent: input.spec.userAgent,
     formatParam: input.spec.formatParam ?? null,
   });
   if (!rendered) return;
 
-  const headerSuffix = cacheVariantHeaderSuffixForRendered(rendered);
-  const dirKey = subscriptionCacheVariantDirectory(input.spec.key, headerSuffix);
-  if (input.seenDirs.has(dirKey)) return;
-  input.seenDirs.add(dirKey);
-
   const headers = buildLiveSubscriptionResponseHeaders(rendered);
-  const bodyFilename = bodyFilenameForUnifiedFormat(rendered.format === "raw" ? "raw" : rendered.format);
-  input.variants[dirKey] = {
+  const bodyFilename = bodyFilenameForUnifiedFormat(
+    rendered.format === "raw" ? "raw" : rendered.format,
+  );
+  input.variants[input.spec.variantKey] = {
     body: rendered.body,
     headers,
     bodyFilename,
@@ -128,38 +207,49 @@ export function writeSubscriptionCacheRelease(
   artifacts: SubscriptionCacheTokenArtifacts[],
 ): void {
   rmSync(releaseDir, { recursive: true, force: true });
-  mkdirSync(releaseDir, { recursive: true });
+  secureDir(releaseDir);
 
   for (const entry of artifacts) {
-    const tokenDir = join(releaseDir, entry.token);
-    mkdirSync(tokenDir, { recursive: true });
+    const tokenDir = join(releaseDir, entry.tokenDirKey);
+    secureDir(tokenDir);
+    secureFile(join(tokenDir, "meta.json"), JSON.stringify(entry.meta));
     const index: Record<string, { bodyFile: string; headersFile: string }> = {};
     for (const [variantKey, variant] of Object.entries(entry.variants)) {
       const variantDir = join(tokenDir, "variants", variantKey);
-      mkdirSync(variantDir, { recursive: true });
+      secureDir(variantDir);
       const bodyPath = join(variantDir, variant.bodyFilename);
-      writeFileSync(bodyPath, variant.body, "utf8");
+      secureFile(bodyPath, variant.body);
       const headersPath = join(variantDir, "headers.json");
-      writeFileSync(headersPath, JSON.stringify(variant.headers, null, 0), "utf8");
+      secureFile(headersPath, JSON.stringify(variant.headers));
       index[variantKey] = {
         bodyFile: join("variants", variantKey, variant.bodyFilename),
         headersFile: join("variants", variantKey, "headers.json"),
       };
     }
-    writeFileSync(join(tokenDir, "index.json"), JSON.stringify({ variants: index }, null, 0), "utf8");
+    secureFile(join(tokenDir, "index.json"), JSON.stringify({ variants: index }));
   }
 }
 
 export function publishSubscriptionCacheRelease(releaseDir: string, root = subscriptionCacheRootFromEnv()): string {
   const releases = subscriptionCacheReleasesDir(root);
-  mkdirSync(releases, { recursive: true });
-  const id = releaseDir.split("/").pop() || String(Date.now());
-  const dest = join(releases, id);
-  if (dest !== releaseDir) {
-    renameSync(releaseDir, dest);
-  }
+  secureDir(releases);
+  const releaseId = nextMonotonicReleaseId(root);
+  const dest = join(releases, releaseId);
+  renameSync(releaseDir, dest);
+
+  const state = subscriptionCacheStateDir(root);
+  secureDir(state);
   const current = subscriptionCacheCurrentLink(root);
-  mkdirSync(root, { recursive: true });
+  try {
+    if (existsSync(current)) {
+      const prev = readlinkSync(current);
+      secureFile(join(state, "previous-release"), `${prev}\n`);
+    }
+  } catch {
+    /* no previous */
+  }
+
+  secureDir(root);
   const tmpLink = join(root, `.current.${process.pid}`);
   symlinkSync(dest, tmpLink);
   renameSync(tmpLink, current);
@@ -169,6 +259,7 @@ export function publishSubscriptionCacheRelease(releaseDir: string, root = subsc
 
 export function pruneOldCacheReleases(root = subscriptionCacheRootFromEnv(), keep = 3): void {
   const releases = subscriptionCacheReleasesDir(root);
+  const protectedPaths = resolveProtectedReleasePaths(root);
   let entries: { name: string; path: string }[] = [];
   try {
     entries = readdirSync(releases, { withFileTypes: true })
@@ -178,47 +269,43 @@ export function pruneOldCacheReleases(root = subscriptionCacheRootFromEnv(), kee
     return;
   }
   entries.sort((a, b) => a.name.localeCompare(b.name));
-  while (entries.length > keep) {
-    const drop = entries.shift();
+  const droppable = entries.filter((e) => !protectedPaths.has(e.path));
+  while (droppable.length > keep) {
+    const drop = droppable.shift();
     if (drop) rmSync(drop.path, { recursive: true, force: true });
+  }
+}
+
+/** Remove revoked/rotated tokens from the active cache release immediately (synchronous). */
+export function removeSubscriptionCacheTokens(tokens: string[], root = subscriptionCacheRootFromEnv()): void {
+  if (tokens.length === 0) return;
+  const current = subscriptionCacheCurrentLink(root);
+  let releasePath: string;
+  try {
+    releasePath = readlinkSync(current);
+  } catch {
+    return;
+  }
+  for (const token of tokens) {
+    const dir = join(releasePath, subscriptionCacheTokenDirKey(token));
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 
 export async function refreshSubscriptionCacheAll(
   db: Database,
   masterKey: Uint8Array,
-  opts?: { root?: string },
+  opts?: { root?: string; throwOnError?: boolean },
 ): Promise<{ tokenCount: number; releaseId: string }> {
   const root = opts?.root ?? subscriptionCacheRootFromEnv();
-  const artifacts = await buildFullSubscriptionCacheArtifacts(db, masterKey);
-  const staging = join(root, `staging-${crypto.randomUUID()}`);
-  writeSubscriptionCacheRelease(staging, artifacts);
-  const published = publishSubscriptionCacheRelease(staging, root);
-  return { tokenCount: artifacts.length, releaseId: published.split("/").pop() ?? "" };
-}
-
-export async function refreshSubscriptionCacheForToken(
-  db: Database,
-  masterKey: Uint8Array,
-  token: string,
-  opts?: { root?: string },
-): Promise<void> {
-  const root = opts?.root ?? subscriptionCacheRootFromEnv();
-  const current = subscriptionCacheCurrentLink(root);
-  const artifacts = await buildFullSubscriptionCacheArtifacts(db, masterKey);
-  const filtered = artifacts.filter((a) => a.token !== token);
-  const one = await buildSubscriptionCacheTokenArtifacts(db, masterKey, token);
-  if (one) filtered.push(one);
-
-  const staging = join(root, `staging-${crypto.randomUUID()}`);
-  writeSubscriptionCacheRelease(staging, filtered);
-  publishSubscriptionCacheRelease(staging, root);
   try {
-    const prev = Bun.file(current);
-    if (await prev.exists()) {
-      /* touch current symlink for tests */
-    }
-  } catch {
-    /* ignore */
+    const artifacts = await buildFullSubscriptionCacheArtifacts(db, masterKey);
+    const staging = join(root, ".staging");
+    writeSubscriptionCacheRelease(staging, artifacts);
+    const published = publishSubscriptionCacheRelease(staging, root);
+    return { tokenCount: artifacts.length, releaseId: published.split("/").pop() ?? "" };
+  } catch (err) {
+    if (opts?.throwOnError) throw err;
+    throw err;
   }
 }

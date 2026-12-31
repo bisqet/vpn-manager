@@ -25,7 +25,7 @@ import {
   reconcileUserLimits,
   userLimitBlockReason,
 } from "../users/userLimitEnforcement";
-import { scheduleSubscriptionCacheFullRefresh } from "../subscriptions/subscriptionCacheScheduler";
+import { enqueueSubscriptionCacheInvalidation } from "../subscriptions/subscriptionCacheInvalidate";
 
 export type UsersRoutesOptions = {
   masterKey: Uint8Array;
@@ -356,7 +356,7 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
     }
 
     const user = loadUserDto(db, c, id, slug)!;
-    scheduleSubscriptionCacheFullRefresh(db, opts.masterKey);
+    void enqueueSubscriptionCacheInvalidation(db, opts.masterKey);
     return c.json({ user, syncResults }, 201);
   });
 
@@ -555,7 +555,7 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
     });
 
     const user = loadUserDto(db, c, id, slug)!;
-    scheduleSubscriptionCacheFullRefresh(db, opts.masterKey);
+    void enqueueSubscriptionCacheInvalidation(db, opts.masterKey);
     return c.json({ user, syncResults, syncScheduled });
   });
 
@@ -590,7 +590,7 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
     });
 
     const user = loadUserDto(db, c, id, slug)!;
-    scheduleSubscriptionCacheFullRefresh(db, opts.masterKey);
+    void enqueueSubscriptionCacheInvalidation(db, opts.masterKey);
     return c.json({ ok: true, user });
   });
 
@@ -599,6 +599,7 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
     const existing = getVpnUserWithTokenById(db, id);
     if (!existing) return c.json({ error: "User not found" }, 404);
 
+    const oldToken = existing.subscription_token;
     const newToken = crypto.randomUUID();
     updateVpnUserSubscriptionToken(db, id, newToken);
 
@@ -612,7 +613,7 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
     });
 
     const user = loadUserDto(db, c, id, slug)!;
-    scheduleSubscriptionCacheFullRefresh(db, opts.masterKey);
+    void enqueueSubscriptionCacheInvalidation(db, opts.masterKey, { revokeTokens: [oldToken] });
     return c.json({ user, syncResults });
   });
 
@@ -649,10 +650,9 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
 
   app.delete("/:id", async (c) => {
     const id = c.req.param("id");
-    const existing = db
-      .query<{ id: string }, [string]>("SELECT id FROM vpn_users WHERE id = ?")
-      .get(id);
-    if (!existing) return c.json({ error: "User not found" }, 404);
+    const existingUser = getVpnUserWithTokenById(db, id);
+    if (!existingUser) return c.json({ error: "User not found" }, 404);
+    const revokeToken = existingUser.subscription_token;
 
     const assigned = db
       .query<{ chain_id: number }, [string]>(
@@ -674,7 +674,7 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
     }
 
     db.query("DELETE FROM vpn_users WHERE id = ?").run(id);
-    scheduleSubscriptionCacheFullRefresh(db, opts.masterKey);
+    void enqueueSubscriptionCacheInvalidation(db, opts.masterKey, { revokeTokens: [revokeToken] });
     return c.json({ ok: true, syncResults });
   });
 
