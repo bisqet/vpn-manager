@@ -43,6 +43,14 @@ if (D && process.env.SKIP_DOCKER_E2E !== "1") {
 command -v nginx >/dev/null
 command -v openssl >/dev/null
 systemctl start nginx 2>/dev/null || nginx 2>/dev/null || true
+ENTRY_IP=172.30.0.10
+mkdir -p "/etc/letsencrypt/live/\${ENTRY_IP}"
+if [ ! -f "/etc/letsencrypt/live/\${ENTRY_IP}/fullchain.pem" ]; then
+  openssl req -x509 -nodes -newkey rsa:2048 \\
+    -keyout "/etc/letsencrypt/live/\${ENTRY_IP}/privkey.pem" \\
+    -out "/etc/letsencrypt/live/\${ENTRY_IP}/fullchain.pem" \\
+    -days 1 -subj "/CN=\${ENTRY_IP}" 2>/dev/null
+fi
 mkdir -p /etc/nginx/conf.d /tmp/sni443-e2e-tls
 openssl req -x509 -nodes -newkey rsa:2048 \\
   -keyout /tmp/sni443-e2e-tls/key.pem -out /tmp/sni443-e2e-tls/cert.pem -days 1 \\
