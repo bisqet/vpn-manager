@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# No systemd journals in docker e2e; avoid reload script noise when diagnostics run.
+exit 0

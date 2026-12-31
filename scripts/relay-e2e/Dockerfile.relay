@@ -27,6 +27,7 @@ COPY scripts/relay-e2e/docker/start-relay.sh /start-relay.sh
 COPY scripts/relay-e2e/docker/e2e-relay-activate.sh /docker/e2e-relay-activate.sh
 COPY scripts/relay-e2e/docker/e2e-sidecar-systemctl /docker/e2e-sidecar-systemctl
 COPY scripts/relay-e2e/docker/e2e-restart-sidecar-unit.sh /docker/e2e-restart-sidecar-unit.sh
+COPY scripts/relay-e2e/docker/e2e-journalctl-stub /usr/local/bin/journalctl
 COPY scripts/relay-e2e/docker/stub-marker-http.py /docker/stub-marker-http.py
 COPY scripts/relay-e2e/docker/seed-adopted-panel-db.py /docker/seed-adopted-panel-db.py
 COPY scripts/relay-e2e/docker/adopted-panel-stub.py /docker/adopted-panel-stub.py
@@ -36,7 +37,7 @@ COPY scripts/relay-e2e/docker/xray-vision-proof.sh /docker/xray-vision-proof.sh
 COPY scripts/relay-e2e/docker/xray-xhttp-proof.sh /docker/xray-xhttp-proof.sh
 COPY scripts/relay-e2e/docker/hy2-proof-expect-fail.sh /docker/hy2-proof-expect-fail.sh
 COPY scripts/relay-e2e/docker/xray-patch-reality-outbound.py /docker/xray-patch-reality-outbound.py
-RUN chmod +x /docker/*.sh /docker/seventh-pass-seed.sh /docker/stub-marker-http.py /docker/seed-adopted-panel-db.py /docker/adopted-panel-stub.py /start-relay.sh /docker/e2e-relay-activate.sh /docker/e2e-sidecar-systemctl /docker/e2e-restart-sidecar-unit.sh \
+RUN chmod +x /docker/*.sh /docker/seventh-pass-seed.sh /docker/stub-marker-http.py /docker/seed-adopted-panel-db.py /docker/adopted-panel-stub.py /start-relay.sh /docker/e2e-relay-activate.sh /docker/e2e-sidecar-systemctl /docker/e2e-restart-sidecar-unit.sh /usr/local/bin/journalctl \
   && mkdir -p /var/run/sshd /docker \
   && touch /docker/e2e-mode \
   && sed -i 's/#PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config \
