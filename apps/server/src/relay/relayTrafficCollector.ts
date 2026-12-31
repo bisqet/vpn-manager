@@ -37,6 +37,7 @@ import {
 import { isPrimaryPanel } from "../panel/controlPlaneDb";
 import { findVpnUserIdBySubscriptionToken } from "../db/vpnUserTokens";
 import { reconcileUserLimits } from "../users/userLimitEnforcement";
+import { scheduleSubscriptionCacheFullRefresh } from "../subscriptions/subscriptionCacheScheduler";
 
 export type TrafficDelta = {
   upload: number;
@@ -847,6 +848,10 @@ export async function syncRelayPairTrafficStats(opts: {
     deltasByToken,
     onlineByToken,
   });
+
+  if (applied.updatedSubscribers > 0) {
+    scheduleSubscriptionCacheFullRefresh(db, masterKey);
+  }
 
   const entryConn = await loadProfileSshConn(db, masterKey, pair.entry_profile_id);
 

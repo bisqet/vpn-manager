@@ -25,6 +25,7 @@ import {
   reconcileUserLimits,
   userLimitBlockReason,
 } from "../users/userLimitEnforcement";
+import { scheduleSubscriptionCacheFullRefresh } from "../subscriptions/subscriptionCacheScheduler";
 
 export type UsersRoutesOptions = {
   masterKey: Uint8Array;
@@ -355,6 +356,7 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
     }
 
     const user = loadUserDto(db, c, id, slug)!;
+    scheduleSubscriptionCacheFullRefresh(db, opts.masterKey);
     return c.json({ user, syncResults }, 201);
   });
 
@@ -553,6 +555,7 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
     });
 
     const user = loadUserDto(db, c, id, slug)!;
+    scheduleSubscriptionCacheFullRefresh(db, opts.masterKey);
     return c.json({ user, syncResults, syncScheduled });
   });
 
@@ -587,6 +590,7 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
     });
 
     const user = loadUserDto(db, c, id, slug)!;
+    scheduleSubscriptionCacheFullRefresh(db, opts.masterKey);
     return c.json({ ok: true, user });
   });
 
@@ -608,6 +612,7 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
     });
 
     const user = loadUserDto(db, c, id, slug)!;
+    scheduleSubscriptionCacheFullRefresh(db, opts.masterKey);
     return c.json({ user, syncResults });
   });
 
@@ -669,6 +674,7 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
     }
 
     db.query("DELETE FROM vpn_users WHERE id = ?").run(id);
+    scheduleSubscriptionCacheFullRefresh(db, opts.masterKey);
     return c.json({ ok: true, syncResults });
   });
 

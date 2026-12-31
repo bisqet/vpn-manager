@@ -115,6 +115,12 @@ export function getVpnUserWithTokenBySubscriptionToken(
   return getVpnUserWithTokenById(db, id);
 }
 
+export function listEnabledSubscriptionTokenStrings(db: Database): string[] {
+  return listVpnUsersWithSubscriptionTokens(db)
+    .filter((u) => u.enabled === 1)
+    .map((u) => u.subscription_token);
+}
+
 export function listVpnUsersWithSubscriptionTokens(
   db: Database,
 ): { user_id: string; name: string; subscription_token: string; enabled: number }[] {

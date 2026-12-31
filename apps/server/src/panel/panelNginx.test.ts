@@ -53,7 +53,11 @@ describe("panelNginx", () => {
     expect(vhost).toContain("listen 443 ssl http2");
     expect(vhost).toContain("location ^~ /sub/");
     expect(vhost).toContain("location / {");
-    expect(vhost).toContain("proxy_pass http://127.0.0.1:3000/sub/");
+    expect(vhost).toContain("upstream vpn_manager_sub_backend");
+    expect(vhost).toContain("server 127.0.0.1:3000;");
+    expect(vhost).toContain("server 127.0.0.1:3010 backup;");
+    expect(vhost).toContain("proxy_pass http://vpn_manager_sub_backend/sub/");
+    expect(vhost).toContain("proxy_next_upstream error timeout http_502 http_503 http_504");
     expect(vhost).toContain('proxy_set_header X-Forwarded-Proto https');
     expect(subscriptionNginxVhostPath("sub.example.test")).toBe(
       "/etc/nginx/conf.d/vpn-manager-sub-domain.conf",

@@ -4,8 +4,12 @@ import { Hono } from "hono";
 import { upgradeWebSocket, websocket } from "hono/bun";
 import { getCookie } from "hono/cookie";
 import "./types";
-import { openDatabase } from "./db/client";
-import { prepareDatabaseForRuntime } from "./db/client";
+import {
+  openDatabase,
+  prepareDatabaseForRuntime,
+  readOnlyRuntimeEnabled,
+  skipStartupWritesEnabled,
+} from "./db/client";
 import { ensureAutoWebBasePath, getAppSettings } from "./db/appSettings";
 import type { Env } from "./env";
 import { loadEnv } from "./env";
@@ -40,6 +44,7 @@ import { startPanelFenceScheduler } from "./panel/panelFenceScheduler";
 import { startSubscriptionCertMaintenanceScheduler } from "./panel/subscriptionCertMaintenance";
 import { prunePreSwapDbBackups } from "./panel/panelDbSwap";
 import { startStandbySyncScheduler } from "./panel/standbySync";
+import { scheduleSubscriptionCacheFullRefresh } from "./subscriptions/subscriptionCacheScheduler";
 import { buildSshExecUsingSpawn } from "./vpn/sshExec";
 import type { SshExecFn } from "./vpn/sshExec";
 import {
@@ -232,8 +237,11 @@ function getServerState() {
   }
 
   const env = loadEnv();
-  const db = openDatabase(env.databasePath, env.masterKey);
-  prunePreSwapDbBackups(env.databasePath);
+  const readonly = readOnlyRuntimeEnabled();
+  const db = openDatabase(env.databasePath, env.masterKey, { readonly });
+  if (!readonly && !skipStartupWritesEnabled()) {
+    prunePreSwapDbBackups(env.databasePath);
+  }
   ensureAutoWebBasePath(db);
   const appSettings = getAppSettings(db);
   const security = resolveSecurityConfig(db);
@@ -252,7 +260,10 @@ function getServerState() {
     },
   );
   serverState = { app, env };
-  if (process.env.VPN_MANAGER_MONITORING_DISABLED !== "1") {
+  if (!skipStartupWritesEnabled() && !readonly) {
+    scheduleSubscriptionCacheFullRefresh(db, env.masterKey, { debounceMs: 0 });
+  }
+  if (process.env.VPN_MANAGER_MONITORING_DISABLED !== "1" && !skipStartupWritesEnabled() && !readonly) {
     void startStabilityMonitor({ db, env: { databasePath: env.databasePath, masterKey: env.masterKey } });
     if (relaySshExec) {
       startTrafficStatsCollector({ db, masterKey: env.masterKey, sshExec: relaySshExec });
