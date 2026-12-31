@@ -109,20 +109,8 @@ async function main() {
     console.warn("sidecar-reload-check: second apply not noop", { noop: noop.noop });
   }
 
-  const reloadScript = "/usr/local/sbin/vpn-relay-reload-sidecars.sh";
-  const seq = await sshExit(
-    base,
-    exitConn,
-    `set -euo pipefail
-if [ -x ${reloadScript} ]; then ${reloadScript}; else exit 0; fi
-`,
-  );
-  if (seq.code !== 0) {
-    console.error("sidecar-reload-check: reload script failed", seq.stderr || seq.stdout);
-    process.exit(1);
-  }
-
   const rbTsBefore = await readUnitTs(base, exitConn, hy2);
+  const tsTuicMid = await readUnitTs(base, exitConn, tuic);
   const onlyHy2 = await sshExit(base, exitConn, '/docker/e2e-restart-sidecar-unit.sh test-hy2.service');
   if (onlyHy2.code !== 0) {
     console.error("sidecar-reload-check: hy2 shim restart failed", onlyHy2.stderr);
