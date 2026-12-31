@@ -5,7 +5,13 @@ import { isIsolatedRelayPair, isTieredIsolatedPair } from "./isolatedRelay";
 import { backboneLayout } from "./relayBackboneLayout";
 import { buildRelayRenderContext } from "./relayRenderContext";
 import { loadChainRoutingForRelayPair } from "./chainRoutingCompile";
-import { renderExitSidecarAuthFiles } from "./relaySidecarAuth";
+import {
+  renderExitSidecarAuthFiles,
+  shouldRenderExitXraySidecar,
+  shouldRenderVisionSidecar,
+} from "./relaySidecarAuth";
+import { renderExitSidecarReloadScriptForDesiredState } from "./relayRoutingExitApply";
+import { sidecarReloadScriptPath } from "./relayRenderContext";
 import { fetchRemoteFiles } from "./relayRemote";
 import type { SshExecFn } from "../vpn/sshExec";
 import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
@@ -245,6 +251,14 @@ export async function buildRelayDesiredState(opts: {
       exitRouting: chainRouting.exit,
     });
     exitDesired = { ...exitDesired, ...sidecarFiles };
+    const includeVision = shouldRenderVisionSidecar(opts.config, secrets);
+    const includeExitXray = shouldRenderExitXraySidecar(opts.config, secrets);
+    exitDesired[sidecarReloadScriptPath(renderCtx)] = renderExitSidecarReloadScriptForDesiredState({
+      rendered: exitDesired,
+      renderCtx,
+      includeVision,
+      includeExitXray,
+    });
     appendCdnFallbackExitFiles(exitDesired, opts.config, secrets, sidecarSubs);
     for (const p of Object.keys(exitDesired)) {
       if (p.startsWith("/root/vpn-subs/users/")) delete exitDesired[p];

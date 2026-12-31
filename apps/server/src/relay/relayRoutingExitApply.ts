@@ -90,7 +90,7 @@ export function buildExitSidecarConfigUploadFiles(
     }));
 }
 
-function sidecarConfigPaths(
+export function sidecarConfigPaths(
   renderCtx: ReturnType<typeof buildRelayRenderContext> | undefined,
   includeVision: boolean,
   includeExitXray: boolean,
@@ -107,6 +107,36 @@ function sidecarConfigPaths(
     paths.push(exitSidecarConfigPath(renderCtx, "xrayExit", "json"));
   }
   return paths;
+}
+
+/** Reload script content matching routing apply (`reloadTargets` + config digests). */
+export function renderExitSidecarReloadScriptForDesiredState(opts: {
+  rendered: Record<string, string>;
+  renderCtx: ReturnType<typeof buildRelayRenderContext> | undefined;
+  includeVision: boolean;
+  includeExitXray: boolean;
+}): string {
+  const paths = sidecarConfigPaths(opts.renderCtx, opts.includeVision, opts.includeExitXray);
+  const units = reloadedUnitNames(opts.renderCtx, opts.includeVision, opts.includeExitXray);
+  const reloadTargets: SidecarReloadTarget[] = [];
+  for (let i = 0; i < paths.length; i++) {
+    const configPath = paths[i]!;
+    const content = opts.rendered[configPath];
+    if (content === undefined) continue;
+    reloadTargets.push({
+      unit: units[i]!,
+      configPath,
+      configSha256: sha256Hex(content),
+    });
+  }
+  if (reloadTargets.length === 0) {
+    return renderSidecarReloadScript({
+      includeVision: opts.includeVision,
+      includeExitXray: opts.includeExitXray,
+      ctx: opts.renderCtx,
+    });
+  }
+  return renderSidecarReloadScript({ reloadTargets });
 }
 
 export function reloadedUnitNames(

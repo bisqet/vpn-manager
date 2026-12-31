@@ -6,11 +6,13 @@ import { tmpdir } from "node:os";
 import { buildProfileSshTarget } from "../vpn/mgmtTunnelTransport";
 import type { SshExecFn } from "../vpn/sshExec";
 import { renderSidecarReloadScript } from "./relaySidecarAuth";
+import { sha256Hex } from "../vpn/sshSftp";
 import {
   buildExitSidecarConfigUploadFiles,
   exitSidecarAppliedStampPath,
   planExitSidecarRoutingReload,
   readRemoteAppliedStampByConfigPath,
+  renderExitSidecarReloadScriptForDesiredState,
 } from "./relayRoutingExitApply";
 
 describe("relayRoutingExitApply", () => {
@@ -130,6 +132,30 @@ describe("relayRoutingExitApply", () => {
       [tuicPath]: tuicSha,
       [missingPath]: null,
     });
+  });
+
+  test("renderExitSidecarReloadScriptForDesiredState matches routing reloadTargets digests", () => {
+    const hy2Path = "/opt/vpn-manager/test-hy2/config.yaml";
+    const content = "listen: 443\n";
+    const localSha = sha256Hex(content);
+    const script = renderExitSidecarReloadScriptForDesiredState({
+      rendered: { [hy2Path]: content },
+      renderCtx: undefined,
+      includeVision: false,
+      includeExitXray: false,
+    });
+    const { reloadTargets } = planExitSidecarRoutingReload({
+      uploadFiles: [{ remotePath: hy2Path, content }],
+      localDigestByPath: { [hy2Path]: localSha },
+      remoteConfigDigestByPath: {},
+      remoteAppliedStampByConfigPath: {},
+      renderCtx: undefined,
+      includeVision: false,
+      includeExitXray: false,
+    });
+    expect(reloadTargets[0]?.configSha256).toBe(localSha);
+    expect(script).toContain(localSha);
+    expect(script).toContain("test-hy2.service");
   });
 
   test("renderSidecarReloadScript with reloadTargets writes stamp and does not swallow systemctl failures", () => {
