@@ -20,13 +20,17 @@ import {
   type SubscriptionFormat,
 } from "../relay/subscriptionUa";
 import {
+  applyThroneSubscriptionRoutingHeader,
+  buildThroneRouteProfile,
+} from "../relay/throneSubscriptionRouting";
+import {
   loadChainEnabledRelayProfileKinds,
   resolveEffectiveRelayProfileKinds,
 } from "../relay/chainEnabledRelayProfiles";
 import { relayPairConfigSchema, type RelayPairConfig } from "../relay/types";
 import { userLimitBlockReason } from "./userLimitEnforcement";
 
-export type UnifiedSubscriptionFormat = SubscriptionFormat | "raw";
+export type UnifiedSubscriptionFormat = SubscriptionFormat | "raw" | "throne-routing";
 
 export type RenderedUnifiedSubscription = {
   format: UnifiedSubscriptionFormat;
@@ -50,6 +54,7 @@ export function resolveUnifiedFormat(
   if (normalized === "singbox" || normalized === "sing-box") return "singbox";
   if (normalized === "hiddify") return "hiddify";
   if (normalized === "xray" || normalized === "json") return "json";
+  if (normalized === "throne-routing") return "throne-routing";
   return pickSubscriptionFormat(userAgent);
 }
 
@@ -271,7 +276,22 @@ export async function renderUnifiedUserSubscription(input: {
     "Subscription-Userinfo": `upload=${effectiveUpload}; download=${effectiveDownload}; total=${effectiveTotal}; expire=${effectiveExpire}`,
     "Profile-Update-Interval": "12",
     "Cache-Control": "no-store",
+    Vary: "User-Agent",
   };
+
+  applyThroneSubscriptionRoutingHeader(headers, input.userAgent, includedChains);
+
+  if (format === "throne-routing") {
+    const profile = buildThroneRouteProfile();
+    return {
+      format,
+      contentType: "application/json; charset=utf-8",
+      body: JSON.stringify(profile),
+      headers,
+      profileCount: allShareLines.length,
+      chainCount: includedChains,
+    };
+  }
 
   if (format === "raw") {
     const body = allShareLines.length > 0 ? `${allShareLines.join("\n")}\n` : "";
