@@ -38,19 +38,24 @@ function dockerExec(script: string): { code: number | null; stdout: string; stde
 if (D && process.env.SKIP_DOCKER_E2E !== "1") {
   const prep = dockerExec(`set -euo pipefail
 command -v nginx >/dev/null
+command -v openssl >/dev/null
 systemctl start nginx 2>/dev/null || nginx 2>/dev/null || true
-mkdir -p /etc/nginx/conf.d
+mkdir -p /etc/nginx/conf.d /tmp/sni443-e2e-tls
+openssl req -x509 -nodes -newkey rsa:2048 \\
+  -keyout /tmp/sni443-e2e-tls/key.pem -out /tmp/sni443-e2e-tls/cert.pem -days 1 \\
+  -subj '/CN=sni443-e2e.test' 2>/dev/null
 cat > /etc/nginx/conf.d/vpn-manager-sni443-e2e-site.conf <<'EOF'
 server {
   listen 443 ssl http2;
   listen [::]:443 ssl http2;
   server_name sni443-e2e.test;
-  ssl_certificate /etc/ssl/certs/ssl-cert-snakeoil.pem;
-  ssl_certificate_key /etc/ssl/private/ssl-cert-snakeoil.key;
+  ssl_certificate /tmp/sni443-e2e-tls/cert.pem;
+  ssl_certificate_key /tmp/sni443-e2e-tls/key.pem;
   location / { return 200 'ok\\n'; add_header Content-Type text/plain; }
 }
 EOF
 nginx -t
+systemctl reload nginx 2>/dev/null || nginx -s reload
 `);
   if (prep.code !== 0) {
     console.error("sni443-check: prep failed", prep.stderr || prep.stdout);
