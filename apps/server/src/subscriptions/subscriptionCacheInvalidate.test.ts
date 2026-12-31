@@ -2,11 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import {
-  DEFAULT_TEST_MASTER_KEY,
-  prepareProtectedDb,
-  seedVpnUser,
-} from "../testHelpers/protectedSeed";
+import { openTestDatabase } from "../db/testDatabase";
+import { DEFAULT_TEST_MASTER_KEY, seedVpnUser } from "../testHelpers/protectedSeed";
 import { setPanelRole } from "../panel/controlPlaneDb";
 import {
   enqueueSubscriptionCacheInvalidation,
@@ -17,7 +14,7 @@ import { subscriptionCacheCurrentLink } from "./subscriptionCache";
 describe("subscriptionCacheInvalidate", () => {
   test("standby skips refresh unless allowStandby", async () => {
     const root = mkdtempSync(join(tmpdir(), "subcache-inv-"));
-    const db = prepareProtectedDb();
+    const db = openTestDatabase();
     seedVpnUser(db, { id: "u1", name: "U1", subscriptionToken: "tok-standby-skip-abc" });
     setPanelRole(db, { role: "standby", standbySourceUrl: "https://primary.test/" });
     resetSubscriptionCacheInvalidationForTests();
