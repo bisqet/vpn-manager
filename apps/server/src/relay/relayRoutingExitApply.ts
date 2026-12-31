@@ -109,13 +109,12 @@ export function sidecarConfigPaths(
   return paths;
 }
 
-/** Reload script content matching routing apply (`reloadTargets` + config digests). */
-export function renderExitSidecarReloadScriptForDesiredState(opts: {
+export function buildExitSidecarReloadTargetsFromRendered(opts: {
   rendered: Record<string, string>;
   renderCtx: ReturnType<typeof buildRelayRenderContext> | undefined;
   includeVision: boolean;
   includeExitXray: boolean;
-}): string {
+}): SidecarReloadTarget[] {
   const paths = sidecarConfigPaths(opts.renderCtx, opts.includeVision, opts.includeExitXray);
   const units = reloadedUnitNames(opts.renderCtx, opts.includeVision, opts.includeExitXray);
   const reloadTargets: SidecarReloadTarget[] = [];
@@ -129,6 +128,17 @@ export function renderExitSidecarReloadScriptForDesiredState(opts: {
       configSha256: sha256Hex(content),
     });
   }
+  return reloadTargets;
+}
+
+/** Reload script content matching routing apply (`reloadTargets` + config digests). */
+export function renderExitSidecarReloadScriptForDesiredState(opts: {
+  rendered: Record<string, string>;
+  renderCtx: ReturnType<typeof buildRelayRenderContext> | undefined;
+  includeVision: boolean;
+  includeExitXray: boolean;
+}): string {
+  const reloadTargets = buildExitSidecarReloadTargetsFromRendered(opts);
   if (reloadTargets.length === 0) {
     return renderSidecarReloadScript({
       includeVision: opts.includeVision,
@@ -433,7 +443,14 @@ export async function applyRoutingProfileToExitSidecars(opts: {
     await defaultSftpUpload(exitConn, filesToUpload, opts.sshExec, { parallelVerify: true });
   }
 
-  if (reloadTargets.length === 0) {
+  const scriptReloadTargets = buildExitSidecarReloadTargetsFromRendered({
+    rendered,
+    renderCtx,
+    includeVision,
+    includeExitXray,
+  });
+
+  if (reloadTargets.length === 0 && filesToUpload.length === 0) {
     return {
       ok: true,
       appliedTo: "subscriptions_and_exit_sidecars",
@@ -445,7 +462,7 @@ export async function applyRoutingProfileToExitSidecars(opts: {
     ? sidecarReloadScriptPath(renderCtx)
     : "/usr/local/sbin/vpn-relay-reload-sidecars.sh";
   const reloadScriptContent = renderSidecarReloadScript({
-    reloadTargets,
+    reloadTargets: scriptReloadTargets.length > 0 ? scriptReloadTargets : reloadTargets,
   });
   await defaultSftpUpload(
     exitConn,
@@ -453,7 +470,8 @@ export async function applyRoutingProfileToExitSidecars(opts: {
     opts.sshExec,
   );
 
-  const reloadRemoteScript = wrapPhaseScriptWithErrTrap(`set -euo pipefail
+  if (reloadTargets.length > 0) {
+    const reloadRemoteScript = wrapPhaseScriptWithErrTrap(`set -euo pipefail
 if [ -f /docker/e2e-mode ]; then
   /docker/e2e-relay-activate.sh exit
 else
@@ -463,14 +481,15 @@ else
 fi
 `);
 
-  const reload = await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
-    remoteScript: reloadRemoteScript,
-    timeoutMs: 120_000,
-  });
-  if (reload.code !== 0) {
-    throw new Error(
-      `Exit sidecar reload failed (exit ${reload.code}): ${reload.stderr || reload.stdout}`.trim(),
-    );
+    const reload = await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
+      remoteScript: reloadRemoteScript,
+      timeoutMs: 120_000,
+    });
+    if (reload.code !== 0) {
+      throw new Error(
+        `Exit sidecar reload failed (exit ${reload.code}): ${reload.stderr || reload.stdout}`.trim(),
+      );
+    }
   }
 
   return {
