@@ -1,6 +1,7 @@
 import { chmodSync, readdirSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { panelPublicHealthCheckPath } from "./panelNginx";
+import { renderStandbySubscriptionCacheResetShell } from "../subscriptions/subscriptionCache";
 
 /** Filenames must match `vpn-manager.sqlite.pre-swap-<digits>` exactly (no extra suffix). */
 export const PRE_SWAP_BACKUP_BASENAME_RE = /^vpn-manager\.sqlite\.pre-swap-(\d+)$/;
@@ -137,6 +138,7 @@ if [ "$integrity" != "ok" ]; then
   exit 1
 fi
 
+${renderStandbySubscriptionCacheResetShell()}
 if systemctl is-active vpn-manager.service >/dev/null 2>&1 || systemctl is-enabled vpn-manager.service >/dev/null 2>&1; then
   systemctl stop vpn-manager.service 2>/dev/null || systemctl stop vpn-manager.service || true
 fi

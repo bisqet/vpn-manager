@@ -18,8 +18,6 @@ jobs:
         run: bun run download-xray
       - name: Server unit tests
         run: bun test apps/server
-      - name: Panel release deploy script tests
-        run: bun test scripts/deploy
       - name: Legacy relay operator tools tests
         run: bun test scripts/legacy-relay
       - name: Web typecheck

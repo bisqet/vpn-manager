@@ -17,6 +17,8 @@ export const SUBSCRIPTION_CACHE_VARIANT_MATRIX: SubscriptionCacheVariantSpec[] =
   { variantKey: "hiddify", userAgent: "HiddifyNext/1.0" },
   { variantKey: "clash", userAgent: "clash-verge/v2" },
   { variantKey: "raw", userAgent: "curl/8.0", formatParam: "raw" },
+  { variantKey: "raw.throne", userAgent: "Throne/1.4.1", formatParam: "raw" },
+  { variantKey: "throne-routing", userAgent: "curl/8.0", formatParam: "throne-routing" },
   { variantKey: "b64.throne", userAgent: "Throne/1.4.1" },
   { variantKey: "json.throne", userAgent: "Throne/1.4.1", formatParam: "json" },
   { variantKey: "singbox.throne", userAgent: "Throne/1.4.1", formatParam: "singbox" },

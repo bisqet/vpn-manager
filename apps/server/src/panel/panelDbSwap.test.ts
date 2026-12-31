@@ -62,6 +62,7 @@ describe("panelDbSwap pre-swap backup hygiene", () => {
 
   test("renderWalSafeDbSwapScript prunes only after successful health check", () => {
     const script = renderWalSafeDbSwapScript({ appPort: 3000, webBasePathSlug: "panel" });
+    expect(script).toContain("vpn-manager-subcache");
     expect(script).toContain("prune_pre_swap_backups");
     expect(script.indexOf("prune_pre_swap_backups")).toBeGreaterThan(script.indexOf('if [ "$ok" != "1" ]'));
     expect(script.trimEnd()).toMatch(/prune_pre_swap_backups \|\| true[\s\S]*echo SWAP_OK$/);

@@ -53,10 +53,6 @@ $env:ADMIN_PASSWORD = "change-me"
 bun scripts/create-admin.ts
 ```
 
-## Production deploy (opt-in)
-
-Panel blue/green releases and the subscription static cache are documented in [`docs/deploy/panel-release.md`](docs/deploy/panel-release.md). Existing `/opt/vpn-manager` directory installs are not migrated automatically.
-
 ## Development
 
 **1.** Copy env templates:

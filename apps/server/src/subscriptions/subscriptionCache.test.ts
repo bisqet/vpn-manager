@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
   existsSync,
@@ -17,6 +17,7 @@ import {
   publishSubscriptionCacheRelease,
   refreshSubscriptionCacheAll,
   removeSubscriptionCacheTokens,
+  subscriptionCacheWritesEnabled,
   writeSubscriptionCacheRelease,
 } from "./subscriptionCache";
 import { subscriptionCacheTokenDirKey } from "./subscriptionCacheTokenKey";
@@ -33,6 +34,27 @@ const masterKey = DEFAULT_TEST_MASTER_KEY;
 const token = "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 
 describe("subscriptionCache", () => {
+  let prevCache: string | undefined;
+
+  beforeAll(() => {
+    prevCache = process.env.VPN_MANAGER_SUBSCRIPTION_CACHE;
+    process.env.VPN_MANAGER_SUBSCRIPTION_CACHE = "1";
+  });
+
+  afterAll(() => {
+    if (prevCache === undefined) delete process.env.VPN_MANAGER_SUBSCRIPTION_CACHE;
+    else process.env.VPN_MANAGER_SUBSCRIPTION_CACHE = prevCache;
+  });
+
+  test("cache writes are opt-in", () => {
+    const prev = process.env.VPN_MANAGER_SUBSCRIPTION_CACHE;
+    delete process.env.VPN_MANAGER_SUBSCRIPTION_CACHE;
+    expect(subscriptionCacheWritesEnabled()).toBe(false);
+    process.env.VPN_MANAGER_SUBSCRIPTION_CACHE = "1";
+    expect(subscriptionCacheWritesEnabled()).toBe(true);
+    if (prev === undefined) delete process.env.VPN_MANAGER_SUBSCRIPTION_CACHE;
+    else process.env.VPN_MANAGER_SUBSCRIPTION_CACHE = prev;
+  });
   test("Throne and Nekoray b64 variants differ (routing header only on Throne)", async () => {
     const db = new Database(":memory:");
     prepareProtectedDb(db, masterKey);
@@ -98,8 +120,9 @@ describe("subscriptionCache", () => {
     const tokenDir = join(root, "current", subscriptionCacheTokenDirKey(token));
     expect(existsSync(tokenDir)).toBe(true);
     expect(existsSync(join(tokenDir, "meta.json"))).toBe(true);
-    expect((statSync(tokenDir).mode & 0o777).toString(8)).toBe("700");
+    expect((statSync(tokenDir).mode & 0o777).toString(8)).toBe("750");
     const headersPath = join(tokenDir, "variants", "b64", "headers.json");
+    expect((statSync(headersPath).mode & 0o777).toString(8)).toBe("640");
     const headers = JSON.parse(readFileSync(headersPath, "utf8")) as Record<string, string>;
     expect(headers["Vary"]).toBe("User-Agent");
   });

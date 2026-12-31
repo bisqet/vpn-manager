@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import {
   chmodSync,
+  chownSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -24,10 +25,12 @@ import {
   type SubscriptionCacheVariantSpec,
 } from "./subscriptionCacheVariants";
 import { buildLiveSubscriptionResponseHeaders } from "./subscriptionCacheHeaders";
+import { logSubscriptionCacheError } from "./subscriptionCacheLog";
 import { subscriptionCacheTokenDirKey } from "./subscriptionCacheTokenKey";
 
-export const DEFAULT_SUBSCRIPTION_CACHE_ROOT = "/var/lib/vpn-manager/subcache";
+export const DEFAULT_SUBSCRIPTION_CACHE_ROOT = "/var/lib/vpn-manager-subcache";
 export const DEFAULT_SUBSCRIPTION_CACHE_PORT = 3010;
+export const DEFAULT_SUBSCRIPTION_CACHE_GROUP = "vpn-manager-subcache";
 const SUBCACHE_SEQ_FILE = "release-seq";
 
 export type SubscriptionCacheInvalidateOptions = {
@@ -38,6 +41,32 @@ export type SubscriptionCacheInvalidateOptions = {
 
 export function subscriptionCacheRootFromEnv(): string {
   return process.env.VPN_MANAGER_SUBSCRIPTION_CACHE_DIR?.trim() || DEFAULT_SUBSCRIPTION_CACHE_ROOT;
+}
+
+/** Cache writes (build/publish/revoke hooks) are opt-in; nginx fallback may still be installed separately. */
+export function subscriptionCacheWritesEnabled(): boolean {
+  if (process.env.VPN_MANAGER_SUBSCRIPTION_CACHE_DISABLED === "1") return false;
+  const flag = process.env.VPN_MANAGER_SUBSCRIPTION_CACHE?.trim().toLowerCase();
+  return flag === "1" || flag === "true" || flag === "yes";
+}
+
+export function subscriptionCacheServiceGroupFromEnv(): string {
+  return (
+    process.env.VPN_MANAGER_SUBSCRIPTION_CACHE_GROUP?.trim() || DEFAULT_SUBSCRIPTION_CACHE_GROUP
+  );
+}
+
+function resolveSubcacheGroupGid(groupName: string): number | null {
+  try {
+    const proc = Bun.spawnSync(["getent", "group", groupName], { stdout: "pipe", stderr: "ignore" });
+    if (proc.exitCode !== 0) return null;
+    const line = new TextDecoder().decode(proc.stdout).trim();
+    const parts = line.split(":");
+    const gid = Number.parseInt(parts[2] ?? "", 10);
+    return Number.isFinite(gid) ? gid : null;
+  } catch {
+    return null;
+  }
 }
 
 export function subscriptionCacheFallbackConfigured(): boolean {
@@ -85,13 +114,29 @@ export type SubscriptionCacheTokenArtifacts = {
 };
 
 function secureDir(path: string): void {
-  mkdirSync(path, { recursive: true, mode: 0o700 });
-  chmodSync(path, 0o700);
+  mkdirSync(path, { recursive: true, mode: 0o750 });
+  chmodSync(path, 0o750);
+  const gid = resolveSubcacheGroupGid(subscriptionCacheServiceGroupFromEnv());
+  if (gid != null) {
+    try {
+      chownSync(path, process.getuid?.() ?? 0, gid);
+    } catch {
+      /* group missing in test env */
+    }
+  }
 }
 
 function secureFile(path: string, content: string): void {
-  writeFileSync(path, content, { mode: 0o600 });
-  chmodSync(path, 0o600);
+  writeFileSync(path, content, { mode: 0o640 });
+  chmodSync(path, 0o640);
+  const gid = resolveSubcacheGroupGid(subscriptionCacheServiceGroupFromEnv());
+  if (gid != null) {
+    try {
+      chownSync(path, process.getuid?.() ?? 0, gid);
+    } catch {
+      /* ignore */
+    }
+  }
 }
 
 function nextMonotonicReleaseId(root: string): string {
@@ -296,7 +341,8 @@ export async function refreshSubscriptionCacheAll(
   db: Database,
   masterKey: Uint8Array,
   opts?: { root?: string; throwOnError?: boolean },
-): Promise<{ tokenCount: number; releaseId: string }> {
+): Promise<{ tokenCount: number; releaseId: string } | void> {
+  if (!subscriptionCacheWritesEnabled()) return;
   const root = opts?.root ?? subscriptionCacheRootFromEnv();
   try {
     const artifacts = await buildFullSubscriptionCacheArtifacts(db, masterKey);
@@ -305,7 +351,18 @@ export async function refreshSubscriptionCacheAll(
     const published = publishSubscriptionCacheRelease(staging, root);
     return { tokenCount: artifacts.length, releaseId: published.split("/").pop() ?? "" };
   } catch (err) {
+    logSubscriptionCacheError("refresh", err);
     if (opts?.throwOnError) throw err;
-    throw err;
   }
+}
+
+export function renderStandbySubscriptionCacheResetShell(
+  root = DEFAULT_SUBSCRIPTION_CACHE_ROOT,
+): string {
+  const esc = root.replace(/'/g, "'\\''");
+  return `if [ -d '${esc}' ]; then
+  rm -rf '${esc}/releases' '${esc}/state' '${esc}/.staging' 2>/dev/null || true
+  rm -f '${esc}/current' 2>/dev/null || true
+fi
+`;
 }

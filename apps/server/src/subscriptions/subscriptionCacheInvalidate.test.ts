@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -12,6 +12,18 @@ import {
 import { subscriptionCacheCurrentLink } from "./subscriptionCache";
 
 describe("subscriptionCacheInvalidate", () => {
+  let prevCache: string | undefined;
+
+  beforeAll(() => {
+    prevCache = process.env.VPN_MANAGER_SUBSCRIPTION_CACHE;
+    process.env.VPN_MANAGER_SUBSCRIPTION_CACHE = "1";
+  });
+
+  afterAll(() => {
+    if (prevCache === undefined) delete process.env.VPN_MANAGER_SUBSCRIPTION_CACHE;
+    else process.env.VPN_MANAGER_SUBSCRIPTION_CACHE = prevCache;
+  });
+
   test("standby skips refresh unless allowStandby", async () => {
     const root = mkdtempSync(join(tmpdir(), "subcache-inv-"));
     const db = openTestDatabase();

@@ -25,7 +25,10 @@ import {
   reconcileUserLimits,
   userLimitBlockReason,
 } from "../users/userLimitEnforcement";
-import { enqueueSubscriptionCacheInvalidation } from "../subscriptions/subscriptionCacheInvalidate";
+import {
+  enqueueSubscriptionCacheInvalidation,
+  revokeSubscriptionCacheTokensNow,
+} from "../subscriptions/subscriptionCacheInvalidate";
 
 export type UsersRoutesOptions = {
   masterKey: Uint8Array;
@@ -447,6 +450,9 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
           nextEnabled ? 1 : 0,
           id,
         );
+        if (!nextEnabled) {
+          revokeSubscriptionCacheTokensNow([existing.subscription_token]);
+        }
         const enabledSync = await updateUserEnabledOnChains({
           db,
           masterKey: opts.masterKey,
@@ -602,6 +608,7 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
     const oldToken = existing.subscription_token;
     const newToken = crypto.randomUUID();
     updateVpnUserSubscriptionToken(db, id, newToken);
+    revokeSubscriptionCacheTokensNow([oldToken]);
 
     const syncResults = await rotateUserTokensOnChains({
       db,
@@ -613,7 +620,7 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
     });
 
     const user = loadUserDto(db, c, id, slug)!;
-    void enqueueSubscriptionCacheInvalidation(db, opts.masterKey, { revokeTokens: [oldToken] });
+    void enqueueSubscriptionCacheInvalidation(db, opts.masterKey);
     return c.json({ user, syncResults });
   });
 
@@ -673,8 +680,9 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
       );
     }
 
+    revokeSubscriptionCacheTokensNow([revokeToken]);
     db.query("DELETE FROM vpn_users WHERE id = ?").run(id);
-    void enqueueSubscriptionCacheInvalidation(db, opts.masterKey, { revokeTokens: [revokeToken] });
+    void enqueueSubscriptionCacheInvalidation(db, opts.masterKey);
     return c.json({ ok: true, syncResults });
   });
 
