@@ -4,7 +4,7 @@ import { ApiError, apiFetch } from "../api/client";
 
 type ConversionStatus = {
   active: boolean;
-  state: "staged" | "cutover" | "done" | null;
+  state: "committed" | "staged" | "switched" | "done" | null;
   reuseLegacyTier2Vhost: boolean;
   blocksStandardApply: boolean;
 };
@@ -141,16 +141,16 @@ export function LegacyConversionPanel({ relayPairId, legacyEligible, onUpdated }
         <button type="button" disabled={busy || Boolean(state)} onClick={() => commit.mutate()}>
           Commit (DB)
         </button>
-        <button type="button" disabled={busy || state !== "staged"} onClick={() => stage.mutate()}>
+        <button type="button" disabled={busy || state !== "committed"} onClick={() => stage.mutate()}>
           Stage apply
         </button>
         <button type="button" disabled={busy || state !== "staged"} onClick={() => switchSub.mutate()}>
           Switch subscription
         </button>
-        <button type="button" disabled={busy || state !== "cutover"} onClick={() => cleanup.mutate(false)}>
+        <button type="button" disabled={busy || state !== "switched"} onClick={() => cleanup.mutate(false)}>
           Legacy cleanup (24h soak)
         </button>
-        <button type="button" disabled={busy || state !== "cutover"} onClick={() => cleanup.mutate(true)}>
+        <button type="button" disabled={busy || state !== "switched"} onClick={() => cleanup.mutate(true)}>
           Cleanup (force)
         </button>
         <button type="button" disabled={busy || !state || state === "done"} onClick={() => rollback.mutate()}>

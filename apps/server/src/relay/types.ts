@@ -1,6 +1,19 @@
 import { z } from "zod";
 import { cdnFallbackEndpointSchema } from "./cdnFallback/schema";
 import { legacyConversionSchema } from "./legacyConversion/schema";
+import {
+  pairAllocatedPortRefSchema,
+  pairAllocatedPortsSchema,
+  type PairAllocatedPortRef,
+  type PairAllocatedPorts,
+} from "./pairAllocatedPortsSchema";
+
+export {
+  pairAllocatedPortRefSchema,
+  pairAllocatedPortsSchema,
+  type PairAllocatedPortRef,
+  type PairAllocatedPorts,
+};
 
 /** Public addressing for one relay side (entry or exit). */
 export const relayNodeAddressesSchema = z.object({
@@ -167,24 +180,6 @@ export const relaySidecarTlsSchema = z.object({
 });
 
 export type RelaySidecarTls = z.infer<typeof relaySidecarTlsSchema>;
-
-export const pairAllocatedPortRefSchema = z.object({
-  port: z.number().int().positive(),
-  protocol: z.enum(["tcp", "udp"]),
-  bindScope: z.enum(["public", "loopback"]),
-  purpose: z.string().min(1),
-});
-
-export type PairAllocatedPortRef = z.infer<typeof pairAllocatedPortRefSchema>;
-
-export const pairAllocatedPortsSchema = z.object({
-  backboneLinkKey: z.string().min(1),
-  shareBackbone: z.boolean(),
-  entry: z.record(z.string(), pairAllocatedPortRefSchema),
-  exit: z.record(z.string(), pairAllocatedPortRefSchema),
-});
-
-export type PairAllocatedPorts = z.infer<typeof pairAllocatedPortsSchema>;
 
 export const relayPairConfigSchema = z.object({
   name: z.string().min(1),

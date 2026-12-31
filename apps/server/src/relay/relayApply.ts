@@ -58,6 +58,7 @@ import { assertRelayApplyHealthOrThrow } from "./healthProbe";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { compensatePanelMutations, type PanelMutationLedgerEntry } from "../xui/panelClientCompensate";
+import { withIsolatedAllocationForApply } from "./legacyConversion/conversionConfig";
 import { conversionBlocksStandardApply } from "./legacyConversion/helpers";
 import { isTieredIsolatedPair, isolatedSkipsPerPairSubsPipeline, pairStaysLegacyOnApply } from "./isolatedRelay";
 import {
@@ -308,7 +309,9 @@ async function applyRelayPairInner(
     }
   }
 
-  const config = relayPairConfigSchema.parse(withEffectiveCdnConfig(opts.db, persistedConfig));
+  const config = withIsolatedAllocationForApply(
+    relayPairConfigSchema.parse(withEffectiveCdnConfig(opts.db, persistedConfig)),
+  );
   secrets = effectiveCdnSecrets(opts.db, config, secrets);
 
   const loadProfile = (id: number) =>
@@ -415,6 +418,7 @@ async function applyRelayPairInner(
       config,
       force: opts.force,
       subscriberApply: Boolean(subscriberApply),
+      conversionParallelStage: opts.conversionParallelStage,
     })
   ) {
     const tier2Plan = resolveTier2TlsPlan(config, renderCtxEarly);

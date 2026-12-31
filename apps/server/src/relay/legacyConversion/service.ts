@@ -5,7 +5,6 @@ import { writeRelayPairConfigOnly } from "../cdnFallback/routePersist";
 import {
   listRelaySubscriberDetailRows,
   RELAY_SUBSCRIBER_LINKS_FIELD,
-  updateRelaySubscriberArtifacts,
 } from "../../db/relaySubscriberSecrets";
 import { decryptRelaySecrets, encryptRelaySecrets } from "../relaySecretsCrypto";
 import { buildRelayRenderContext } from "../relayRenderContext";
@@ -23,6 +22,12 @@ import { usesXrayTieredBackbone } from "../xrayTieredBackbone/transport";
 import { resolvePairEffectiveBackboneMode } from "../resolvePairBackboneMode";
 import { busyKeysForProfileDuringConversion } from "./busyPorts";
 import {
+  assertConversionState,
+  mergeConfigAfterStageApply,
+  promotePendingAllocationOnSwitch,
+  withIsolatedAllocationForApply,
+} from "./conversionConfig";
+import {
   cleanupSoakSatisfied,
   conversionBlocksStandardApply,
   isLegacyTieredPairForConversion,
@@ -31,12 +36,15 @@ import { legacyConversionSchema } from "./schema";
 import {
   applyLegacyTier2PortPins,
   conversionReusesLegacyTier2Vhost,
+  conversionStageScriptsTouchNginx,
   exitApplyPlanTouchesNginx,
+  persistLegacyTier2PortPinsInDb,
 } from "./tier2Reuse";
 import {
   assertScopedCleanupUnitsSafe,
   LEGACY_CONVERSION_ENTRY_UNITS,
   LEGACY_CONVERSION_EXIT_UNITS,
+  renderReenableLegacyUnitsShell,
   renderScopedLegacyCleanupShell,
   renderStopIsolatedConversionStackShell,
 } from "./scopedCleanup";
@@ -156,14 +164,27 @@ async function probeBusyPorts(
 function plannedConfig(
   config: RelayPairConfig,
   allocated: ReturnType<typeof planPortsForPair>,
+  previewCommitted: boolean,
 ): RelayPairConfig {
   const pinned = applyLegacyTier2PortPins(allocated);
-  return {
+  if (!previewCommitted) {
+    return {
+      ...config,
+      shareBackbone: true,
+      legacyConversion: {
+        state: "committed",
+        reuseLegacyTier2Vhost: true,
+        committedAt: new Date().toISOString(),
+        pendingAllocatedPorts: pinned,
+        legacySnapshot: structuredClone(config) as Record<string, unknown>,
+      },
+    };
+  }
+  return withIsolatedAllocationForApply({
     ...config,
     shareBackbone: true,
-    allocatedPorts: pinned,
     legacyConversion: config.legacyConversion,
-  };
+  });
 }
 
 export async function buildConversionDryRun(opts: {
@@ -184,13 +205,8 @@ export async function buildConversionDryRun(opts: {
   const allocInput = allocationInput(opts.db, opts.row, config, busy);
   let allocated = planPortsForPair(opts.db, allocInput);
   allocated = applyLegacyTier2PortPins(allocated);
-  const nextConfig = plannedConfig(config, allocated);
-  nextConfig.legacyConversion = {
-    state: "staged",
-    reuseLegacyTier2Vhost: true,
-    committedAt: new Date().toISOString(),
-    legacySnapshot: structuredClone(config) as Record<string, unknown>,
-  };
+  const nextConfig = plannedConfig(config, allocated, false);
+  const renderConfig = withIsolatedAllocationForApply(nextConfig);
 
   let secrets = await decryptRelaySecrets(opts.masterKey, opts.row.secrets_ciphertext, opts.row.secrets_nonce);
   secrets = ensureCdnFallbackSecrets(secrets).secrets;
@@ -198,39 +214,39 @@ export async function buildConversionDryRun(opts: {
     pairId: opts.row.id,
     entryProfileId: opts.row.entry_profile_id,
     exitProfileId: opts.row.exit_profile_id,
-    config: nextConfig,
+    config: renderConfig,
   });
 
-  const entryFiles = renderEntryRelayFiles(nextConfig, secrets).files;
-  const exitFiles = renderExitRelayFiles(nextConfig, secrets).files;
+  const entryFiles = renderEntryRelayFiles(renderConfig, secrets).files;
+  const exitFiles = renderExitRelayFiles(renderConfig, secrets).files;
 
-  const exitPhasePaths = buildExitRelayApplyPhases({
+  const exitPhases = buildExitRelayApplyPhases({
     backupStamp: "dry-run",
     backupPaths: [],
-    config: nextConfig,
+    config: renderConfig,
     renderCtx,
     conversionParallelStage: true,
-    xrayTieredBackbone: usesXrayTieredBackbone(nextConfig),
+    xrayTieredBackbone: usesXrayTieredBackbone(renderConfig),
     changedPaths: new Set(Object.keys(exitFiles)),
     desiredPaths: new Set(Object.keys(exitFiles)),
-  })
-    .flatMap((p) => [p.script])
-    .join("\n");
+  });
+  const exitPhaseScripts = exitPhases.map((p) => p.script);
 
   const nginxTouched =
     exitApplyPlanTouchesNginx(Object.keys(exitFiles)) ||
-    exitApplyPlanTouchesNginx([exitPhasePaths]) ||
+    conversionStageScriptsTouchNginx(exitPhaseScripts) ||
     Object.keys(exitFiles).some((p) => p.includes("nginx") && p.endsWith(".conf"));
 
   const subs = listRelaySubscriberDetailRows(opts.db, opts.row.id);
   const entryRouting = loadChainRoutingForRelayPair(opts.db, opts.row.id).entry;
   const subscriptionLinks: { subscriberId: number; links: string[] }[] = [];
+  const legacySubConfig = config;
   for (const sub of subs) {
     const built = enrichRelaySubscriberArtifacts(
-      nextConfig,
+      legacySubConfig,
       secrets,
       { displayName: sub.display_name, token: sub.token },
-      buildRelaySubscriberArtifacts(nextConfig, secrets, {
+      buildRelaySubscriberArtifacts(legacySubConfig, secrets, {
         displayName: sub.display_name,
         token: sub.token,
         entryRouting,
@@ -289,15 +305,21 @@ export async function commitConversion(opts: {
   const allocInput = allocationInput(opts.db, opts.row, config, busy);
   let allocated = allocatePortsForPair(opts.db, allocInput);
   allocated = applyLegacyTier2PortPins(allocated);
+  persistLegacyTier2PortPinsInDb(
+    opts.db,
+    opts.row.id,
+    opts.row.entry_profile_id,
+    opts.row.exit_profile_id,
+  );
 
   const next: RelayPairConfig = {
     ...config,
     shareBackbone: true,
-    allocatedPorts: allocated,
     legacyConversion: legacyConversionSchema.parse({
-      state: "staged",
+      state: "committed",
       reuseLegacyTier2Vhost: true,
       committedAt: new Date().toISOString(),
+      pendingAllocatedPorts: allocated,
       legacySnapshot: structuredClone(config) as Record<string, unknown>,
     }),
   };
@@ -313,9 +335,7 @@ export async function stageConversionApply(opts: {
   sshExec: SshExecFn;
 }): Promise<{ backupStamp: string | null }> {
   const config = parseRowConfig(opts.row);
-  if (config.legacyConversion?.state !== "staged") {
-    throw new Error("conversion must be committed (staged) before stage apply");
-  }
+  assertConversionState(config, ["committed"], "stage apply");
   const result = await applyRelayPairCore({
     db: opts.db,
     masterKey: opts.masterKey,
@@ -325,14 +345,15 @@ export async function stageConversionApply(opts: {
     force: true,
   });
   const stagedAt = new Date().toISOString();
-  const next = {
-    ...config,
-    legacyConversion: {
-      ...config.legacyConversion!,
-      stagedAt,
-      stageBackupStamp: result.backupStamp ?? config.legacyConversion?.stageBackupStamp,
-    },
-  };
+  const freshRow = opts.db
+    .query<{ config_json: string }, [number]>("SELECT config_json FROM relay_pairs WHERE id = ?")
+    .get(opts.row.id);
+  if (!freshRow) throw new Error("relay pair not found after stage apply");
+  const freshConfig = parseRowConfig({ ...opts.row, config_json: freshRow.config_json });
+  const next = mergeConfigAfterStageApply(freshConfig, {
+    stagedAt,
+    stageBackupStamp: result.backupStamp ?? config.legacyConversion?.stageBackupStamp,
+  });
   await writeRelayPairConfigOnly(opts.db, opts.row.id, next);
   return { backupStamp: result.backupStamp };
 }
@@ -343,10 +364,12 @@ export async function switchConversionSubscription(opts: {
   row: ConversionRow;
 }): Promise<void> {
   const config = parseRowConfig(opts.row);
-  if (config.legacyConversion?.state !== "staged") {
+  assertConversionState(config, ["staged"], "subscription switch");
+  if (!config.legacyConversion?.stagedAt) {
     throw new Error("stage apply must complete before subscription switch");
   }
-  if (!isTieredIsolatedPair(config)) {
+  const { config: promoted, allocated } = promotePendingAllocationOnSwitch(config);
+  if (!isTieredIsolatedPair({ ...promoted, allocatedPorts: allocated })) {
     throw new Error("pair has no isolated allocation");
   }
   const secrets = await decryptRelaySecrets(opts.masterKey, opts.row.secrets_ciphertext, opts.row.secrets_nonce);
@@ -354,6 +377,7 @@ export async function switchConversionSubscription(opts: {
   const snapshots: Record<string, { linksB64Lines: string }> = {
     ...(config.legacyConversion.subscriberSnapshots ?? {}),
   };
+  const switchedAt = new Date().toISOString();
   for (const sub of subs) {
     if (!snapshots[String(sub.id)]) {
       snapshots[String(sub.id)] = { linksB64Lines: sub[RELAY_SUBSCRIBER_LINKS_FIELD] };
@@ -362,18 +386,18 @@ export async function switchConversionSubscription(opts: {
       db: opts.db,
       relayPairId: opts.row.id,
       subId: sub.id,
-      config,
+      config: { ...promoted, allocatedPorts: allocated },
       secrets,
     });
   }
-  const switchedAt = new Date().toISOString();
   const next: RelayPairConfig = {
-    ...config,
+    ...promoted,
+    allocatedPorts: allocated,
     legacyConversion: {
-      ...config.legacyConversion!,
-      state: "cutover",
+      ...promoted.legacyConversion!,
       switchedAt,
       subscriberSnapshots: snapshots,
+      pendingAllocatedPorts: undefined,
     },
   };
   await writeRelayPairConfigOnly(opts.db, opts.row.id, next);
@@ -387,9 +411,7 @@ export async function runConversionCleanup(opts: {
   force?: boolean;
 }): Promise<void> {
   const config = parseRowConfig(opts.row);
-  if (config.legacyConversion?.state !== "cutover") {
-    throw new Error("subscription switch required before legacy cleanup");
-  }
+  assertConversionState(config, ["switched"], "legacy cleanup");
   if (!cleanupSoakSatisfied(config.legacyConversion.switchedAt, opts.force === true)) {
     throw new Error(`legacy cleanup blocked: minimum ${24}h soak after subscription switch (use force=true to override)`);
   }
@@ -449,7 +471,10 @@ export async function rollbackConversion(opts: {
   const conv = config.legacyConversion;
   if (!conv) throw new Error("no conversion in progress");
 
-  if (opts.sshExec && (conv.state === "staged" || conv.state === "cutover")) {
+  if (
+    opts.sshExec &&
+    (conv.state === "staged" || conv.state === "switched" || conv.state === "done")
+  ) {
     const bbNs = backboneNamespace({
       pairId: opts.row.id,
       entryProfileId: opts.row.entry_profile_id,
@@ -484,11 +509,52 @@ export async function rollbackConversion(opts: {
     }
   }
 
-  if (conv.state === "cutover" && conv.subscriberSnapshots) {
-    for (const [subId, snap] of Object.entries(conv.subscriberSnapshots)) {
-      const id = Number(subId);
-      if (!Number.isFinite(id)) continue;
-      updateRelaySubscriberArtifacts(opts.db, id, { linksB64Lines: snap.linksB64Lines });
+  if (conv.state === "done" && opts.sshExec) {
+    for (const [profileId, side] of [
+      [opts.row.entry_profile_id, "entry"],
+      [opts.row.exit_profile_id, "exit"],
+    ] as const) {
+      const p = opts.db
+        .query<
+          {
+            host: string;
+            ssh_port: number;
+            ssh_user: string;
+            ssh_password_ciphertext: Uint8Array;
+            ssh_password_nonce: Uint8Array;
+          },
+          [number]
+        >(
+          "SELECT host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce FROM vpn_profiles WHERE id = ?",
+        )
+        .get(profileId)!;
+      const cred = await decryptSshCredential(opts.masterKey, p.ssh_password_ciphertext, p.ssh_password_nonce);
+      const endpoint = await resolveProfileSshEndpoint(opts.db, profileId, { host: p.host, port: p.ssh_port });
+      const target = buildProfileSshTarget(
+        endpoint,
+        { host: p.host, port: p.ssh_port, user: p.ssh_user, credential: cred },
+        { timeoutMs: 120_000 },
+      );
+      await execSshWithMgmtTunnelFallback(opts.sshExec, target, {
+        remoteScript: renderReenableLegacyUnitsShell(side),
+        timeoutMs: 120_000,
+      });
+    }
+  }
+
+  const legacyConfig = relayPairConfigSchema.parse(conv.legacySnapshot);
+  const secrets = await decryptRelaySecrets(opts.masterKey, opts.row.secrets_ciphertext, opts.row.secrets_nonce);
+
+  if (conv.state === "switched" || conv.state === "done") {
+    const subs = listRelaySubscriberDetailRows(opts.db, opts.row.id);
+    for (const sub of subs) {
+      refreshRelaySubscriberArtifactsInDb({
+        db: opts.db,
+        relayPairId: opts.row.id,
+        subId: sub.id,
+        config: legacyConfig,
+        secrets,
+      });
     }
   }
 

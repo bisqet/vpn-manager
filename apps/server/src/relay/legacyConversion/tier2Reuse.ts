@@ -1,3 +1,5 @@
+import type { Database } from "bun:sqlite";
+import { backboneLinkKey } from "../isolation";
 import type { RelayPairConfig } from "../types";
 import {
   TIER2_XHTTP_INTERNAL_PORT,
@@ -47,4 +49,45 @@ export function exitApplyPlanTouchesNginx(files: Iterable<string>): boolean {
     if (p.includes("systemctl reload nginx")) return true;
   }
   return false;
+}
+
+/** Persist legacy tier2 pins in host_port_allocations so stage apply cannot re-randomize them. */
+export function persistLegacyTier2PortPinsInDb(
+  db: Database,
+  pairId: number,
+  entryProfileId: number,
+  exitProfileId: number,
+): void {
+  const bbKey = backboneLinkKey(entryProfileId, exitProfileId);
+  const pins: { purpose: string; port: number }[] = [
+    { purpose: "bb_tier2_xhttp_tls", port: TIER2_XHTTP_TLS_PORT },
+    { purpose: "bb_tier2_xhttp_internal", port: TIER2_XHTTP_INTERNAL_PORT },
+  ];
+  const tx = db.transaction(() => {
+    for (const { purpose, port } of pins) {
+      db.query(
+        `UPDATE host_port_allocations SET port = ? WHERE relay_pair_id = ? AND purpose = ?`,
+      ).run(port, pairId, purpose);
+      db.query(
+        `UPDATE host_port_allocations SET port = ? WHERE backbone_link_key = ? AND purpose = ?`,
+      ).run(port, bbKey, purpose);
+    }
+  });
+  tx();
+}
+
+export function remoteScriptTouchesNginx(script: string): boolean {
+  if (exitApplyPlanTouchesNginx([script])) return true;
+  const lowered = script.toLowerCase();
+  return (
+    /certbot|letsencrypt|acme\.sh/.test(lowered) ||
+    /systemctl\s+(reload|restart)\s+nginx/.test(lowered) ||
+    /nginx\s+-t/.test(lowered) ||
+    /\/etc\/nginx\//.test(lowered) ||
+    /vpn-manager-acme/.test(lowered)
+  );
+}
+
+export function conversionStageScriptsTouchNginx(scripts: string[]): boolean {
+  return scripts.some((s) => remoteScriptTouchesNginx(s));
 }

@@ -54,6 +54,17 @@ done
 `;
 }
 
+export function renderReenableLegacyUnitsShell(side: "entry" | "exit"): string {
+  const units = side === "entry" ? LEGACY_CONVERSION_ENTRY_UNITS : LEGACY_CONVERSION_EXIT_UNITS;
+  const quoted = units.map((u) => shellQuote(u)).join(" ");
+  return `set -euo pipefail
+for u in ${quoted}; do
+  systemctl enable "$u" 2>/dev/null || true
+  systemctl start "$u" 2>/dev/null || true
+done
+`;
+}
+
 export function renderStopIsolatedConversionStackShell(bbNs: string, pairNs: string): string {
   const units = [
     `vpn-backbone-${bbNs}.service`,

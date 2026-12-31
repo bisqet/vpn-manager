@@ -44,7 +44,15 @@ export function shouldSkipIsolatedBackboneTlsProvision(opts: {
   config: RelayPairConfig;
   force?: boolean;
   subscriberApply?: boolean;
+  conversionParallelStage?: boolean;
 }): boolean {
+  if (opts.conversionParallelStage) return true;
+  if (
+    opts.config.legacyConversion?.reuseLegacyTier2Vhost === true &&
+    opts.config.legacyConversion.state !== "done"
+  ) {
+    return true;
+  }
   if (opts.force) return false;
   if (isBackboneTlsCertificateRequired(opts.config)) return false;
   const bt = opts.config.backboneTls;

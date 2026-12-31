@@ -16,7 +16,7 @@ export function conversionActive(config: RelayPairConfig): boolean {
 
 export function conversionBlocksStandardApply(config: RelayPairConfig): boolean {
   const state = config.legacyConversion?.state;
-  return state === "staged" || state === "cutover";
+  return state === "committed" || state === "staged" || state === "switched";
 }
 
 export function expectedConversionState(
@@ -26,11 +26,11 @@ export function expectedConversionState(
     case "commit":
       return null;
     case "stage":
-      return "staged";
+      return "committed";
     case "switch":
       return "staged";
     case "cleanup":
-      return "cutover";
+      return "switched";
     case "rollback":
       return null;
     default: {
