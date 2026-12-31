@@ -12,8 +12,18 @@ restart_hy2_cfg() {
   hysteria server -c "$cfg" >>/tmp/hy2.log 2>&1 &
 }
 
+ensure_tuic_tls_in_dir() {
+  local dir="$1"
+  if [ -f "$dir/tuic.crt" ]; then return 0; fi
+  openssl req -x509 -nodes -newkey rsa:2048 \
+    -keyout "$dir/tuic.key" \
+    -out "$dir/tuic.crt" \
+    -days 1 -subj "/CN=relay-tuic" 2>/dev/null
+}
+
 restart_singbox_cfg() {
   local cfg="$1"
+  ensure_tuic_tls_in_dir "${cfg%/*}"
   kill_ "sing-box run -c ${cfg%/*}"
   sing-box run -c "$cfg" >>/tmp/tuic-server.log 2>&1 &
 }

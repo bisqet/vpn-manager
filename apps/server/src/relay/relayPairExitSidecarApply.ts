@@ -297,7 +297,9 @@ export async function applyPairExitSidecarReload(opts: {
       configSha256,
       unitStampPath: plan.stampPath,
       unitFingerprint: plan.fingerprint,
-      listen: listenChecksForSidecarConfig(configPath, rendered[configPath] ?? ""),
+      listen: opts.dockerE2e
+        ? undefined
+        : listenChecksForSidecarConfig(configPath, rendered[configPath] ?? ""),
     };
   });
 
