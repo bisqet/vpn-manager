@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 /**
  * SNI:443 stream front checks (docker e2e supplement).
+ * Runs before api-harness so the entry host is not already front-migrated.
  */
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -25,6 +26,8 @@ if (!dockerfile.includes("libnginx-mod-stream")) {
 
 const D = process.env.DOCKER;
 const ENTRY = "relay-e2e-entry-1";
+
+const ROUTE_SNIS = ["www.samsung.com"] as const;
 
 function dockerExec(script: string): { code: number | null; stdout: string; stderr: string } {
   const res = spawnSync(D!, ["exec", "-i", ENTRY, "bash", "-s"], {
@@ -56,6 +59,9 @@ server {
 EOF
 nginx -t
 systemctl reload nginx 2>/dev/null || nginx -s reload
+if command -v nc >/dev/null; then
+  nohup bash -c 'while true; do nc -l -p 39592 127.0.0.1 </dev/null >/dev/null 2>&1 || sleep 0.1; done' >/dev/null 2>&1 &
+fi
 `);
   if (prep.code !== 0) {
     console.error("sni443-check: prep failed", prep.stderr || prep.stdout);
@@ -69,7 +75,7 @@ systemctl reload nginx 2>/dev/null || nginx -s reload
       {
         pairId: 99,
         purpose: "vision",
-        sni: "www.samsung.com",
+        sni: ROUTE_SNIS[0],
         entryPort: 39592,
         upstreamName: "p99_vision",
       },
@@ -82,8 +88,8 @@ systemctl reload nginx 2>/dev/null || nginx -s reload
     httpsBackendPort: SNI443_DEFAULT_HTTPS_BACKEND_PORT,
     firstEnable: true,
     disableFront: false,
-    websiteSnisForVerify: [],
-    allocatedSnisForVerify: [],
+    websiteSnisForVerify: ["sni443-e2e.test"],
+    allocatedSnisForVerify: [...ROUTE_SNIS],
     stamp,
   });
 
@@ -100,13 +106,28 @@ ls -la /etc/nginx/vpn-manager-sni443 2>/dev/null || true
   }
 
   const verify = dockerExec(`set -euo pipefail
-code=$(curl -k -o /dev/null -s -w '%{http_code}' --max-time 8 --resolve sni443-e2e.test:443:127.0.0.1 https://sni443-e2e.test/)
+nginx -T 2>/dev/null | grep -q 'map \\$ssl_preread_server_name'
+code=$(curl -k -o /dev/null -s -w '%{http_code}' --max-time 8 --resolve sni443-e2e.test:443:127.0.0.1 https://sni443-e2e.test/ || echo "000")
 test "$code" = "200"
 grep -q 'listen 127.0.0.1:${SNI443_DEFAULT_HTTPS_BACKEND_PORT}' /etc/nginx/conf.d/vpn-manager-sni443-e2e-site.conf
-nginx -T 2>/dev/null | grep -q 'map \\$ssl_preread_server_name'
+for sni in ${ROUTE_SNIS.join(" ")}; do
+  openssl s_client -connect 127.0.0.1:443 -servername "$sni" -brief </dev/null 2>/dev/null | grep -q '.' || exit 1
+done
 `);
   if (verify.code !== 0) {
     console.error("sni443-check: post-enable verify failed", verify.stderr || verify.stdout);
+    process.exit(1);
+  }
+
+  const cycle = dockerExec(`set -euo pipefail
+systemctl stop nginx 2>/dev/null || nginx -s quit 2>/dev/null || true
+sleep 1
+systemctl start nginx 2>/dev/null || nginx
+sleep 1
+nginx -t
+`);
+  if (cycle.code !== 0) {
+    console.error("sni443-check: nginx stop/start failed", cycle.stderr || cycle.stdout);
     process.exit(1);
   }
 

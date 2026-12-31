@@ -67,6 +67,7 @@ for _ in $(seq 1 60); do
 done
 sleep 15
 bun scripts/relay-e2e/seventh-pass-docker-check.ts
+bun scripts/relay-e2e/sni443-check.ts
 bun scripts/relay-e2e/api-harness.ts --keep-server &
 HARNESS_PID=$!
 HARNESS_STATE=scripts/relay-e2e/fixtures/e2e-harness-state.json
@@ -86,7 +87,6 @@ if ! test -f "$HARNESS_STATE"; then
 fi
 bun test apps/server/src/relay/relayAdoptedImportRegression.test.ts
 bun scripts/relay-e2e/seventh-pass-check.ts
-bun scripts/relay-e2e/sni443-check.ts
 bun scripts/relay-e2e/apply-noop-check.ts
 bun scripts/relay-e2e/host-netheal-docker-check.ts
 DOCKER="$D" bash scripts/relay-e2e/docker/e2e-test.sh

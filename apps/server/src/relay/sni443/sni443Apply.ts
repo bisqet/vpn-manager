@@ -190,7 +190,7 @@ if ! nginx -t >/dev/null 2>&1; then
 fi
 ${baselineBlock}
 if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet nginx 2>/dev/null; then
-  systemctl reload nginx
+  systemctl reload nginx 2>/dev/null || nginx -s reload
 else
   nginx -s reload
 fi
