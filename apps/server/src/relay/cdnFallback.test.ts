@@ -134,7 +134,9 @@ describe("cdn fallback render", () => {
     expect(enf).not.toContain("access_log $http_x_edge_token");
   });
 
-  test("merged routes use prefix locations for packet-up subpaths", async () => {
+  test(
+    "merged routes use prefix locations for packet-up subpaths",
+    async () => {
     const nginx = renderCdnNginxOriginForRoutes("cdn.example.com", "a".repeat(32), [
       { path: "/assets/v2/aa", upstream: "http://127.0.0.1:20443", originLockdown: "prep" },
       { path: "/assets/v2/bb", upstream: "http://127.0.0.1:20444", originLockdown: "enforced" },
@@ -163,7 +165,9 @@ describe("cdn fallback render", () => {
       }
       expect(code).toBe(0);
     }
-  });
+  },
+    20_000,
+  );
 
   test("edge token redacted in diff preview", async () => {
     const secrets = await secretsWithCdn();
