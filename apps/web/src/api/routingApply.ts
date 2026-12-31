@@ -2,7 +2,12 @@ import { ApiError, apiFetch } from "./client";
 
 export type RoutingApplyImmediateResponse =
   | { ok: true; appliedTo: "subscriptions_only"; message: string }
-  | { ok: true; appliedTo: "subscriptions_and_exit_sidecars"; reloadedUnits: string[] };
+  | {
+      ok: true;
+      appliedTo: "subscriptions_and_exit_sidecars";
+      reloadedUnits: string[];
+      skippedUnits: string[];
+    };
 
 export type RoutingApplyAsyncStartResponse = {
   ok: true;
@@ -18,6 +23,7 @@ export type RoutingApplyJob = {
   finishedAt?: string;
   appliedTo?: "subscriptions_only" | "subscriptions_and_exit_sidecars";
   restartedUnits?: string[];
+  skippedUnits?: string[];
   error?: string;
 };
 
@@ -145,6 +151,7 @@ export async function applyRoutingProfileToServers(
       ok: true,
       appliedTo: "subscriptions_and_exit_sidecars",
       reloadedUnits: job.restartedUnits ?? [],
+      skippedUnits: job.skippedUnits ?? [],
     };
   }
   throw new Error("Routing apply started without a job id");

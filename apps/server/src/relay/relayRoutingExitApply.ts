@@ -17,6 +17,7 @@ import { listRelaySubscribers } from "./relaySubscriberDb";
 import {
   exitSidecarConfigPath,
   renderExitSidecarAuthFiles,
+  parseSidecarReloadScriptMarkers,
   renderSidecarReloadScript,
   shouldRenderExitXraySidecar,
   shouldRenderVisionSidecar,
@@ -260,7 +261,12 @@ export function assessRoutingExitApplyScope(opts: {
 
 export type RoutingExitApplyResult =
   | { ok: true; appliedTo: "subscriptions_only"; message: string }
-  | { ok: true; appliedTo: "subscriptions_and_exit_sidecars"; reloadedUnits: string[] };
+  | {
+      ok: true;
+      appliedTo: "subscriptions_and_exit_sidecars";
+      reloadedUnits: string[];
+      skippedUnits: string[];
+    };
 
 export async function applyRoutingProfileToExitSidecars(opts: {
   db: Database;
@@ -408,6 +414,7 @@ export async function applyRoutingProfileToExitSidecars(opts: {
       ok: true,
       appliedTo: "subscriptions_and_exit_sidecars",
       reloadedUnits: [],
+      skippedUnits: [],
     };
   }
 
@@ -443,9 +450,14 @@ fi
     );
   }
 
+  const { restartedUnits: reloadedUnits, skippedUnits } = parseSidecarReloadScriptMarkers(
+    reload.stdout,
+  );
+
   return {
     ok: true,
     appliedTo: "subscriptions_and_exit_sidecars",
-    reloadedUnits: reloadTargets.map((t) => t.unit),
+    reloadedUnits,
+    skippedUnits,
   };
 }

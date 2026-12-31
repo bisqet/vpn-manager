@@ -443,6 +443,45 @@ describe("panelTransfer", () => {
     await deps.localExec({ cmd: ["rm", "-f", staged.localPath] });
   });
 
+  test("createStagedCommitArchive without .git excludes relay runtime dirs from tar", async () => {
+    const archiveRoot = join("/tmp", `pt-archive-exclude-${Date.now()}`);
+    await mkdir(join(archiveRoot, "sidecars"), { recursive: true });
+    await mkdir(join(archiveRoot, "geo"), { recursive: true });
+    await mkdir(join(archiveRoot, "test-hy2"), { recursive: true });
+    await writeFile(join(archiveRoot, "sidecars", "secret.yaml"), "secret\n", "utf8");
+    await writeFile(join(archiveRoot, "geo", "ip.dat"), "geo\n", "utf8");
+    await writeFile(join(archiveRoot, "test-hy2", "config.yaml"), "hy2\n", "utf8");
+    await writeFile(join(archiveRoot, "README.md"), "staged panel\n", "utf8");
+    await writeFile(join(archiveRoot, ".vpn-manager-staged-commit"), MOCK_PANEL_COMMIT_SHA, "utf8");
+
+    const baseLocalExec = defaultTestLocalExec();
+    deps.localExec = async ({ cmd, cwd, timeoutMs }) => {
+      if (cmd[0] === "tar") {
+        const proc = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "pipe" });
+        const exitCode = await proc.exited;
+        return {
+          exitCode,
+          stdout: await new Response(proc.stdout).text(),
+          stderr: await new Response(proc.stderr).text(),
+        };
+      }
+      return baseLocalExec({ cmd, cwd, timeoutMs });
+    };
+
+    const staged = await createStagedCommitArchive(deps, archiveRoot);
+    const list = await deps.localExec({
+      cmd: ["tar", "-tzf", staged.localPath],
+      timeoutMs: 30_000,
+    });
+    expect(list.exitCode).toBe(0);
+    const entries = list.stdout.split(/\r?\n/);
+    expect(entries.some((line) => line.includes("sidecars/"))).toBe(false);
+    expect(entries.some((line) => line.includes("geo/"))).toBe(false);
+    expect(entries.some((line) => line.includes("test-hy2/"))).toBe(false);
+    expect(entries.some((line) => line.endsWith("README.md"))).toBe(true);
+    await deps.localExec({ cmd: ["rm", "-f", staged.localPath] });
+  });
+
   test("configure_nginx provisions subscription vhost and rolls back both on nginx -t failure", async () => {
     patchAppSettings(db, { subscriptionBaseUrl: "https://sub.example.test" });
     let nginxApplyScript = "";
