@@ -51,6 +51,9 @@ else
     exit 1
   fi
   chmod +x /usr/local/sbin/*.sh /usr/local/bin/* 2>/dev/null || true
+  install -m 0755 /docker/e2e-sidecar-systemctl /usr/local/bin/systemctl
+  install -m 0755 /docker/e2e-restart-sidecar-unit.sh /docker/e2e-restart-sidecar-unit.sh
+  mkdir -p /var/lib/vpn-e2e/unit-ts
   sysctl -w net.ipv4.ip_forward=1 >/dev/null
   export RU4=172.30.0.10 RU6=fd90::10 PORT=24680 INTERVAL=1 FAIL_LIMIT=2 BACK_LIMIT=5
   mkdir -p /opt/vpn-manager/test-hy2

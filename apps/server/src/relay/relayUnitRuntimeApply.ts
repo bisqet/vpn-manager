@@ -4,7 +4,7 @@ import { execSshWithMgmtTunnelFallback } from "../vpn/mgmtTunnelTransport";
 import type { SshExecFn } from "../vpn/sshExec";
 import { sha256Hex } from "../vpn/sshSftp";
 import type { RelayRenderContext } from "./relayRenderContext";
-import { backboneStateDir } from "./relayRenderContext";
+import { backboneStateDir, sidecarInstallScriptPath } from "./relayRenderContext";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import {
   exitSidecarConfigPath,
@@ -13,8 +13,22 @@ import {
 } from "./relaySidecarAuth";
 import { requireTuicTlsPaths } from "./relayRenderGuards";
 import { shouldRenderExitXraySidecar, shouldRenderVisionSidecar } from "./relaySidecarAuth";
+import { readRemoteSha256HexByPath } from "./relayRoutingExitApply";
+import { backboneLayout } from "./relayBackboneLayout";
+import { RELAY_ETC_DIR } from "./defaults";
 
 const SYSTEMD_DIR = "/etc/systemd/system";
+
+const LEGACY_EXIT_SIDECAR_UNITS: Record<ExitSidecarSlot, string> = {
+  hy2: "test-hy2.service",
+  hy2b: "test-hy2-b.service",
+  tuic: "test-tuic.service",
+  vision: "test-vless-vision.service",
+  selfsteal: "test-selfsteal-caddy.service",
+  xrayExit: "test-xray-exit.service",
+};
+
+const LEGACY_SIDEcar_INSTALL_SCRIPT = "/usr/local/sbin/vpn-relay-install-sidecars.sh";
 
 export function unitRuntimeStampPath(renderCtx: RelayRenderContext | undefined, unit: string): string {
   const base = renderCtx ? `${backboneStateDir(renderCtx)}/unit-runtime` : "/var/lib/vpn-manager-relay/unit-runtime";
@@ -26,11 +40,19 @@ export function computeUnitRuntimeFingerprint(
   paths: readonly string[],
   material: Record<string, string>,
 ): string {
+  return computeUnitRuntimeFingerprintFromDigests(paths, (p) =>
+    material[p] !== undefined ? sha256Hex(material[p]) : null,
+  );
+}
+
+export function computeUnitRuntimeFingerprintFromDigests(
+  paths: readonly string[],
+  digestForPath: (path: string) => string | null,
+): string {
   const unique = [...new Set(paths)].sort();
   const h = createHash("sha256");
   for (const p of unique) {
-    const content = material[p];
-    const digest = content !== undefined ? sha256Hex(content) : "__MISSING__";
+    const digest = digestForPath(p) ?? "__MISSING__";
     h.update(p);
     h.update("\0");
     h.update(digest);
@@ -99,6 +121,19 @@ export function exitSidecarSystemdUnit(
   }
 }
 
+export function legacyExitSidecarUnitForSlot(slot: ExitSidecarSlot): string {
+  return LEGACY_EXIT_SIDECAR_UNITS[slot];
+}
+
+function legacyExitSidecarSlotForPath(path: string): ExitSidecarSlot | null {
+  const slots: ExitSidecarSlot[] = ["hy2", "hy2b", "tuic", "vision", "selfsteal", "xrayExit"];
+  for (const slot of slots) {
+    const dir = exitSidecarDir(undefined, slot);
+    if (path === dir || path.startsWith(`${dir}/`)) return slot;
+  }
+  return null;
+}
+
 export function managedExitSidecarSlots(
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
@@ -118,6 +153,46 @@ function exitSidecarSlotForPath(path: string, renderCtx: RelayRenderContext): Ex
   return null;
 }
 
+export function sidecarInstallScriptConsumerUnits(renderCtx: RelayRenderContext | undefined): string[] {
+  if (renderCtx) {
+    const sd = renderCtx.exit.systemd;
+    return [sd.sidecarHy2, sd.sidecarHy2b, sd.sidecarSelfsteal];
+  }
+  return [
+    LEGACY_EXIT_SIDECAR_UNITS.hy2,
+    LEGACY_EXIT_SIDECAR_UNITS.hy2b,
+    LEGACY_EXIT_SIDECAR_UNITS.selfsteal,
+  ];
+}
+
+export function sidecarInstallScriptPathForContext(renderCtx: RelayRenderContext | undefined): string {
+  return renderCtx ? sidecarInstallScriptPath(renderCtx) : LEGACY_SIDEcar_INSTALL_SCRIPT;
+}
+
+function systemdDropInPathsFromKeys(unit: string, keys: Iterable<string>): string[] {
+  const prefix = `${SYSTEMD_DIR}/${unit}.d/`;
+  return [...keys].filter((p) => p.startsWith(prefix) && p.endsWith(".conf"));
+}
+
+function binaryPathsForSidecarSlot(slot: ManagedExitSidecarSlot | "selfsteal"): string[] {
+  switch (slot) {
+    case "hy2":
+    case "hy2b":
+      return ["/usr/local/bin/hysteria"];
+    case "tuic":
+    case "vision":
+      return ["/usr/local/bin/sing-box"];
+    case "selfsteal":
+      return ["/usr/local/bin/caddy"];
+    case "xrayExit":
+      return ["/usr/local/bin/xray"];
+    default: {
+      const _exhaustive: never = slot;
+      return _exhaustive;
+    }
+  }
+}
+
 export function exitSidecarUnitsExcludedFromPhaseRestart(renderCtx: RelayRenderContext): Set<string> {
   const sd = renderCtx.exit.systemd;
   return new Set([
@@ -135,15 +210,20 @@ export function runtimeInputPathsForExitSidecarUnit(
   renderCtx: RelayRenderContext,
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
-  material: Record<string, string>,
+  pathKeys: Iterable<string>,
 ): string[] {
   const unit = exitSidecarSystemdUnit(renderCtx, slot);
-  const paths: string[] = [`${SYSTEMD_DIR}/${unit}`];
+  const keys = [...pathKeys];
+  const paths: string[] = [`${SYSTEMD_DIR}/${unit}`, ...systemdDropInPathsFromKeys(unit, keys)];
   if (slot === "selfsteal") {
     paths.push(`${exitSidecarDir(renderCtx, "selfsteal")}/Caddyfile`);
   } else {
     const ext = slot === "hy2" || slot === "hy2b" ? "yaml" : "json";
     paths.push(exitSidecarConfigPath(renderCtx, slot, ext));
+  }
+  paths.push(...binaryPathsForSidecarSlot(slot));
+  if (slot === "hy2" || slot === "hy2b" || slot === "selfsteal") {
+    paths.push(sidecarInstallScriptPath(renderCtx));
   }
   try {
     const { certPath, keyPath } = requireTuicTlsPaths(secrets, config, renderCtx);
@@ -152,8 +232,78 @@ export function runtimeInputPathsForExitSidecarUnit(
   } catch {
     /* render may omit tls on some adoption paths */
   }
-  for (const p of Object.keys(material)) {
-    if (p.startsWith(`${exitSidecarDir(renderCtx, slot === "selfsteal" ? "selfsteal" : slot)}/`)) {
+  const sidecarDir = exitSidecarDir(renderCtx, slot === "selfsteal" ? "selfsteal" : slot);
+  for (const p of keys) {
+    if (p.startsWith(`${sidecarDir}/`)) paths.push(p);
+  }
+  return [...new Set(paths)];
+}
+
+export function runtimeInputPathsForLegacyExitSidecarUnit(
+  slot: ExitSidecarSlot,
+  pathKeys: Iterable<string>,
+): string[] {
+  const unit = legacyExitSidecarUnitForSlot(slot);
+  const keys = [...pathKeys];
+  const paths: string[] = [`${SYSTEMD_DIR}/${unit}`, ...systemdDropInPathsFromKeys(unit, keys)];
+  if (slot === "selfsteal") {
+    paths.push(`${exitSidecarDir(undefined, "selfsteal")}/Caddyfile`);
+  } else {
+    const ext = slot === "hy2" || slot === "hy2b" ? "yaml" : "json";
+    paths.push(exitSidecarConfigPath(undefined, slot, ext));
+  }
+  if (slot === "hy2" || slot === "hy2b") paths.push("/usr/local/bin/hysteria");
+  if (slot === "tuic" || slot === "vision") paths.push("/usr/local/bin/sing-box");
+  if (slot === "selfsteal") paths.push("/usr/local/bin/caddy");
+  if (slot === "xrayExit") paths.push("/usr/local/bin/xray");
+  if (slot === "hy2" || slot === "hy2b" || slot === "selfsteal") {
+    paths.push(LEGACY_SIDEcar_INSTALL_SCRIPT);
+  }
+  const dir = exitSidecarDir(undefined, slot);
+  for (const p of keys) {
+    if (p.startsWith(`${dir}/`)) paths.push(p);
+  }
+  return [...new Set(paths)];
+}
+
+export function runtimeInputPathsForRelayBackboneUnit(
+  side: "entry" | "exit",
+  unit: string,
+  renderCtx: RelayRenderContext | undefined,
+  pathKeys: Iterable<string>,
+): string[] {
+  const keys = [...pathKeys];
+  const paths: string[] = [`${SYSTEMD_DIR}/${unit}`, ...systemdDropInPathsFromKeys(unit, keys)];
+  if (!renderCtx) {
+    paths.push("/usr/local/bin/xray");
+    return [...new Set(paths)];
+  }
+  const layout = backboneLayout(renderCtx);
+  if (side === "entry") {
+    const sd = renderCtx.entry.systemd;
+    if (unit === layout.backboneUnit || unit === sd.backbone) {
+      paths.push(layout.xrayConfigPath, layout.xrayActiveRoutingPath, "/usr/local/bin/xray");
+    }
+    if (unit === layout.backboneUdpBridgeUnit || unit === sd.backboneUdpBridge) {
+      paths.push(layout.udpBridgePath, "/usr/local/bin/xray");
+    }
+    if (unit === layout.backboneWatchdogUnit || unit === sd.backboneWatchdog) {
+      paths.push(layout.ladderPath, "/usr/local/lib/vpn-backbone/watchdog.py", "/usr/local/sbin/vpn-backbone-watchdog.sh");
+    }
+  } else {
+    const sd = renderCtx.exit.systemd;
+    if (unit === layout.backboneUnit || unit === sd.backboneXrayExit) {
+      paths.push(layout.xrayExitConfigPath, layout.udpExitPath, "/usr/local/bin/xray");
+    }
+    if (unit === layout.backboneUdpExitUnit) {
+      paths.push(layout.udpExitPath, "/usr/local/bin/xray");
+    }
+    if (unit === sd.backboneWatch) {
+      paths.push("/usr/local/sbin/vpn-backbone-watch.sh");
+    }
+  }
+  for (const p of keys) {
+    if (p.startsWith(`${RELAY_ETC_DIR}/`) && (p.endsWith(".json") || p.endsWith(".toml"))) {
       paths.push(p);
     }
   }
@@ -175,7 +325,20 @@ export function unitsForChangedExitPath(
     }
     return [unitFromSystemd];
   }
-  if (!renderCtx) return [];
+  const installScript = sidecarInstallScriptPathForContext(renderCtx);
+  if (path === installScript) {
+    return sidecarInstallScriptConsumerUnits(renderCtx);
+  }
+  if (!renderCtx) {
+    const legacySlot = legacyExitSidecarSlotForPath(path);
+    if (!legacySlot) return [];
+    const legacyMain =
+      legacySlot === "selfsteal"
+        ? `${exitSidecarDir(undefined, "selfsteal")}/Caddyfile`
+        : exitSidecarConfigPath(undefined, legacySlot, legacySlot === "hy2" || legacySlot === "hy2b" ? "yaml" : "json");
+    if (path === legacyMain) return [];
+    return [legacyExitSidecarUnitForSlot(legacySlot)];
+  }
   const slot = exitSidecarSlotForPath(path, renderCtx);
   if (!slot) return [];
   if (slot === "selfsteal") {
@@ -197,6 +360,82 @@ export function unitsForChangedExitPath(
     return [exitSidecarSystemdUnit(renderCtx, slot)];
   }
   return [];
+}
+
+/** Rollback must restart every exit sidecar touched by restored files (no phase exclusions). */
+export function exitRollbackRestartUnitsForChangedPaths(
+  changed: Set<string>,
+  opts?: {
+    backboneActive?: "v4" | "v6";
+    xrayTieredBackbone?: boolean;
+    renderCtx?: RelayRenderContext;
+    config?: RelayPairConfig;
+    secrets?: RelayPairSecrets;
+  },
+): string[] {
+  const renderCtx = opts?.renderCtx;
+  const config = opts?.config;
+  const secrets = opts?.secrets;
+  const vision = config && secrets ? shouldRenderVisionSidecar(config, secrets) : false;
+  const exitXray = config && secrets ? shouldRenderExitXraySidecar(config, secrets) : false;
+  const units = new Set<string>();
+
+  const addSidecarSlot = (slot: ExitSidecarSlot) => {
+    if (renderCtx) {
+      if (slot === "selfsteal") units.add(renderCtx.exit.systemd.sidecarSelfsteal);
+      else if (slot === "hy2" || slot === "hy2b" || slot === "tuic" || slot === "vision" || slot === "xrayExit") {
+        if (slot === "vision" && !vision) return;
+        if (slot === "xrayExit" && !exitXray) return;
+        units.add(exitSidecarSystemdUnit(renderCtx, slot));
+      }
+    } else {
+      if (slot === "vision" && !vision) return;
+      if (slot === "xrayExit" && !exitXray) return;
+      units.add(legacyExitSidecarUnitForSlot(slot));
+    }
+  };
+
+  for (const p of changed) {
+    const systemdUnit = systemdUnitFromUnitFilePath(p);
+    if (systemdUnit) {
+      if (!skipServiceWhenTimerAlsoChanged(p, changed)) units.add(systemdUnit);
+      continue;
+    }
+    if (p === sidecarInstallScriptPathForContext(renderCtx)) {
+      for (const u of sidecarInstallScriptConsumerUnits(renderCtx)) units.add(u);
+      continue;
+    }
+    if (renderCtx) {
+      const slot = exitSidecarSlotForPath(p, renderCtx);
+      if (slot) {
+        addSidecarSlot(slot);
+        continue;
+      }
+    } else {
+      const slot = legacyExitSidecarSlotForPath(p);
+      if (slot) {
+        addSidecarSlot(slot);
+        continue;
+      }
+    }
+    for (const u of unitsForChangedExitPath(p, changed, renderCtx, config, secrets)) {
+      units.add(u);
+    }
+  }
+  return [...units];
+}
+
+export function renderClearUnitRuntimeStampShell(
+  units: readonly string[],
+  renderCtx: RelayRenderContext | undefined,
+): string {
+  if (units.length === 0) return "";
+  const lines = units.map((u) => {
+    const stamp = unitRuntimeStampPath(renderCtx, u);
+    const q = `'${stamp.replace(/'/g, "'\\''")}'`;
+    return `rm -f ${q}`;
+  });
+  return `${lines.join("\n")}\n`;
 }
 
 export async function readRemoteUnitRuntimeStamps(
@@ -241,25 +480,36 @@ export type UnitRuntimeReloadTarget = {
   stampPath: string;
 };
 
+export function collectExitSidecarReloadSlots(
+  renderCtx: RelayRenderContext,
+  config: RelayPairConfig,
+  secrets: RelayPairSecrets,
+  materialKeys: Iterable<string>,
+): (ManagedExitSidecarSlot | "selfsteal")[] {
+  const selfstealDir = exitSidecarDir(renderCtx, "selfsteal");
+  const selfstealUnit = exitSidecarSystemdUnit(renderCtx, "selfsteal");
+  const keys = materialKeys;
+  const slots: (ManagedExitSidecarSlot | "selfsteal")[] = [...managedExitSidecarSlots(config, secrets)];
+  if (
+    [...keys].some((p) => p === `${selfstealDir}/Caddyfile` || p === `${SYSTEMD_DIR}/${selfstealUnit}`)
+  ) {
+    slots.push("selfsteal");
+  }
+  return slots;
+}
+
 export function planExitSidecarUnitReloads(opts: {
   renderCtx: RelayRenderContext;
   config: RelayPairConfig;
   secrets: RelayPairSecrets;
-  material: Record<string, string>;
+  digestByPath: Record<string, string | null>;
   remoteStampByPath: Record<string, string | null>;
+  pathKeys: Iterable<string>;
   changedPaths?: Set<string>;
 }): UnitRuntimeReloadTarget[] {
+  const pathKeys = [...opts.pathKeys];
   const targets: UnitRuntimeReloadTarget[] = [];
-  const selfstealDir = exitSidecarDir(opts.renderCtx, "selfsteal");
-  const selfstealUnit = exitSidecarSystemdUnit(opts.renderCtx, "selfsteal");
-  const slots: (ManagedExitSidecarSlot | "selfsteal")[] = [...managedExitSidecarSlots(opts.config, opts.secrets)];
-  if (
-    Object.keys(opts.material).some(
-      (p) => p === `${selfstealDir}/Caddyfile` || p === `${SYSTEMD_DIR}/${selfstealUnit}`,
-    )
-  ) {
-    slots.push("selfsteal");
-  }
+  const slots = collectExitSidecarReloadSlots(opts.renderCtx, opts.config, opts.secrets, pathKeys);
   for (const slot of slots) {
     const unit = exitSidecarSystemdUnit(opts.renderCtx, slot);
     const inputPaths = runtimeInputPathsForExitSidecarUnit(
@@ -267,19 +517,139 @@ export function planExitSidecarUnitReloads(opts: {
       opts.renderCtx,
       opts.config,
       opts.secrets,
-      opts.material,
+      pathKeys,
     );
-    const fingerprint = computeUnitRuntimeFingerprint(inputPaths, opts.material);
+    const fingerprint = computeUnitRuntimeFingerprintFromDigests(inputPaths, (p) => opts.digestByPath[p] ?? null);
     const stampPath = unitRuntimeStampPath(opts.renderCtx, unit);
     const remote = opts.remoteStampByPath[stampPath] ?? null;
     const touched =
       opts.changedPaths &&
-      inputPaths.some((p) => opts.changedPaths!.has(p) || [...opts.changedPaths!].some((c) => c === p));
+      (inputPaths.some((p) => opts.changedPaths!.has(p)) ||
+        (opts.changedPaths!.has(sidecarInstallScriptPath(opts.renderCtx)) &&
+          (slot === "hy2" || slot === "hy2b" || slot === "selfsteal")));
     if (touched || remote !== fingerprint) {
       targets.push({ unit, fingerprint, stampPath });
     }
   }
   return targets;
+}
+
+export async function planExitSidecarUnitReloadsFromRemote(opts: {
+  sshExec: SshExecFn;
+  exitTarget: ProfileSshTarget;
+  renderCtx: RelayRenderContext;
+  config: RelayPairConfig;
+  secrets: RelayPairSecrets;
+  pathKeys: Iterable<string>;
+  changedPaths?: Set<string>;
+}): Promise<UnitRuntimeReloadTarget[]> {
+  const pathKeys = [...opts.pathKeys];
+  const slots = collectExitSidecarReloadSlots(opts.renderCtx, opts.config, opts.secrets, pathKeys);
+  const allPaths = new Set<string>();
+  for (const slot of slots) {
+    for (const p of runtimeInputPathsForExitSidecarUnit(
+      slot,
+      opts.renderCtx,
+      opts.config,
+      opts.secrets,
+      pathKeys,
+    )) {
+      allPaths.add(p);
+    }
+  }
+  const digestByPath = await readRemoteSha256HexByPath(opts.sshExec, opts.exitTarget, [...allPaths]);
+  const stampPaths = slots.map((slot) =>
+    unitRuntimeStampPath(opts.renderCtx, exitSidecarSystemdUnit(opts.renderCtx, slot)),
+  );
+  const remoteStampByPath = await readRemoteUnitRuntimeStamps(opts.sshExec, opts.exitTarget, stampPaths);
+  return planExitSidecarUnitReloads({
+    renderCtx: opts.renderCtx,
+    config: opts.config,
+    secrets: opts.secrets,
+    digestByPath,
+    remoteStampByPath,
+    pathKeys,
+    changedPaths: opts.changedPaths,
+  });
+}
+
+export async function exitSidecarRuntimeNeedsReconciliation(opts: {
+  sshExec: SshExecFn;
+  exitTarget: ProfileSshTarget;
+  renderCtx: RelayRenderContext;
+  config: RelayPairConfig;
+  secrets: RelayPairSecrets;
+  pathKeys: Iterable<string>;
+  changedPaths?: Set<string>;
+  force?: boolean;
+}): Promise<boolean> {
+  if (opts.force) return true;
+  const plans = await planExitSidecarUnitReloadsFromRemote(opts);
+  return plans.length > 0;
+}
+
+function exitSidecarSlotForUnit(
+  renderCtx: RelayRenderContext,
+  unit: string,
+): (ManagedExitSidecarSlot | "selfsteal") | null {
+  if (renderCtx.exit.systemd.sidecarSelfsteal === unit) return "selfsteal";
+  for (const slot of ["hy2", "hy2b", "tuic", "vision", "xrayExit"] as const) {
+    if (exitSidecarSystemdUnit(renderCtx, slot) === unit) return slot;
+  }
+  return null;
+}
+
+export async function filterRestartUnitsByRemoteRuntimeStamp(opts: {
+  sshExec: SshExecFn;
+  target: ProfileSshTarget;
+  side: "entry" | "exit";
+  renderCtx: RelayRenderContext | undefined;
+  config: RelayPairConfig;
+  secrets: RelayPairSecrets;
+  units: string[];
+  pathKeys: Iterable<string>;
+  changedPaths: Set<string>;
+}): Promise<{
+  units: string[];
+  runtimeStampByUnit: Record<string, { stampPath: string; fingerprint: string }>;
+}> {
+  if (opts.units.length === 0) {
+    return { units: [], runtimeStampByUnit: {} };
+  }
+  const pathKeys = [...opts.pathKeys];
+  const inputByUnit = new Map<string, string[]>();
+  for (const unit of opts.units) {
+    const sidecarSlot = opts.renderCtx && opts.side === "exit" ? exitSidecarSlotForUnit(opts.renderCtx, unit) : null;
+    const paths =
+      sidecarSlot && opts.renderCtx
+        ? runtimeInputPathsForExitSidecarUnit(
+            sidecarSlot,
+            opts.renderCtx,
+            opts.config,
+            opts.secrets,
+            pathKeys,
+          )
+        : runtimeInputPathsForRelayBackboneUnit(opts.side, unit, opts.renderCtx, pathKeys);
+    inputByUnit.set(unit, paths);
+  }
+  const allPaths = [...new Set([...inputByUnit.values()].flat())];
+  const digestByPath = await readRemoteSha256HexByPath(opts.sshExec, opts.target, allPaths);
+  const stampPaths = opts.units.map((u) => unitRuntimeStampPath(opts.renderCtx, u));
+  const remoteStamps = await readRemoteUnitRuntimeStamps(opts.sshExec, opts.target, stampPaths);
+  const runtimeStampByUnit: Record<string, { stampPath: string; fingerprint: string }> = {};
+  const needRestart: string[] = [];
+  for (const unit of opts.units) {
+    const paths = inputByUnit.get(unit) ?? [];
+    const fingerprint = computeUnitRuntimeFingerprintFromDigests(paths, (p) => digestByPath[p] ?? null);
+    const stampPath = unitRuntimeStampPath(opts.renderCtx, unit);
+    const remote = remoteStamps[stampPath] ?? null;
+    const touched = paths.some((p) => opts.changedPaths.has(p));
+    if (touched || remote !== fingerprint) {
+      needRestart.push(unit);
+      runtimeStampByUnit[unit] = { stampPath, fingerprint };
+    }
+  }
+  return { units: needRestart, runtimeStampByUnit };
 }
 
 function shellQuoteSingle(value: string): string {

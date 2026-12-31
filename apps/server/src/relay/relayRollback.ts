@@ -13,6 +13,10 @@ import {
   relayBackupPathsForSide,
   rollbackStackRestartUnits,
 } from "./relayApplyPaths";
+import {
+  exitRollbackRestartUnitsForChangedPaths,
+  renderClearUnitRuntimeStampShell,
+} from "./relayUnitRuntimeApply";
 import type { RelayRenderContext } from "./relayRenderContext";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { MGMT_PORTAL_CONFIG_PATH, MGMT_PORTAL_SERVICE_NAME } from "../vpn/mgmtTunnelConfig";
@@ -61,13 +65,22 @@ export function buildRelayRollbackScript(
         : exitRelayUnitNamesForContext(renderCtx, config)
       : side === "entry"
         ? entryRestartUnitsForChangedPaths(changed, renderCtx)
-        : exitRestartUnitsForChangedPaths(changed, {
-            backboneActive: opts?.backboneActive,
-            xrayTieredBackbone,
-            renderCtx,
-            config,
-            secrets,
-          }));
+        : [
+            ...exitRestartUnitsForChangedPaths(changed, {
+              backboneActive: opts?.backboneActive,
+              xrayTieredBackbone,
+              renderCtx,
+              config,
+              secrets,
+            }),
+            ...exitRollbackRestartUnitsForChangedPaths(changed, {
+              backboneActive: opts?.backboneActive,
+              xrayTieredBackbone,
+              renderCtx,
+              config,
+              secrets,
+            }),
+          ]);
   const restarted = [
     ...new Set([
       ...rollbackStackRestartUnits(side, {
@@ -79,9 +92,24 @@ export function buildRelayRollbackScript(
       ...pathBased,
     ]),
   ];
-  const units = dockerE2e
-    ? `# docker e2e: restore files only (stack left to proof harness)\n`
-    : buildRestartUnitsShell(restarted, { daemonReload: false, skipMissingUnits: true });
+  const exitSidecarRollbackUnits =
+    side === "exit" && !manualIsolatedRollback
+      ? exitRollbackRestartUnitsForChangedPaths(changed, {
+          backboneActive: opts?.backboneActive,
+          xrayTieredBackbone,
+          renderCtx,
+          config,
+          secrets,
+        })
+      : [];
+  const stampClear =
+    side === "exit" && exitSidecarRollbackUnits.length > 0
+      ? renderClearUnitRuntimeStampShell(exitSidecarRollbackUnits, renderCtx)
+      : "";
+  const units =
+    dockerE2e && side === "entry"
+      ? `# docker e2e: restore files only (stack left to proof harness)\n`
+      : `${stampClear}${buildRestartUnitsShell(restarted, { daemonReload: false, skipMissingUnits: true })}`;
   const unitNames =
     side === "entry"
       ? renderCtx

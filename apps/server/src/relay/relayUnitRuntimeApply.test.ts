@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { migrate } from "../db/migrate";
+import { sha256Hex } from "../vpn/sshSftp";
 import { withDefaultRelayConfig } from "./defaults";
 import { allocatePortsForPair } from "./portAllocator";
 import { generateRelayPairSecrets } from "./keys";
@@ -8,7 +9,10 @@ import { buildRelayRenderContext } from "./relayRenderContext";
 import { exitSidecarConfigPath, exitSidecarDir } from "./relaySidecarAuth";
 import {
   computeUnitRuntimeFingerprint,
+  computeUnitRuntimeFingerprintFromDigests,
+  exitRollbackRestartUnitsForChangedPaths,
   exitSidecarSystemdUnit,
+  legacyExitSidecarUnitForSlot,
   managedExitSidecarSlots,
   planExitSidecarUnitReloads,
   runtimeInputPathsForExitSidecarUnit,
@@ -57,6 +61,14 @@ function isolatedCtx() {
   return { ctx, config };
 }
 
+function digestMapForMaterial(paths: string[], material: Record<string, string>): Record<string, string | null> {
+  const out: Record<string, string | null> = {};
+  for (const p of paths) {
+    out[p] = material[p] !== undefined ? sha256Hex(material[p]) : null;
+  }
+  return out;
+}
+
 describe("relayUnitRuntimeApply", () => {
   test("systemdUnitFromUnitFilePath maps unit, timer, and drop-ins", () => {
     expect(systemdUnitFromUnitFilePath("/etc/systemd/system/vpn-relay.service")).toBe("vpn-relay.service");
@@ -88,14 +100,18 @@ describe("relayUnitRuntimeApply", () => {
     const material: Record<string, string> = {
       [exitSidecarConfigPath(ctx, "tuic", "json")]: "{}",
       [`/etc/systemd/system/${unit}`]: "[Service]\n",
+      [`/etc/systemd/system/${unit}.d/override.conf`]: "[Service]\nKey=val\n",
       [cert]: "cert-bytes",
     };
+    const pathKeys = Object.keys(material);
+    const inputPaths = runtimeInputPathsForExitSidecarUnit("tuic", ctx, config, secrets, pathKeys);
     const plans = planExitSidecarUnitReloads({
       renderCtx: ctx,
       config,
       secrets,
-      material,
+      digestByPath: digestMapForMaterial(inputPaths, material),
       remoteStampByPath: {},
+      pathKeys,
       changedPaths: new Set([cert]),
     });
     expect(plans.map((p) => p.unit)).toContain(unit);
@@ -134,47 +150,84 @@ describe("relayUnitRuntimeApply", () => {
       [caddy]: "{\n}\n",
       [`/etc/systemd/system/${unit}`]: "[Service]\n",
     };
+    const pathKeys = Object.keys(material);
+    const inputPaths = runtimeInputPathsForExitSidecarUnit("selfsteal", ctx, config, secrets, pathKeys);
     const plans = planExitSidecarUnitReloads({
       renderCtx: ctx,
       config,
       secrets,
-      material,
+      digestByPath: digestMapForMaterial(inputPaths, material),
       remoteStampByPath: {},
+      pathKeys,
       changedPaths: new Set([caddy]),
     });
     expect(plans.map((p) => p.unit)).toContain(unit);
   });
 
-  test("planExitSidecarUnitReloads no-op when stamp matches fingerprint", async () => {
+  test("planExitSidecarUnitReloads no-op when stamp matches remote fingerprint", async () => {
     const { ctx, config } = isolatedCtx();
     const secrets = await generateRelayPairSecrets();
     const remoteStampByPath: Record<string, string | null> = {};
     const material: Record<string, string> = {};
     const slots = managedExitSidecarSlots(config, secrets);
+    const pathKeys: string[] = [];
     for (const slot of slots) {
       const unit = exitSidecarSystemdUnit(ctx, slot);
       const ext = slot === "hy2" || slot === "hy2b" ? "yaml" : "json";
       const cfg = exitSidecarConfigPath(ctx, slot, ext);
       material[cfg] = "cfg";
       material[`/etc/systemd/system/${unit}`] = "[Service]\n";
+      pathKeys.push(cfg, `/etc/systemd/system/${unit}`);
     }
+    const digestByPath: Record<string, string | null> = {};
     for (const slot of slots) {
       const unit = exitSidecarSystemdUnit(ctx, slot);
-      const inputPaths = runtimeInputPathsForExitSidecarUnit(slot, ctx, config, secrets, material);
-      const fp = computeUnitRuntimeFingerprint(inputPaths, material);
+      const inputPaths = runtimeInputPathsForExitSidecarUnit(slot, ctx, config, secrets, pathKeys);
+      const fp = computeUnitRuntimeFingerprintFromDigests(inputPaths, (p) => digestMapForMaterial([p], material)[p] ?? null);
       remoteStampByPath[unitRuntimeStampPath(ctx, unit)] = fp;
+      for (const p of inputPaths) {
+        digestByPath[p] = material[p] !== undefined ? sha256Hex(material[p]) : null;
+      }
     }
     const plans = planExitSidecarUnitReloads({
       renderCtx: ctx,
       config,
       secrets,
-      material,
+      digestByPath,
       remoteStampByPath,
+      pathKeys,
     });
     expect(plans).toHaveLength(0);
   });
 
-  test("rollback includes unit when unit file changed", () => {
+  test("exit rollback restarts isolated hy2 sidecar and clears runtime stamp", async () => {
+    const { ctx, config } = isolatedCtx();
+    const secrets = await generateRelayPairSecrets();
+    const hy2Cfg = exitSidecarConfigPath(ctx, "hy2", "yaml");
+    const unit = ctx.exit.systemd.sidecarHy2;
+    const changed = new Set([hy2Cfg]);
+    expect(exitRollbackRestartUnitsForChangedPaths(changed, { renderCtx: ctx, config, secrets })).toContain(unit);
+    const script = buildRelayRollbackScript("bk", "exit", config, secrets, {
+      changedPaths: changed,
+      renderCtx: ctx,
+      xrayTieredBackbone: true,
+    });
+    expect(script).toContain(unit);
+    expect(script).toContain("systemctl restart");
+    expect(script).toContain("unit-runtime");
+  });
+
+  test("legacy exit rollback maps test-hy2 config path", () => {
+    const { config, secrets } = buildAdoptExistingPairFixture();
+    const changed = new Set(["/opt/vpn-manager/test-hy2/config.yaml"]);
+    expect(exitRollbackRestartUnitsForChangedPaths(changed, { secrets, config })).toContain(
+      legacyExitSidecarUnitForSlot("hy2"),
+    );
+    const script = buildRelayRollbackScript("bk", "exit", config, secrets, { changedPaths: changed });
+    expect(script).toContain("test-hy2.service");
+  });
+
+  test("rollback includes unit when entry unit file changed", () => {
     const { config, secrets } = buildAdoptExistingPairFixture();
     const changed = new Set(["/etc/systemd/system/vpn-relay.service"]);
     const script = buildRelayRollbackScript("t", "entry", config, secrets, { changedPaths: changed });

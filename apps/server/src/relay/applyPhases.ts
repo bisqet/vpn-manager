@@ -33,7 +33,20 @@ import {
   relayXrayBinFor,
   RELAY_XRAY_VERSION,
 } from "./relayXrayBinary";
-import { exitSidecarConfigPath } from "./relaySidecarAuth";
+import { exitSidecarConfigPath, shouldRenderVisionSidecar } from "./relaySidecarAuth";
+
+function singBoxConsumerUnitsForContext(
+  renderCtx: RelayRenderContext | undefined,
+  config?: import("./types").RelayPairConfig,
+  secrets?: import("./types").RelayPairSecrets,
+): string[] {
+  if (renderCtx && config && secrets) {
+    const units = [renderCtx.exit.systemd.sidecarTuic];
+    if (shouldRenderVisionSidecar(config, secrets)) units.push(renderCtx.exit.systemd.sidecarVision);
+    return units;
+  }
+  return ["test-tuic.service", "test-vless-vision.service"];
+}
 
 export type RelayApplyPhase = {
   id: string;
@@ -63,6 +76,10 @@ export type RelayApplyPhaseOpts = {
   cdnPrereqs?: CdnApplyPrereqs;
   xrayTieredBackbone?: boolean;
   renderCtx?: RelayRenderContext;
+  /** When set, overrides path-derived restart list (runtime-stamp filtered). */
+  entryRestartUnits?: string[];
+  exitRestartUnits?: string[];
+  runtimeStampByUnit?: Record<string, { stampPath: string; fingerprint: string }>;
 };
 
 function shellQuote(path: string): string {
@@ -82,6 +99,8 @@ export function renderCoreBinsInstallScript(opts: {
   pinnedXray?: boolean;
   /** Test-only: overrides pinned Xray install destination */
   pinnedXrayBinPath?: string;
+  /** systemd units to restart after sing-box binary replacement */
+  singBoxConsumerUnits?: string[];
 }): string {
   if (opts.dockerE2e) {
     return `set -euo pipefail
@@ -153,8 +172,8 @@ if [ "$need_sb" = "1" ]; then
   mv -f /usr/local/bin/sing-box.new /usr/local/bin/sing-box
   rm -rf "$tmp" "/tmp/sing-box-1.11.5-linux-\${sb_arch}"
   if command -v systemctl >/dev/null 2>&1; then
-    for u in test-tuic.service test-vless-vision.service; do
-      if systemctl is-active --quiet "$u" 2>/dev/null; then
+    for u in ${(opts.singBoxConsumerUnits ?? ["test-tuic.service", "test-vless-vision.service"]).map((u) => `"${u}"`).join(" ")}; do
+      if systemctl cat "$u" >/dev/null 2>&1; then
         systemctl restart "$u" || true
       fi
     done
@@ -335,6 +354,7 @@ export function buildEntryRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayAppl
         skipRathole: tieredIsolated && !opts.dockerE2e,
         isolatedEntry: tieredIsolated,
         pinnedXray,
+        singBoxConsumerUnits: singBoxConsumerUnitsForContext(opts.renderCtx, opts.config, opts.secrets),
       }),
     },
   ];
@@ -380,7 +400,8 @@ ${entryFwScript}
     });
   }
   const entryChanged = opts.changedPaths ?? new Set<string>();
-  const entryRestartUnits = entryRestartUnitsForChangedPaths(entryChanged, opts.renderCtx);
+  const entryRestartUnits =
+    opts.entryRestartUnits ?? entryRestartUnitsForChangedPaths(entryChanged, opts.renderCtx);
   const entryWatchdogUnit =
     opts.renderCtx && opts.xrayTieredBackbone
       ? backboneLayout(opts.renderCtx).backboneWatchdogUnit
@@ -427,6 +448,7 @@ ${entryEnable}
 ${buildRestartUnitsShell(entryRestartUnits, {
         daemonReload: false,
         preRestartShell: watchdogPreflight || undefined,
+        runtimeStampByUnit: opts.runtimeStampByUnit,
       })}`,
     });
     if (!opts.dockerE2e) {
@@ -485,6 +507,7 @@ export function buildExitRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayApply
         },
         skipRathole: tieredIsolated && !opts.dockerE2e,
         pinnedXray,
+        singBoxConsumerUnits: singBoxConsumerUnitsForContext(opts.renderCtx, opts.config, opts.secrets),
       }),
     },
   ];
@@ -577,13 +600,15 @@ ${exitFwScript}
     }
   }
   const exitChanged = opts.changedPaths ?? new Set<string>();
-  const exitRestartUnits = exitRestartUnitsForChangedPaths(exitChanged, {
-    backboneActive: opts.backboneActive,
-    xrayTieredBackbone: opts.xrayTieredBackbone,
-    renderCtx: opts.renderCtx,
-    config: opts.config,
-    secrets: opts.secrets,
-  });
+  const exitRestartUnits =
+    opts.exitRestartUnits ??
+    exitRestartUnitsForChangedPaths(exitChanged, {
+      backboneActive: opts.backboneActive,
+      xrayTieredBackbone: opts.xrayTieredBackbone,
+      renderCtx: opts.renderCtx,
+      config: opts.config,
+      secrets: opts.secrets,
+    });
   const stopLegacyExitVpnFast = opts.renderCtx ? "" : buildStopLegacyExitVpnFastBeforeXrayShell();
   const exitEnable = systemdEnableNowShell(exitChanged, {
     desiredPaths: opts.desiredPaths,
@@ -623,7 +648,10 @@ ${stopLegacyExitVpnFast}
 ${opts.renderCtx ? "" : `${buildRemoveLegacyFastConfigShell()}\n`}
 systemctl daemon-reload
 ${exitEnable}
-${buildRestartUnitsShell(exitRestartUnits, { daemonReload: false })}`,
+${buildRestartUnitsShell(exitRestartUnits, {
+        daemonReload: false,
+        runtimeStampByUnit: opts.runtimeStampByUnit,
+      })}`,
     });
     if (!opts.dockerE2e && opts.healthProbe) {
       phases.push({

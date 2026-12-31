@@ -39,9 +39,15 @@ import { RELAY_ETC_DIR } from "./defaults";
 import {
   buildEntrySubsSyncPostExitShell,
   exitActiveStackDriftPaths,
+  entryRestartUnitsForChangedPaths,
+  exitRestartUnitsForChangedPaths,
   filterChangedFiles,
   relayBackupPathsForSide,
 } from "./relayApplyPaths";
+import {
+  exitSidecarRuntimeNeedsReconciliation,
+  filterRestartUnitsByRemoteRuntimeStamp,
+} from "./relayUnitRuntimeApply";
 import { buildRelayRenderContext, subsSyncScriptPath } from "./relayRenderContext";
 import { withRelayPairMutationLock } from "./relayPairMutationLock";
 import { isRelayPairStopped } from "./relayPairStopGuards";
@@ -610,9 +616,23 @@ async function applyRelayPairInner(
     }
   }
 
-  const fileDrift =
-    entryChangedSet.size > 0 || exitChangedSet.size > 0;
-  if (!fileDrift && !subscriberApply && !opts.force) {
+  const fileDrift = entryChangedSet.size > 0 || exitChangedSet.size > 0;
+  let exitSidecarReconcile = false;
+  if (renderCtx) {
+    exitSidecarReconcile = await exitSidecarRuntimeNeedsReconciliation({
+      sshExec: opts.sshExec,
+      exitTarget,
+      renderCtx,
+      config: configForRender,
+      secrets,
+      pathKeys: Object.keys(exitDesired),
+      changedPaths: exitChangedSet,
+      force: opts.force,
+    });
+  }
+  const sidecarOnlyReconcile =
+    !fileDrift && !subscriberApply && !opts.force && exitSidecarReconcile;
+  if (!fileDrift && !subscriberApply && !opts.force && !exitSidecarReconcile) {
     if (embeddedCdnSecretsGenerated) {
       const encEarly = await encryptRelaySecrets(opts.masterKey, secrets);
       opts.db
@@ -1001,7 +1021,54 @@ done
     await sftpUpload(exitConn, toSftpFiles(exitChanged, exitMeta), opts.sshExec);
   }
 
-  if (entryChangedSet.size > 0) {
+  const allPathKeys = [...new Set([...Object.keys(entryDesired), ...Object.keys(exitDesired)])];
+  let runtimeStampByUnit: Record<string, { stampPath: string; fingerprint: string }> = {};
+  let entryRestartUnitsOverride: string[] | undefined;
+  let exitRestartUnitsOverride: string[] | undefined;
+  if (!sidecarOnlyReconcile && entryChangedSet.size > 0) {
+    const entryCandidates = entryRestartUnitsForChangedPaths(entryChangedSet, renderCtx);
+    if (entryCandidates.length > 0) {
+      const filtered = await filterRestartUnitsByRemoteRuntimeStamp({
+        sshExec: opts.sshExec,
+        target: entryTarget,
+        side: "entry",
+        renderCtx,
+        config: configForRender,
+        secrets,
+        units: entryCandidates,
+        pathKeys: allPathKeys,
+        changedPaths: entryChangedSet,
+      });
+      entryRestartUnitsOverride = filtered.units;
+      runtimeStampByUnit = { ...runtimeStampByUnit, ...filtered.runtimeStampByUnit };
+    }
+  }
+  if (!sidecarOnlyReconcile && exitChangedSet.size > 0) {
+    const exitCandidates = exitRestartUnitsForChangedPaths(exitChangedSet, {
+      backboneActive,
+      xrayTieredBackbone: phaseOpts.xrayTieredBackbone,
+      renderCtx,
+      config: configForRender,
+      secrets,
+    });
+    if (exitCandidates.length > 0) {
+      const filtered = await filterRestartUnitsByRemoteRuntimeStamp({
+        sshExec: opts.sshExec,
+        target: exitTarget,
+        side: "exit",
+        renderCtx,
+        config: configForRender,
+        secrets,
+        units: exitCandidates,
+        pathKeys: allPathKeys,
+        changedPaths: exitChangedSet,
+      });
+      exitRestartUnitsOverride = filtered.units;
+      runtimeStampByUnit = { ...runtimeStampByUnit, ...filtered.runtimeStampByUnit };
+    }
+  }
+
+  if (!sidecarOnlyReconcile && entryChangedSet.size > 0) {
     await runPhases(
       opts.sshExec,
       entryTarget,
@@ -1011,13 +1078,15 @@ done
         changedPaths: entryChangedSet,
         ...phaseOpts,
         desiredPaths: new Set(Object.keys(entryDesired)),
+        entryRestartUnits: entryRestartUnitsOverride,
+        runtimeStampByUnit,
       }).filter((p) => p.id !== "backup"),
       "entry",
       entryProfileLabel,
       applyErrorRedaction(),
     );
   }
-  if (exitChangedSet.size > 0) {
+  if (!sidecarOnlyReconcile && exitChangedSet.size > 0) {
     const exitPhases = buildExitRelayApplyPhases({
       backupStamp: stamp,
       backupPaths: exitBackupPaths,
@@ -1025,6 +1094,8 @@ done
       deletedPaths: exitDeletedPaths,
       ...phaseOpts,
       desiredPaths: new Set(Object.keys(exitDesired)),
+      exitRestartUnits: exitRestartUnitsOverride,
+      runtimeStampByUnit,
     }).filter((p) => p.id !== "backup");
     if (dockerE2e) {
       await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
@@ -1078,7 +1149,17 @@ ${buildEntrySubsSyncPostExitShell(renderCtx)}`,
   }
 
   const exitE2eXrayChanged = dockerE2e && exitChangedSet.has(e2eXrayConfigPath);
-  if (exitChangedSet.size > 0 && (!skipExitSubsPipeline || subscriberApply || exitE2eXrayChanged || renderCtx)) {
+  const runExitSidecarReload =
+    Boolean(renderCtx) &&
+    (exitChangedSet.size > 0 ||
+      exitSidecarReconcile ||
+      opts.force ||
+      subscriberApply ||
+      exitE2eXrayChanged);
+  if (
+    runExitSidecarReload &&
+    (!skipExitSubsPipeline || subscriberApply || exitE2eXrayChanged || renderCtx)
+  ) {
   try {
     if (renderCtx) {
       const chainRouting = loadChainRoutingForRelayPair(opts.db, opts.relayPairId);

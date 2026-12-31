@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Minimal systemctl shim for docker e2e sidecar sequential reload scripts.
+set -euo pipefail
+cmd="${1:?}"
+shift || true
+case "$cmd" in
+  daemon-reload) exit 0 ;;
+  cat)
+    unit="${1:?}"
+    f="/etc/systemd/system/${unit}"
+    if [ -f "$f" ]; then cat "$f"; exit 0; fi
+    exit 1
+    ;;
+  try-reload-or-restart|restart)
+    unit="${1:?}"
+    /docker/e2e-restart-sidecar-unit.sh "$unit"
+    ;;
+  is-active)
+    unit="${1:?}"
+    tsf="/var/lib/vpn-e2e/unit-ts/${unit}"
+    if [ -f "$tsf" ]; then exit 0; fi
+    case "$unit" in
+      test-hy2.service) pgrep -f "hysteria server -c /opt/vpn-manager/test-hy2" >/dev/null ;;
+      test-tuic.service) pgrep -f "sing-box run -c /opt/vpn-manager/test-tuic" >/dev/null ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  show)
+    unit=""
+    prop=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -p) prop="$2"; shift 2 ;;
+        *) unit="$1"; shift ;;
+      esac
+    done
+    tsf="/var/lib/vpn-e2e/unit-ts/${unit}"
+    if [ "$prop" = "ActiveEnterTimestamp" ]; then
+      if [ -f "$tsf" ]; then tr -d '\n' <"$tsf"; else echo "n/a"; fi
+      exit 0
+    fi
+    exit 0
+    ;;
+  list-unit-files) exit 0 ;;
+  *) exit 0 ;;
+esac

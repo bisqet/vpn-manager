@@ -20,9 +20,7 @@ import {
 import {
   exitSidecarSystemdUnit,
   managedExitSidecarSlots,
-  planExitSidecarUnitReloads,
-  readRemoteUnitRuntimeStamps,
-  unitRuntimeStampPath,
+  planExitSidecarUnitReloadsFromRemote,
   type ManagedExitSidecarSlot,
 } from "./relayUnitRuntimeApply";
 import {
@@ -235,24 +233,6 @@ export async function applyPairExitSidecarReload(opts: {
   fi`
     : "";
 
-  if (opts.dockerE2e) {
-    const reloadRemoteScript = wrapPhaseScriptWithErrTrap(`set -euo pipefail
-if [ -f /docker/e2e-mode ]; then
-  /docker/e2e-relay-activate.sh exit
-fi${buildExitSubs}
-`);
-    const reload = await execSshWithMgmtTunnelFallback(opts.sshExec, opts.exitTarget, {
-      remoteScript: reloadRemoteScript,
-      timeoutMs: 120_000,
-    });
-    if (reload.code !== 0) {
-      throw new Error(
-        `Exit sidecar reload failed (exit ${reload.code}): ${reload.stderr || reload.stdout}`.trim(),
-      );
-    }
-    return { reloadedUnits: [], skippedUnits: [], ranSubsBuild: opts.runSubsBuild };
-  }
-
   const includeVision = shouldRenderVisionSidecar(opts.config, opts.secrets);
   const includeExitXray = shouldRenderExitXraySidecar(opts.config, opts.secrets);
 
@@ -270,22 +250,14 @@ fi${buildExitSubs}
   const uploadFiles = buildExitSidecarConfigUploadFiles(configPaths, rendered);
   const allUnits = allSidecarUnitNames(opts.renderCtx, includeVision, includeExitXray);
 
-  const unitPlans = managedExitSidecarSlots(opts.config, opts.secrets).map((slot) => ({
-    slot,
-    unit: exitSidecarSystemdUnit(opts.renderCtx, slot),
-    stampPath: unitRuntimeStampPath(opts.renderCtx, exitSidecarSystemdUnit(opts.renderCtx, slot)),
-  }));
-  const remoteUnitStamps = await readRemoteUnitRuntimeStamps(
-    opts.sshExec,
-    opts.exitTarget,
-    unitPlans.map((u) => u.stampPath),
-  );
-  const unitReloadPlans = planExitSidecarUnitReloads({
+  const pathKeys = Object.keys(material);
+  const unitReloadPlans = await planExitSidecarUnitReloadsFromRemote({
+    sshExec: opts.sshExec,
+    exitTarget: opts.exitTarget,
     renderCtx: opts.renderCtx,
     config: opts.config,
     secrets: opts.secrets,
-    material,
-    remoteStampByPath: remoteUnitStamps,
+    pathKeys,
     changedPaths: opts.changedPaths,
   });
 
@@ -340,14 +312,16 @@ fi${buildExitSubs}
     opts.sshExec,
   );
 
-  const reloadRemoteScript = wrapPhaseScriptWithErrTrap(`set -euo pipefail
+  const dockerBackfill = opts.dockerE2e
+    ? `
 if [ -f /docker/e2e-mode ]; then
   /docker/e2e-relay-activate.sh exit
-else
-  if [ -x ${reloadScriptPath} ]; then
-    ${reloadScriptPath}
-  fi${buildExitSubs}
-fi
+fi`
+    : "";
+  const reloadRemoteScript = wrapPhaseScriptWithErrTrap(`set -euo pipefail
+if [ -x ${reloadScriptPath} ]; then
+  ${reloadScriptPath}
+fi${buildExitSubs}${dockerBackfill}
 `);
 
   if (withListen.length > 0 || opts.runSubsBuild) {
