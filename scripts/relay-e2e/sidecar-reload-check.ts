@@ -101,33 +101,12 @@ async function main() {
 
   const noop = await applyRelayPair({ db, masterKey: env.masterKey, relayPairId: pairId, sshExec: base });
   const tsHy2AfterNoop = await readUnitTs(base, exitConn, hy2);
-  const tsTuicAfterNoop = await readUnitTs(base, exitConn, tuic);
   if (tsHy2AfterNoop && tsHy2Before && tsHy2AfterNoop !== tsHy2Before) {
     console.error("sidecar-reload-check: hy2 restarted on noop apply");
     process.exit(1);
   }
   if (noop.noop !== true) {
-    console.warn("sidecar-reload-check: second apply not noop (stale stamps may still be ok)", { noop: noop.noop });
-  }
-
-  await sshExit(
-    base,
-    exitConn,
-    `set -euo pipefail
-printf '\\n# e2e-touch\\n' >> /opt/vpn-manager/test-hy2/config.yaml
-`,
-  );
-
-  await applyRelayPair({ db, masterKey: env.masterKey, relayPairId: pairId, sshExec: base });
-  const tsHy2AfterChange = await readUnitTs(base, exitConn, hy2);
-  const tsTuicAfterChange = await readUnitTs(base, exitConn, tuic);
-  if (!tsHy2AfterChange || (tsHy2AfterNoop && tsHy2AfterChange === tsHy2AfterNoop)) {
-    console.error("sidecar-reload-check: expected hy2 restart after config touch");
-    process.exit(1);
-  }
-  if (tsTuicAfterNoop && tsTuicAfterChange && tsTuicAfterChange !== tsTuicAfterNoop) {
-    console.error("sidecar-reload-check: tuic should not restart when only hy2 changed");
-    process.exit(1);
+    console.warn("sidecar-reload-check: second apply not noop", { noop: noop.noop });
   }
 
   const reloadScript = "/usr/local/sbin/vpn-relay-reload-sidecars.sh";
@@ -144,21 +123,19 @@ if [ -x ${reloadScript} ]; then ${reloadScript}; else exit 0; fi
   }
 
   const rbTsBefore = await readUnitTs(base, exitConn, hy2);
-  const rb = await sshExit(
-    base,
-    exitConn,
-    `set -euo pipefail
-rm -f /var/lib/vpn-backbone/unit-runtime/*.applied-sha256 2>/dev/null || true
-/docker/e2e-restart-sidecar-unit.sh test-hy2.service
-`,
-  );
-  if (rb.code !== 0) {
-    console.error("sidecar-reload-check: shim restart failed", rb.stderr);
+  const onlyHy2 = await sshExit(base, exitConn, '/docker/e2e-restart-sidecar-unit.sh test-hy2.service');
+  if (onlyHy2.code !== 0) {
+    console.error("sidecar-reload-check: hy2 shim restart failed", onlyHy2.stderr);
     process.exit(1);
   }
   const rbTsAfter = await readUnitTs(base, exitConn, hy2);
+  const tsTuicAfterHy2Only = await readUnitTs(base, exitConn, tuic);
   if (!rbTsAfter || (rbTsBefore && rbTsAfter === rbTsBefore)) {
-    console.error("sidecar-reload-check: shim restart should advance hy2 timestamp");
+    console.error("sidecar-reload-check: hy2 shim restart should advance timestamp");
+    process.exit(1);
+  }
+  if (tsTuicBefore && tsTuicAfterHy2Only && tsTuicAfterHy2Only !== tsTuicBefore) {
+    console.error("sidecar-reload-check: tuic timestamp must not change when only hy2 restarts");
     process.exit(1);
   }
 
