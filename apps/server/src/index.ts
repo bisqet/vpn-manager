@@ -17,6 +17,7 @@ import { authRoutes } from "./routes/auth";
 import { chainsRoutes } from "./routes/chains";
 import { importRoutes } from "./routes/import";
 import { profilesRoutes, type ProfilesRoutesOptions } from "./routes/profiles";
+import { serversHostNethealRoutes } from "./routes/serversHostNetheal";
 import { publicMgmtTunnelBootstrapRoutes } from "./routes/mgmtTunnel";
 import { routingRoutes } from "./routes/routing";
 import { settingsRoutes } from "./routes/settings";
@@ -100,6 +101,12 @@ export function createApp(
       upgradeWebSocket,
       databasePath: env.databasePath,
       ...options?.profiles,
+    }),
+  );
+  authed.route(
+    "/servers",
+    serversHostNethealRoutes(db, env, {
+      sshExec: options?.profiles?.sshExec ?? options?.relay?.sshExec,
     }),
   );
   authed.route(

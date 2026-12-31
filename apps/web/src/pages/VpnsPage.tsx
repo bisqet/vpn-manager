@@ -11,6 +11,7 @@ import {
 import { withAppBase } from "../basePath";
 import { attachTerminalRightClickCopyPaste } from "../lib/attachTerminalRightClickCopyPaste";
 import { ReverseTunnelModal, type MgmtTunnelSummary } from "../components/ReverseTunnelModal";
+import { HostNethealRow } from "../components/HostNethealRow";
 
 export type ServerReachabilityStatus = "unknown" | "checking" | "online" | "unreachable";
 
@@ -895,6 +896,7 @@ export default function VpnsPage() {
                       <tr key={profile.id}>
                         <td style={tableBodyCellStyle}>
                           <span style={{ fontWeight: 600 }}>{profile.label}</span>
+                          <HostNethealRow profileId={profile.id} />
                         </td>
                         <td style={tableBodyCellStyle}>
                           <code style={monoCodeStyle}>{profile.host}</code>
@@ -1007,6 +1009,8 @@ export default function VpnsPage() {
                       <dt>SSH user</dt>
                       <dd>{profile.sshUser}</dd>
                     </dl>
+
+                    <HostNethealRow profileId={profile.id} />
 
                     <div className="vm-vpn-mobile-card-actions">
                       <button
