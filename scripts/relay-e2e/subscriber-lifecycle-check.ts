@@ -4,6 +4,7 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { pairNamespace } from "../../apps/server/src/relay/isolation";
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
 
 const ROOT = join(import.meta.dir, "../..");
@@ -21,9 +22,18 @@ async function dockerExec(script: string) {
   return { code, stdout, stderr };
 }
 
-async function hy2Obfs(): Promise<string> {
+async function hy2ConfigPathForPair(pairId: number): Promise<string> {
+  const pairNs = pairNamespace(pairId);
+  const isolated = `/opt/vpn-manager/sidecars/${pairNs}/hy2/config.yaml`;
+  const legacy = "/opt/vpn-manager/test-hy2/config.yaml";
+  const probe = await dockerExec(`test -f '${isolated}'`);
+  return probe.code === 0 ? isolated : legacy;
+}
+
+async function hy2Obfs(pairId: number): Promise<string> {
+  const cfg = await hy2ConfigPathForPair(pairId);
   const { stdout } = await dockerExec(
-    `awk '/^obfs:/{o=1} o&&/password:/{print $2; exit}' /opt/vpn-manager/test-hy2/config.yaml`,
+    `awk '/^obfs:/{o=1} o&&/password:/{print $2; exit}' '${cfg}'`,
   );
   return stdout.trim();
 }
@@ -77,7 +87,7 @@ async function main() {
     if (m.code === 0 && m.stdout.includes("EXIT")) break;
     await new Promise((r) => setTimeout(r, 1000));
   }
-  const obfs = await hy2Obfs();
+  const obfs = await hy2Obfs(state.pairId);
   if (!obfs) throw new Error("missing hy2 obfs on exit");
 
   const originalOk = await hy2ProofViaEntry(state.token, obfs);

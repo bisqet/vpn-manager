@@ -97,24 +97,55 @@ if [ "$ROLE" = exit ]; then
       -out /opt/vpn-manager/test-tuic/tuic.crt \
       -days 1 -subj "/CN=relay-tuic" 2>/dev/null
   fi
-  /usr/local/sbin/vpn-relay-reload-sidecars.sh 2>/dev/null || true
   start_bg rathole rathole -c "${RELAY_ETC}/rathole-client.toml"
   if [ -f "${RELAY_ETC}/fast.json" ]; then
     start_bg sing-box-wg sing-box run -c "${RELAY_ETC}/fast.json"
   fi
-  hysteria server -c /opt/vpn-manager/test-hy2/config.yaml >>/tmp/hy2.log 2>&1 &
-  echo "started hy2 pid=$!"
-  for _ in $(seq 1 45); do
-    ss -ulnp 2>/dev/null | grep -qE ':443\s' && break
-    sleep 1
+  isolated_hy2=0
+  shopt -s nullglob
+  for hy2_cfg in /opt/vpn-manager/sidecars/*/hy2/config.yaml; do
+  isolated_hy2=1
+    hy2_dir="${hy2_cfg%/config.yaml}"
+    if [ ! -f "${hy2_dir}/tls.crt" ]; then
+      openssl req -x509 -nodes -newkey rsa:2048 \
+        -keyout "${hy2_dir}/tls.key" \
+        -out "${hy2_dir}/tls.crt" \
+        -days 1 -subj "/CN=relay" 2>/dev/null
+    fi
+    if ! grep -q '^tls:' "${hy2_cfg}"; then
+      printf '\ntls:\n  cert: %s/tls.crt\n  key: %s/tls.key\n' "${hy2_dir}" "${hy2_dir}" >> "${hy2_cfg}"
+    fi
+    hysteria server -c "${hy2_cfg}" >>/tmp/hy2.log 2>&1 &
+    echo "started isolated hy2 ${hy2_cfg} pid=$!"
   done
-  if ! ss -ulnp 2>/dev/null | grep -qE ':443\s'; then
-    echo "hysteria did not bind UDP :443; config and log:" >&2
-    cat /opt/vpn-manager/test-hy2/config.yaml >&2 || true
-    cat /tmp/hy2.log >&2 || true
-    exit 1
+  shopt -u nullglob
+  if [ "${isolated_hy2}" = 0 ]; then
+    /usr/local/sbin/vpn-relay-reload-sidecars.sh 2>/dev/null || true
+    hysteria server -c /opt/vpn-manager/test-hy2/config.yaml >>/tmp/hy2.log 2>&1 &
+    echo "started legacy hy2 pid=$!"
+    for _ in $(seq 1 45); do
+      ss -ulnp 2>/dev/null | grep -qE ':443\s' && break
+      sleep 1
+    done
+    if ! ss -ulnp 2>/dev/null | grep -qE ':443\s'; then
+      echo "hysteria did not bind UDP :443; config and log:" >&2
+      cat /opt/vpn-manager/test-hy2/config.yaml >&2 || true
+      cat /tmp/hy2.log >&2 || true
+      exit 1
+    fi
+  else
+    for pair_ns in /opt/vpn-manager/sidecars/p*; do
+      [ -d "${pair_ns}" ] || continue
+      pns=$(basename "${pair_ns}")
+      if [ -x /docker/e2e-restart-sidecar-unit.sh ]; then
+        /docker/e2e-restart-sidecar-unit.sh "test-hy2-${pns}.service" 2>/dev/null || true
+        /docker/e2e-restart-sidecar-unit.sh "test-tuic-${pns}.service" 2>/dev/null || true
+      fi
+    done
   fi
-  start_bg tuic sh -c 'sing-box run -c /opt/vpn-manager/test-tuic/config.json >>/tmp/tuic-server.log 2>&1'
+  if [ "${isolated_hy2}" = 0 ]; then
+    start_bg tuic sh -c 'sing-box run -c /opt/vpn-manager/test-tuic/config.json >>/tmp/tuic-server.log 2>&1'
+  fi
   if [ -f /usr/local/etc/xray/e2e-config.json ]; then
     start_bg xray xray run -c /usr/local/etc/xray/e2e-config.json
   fi
