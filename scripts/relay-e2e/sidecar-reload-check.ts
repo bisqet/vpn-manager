@@ -26,7 +26,7 @@ function loadServerDotenv() {
     if (eq < 1) continue;
     const key = t.slice(0, eq).trim();
     const val = t.slice(eq + 1).trim();
-    if (process.env[key] === undefined) process.env[key] = val;
+    if (process.env[key] === undefined || process.env[key] === "") process.env[key] = val;
   }
 }
 
@@ -50,6 +50,9 @@ if [ -f "/var/lib/vpn-e2e/unit-ts/${unit}" ]; then tr -d '\\n' < "/var/lib/vpn-e
 }
 
 async function main() {
+  loadServerDotenv();
+  process.env.RELAY_E2E_LOCAL_XRAY = "1";
+  process.env.VPN_SSH_ENABLED = "1";
   if (!existsSync(ARTIFACT) || !existsSync(dbPath)) {
     console.error("sidecar-reload-check: run api-harness first");
     process.exit(1);
