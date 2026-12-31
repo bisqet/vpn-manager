@@ -204,24 +204,30 @@ async function main() {
     });
   }
 
-  let entrySyncErr = "";
-  for (let attempt = 0; attempt < 90; attempt++) {
-    const sync = await sshExec({
-      host: ENTRY_SSH_HOST,
-      port: ENTRY_SSH_PORT,
-      user: "root",
-      credential: E2E_DOCKER_SSH_CREDENTIAL,
-      remoteScript: "/usr/local/bin/vpn-subs-sync",
-      timeoutMs: 120_000,
-    });
-    if (sync.code === 0) {
-      entrySyncErr = "";
-      break;
+  const skipEntrySubsSync =
+    configWithPorts.relayE2eDockerMode === true || isolatedSkipsPerPairSubsPipeline(configWithPorts);
+  if (!skipEntrySubsSync) {
+    let entrySyncErr = "";
+    for (let attempt = 0; attempt < 90; attempt++) {
+      const sync = await sshExec({
+        host: ENTRY_SSH_HOST,
+        port: ENTRY_SSH_PORT,
+        user: "root",
+        credential: E2E_DOCKER_SSH_CREDENTIAL,
+        remoteScript: "/usr/local/bin/vpn-subs-sync",
+        timeoutMs: 120_000,
+      });
+      if (sync.code === 0) {
+        entrySyncErr = "";
+        break;
+      }
+      entrySyncErr = sync.stderr || sync.stdout;
+      await Bun.sleep(2_000);
     }
-    entrySyncErr = sync.stderr || sync.stdout;
-    await Bun.sleep(2_000);
+    if (entrySyncErr) throw new Error(`entry subs sync: ${entrySyncErr}`);
+  } else {
+    console.log("api-harness: skip entry vpn-subs-sync (isolated pair uses panel subs URL)");
   }
-  if (entrySyncErr) throw new Error(`entry subs sync: ${entrySyncErr}`);
 
   writeFileSync(
     ARTIFACT,
