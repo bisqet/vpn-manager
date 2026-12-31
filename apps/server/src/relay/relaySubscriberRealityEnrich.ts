@@ -15,7 +15,7 @@ import { clientEntryPort, XHTTP_H3_PORT } from "./relayProfilePorts";
 import { buildUserSubscriptionBundle, encodeSubTxtBody } from "./subscriptionBuild";
 import { applyCdnFallbackToSubscriberArtifacts } from "./cdnFallback/subscription";
 import { activeCdnFallback } from "./cdnFallback/schema";
-import { DEFAULT_TCP_REALITY_SNI, DEFAULT_VISION_REALITY_SNI, DEFAULT_XHTTP_REALITY_SNI } from "./relaySidecarAuth";
+import { DEFAULT_TCP_REALITY_SNI, DEFAULT_XHTTP_REALITY_SNI } from "./relaySidecarAuth";
 import {
   cloneVlessLinkToPort443,
   duplicateSingboxOutboundFor443,
