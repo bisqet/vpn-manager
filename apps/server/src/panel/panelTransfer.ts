@@ -929,6 +929,7 @@ export async function configurePanelNginxOnTarget(
   ssh: ProfileSshTarget,
   input: {
     db: DatabaseType;
+    entryProfileId: number;
     panelHost: string;
     panelPort: number;
     appPort: number;
@@ -946,7 +947,7 @@ export async function configurePanelNginxOnTarget(
 > {
   const warnings: string[] = [];
   const dnsReminders: string[] = [];
-  const sni443Front = sni443FrontOptsForProfile(input.db, ssh.profileId);
+  const sni443Front = sni443FrontOptsForProfile(input.db, input.entryProfileId);
   const includeMgmtTunnelSnippet = listEnabledMgmtTunnelsWithSshPort(input.db).some(
     (t) => t.mode === "cdn-ws",
   );
@@ -1375,6 +1376,7 @@ echo BACKUP_OK`;
   t = Date.now();
   const nginx = await configurePanelNginxOnTarget(deps, ssh, {
     db,
+    entryProfileId: opts.targetProfileId,
     panelHost: preflight.targetHost,
     panelPort: preflight.targetPanelPort,
     appPort,

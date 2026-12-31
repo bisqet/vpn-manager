@@ -62,7 +62,6 @@ export function renderSni443HostApplyScript(input: {
   const websiteBaselines = input.websiteSnisForVerify
     .map((sni) => {
       const sniQ = q(sni);
-      const sniRe = sni.replace(/\./g, "\\.");
       return `code=$(curl -k -o /dev/null -s -w '%{http_code}' --max-time 8 --resolve ${sniQ}:443:127.0.0.1 "https://${sniQ}/" 2>/dev/null || echo "000")
 BASELINE_WEBSITE="\${BASELINE_WEBSITE}${sni}=\${code}\\n"`;
     })

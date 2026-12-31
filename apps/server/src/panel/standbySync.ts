@@ -344,6 +344,7 @@ echo BACKUP_OK`;
   t = Date.now();
   const nginx = await configurePanelNginxOnTarget(deps, ssh, {
     db,
+    entryProfileId: opts.targetProfileId,
     panelHost: preflight.targetHost,
     panelPort: preflight.targetPanelPort,
     appPort,

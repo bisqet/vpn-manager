@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { openTestDatabase, testMasterKey } from "../../db/testDatabase";
 import { encryptVpnPassword } from "../../crypto/vpnSecret";
 import { withDefaultRelayConfig } from "../defaults";
-import { DEFAULT_TCP_REALITY_SNI, DEFAULT_XHTTP_REALITY_SNI } from "../relaySidecarAuth";
+import { DEFAULT_XHTTP_REALITY_SNI } from "../relaySidecarAuth";
 import { enrichRelaySubscriberArtifacts } from "../relaySubscriberRealityEnrich";
 import { generateRelayPairSecrets } from "../keys";
 import { buildRelaySubscriberArtifacts } from "../relayExitSubscriptionBuild";

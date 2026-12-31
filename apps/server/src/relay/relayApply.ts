@@ -218,7 +218,7 @@ async function applyRelayPairInner(
     sftpUpload?: SftpUploadFn;
   },
   backboneTlsTracker: BackboneTlsApplyTracker,
-): Promise<{ backupStamp: string | null; noop?: boolean }> {
+): Promise<{ backupStamp: string | null; noop?: boolean; sni443Degraded?: string }> {
   const sftpUpload = opts.sftpUpload ?? defaultSftpUpload;
   const row = opts.db
     .query<

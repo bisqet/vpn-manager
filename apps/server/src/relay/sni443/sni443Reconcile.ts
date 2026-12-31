@@ -166,16 +166,16 @@ export async function reconcileEntryHostSni443Front(opts: {
       host: profile.host,
       port: profile.ssh_port,
     });
-    const password = await decryptSshCredential(
+    const credential = await decryptSshCredential(
       opts.masterKey,
       profile.ssh_password_ciphertext,
       profile.ssh_password_nonce,
     );
-    const target = buildProfileSshTarget({
-      ...endpoint,
-      password,
-      profileId: opts.entryProfileId,
-      label: profile.label?.trim() || profile.host,
+    const target = buildProfileSshTarget(endpoint, {
+      host: profile.host,
+      port: profile.ssh_port,
+      user: profile.ssh_user,
+      credential,
     });
 
     let nginxT = "";

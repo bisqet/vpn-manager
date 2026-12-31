@@ -3,6 +3,7 @@ import type { SshExecFn } from "../../vpn/sshExec";
 import {
   buildProfileSshTarget,
   execSshWithMgmtTunnelFallback,
+  resolveProfileSshEndpoint,
 } from "../../vpn/mgmtTunnelTransport";
 import { decryptSshCredential } from "../../vpn/sshCredential";
 import { normalizeSniHostname } from "./hostname";
@@ -78,18 +79,20 @@ export async function probeDestFromExitHost(opts: {
   if (!profile?.ssh_password_ciphertext || !profile.ssh_password_nonce) {
     return false;
   }
-  const password = await decryptSshCredential(
+  const credential = await decryptSshCredential(
     opts.masterKey,
     profile.ssh_password_ciphertext,
     profile.ssh_password_nonce,
   );
-  const target = buildProfileSshTarget({
+  const endpoint = await resolveProfileSshEndpoint(opts.db, opts.exitProfileId, {
+    host: profile.host,
+    port: profile.ssh_port,
+  });
+  const target = buildProfileSshTarget(endpoint, {
     host: profile.host,
     port: profile.ssh_port,
     user: profile.ssh_user,
-    password,
-    profileId: opts.exitProfileId,
-    label: profile.label?.trim() || profile.host,
+    credential,
   });
   const run = await execSshWithMgmtTunnelFallback(opts.sshExec, target, {
     remoteScript: renderExitDestProbeScript(sni),
