@@ -66,6 +66,7 @@ export function buildRelayRollbackScript(
             xrayTieredBackbone,
             renderCtx,
             config,
+            secrets,
           }));
   const restarted = [
     ...new Set([

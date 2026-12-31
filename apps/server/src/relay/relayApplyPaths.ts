@@ -30,6 +30,14 @@ import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { shellSystemctlWithJournal } from "./relayApplyErrors";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import { tieredIsolatedSkipsRuexit } from "./isolatedRelay";
+import {
+  exitSidecarUnitsExcludedFromPhaseRestart,
+  isExitSidecarMainConfigPath,
+  skipServiceWhenTimerAlsoChanged,
+  systemdUnitFromUnitFilePath,
+  unitsForChangedExitPath,
+} from "./relayUnitRuntimeApply";
+import { shouldRenderExitXraySidecar, shouldRenderVisionSidecar } from "./relaySidecarAuth";
 
 const SYSTEMD_UNIT_DIR = "/etc/systemd/system";
 
@@ -575,7 +583,12 @@ export { buildStopLegacyExitVpnFastBeforeXrayShell } from "./legacyFastCleanup";
 
 export function buildRestartUnitsShell(
   units: string[],
-  opts?: { daemonReload?: boolean; skipMissingUnits?: boolean; preRestartShell?: string },
+  opts?: {
+    daemonReload?: boolean;
+    skipMissingUnits?: boolean;
+    preRestartShell?: string;
+    runtimeStampByUnit?: Record<string, { stampPath: string; fingerprint: string }>;
+  },
 ): string {
   if (units.length === 0) return "";
   const reload = opts?.daemonReload === false ? "" : "systemctl daemon-reload\n";
@@ -589,8 +602,13 @@ export function buildRestartUnitsShell(
 fi`
       : shellSystemctlWithJournal("restart", q);
     const waitActive = buildRequireUnitsActiveShell([u], opts);
+    const stamp = opts?.runtimeStampByUnit?.[u];
+    const stampWrite = stamp
+      ? `mkdir -p '${stamp.stampPath.replace(/\/[^/]+$/, "").replace(/'/g, "'\\''")}'
+printf '%s\\n' '${stamp.fingerprint.replace(/'/g, "'\\''")}' > '${stamp.stampPath.replace(/'/g, "'\\''")}'`
+      : "";
     return `${restartCmd}
-${waitActive}`;
+${waitActive}${stampWrite ? `\n${stampWrite}` : ""}`;
   };
   const restart = unique.map(restartOne).join("\n");
   return `${reload}${pre}${restart}`;
@@ -636,26 +654,6 @@ export function filterChangedFiles(
     if (!relayApplyContentEqual(path, content, actual[path])) out[path] = content;
   }
   return out;
-}
-
-export function isExitSidecarConfigPath(path: string, renderCtx?: RelayRenderContext): boolean {
-  const sidecarsRoot = renderCtx ? renderCtx.exit.exitSidecarsDir : "/opt/vpn-manager";
-  if (path.startsWith(`${sidecarsRoot}/test-hy2-b`) || path.includes("/hy2-b/")) return true;
-  if (path.startsWith(`${sidecarsRoot}/test-hy2`) || path.includes("/hy2/")) return true;
-  if (path.startsWith(`${sidecarsRoot}/test-tuic`) || path.includes("/tuic/")) return true;
-  if (path.includes("vless-vision")) return true;
-  if (path.includes("xray-exit")) return true;
-  if (path.includes("selfsteal")) return true;
-  if (!renderCtx) {
-    return (
-      path.startsWith("/opt/vpn-manager/test-hy2") ||
-      path.startsWith("/opt/vpn-manager/test-tuic") ||
-      path.startsWith("/opt/vpn-manager/test-vless-vision") ||
-      path.startsWith("/opt/vpn-manager/test-xray-exit") ||
-      path.startsWith("/opt/vpn-manager/test-selfsteal")
-    );
-  }
-  return false;
 }
 
 function entryBackboneRuntimePath(path: string, renderCtx?: RelayRenderContext): boolean {
@@ -730,10 +728,9 @@ export function entryRestartUnitsForChangedPaths(
   const units = new Set<string>();
   const add = (u: string) => units.add(u);
   for (const p of changed) {
-    if (p.match(/^\/etc\/systemd\/system\/.+\.(service|timer)$/)) {
-      continue;
-    }
-    if (isExitSidecarConfigPath(p, renderCtx)) {
+    const systemdUnit = systemdUnitFromUnitFilePath(p);
+    if (systemdUnit) {
+      if (!skipServiceWhenTimerAlsoChanged(p, changed)) add(systemdUnit);
       continue;
     }
     if (pairOwnedRelayEtcPath(p, renderCtx) || (!renderCtx && p.startsWith(`${RELAY_ETC_DIR}/`))) {
@@ -780,15 +777,25 @@ export function exitRestartUnitsForChangedPaths(
     xrayTieredBackbone?: boolean;
     renderCtx?: RelayRenderContext;
     config?: import("./types").RelayPairConfig;
+    secrets?: import("./types").RelayPairSecrets;
   },
 ): string[] {
   const backboneActive = opts?.backboneActive ?? "v6";
   const renderCtx = opts?.renderCtx;
   const ac = relayApplyPathContext(renderCtx);
   const xrayExitUnit = renderCtx ? renderCtx.exit.systemd.backboneXrayExit : XRAY_BACKBONE_EXIT_SYSTEMD_UNIT;
+  const sidecarPhaseExcluded = renderCtx ? exitSidecarUnitsExcludedFromPhaseRestart(renderCtx) : null;
+  const vision = opts?.config && opts.secrets ? shouldRenderVisionSidecar(opts.config, opts.secrets) : false;
+  const exitXray =
+    opts?.config && opts.secrets ? shouldRenderExitXraySidecar(opts.config, opts.secrets) : false;
   const units = new Set<string>();
   for (const p of changed) {
-    if (p.match(/^\/etc\/systemd\/system\/.+\.(service|timer)$/)) {
+    const systemdUnit = systemdUnitFromUnitFilePath(p);
+    if (systemdUnit) {
+      if (sidecarPhaseExcluded?.has(systemdUnit)) {
+        continue;
+      }
+      if (!skipServiceWhenTimerAlsoChanged(p, changed)) units.add(systemdUnit);
       continue;
     }
     const cdnCfgMatch = p.match(/^\/etc\/vpn-relay\/(xray-cdn[a-zA-Z0-9_-]*)\.json$/);
@@ -796,8 +803,15 @@ export function exitRestartUnitsForChangedPaths(
       units.add(`${cdnCfgMatch[1]}.service`);
       continue;
     }
-    if (isExitSidecarConfigPath(p, renderCtx)) {
+    if (
+      renderCtx &&
+      isExitSidecarMainConfigPath(p, renderCtx, { includeVision: vision, includeExitXray: exitXray })
+    ) {
       continue;
+    }
+    for (const u of unitsForChangedExitPath(p, changed, renderCtx, opts?.config, opts?.secrets)) {
+      if (sidecarPhaseExcluded?.has(u)) continue;
+      units.add(u);
     }
     const relayEtc =
       pairOwnedRelayEtcPath(p, renderCtx) &&

@@ -51,6 +51,7 @@ export type RelayApplyPhaseOpts = {
   backupStamp: string;
   backupPaths: string[];
   config?: import("./types").RelayPairConfig;
+  secrets?: import("./types").RelayPairSecrets;
   skipSidecarInstall?: boolean;
   skipExitSubsPipeline?: boolean;
   dockerE2e?: boolean;
@@ -581,6 +582,7 @@ ${exitFwScript}
     xrayTieredBackbone: opts.xrayTieredBackbone,
     renderCtx: opts.renderCtx,
     config: opts.config,
+    secrets: opts.secrets,
   });
   const stopLegacyExitVpnFast = opts.renderCtx ? "" : buildStopLegacyExitVpnFastBeforeXrayShell();
   const exitEnable = systemdEnableNowShell(exitChanged, {

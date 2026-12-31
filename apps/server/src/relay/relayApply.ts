@@ -634,6 +634,7 @@ async function applyRelayPairInner(
   const xrayTieredBackbone = usesXrayTieredBackbone(config);
   const phaseOpts = {
     config: configForRender,
+    secrets,
     renderCtx,
     skipSidecarInstall: config.adoption?.skipSidecarInstallScript === true,
     skipExitSubsPipeline,
@@ -1097,6 +1098,8 @@ ${buildEntrySubsSyncPostExitShell(renderCtx)}`,
         runSubsBuild: !isolatedSkipsPerPairSubsPipeline(config),
         dockerE2e,
         sftpUpload,
+        material: exitDesired,
+        changedPaths: exitChangedSet,
       });
     } else {
       const reloadScript = "/usr/local/sbin/vpn-relay-reload-sidecars.sh";

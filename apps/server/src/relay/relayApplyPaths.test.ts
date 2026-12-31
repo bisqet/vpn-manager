@@ -13,7 +13,7 @@ describe("entryRestartUnitsForChangedPaths", () => {
     expect(units).not.toContain("vpn-fast.service");
   });
 
-  test("systemd unit file paths do not schedule data-plane restarts", () => {
+  test("skips restarting timer-paired oneshot when timer also changed", () => {
     const changed = new Set([
       "/etc/systemd/system/vpn-subs-sync.service",
       "/etc/systemd/system/vpn-subs-sync.timer",
@@ -21,6 +21,9 @@ describe("entryRestartUnitsForChangedPaths", () => {
       "/etc/systemd/system/cdn-quota-guard.timer",
     ]);
     const entryUnits = entryRestartUnitsForChangedPaths(changed);
-    expect(entryUnits).toEqual([]);
+    expect(entryUnits).toContain("vpn-subs-sync.timer");
+    expect(entryUnits).not.toContain("vpn-subs-sync.service");
+    expect(entryUnits).toContain("cdn-quota-guard.timer");
+    expect(entryUnits).not.toContain("cdn-quota-guard.service");
   });
 });

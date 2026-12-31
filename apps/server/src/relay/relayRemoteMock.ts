@@ -2,8 +2,8 @@
 export function mockSidecarStampProbeResponse(
   remoteScript: string,
 ): { code: 0; stdout: string; stderr: "" } | null {
-  if (remoteScript.includes(".applied-sha256")) {
-    const stamps = remoteScript.match(/\.applied-sha256/g)?.length ?? 1;
+  if (remoteScript.includes(".applied-sha256") || remoteScript.includes("/unit-runtime/")) {
+    const stamps = remoteScript.match(/(\.applied-sha256|unit-runtime\/[^']+\.applied-sha256)/g)?.length ?? 1;
     return { code: 0, stdout: `${"__MISSING__\n".repeat(stamps)}`, stderr: "" };
   }
   if (remoteScript.includes("sha256sum") && remoteScript.includes("for p in")) {

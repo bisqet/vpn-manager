@@ -13,12 +13,21 @@ import type { HopRoutingProfile } from "./chainRoutingCompile";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import {
   buildExitSidecarConfigUploadFiles,
-  planExitSidecarRoutingReload,
+  exitSidecarAppliedStampPath,
   readRemoteAppliedStampByConfigPath,
   readRemoteSha256HexByPath,
 } from "./relayRoutingExitApply";
 import {
+  exitSidecarSystemdUnit,
+  managedExitSidecarSlots,
+  planExitSidecarUnitReloads,
+  readRemoteUnitRuntimeStamps,
+  unitRuntimeStampPath,
+  type ManagedExitSidecarSlot,
+} from "./relayUnitRuntimeApply";
+import {
   exitSidecarConfigPath,
+  exitSidecarDir,
   renderExitSidecarAuthFiles,
   shouldRenderExitXraySidecar,
   shouldRenderVisionSidecar,
@@ -94,8 +103,20 @@ export function listenChecksForSidecarConfig(configPath: string, content: string
   return { tcp, udp };
 }
 
+function mainConfigPathForSlot(
+  renderCtx: RelayRenderContext,
+  slot: ManagedExitSidecarSlot,
+): string {
+  const ext = slot === "hy2" || slot === "hy2b" ? "yaml" : "json";
+  return exitSidecarConfigPath(renderCtx, slot, ext);
+}
+
 export function renderSequentialSidecarReloadScript(
-  reloadTargets: (SidecarReloadTarget & { listen?: SidecarListenCheck })[],
+  reloadTargets: (SidecarReloadTarget & {
+    listen?: SidecarListenCheck;
+    unitStampPath?: string;
+    unitFingerprint?: string;
+  })[],
 ): string {
   if (reloadTargets.length === 0) {
     return `#!/bin/bash
@@ -147,10 +168,15 @@ exit 0
       const stampQ = shellQuoteSingle(`${target.configPath}.applied-sha256`);
       const shaQ = shellQuoteSingle(target.configSha256);
       const wait = waitBlock(unitQ, target.listen);
+      const unitStampLines =
+        target.unitStampPath && target.unitFingerprint
+          ? `mkdir -p $(dirname ${shellQuoteSingle(target.unitStampPath)})
+    printf '%s\\n' ${shellQuoteSingle(target.unitFingerprint)} > ${shellQuoteSingle(target.unitStampPath)}`
+          : "";
       return `if systemctl cat ${unitQ} >/dev/null 2>&1; then
   if systemctl try-reload-or-restart ${unitQ} || systemctl restart ${unitQ}; then
     ${wait}
-    printf '%s\\n' ${shaQ} > ${stampQ}
+    printf '%s\\n' ${shaQ} > ${stampQ}${unitStampLines ? `\n    ${unitStampLines}` : ""}
   else
     echo "systemctl reload failed for ${target.unit}" >&2
     exit 1
@@ -197,6 +223,8 @@ export async function applyPairExitSidecarReload(opts: {
   runSubsBuild: boolean;
   dockerE2e: boolean;
   sftpUpload?: SftpUploadFn;
+  material: Record<string, string>;
+  changedPaths?: Set<string>;
 }): Promise<PairExitSidecarApplyResult> {
   const sftpUpload = opts.sftpUpload ?? defaultSftpUpload;
   const reloadScriptPath = sidecarReloadScriptPath(opts.renderCtx);
@@ -237,45 +265,69 @@ fi${buildExitSubs}
     exitRouting: opts.exitRouting,
   });
 
+  const material = { ...opts.material, ...rendered };
   const configPaths = sidecarConfigPaths(opts.renderCtx, includeVision, includeExitXray);
   const uploadFiles = buildExitSidecarConfigUploadFiles(configPaths, rendered);
   const allUnits = allSidecarUnitNames(opts.renderCtx, includeVision, includeExitXray);
 
-  if (uploadFiles.length === 0) {
-    return { reloadedUnits: [], skippedUnits: allUnits, ranSubsBuild: false };
-  }
+  const unitPlans = managedExitSidecarSlots(opts.config, opts.secrets).map((slot) => ({
+    slot,
+    unit: exitSidecarSystemdUnit(opts.renderCtx, slot),
+    stampPath: unitRuntimeStampPath(opts.renderCtx, exitSidecarSystemdUnit(opts.renderCtx, slot)),
+  }));
+  const remoteUnitStamps = await readRemoteUnitRuntimeStamps(
+    opts.sshExec,
+    opts.exitTarget,
+    unitPlans.map((u) => u.stampPath),
+  );
+  const unitReloadPlans = planExitSidecarUnitReloads({
+    renderCtx: opts.renderCtx,
+    config: opts.config,
+    secrets: opts.secrets,
+    material,
+    remoteStampByPath: remoteUnitStamps,
+    changedPaths: opts.changedPaths,
+  });
 
   const localDigestByPath = Object.fromEntries(
     uploadFiles.map((f) => [f.remotePath, sha256Hex(f.content)]),
   );
   const configRemotePaths = uploadFiles.map((f) => f.remotePath);
-  const remoteConfigDigestByPath = await readRemoteSha256HexByPath(
-    opts.sshExec,
-    opts.exitTarget,
-    configRemotePaths,
-  );
-  const remoteAppliedStampByConfigPath = await readRemoteAppliedStampByConfigPath(
-    opts.sshExec,
-    opts.exitTarget,
-    configRemotePaths,
-  );
-  const { filesToUpload, reloadTargets } = planExitSidecarRoutingReload({
-    uploadFiles,
-    localDigestByPath,
-    remoteConfigDigestByPath,
-    remoteAppliedStampByConfigPath,
-    renderCtx: opts.renderCtx,
-    includeVision,
-    includeExitXray,
+  const remoteConfigDigestByPath =
+    configRemotePaths.length > 0
+      ? await readRemoteSha256HexByPath(opts.sshExec, opts.exitTarget, configRemotePaths)
+      : {};
+  const filesToUpload = uploadFiles.filter((f) => {
+    const localSha = localDigestByPath[f.remotePath]!;
+    const remoteSha = remoteConfigDigestByPath[f.remotePath] ?? null;
+    return remoteSha !== localSha;
   });
 
-  const withListen = reloadTargets.map((t) => ({
-    ...t,
-    listen: listenChecksForSidecarConfig(
-      t.configPath,
-      rendered[t.configPath] ?? "",
-    ),
-  }));
+  const unitPlanByUnit = new Map(unitReloadPlans.map((p) => [p.unit, p]));
+  const withListen = [...unitPlanByUnit.values()].map((plan) => {
+    const managedSlot = managedExitSidecarSlots(opts.config, opts.secrets).find(
+      (s) => exitSidecarSystemdUnit(opts.renderCtx, s) === plan.unit,
+    );
+    const slot: ManagedExitSidecarSlot | "selfsteal" =
+      managedSlot ??
+      (plan.unit === opts.renderCtx.exit.systemd.sidecarSelfsteal ? "selfsteal" : null);
+    if (!slot) {
+      throw new Error(`relay sidecar reload: unknown unit ${plan.unit}`);
+    }
+    const configPath =
+      slot === "selfsteal"
+        ? `${exitSidecarDir(opts.renderCtx, "selfsteal")}/Caddyfile`
+        : mainConfigPathForSlot(opts.renderCtx, slot);
+    const configSha256 = localDigestByPath[configPath] ?? sha256Hex(rendered[configPath] ?? material[configPath] ?? "");
+    return {
+      unit: plan.unit,
+      configPath,
+      configSha256,
+      unitStampPath: plan.stampPath,
+      unitFingerprint: plan.fingerprint,
+      listen: listenChecksForSidecarConfig(configPath, rendered[configPath] ?? ""),
+    };
+  });
 
   if (filesToUpload.length > 0) {
     await sftpUpload(opts.exitConn, filesToUpload, opts.sshExec, { parallelVerify: true });

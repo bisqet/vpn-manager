@@ -1,11 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { listenChecksForSidecarConfig, renderSequentialSidecarReloadScript } from "./relayPairExitSidecarApply";
 import { planExitSidecarRoutingReload } from "./relayRoutingExitApply";
-import {
-  entryRestartUnitsForChangedPaths,
-  exitRestartUnitsForChangedPaths,
-  isExitSidecarConfigPath,
-} from "./relayApplyPaths";
+import { entryRestartUnitsForChangedPaths, exitRestartUnitsForChangedPaths } from "./relayApplyPaths";
+import { isExitSidecarMainConfigPath } from "./relayUnitRuntimeApply";
+import { exitSidecarConfigPath } from "./relaySidecarAuth";
 import { buildRestartUnitsShell } from "./relayApplyPaths";
 import { buildAdoptExistingPairFixture } from "./adoptExistingPairFixture";
 import { withDefaultRelayConfig } from "./defaults";
@@ -14,6 +12,7 @@ import { buildRelayRenderContext } from "./relayRenderContext";
 import { Database } from "bun:sqlite";
 import { migrate } from "../db/migrate";
 import { backboneLayout } from "./relayBackboneLayout";
+import { generateRelayPairSecrets } from "./keys";
 
 describe("relayPairExitSidecarApply", () => {
   test("renderSequentialSidecarReloadScript restarts one unit at a time and writes stamp", () => {
@@ -125,14 +124,16 @@ describe("relay apply restart unit classification (Z3)", () => {
     return { ctx, config };
   }
 
-  test("exit sidecar config paths do not map to systemd restart units", () => {
-    const { ctx } = isolatedCtx();
-    const hy2 = `${ctx.exit.exitSidecarsDir}/test-hy2/config.yaml`;
-    expect(isExitSidecarConfigPath(hy2, ctx)).toBe(true);
+  test("only main sidecar configs are excluded from phase restarts", async () => {
+    const { ctx, config } = isolatedCtx();
+    const secrets = await generateRelayPairSecrets();
+    const hy2 = exitSidecarConfigPath(ctx, "hy2", "yaml");
+    expect(isExitSidecarMainConfigPath(hy2, ctx)).toBe(true);
     const units = exitRestartUnitsForChangedPaths(new Set([hy2]), {
       xrayTieredBackbone: true,
       renderCtx: ctx,
-      config: withDefaultRelayConfig({}),
+      config,
+      secrets,
     });
     expect(units).toEqual([]);
   });
@@ -145,17 +146,12 @@ describe("relay apply restart unit classification (Z3)", () => {
     expect(units).not.toContain(layout.backboneUnit);
   });
 
-  test("systemd unit file change alone does not restart data-plane units", () => {
+  test("systemd unit file change restarts that unit", () => {
     const { ctx } = isolatedCtx();
     const layout = backboneLayout(ctx);
     const unitFile = `/etc/systemd/system/${layout.backboneUnit}`;
     const entryUnits = entryRestartUnitsForChangedPaths(new Set([unitFile]), ctx);
-    const exitUnits = exitRestartUnitsForChangedPaths(new Set([unitFile]), {
-      xrayTieredBackbone: true,
-      renderCtx: ctx,
-    });
-    expect(entryUnits).toEqual([]);
-    expect(exitUnits).toEqual([]);
+    expect(entryUnits).toContain(layout.backboneUnit);
   });
 
   test("buildRestartUnitsShell waits for each unit before starting the next", () => {
