@@ -165,9 +165,23 @@ restore_backup() {
     nginx -s reload 2>/dev/null || true
   fi
 }
-trap restore_backup ERR
-if ! ls /usr/lib/nginx/modules/ngx_stream_module.so >/dev/null 2>&1; then
+on_apply_err() {
+  echo "sni443 host apply failed (line \$LINENO): \${BASH_COMMAND}" >&2
+  restore_backup
+}
+trap on_apply_err ERR
+stream_mod=""
+for p in /usr/lib/nginx/modules/ngx_stream_module.so /usr/lib64/nginx/modules/ngx_stream_module.so; do
+  if [ -f "$p" ]; then stream_mod="$p"; break; fi
+done
+if [ -z "$stream_mod" ]; then
   DEBIAN_FRONTEND=noninteractive apt-get install -y libnginx-mod-stream
+  for p in /usr/lib/nginx/modules/ngx_stream_module.so /usr/lib64/nginx/modules/ngx_stream_module.so; do
+    if [ -f "$p" ]; then stream_mod="$p"; break; fi
+  done
+fi
+if [ -n "$stream_mod" ] && ! grep -Fq "$stream_mod" /etc/nginx/nginx.conf 2>/dev/null; then
+  sed -i "1iload_module $stream_mod;" /etc/nginx/nginx.conf
 fi
 if ! grep -q ${q(includeMarker)} /etc/nginx/nginx.conf; then
   echo "include ${includeMarker};" >> /etc/nginx/nginx.conf
