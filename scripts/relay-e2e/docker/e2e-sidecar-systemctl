@@ -32,6 +32,12 @@ is_active_unit() {
     test-hy2-b-p*.service|test-vless-vision-p*.service|test-selfsteal-caddy-p*.service|test-xray-exit-p*.service)
       return 0
       ;;
+    vpn-relay.service|vpn-relay-p*-entry.service)
+      pgrep -x rathole >/dev/null && ss -tlnp 2>/dev/null | grep -qE ':24680[[:space:]]'
+      ;;
+    vpn-relay-p*-exit.service|vpn-fast-p*-entry.service|vpn-fast-p*-exit.service)
+      return 0
+      ;;
     *) return 1 ;;
   esac
 }
@@ -50,7 +56,9 @@ case "$cmd" in
     ;;
   is-active)
     unit="$(next_unit_arg "$@")" || exit 1
-    is_active_unit "$unit"
+    if is_active_unit "$unit"; then echo active; exit 0; fi
+    echo inactive
+    exit 3
     ;;
   show)
     unit=""
@@ -62,6 +70,10 @@ case "$cmd" in
       esac
     done
     tsf="/var/lib/vpn-e2e/unit-ts/${unit}"
+    if [ "$prop" = "ActiveState" ]; then
+      if is_active_unit "$unit"; then echo active; else echo inactive; fi
+      exit 0
+    fi
     if [ "$prop" = "ActiveEnterTimestamp" ]; then
       if [ -f "$tsf" ]; then tr -d '\n' <"$tsf"; else echo "n/a"; fi
       exit 0
