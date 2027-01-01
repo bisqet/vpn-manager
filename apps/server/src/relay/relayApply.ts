@@ -727,10 +727,11 @@ async function applyRelayPairInner(
 
   const exitStackOrchestrationDrift =
     !dockerE2e && (exitActiveDrift.length > 0 || tier2NginxOrphanOnExit);
+  const cdnNginxRemovalDrift = cdnNginxRemoved.some((p) => exitActual[p] !== undefined);
   const fileDrift =
     Object.keys(entryChanged).length > 0 ||
     Object.keys(exitChanged).length > 0 ||
-    cdnNginxRemoved.length > 0 ||
+    cdnNginxRemovalDrift ||
     exitStackOrchestrationDrift;
   const xrayTieredBackbonePre = usesXrayTieredBackbone(configForRender);
   const runtimePathKeys = [...new Set([...Object.keys(entryDesired), ...Object.keys(exitDesired)])];
