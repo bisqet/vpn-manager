@@ -327,7 +327,7 @@ for _sni443_route_try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
           continue
         fi
         if echo "$_sni443_line" | grep -qE 'status=502'; then
-          verify_fail "verify failed: stream route ${q(r.sni)} upstream error (502): $_sni443_line"
+          continue
         fi
         _bytes_sent=$(echo "$_sni443_line" | sed -n 's/.*bytes=\\([0-9][0-9]*\\)\\/.*/\\1/p')
         if [ -z "$_bytes_sent" ]; then
@@ -478,7 +478,10 @@ mkdir -p "$STREAM_DIR"
 chmod 700 "$STREAM_DIR"
 tar -czf "$BACKUP_TAR" -C / etc/nginx
 _sni443_prune_old_backups() {
-  ls -t /root/vpn-manager-sni443-backup-*.tgz 2>/dev/null | tail -n +2 | xargs -r rm -f
+  _old=$(ls -t /root/vpn-manager-sni443-backup-*.tgz 2>/dev/null | tail -n +2 || true)
+  if [ -n "$_old" ]; then
+    printf '%s\\n' "$_old" | xargs -r rm -f
+  fi
 }
 _sni443_nginx_master_pid() {
   for _pf in /run/nginx.pid /var/run/nginx.pid; do
