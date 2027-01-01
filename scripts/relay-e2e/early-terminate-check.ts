@@ -23,7 +23,7 @@ function assertIncludes(hay: string, needle: string, label: string) {
 
 function hy2ProofClient(opts: { server: string; token: string; obfs: string }) {
   sh(
-    `${docker} exec ${exitC} env HY2_SERVER='${opts.server}' HY2_TOKEN='${opts.token}' HY2_OBFS='${opts.obfs}' bash /docker/hy2-proof-client.sh`,
+    `${docker} exec ${exitC} env HY2_REQUIRE_LOCAL_SERVER=0 HY2_SERVER='${opts.server}' HY2_TOKEN='${opts.token}' HY2_OBFS='${opts.obfs}' bash /docker/hy2-proof-client.sh`,
   );
 }
 

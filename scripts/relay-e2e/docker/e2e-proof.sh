@@ -129,6 +129,12 @@ if [ "$RELAY_E2E_EARLY" != "1" ]; then
   echo "== hysteria2 server auth (exit loopback :443) =="
   hy2_run_client "127.0.0.1:443"
   echo hy2_server_auth_ok
+else
+  ENTRY_ETC=$($D exec "$ENTRY" bash -lc 'dirname "$(find /etc/vpn-relay -name backbone-ladder.json 2>/dev/null | head -1)"')
+  STATE_DIR=$($D exec "$ENTRY" bash -lc 'dirname "$(find /var/lib/vpn-backbone -name state.json 2>/dev/null | head -1)"')
+  if [ -n "$ENTRY_ETC" ] && [ -n "$STATE_DIR" ] && [ "$ENTRY_ETC" != "." ] && [ "$STATE_DIR" != "." ]; then
+    $D exec "$ENTRY" bash /docker/early-terminate-force-tier.sh tier5-reverse "$ENTRY_ETC" "$STATE_DIR"
+  fi
 fi
 
 hy2_ok=false

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import {
   EXIT_CONTAINER,
   hy2ProofViaEntryWithTarget,
+  prepareEarlyTerminateUseChainHy2,
   resolveEntryHy2E2eTarget,
   waitForEntryHy2Udp,
 } from "./entryHy2E2e";
@@ -51,6 +52,9 @@ async function main() {
   const hy2Target = await resolveEntryHy2E2eTarget();
   await dockerExec("/docker/e2e-relay-activate.sh exit");
   await waitForEntryHy2Udp(hy2Target);
+  if (hy2Target.earlyTerminate) {
+    await prepareEarlyTerminateUseChainHy2();
+  }
   for (let i = 0; i < 30; i++) {
     const m = await dockerExec("curl -fsS --max-time 2 http://127.0.0.1:18881/ | head -c 20");
     if (m.code === 0 && m.stdout.includes("EXIT")) break;
@@ -60,7 +64,12 @@ async function main() {
   const hy2ProofViaEntry = (token: string) => hy2ProofViaEntryWithTarget(hy2Target, token);
 
   const originalOk = await hy2ProofViaEntry(state.token);
-  if (!originalOk) throw new Error("original subscriber hy2 proof failed before lifecycle");
+  if (!originalOk) {
+    const log = await dockerExec("tail -40 /tmp/hy2-client.log 2>/dev/null || true");
+    throw new Error(
+      `original subscriber hy2 proof failed before lifecycle (server=${hy2Target.server} early=${hy2Target.earlyTerminate})\n${log.stdout}`,
+    );
+  }
 
   const addToken = "33333333-3333-4333-8333-333333333333";
   const add = await api(`/relay-pairs/${state.pairId}/subscribers`, {

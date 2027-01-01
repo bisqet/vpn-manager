@@ -101,6 +101,40 @@ export async function hy2ProofFromExitContainer(opts: {
   return r.code === 0;
 }
 
+export async function prepareEarlyTerminateUseChainHy2(): Promise<void> {
+  const state = await dockerExec(
+    ENTRY_CONTAINER,
+    `find /opt/vpn-manager/sidecars -path '*/entry/state.json' 2>/dev/null | head -1`,
+  );
+  const statePath = state.stdout.trim();
+  if (!statePath) return;
+  const body = await dockerExec(ENTRY_CONTAINER, `cat '${statePath.replace(/'/g, "'\\''")}'`);
+  if (!body.stdout.includes("early_terminate")) return;
+  const entryEtc = await dockerExec(
+    ENTRY_CONTAINER,
+    `dirname "$(find /etc/vpn-relay -name backbone-ladder.json 2>/dev/null | head -1)"`,
+  );
+  const stateDir = await dockerExec(
+    ENTRY_CONTAINER,
+    `dirname "$(find /var/lib/vpn-backbone -name state.json 2>/dev/null | head -1)"`,
+  );
+  const etc = entryEtc.stdout.trim();
+  const st = stateDir.stdout.trim();
+  if (!etc || etc === "." || !st || st === ".") {
+    throw new Error("early_terminate hy2 prep: backbone paths missing on entry");
+  }
+  const tier = "tier5-reverse";
+  const etcQ = etc.replace(/'/g, "'\\''");
+  const stQ = st.replace(/'/g, "'\\''");
+  const r = await dockerExec(
+    ENTRY_CONTAINER,
+    `bash /docker/early-terminate-force-tier.sh '${tier}' '${etcQ}' '${stQ}'`,
+  );
+  if (r.code !== 0) {
+    throw new Error(`early_terminate hy2 prep force tier failed: ${r.stderr.slice(0, 800)}`);
+  }
+}
+
 export async function hy2ProofViaEntryWithTarget(
   target: EntryHy2E2eTarget,
   token: string,
