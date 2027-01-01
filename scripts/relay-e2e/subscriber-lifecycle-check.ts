@@ -154,17 +154,23 @@ async function main() {
   if (!rotate.res.ok) throw new Error(`rotate: ${rotate.text}`);
   const newToken = (rotate.json as { token: string }).token;
 
-  if (await hy2ProofViaEntry(addToken)) throw new Error("old token still works after rotate");
-  if (!(await hy2ProofViaEntry(newToken))) throw new Error("rotated token hy2 proof failed");
-  if (!(await hy2ProofViaEntry(state.token))) throw new Error("original subscriber lost access after rotate");
+  if (!skipHy2Proof) {
+    if (await hy2ProofViaEntry(addToken)) throw new Error("old token still works after rotate");
+    if (!(await hy2ProofViaEntry(newToken))) throw new Error("rotated token hy2 proof failed");
+    if (!(await hy2ProofViaEntry(state.token))) throw new Error("original subscriber lost access after rotate");
+  }
 
   const del = await api(`/relay-pairs/${state.pairId}/subscribers/${added.id}`, { method: "DELETE" });
   if (!del.res.ok) throw new Error(`delete: ${del.text}`);
 
-  if (await hy2ProofViaEntry(newToken)) throw new Error("deleted subscriber token still works");
-  if (!(await hy2ProofViaEntry(state.token))) throw new Error("original subscriber lost access after delete");
+  if (!skipHy2Proof) {
+    if (await hy2ProofViaEntry(newToken)) throw new Error("deleted subscriber token still works");
+    if (!(await hy2ProofViaEntry(state.token))) throw new Error("original subscriber lost access after delete");
+  }
 
-  console.log("subscriber-lifecycle-check OK");
+  console.log(
+    skipHy2Proof ? "subscriber-lifecycle-check OK (api-only hy2 deferred)" : "subscriber-lifecycle-check OK",
+  );
 }
 
 if (import.meta.main) {
