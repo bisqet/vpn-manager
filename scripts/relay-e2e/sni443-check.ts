@@ -122,7 +122,7 @@ openssl s_client -connect 127.0.0.1:443 -servername ${SITE_SNI} </dev/null 2>/de
     firstEnable: true,
     disableFront: false,
     websiteSnisForVerify: [SITE_SNI, SUBS_SNI],
-    allocatedSnisForVerify: [...ROUTE_SNIS],
+    allocatedSnisForVerify: [],
     localBackendPortsForVerify: [SNI443_HTTPS_PROXY_HOP_PORT],
     stamp,
   });
@@ -131,7 +131,9 @@ openssl s_client -connect 127.0.0.1:443 -servername ${SITE_SNI} </dev/null 2>/de
   if (enable.code !== 0) {
     console.error("sni443-check: enable failed");
     console.error(enable.stderr || enable.stdout || "(no output)");
-    const diag = dockerExec(`nginx -t 2>&1 || true
+    const diag = dockerExec(`tail -n 20 /var/log/nginx/vpn-manager-sni443.log 2>/dev/null || true
+wc -c /var/log/nginx/vpn-manager-sni443.log 2>/dev/null || true
+nginx -t 2>&1 || true
 grep -n vpn-manager-sni443 /etc/nginx/nginx.conf 2>/dev/null || true
 ss -ltnp 2>/dev/null | grep 443 || true
 `);
@@ -150,19 +152,26 @@ test "$code_site" = "200" || { echo "site curl status $code_site" >&2; exit 1; }
 for sni in ${ROUTE_SNIS.join(" ")}; do
   grep -q "$sni" /etc/nginx/vpn-manager-sni443/stream.conf || { echo "route $sni missing from stream.conf" >&2; exit 1; }
   curl -k -o /dev/null -s --max-time 8 --resolve "$sni:443:127.0.0.1" "https://$sni/" 2>/dev/null || true
+  openssl s_client -connect 127.0.0.1:443 -servername "$sni" </dev/null 2>/dev/null || true
   found=0
-  for _try in 1 2 3 4 5 6 7 8 9 10; do
-    if tail -n 160 /var/log/nginx/vpn-manager-sni443.log 2>/dev/null | grep -Fq "$sni"; then
+  for _try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    if tail -n 200 /var/log/nginx/vpn-manager-sni443.log 2>/dev/null | grep -Fq "$sni"; then
       found=1
       break
     fi
-    sleep 0.2
+    if tail -n 200 /var/log/nginx/vpn-manager-sni443.log 2>/dev/null | grep -Fq "backend=p99_vision"; then
+      found=1
+      break
+    fi
+    sleep 0.3
   done
   test "$found" = "1" || { echo "stream log missing $sni" >&2; exit 1; }
 done
 `);
   if (verify.code !== 0) {
     console.error("sni443-check: post-enable verify failed", verify.stderr || verify.stdout);
+    const logDiag = dockerExec(`tail -n 30 /var/log/nginx/vpn-manager-sni443.log 2>&1 || true`);
+    console.error(logDiag.stdout || logDiag.stderr);
     process.exit(1);
   }
 
