@@ -50,7 +50,7 @@ import {
   exitSidecarRuntimeNeedsReconciliation,
   filterRestartUnitsByRemoteRuntimeStamp,
 } from "./relayUnitRuntimeApply";
-import { buildRelayRenderContext, subsSyncScriptPath } from "./relayRenderContext";
+import { buildRelayRenderContext, resolveRelayRenderContext, subsSyncScriptPath } from "./relayRenderContext";
 import { withRelayPairMutationLock } from "./relayPairMutationLock";
 import { isRelayPairStopped } from "./relayPairStopGuards";
 import { activeCdnFallback } from "./cdnFallback/schema";
@@ -397,18 +397,23 @@ async function applyRelayPairInner(
     config.adoption?.skipExitSubsPipeline === true || isolatedSkipsPerPairSubsPipeline(config);
   const subscriberApply = opts.subscriberApply;
 
+  const pairIds = {
+    pairId: opts.relayPairId,
+    entryProfileId: row.entry_profile_id,
+    exitProfileId: row.exit_profile_id,
+  };
+  const renderCtxForPair = (cfg: typeof config) =>
+    cfg.allocatedPorts
+      ? buildRelayRenderContext({ ...pairIds, config: cfg })
+      : dockerE2e || cfg.relayE2eDockerMode === true
+        ? resolveRelayRenderContext(cfg, undefined, pairIds)
+        : undefined;
+
   const previousBackboneTls = persistedConfig.backboneTls;
   backboneTlsTracker.previousBackboneTls = previousBackboneTls;
   backboneTlsTracker.persistedConfig = persistedConfig;
   let configForRender = config;
-  const renderCtxEarly = config.allocatedPorts
-    ? buildRelayRenderContext({
-        pairId: opts.relayPairId,
-        entryProfileId: row.entry_profile_id,
-        exitProfileId: row.exit_profile_id,
-        config,
-      })
-    : undefined;
+  const renderCtxEarly = renderCtxForPair(config);
   if (
     renderCtxEarly &&
     isTieredIsolatedPair(config) &&
@@ -564,19 +569,7 @@ async function applyRelayPairInner(
   const cdnNginxTouched = cdnNginxMerge.touchedPaths;
   const cdnNginxRemoved = cdnNginxMerge.removedPaths;
   const backboneActive = desiredState.backboneActive;
-  const renderCtx = configForRender.allocatedPorts
-    ? buildRelayRenderContext({
-        pairId: opts.relayPairId,
-        entryProfileId: row.entry_profile_id,
-        exitProfileId: row.exit_profile_id,
-        config: configForRender,
-      })
-    : undefined;
-  const pairIds = {
-    pairId: opts.relayPairId,
-    entryProfileId: row.entry_profile_id,
-    exitProfileId: row.exit_profile_id,
-  };
+  const renderCtx = renderCtxForPair(configForRender);
   const entryBackupPaths = relayBackupPathsForSide(
     "entry",
     configForRender,
