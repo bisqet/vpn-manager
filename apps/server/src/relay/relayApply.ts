@@ -1798,6 +1798,16 @@ ss -ulnp 2>/dev/null | grep -qE ':25443\\s'
     redaction: applyErrorRedaction(),
   });
 
+  const hadRestartWork = unitRuntimeDecisions.some((d) => d.action === "restart");
+  const hadMaterialFileWork =
+    Object.keys(entryChanged).length > 0 ||
+    Object.keys(exitChanged).length > 0 ||
+    cdnNginxRemovalDrift ||
+    exitStackOrchestrationDrift;
+  if (!subscriberApply && !opts.force && !hadMaterialFileWork && !hadRestartWork) {
+    return { backupStamp: null, noop: true, unitRuntime: unitRuntimeDecisions, sni443Degraded };
+  }
+
   recordRelayBackupRows(opts.db, opts.relayPairId, stamp, {
     entry: Object.keys(entryChanged).length > 0,
     exit: Object.keys(exitChanged).length > 0,
