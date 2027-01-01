@@ -7,6 +7,7 @@ if ! $D info >/dev/null 2>&1; then
   if sudo $D info >/dev/null 2>&1; then D="sudo $D"; else echo "docker unavailable"; exit 1; fi
 fi
 export DOCKER="$D"
+export RELAY_E2E_LOCAL_XRAY=1
 NET=relay-e2e-net
 # TEST-NET-3 loopback alias so adopted panel stub is reachable at a valid public panelHostname.
 ADOPTED_PANEL_HOST="${ADOPTED_PANEL_HOST:-203.0.113.20}"

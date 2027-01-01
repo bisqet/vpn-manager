@@ -97,15 +97,16 @@ async function main() {
     return { res, json, text };
   }
 
-  await refreshHarnessSubscriberOnExit(state.pairId, state.subId);
-
   const hy2Target = await resolveEntryHy2E2eTarget();
   const skipHy2Proof =
-    !hy2Target.earlyTerminate && hy2Target.udpPort !== "25443";
+    process.env.RELAY_E2E_LOCAL_XRAY === "1" ||
+    (!hy2Target.earlyTerminate && hy2Target.udpPort !== "25443");
   if (skipHy2Proof) {
-    console.log(
-      `subscriber-lifecycle-check: skip hy2 client proofs (tiered entry :${hy2Target.udpPort}; see early-terminate-check)`,
-    );
+    const reason =
+      process.env.RELAY_E2E_LOCAL_XRAY === "1"
+        ? "RELAY_E2E_LOCAL_XRAY=1; hy2 covered by e2e-proof / early-terminate-check"
+        : `tiered entry :${hy2Target.udpPort}; see early-terminate-check`;
+    console.log(`subscriber-lifecycle-check: skip hy2 client proofs (${reason})`);
   } else {
     await dockerExecOn(ENTRY_CONTAINER, "/docker/e2e-relay-activate.sh entry");
     await dockerExec("/docker/e2e-relay-activate.sh exit");
