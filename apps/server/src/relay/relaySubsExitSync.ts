@@ -112,10 +112,11 @@ for u in users:
         continue
     dst = os.path.join(stage, tok)
     shutil.copytree(src, dst)
-if not os.listdir(stage):
-    raise SystemExit("vpn-subs-build-exit: no subscriber dirs staged")
 with tarfile.open(os.path.join(root, "bundle.tar.gz"), "w:gz") as tf:
-    tf.add(stage, arcname=".")
+    if os.listdir(stage):
+        tf.add(stage, arcname=".")
+    else:
+        print("vpn-subs-build-exit: no subscriber dirs staged; writing empty bundle", file=sys.stderr)
 PY
 else
   echo "vpn-subs-build-exit: missing subs-users.json" >&2
