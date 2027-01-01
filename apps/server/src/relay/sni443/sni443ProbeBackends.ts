@@ -41,14 +41,21 @@ async function probeSecretsAndConfig(): Promise<{
 }
 
 function mergeSingboxInbounds(jsonTexts: string[]): string {
-  const docs = jsonTexts.map((t) => JSON.parse(t) as { inbounds: unknown[]; outbounds?: unknown[]; route?: unknown });
+  const docs = jsonTexts.map((t) => JSON.parse(t) as { inbounds: unknown[] });
   const inbounds: unknown[] = [];
-  for (const d of docs) inbounds.push(...d.inbounds);
-  const base = docs[0]!;
+  for (const d of docs) {
+    for (const raw of d.inbounds) {
+      const ib = { ...(raw as { tag?: string; listen_port?: number }) };
+      if (ib.tag && ib.listen_port != null) {
+        ib.tag = `${ib.tag}-${ib.listen_port}`;
+      }
+      inbounds.push(ib);
+    }
+  }
   return JSON.stringify({
     inbounds,
-    outbounds: base.outbounds,
-    route: base.route,
+    outbounds: [{ type: "direct", tag: "direct" }],
+    route: { final: "direct" },
   });
 }
 
