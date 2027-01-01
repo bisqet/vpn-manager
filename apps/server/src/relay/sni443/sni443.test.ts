@@ -394,13 +394,18 @@ describe("render with sni443 front off", () => {
       entryProfileId: entry,
       exitProfileId: exit,
       shareBackbone: true,
+      yahooEnabled: true,
+      yahooSlitokEnabled: true,
     });
-    const pair2 = withDefaultRelayConfig({
-      name: "pair-2",
-      entryAddresses: { ipv4: "198.51.100.100" },
-      exitAddresses: { ipv4: "198.51.100.102" },
-      allocatedPorts: alloc2,
-      shareBackbone: true,
+    const pair2 = relayPairConfigSchema.parse({
+      ...withDefaultRelayConfig({
+        name: "pair-2",
+        entryAddresses: { ipv4: "198.51.100.100" },
+        exitAddresses: { ipv4: "198.51.100.102", tlsName: "198-51-100-102.sslip.io" },
+        allocatedPorts: alloc2,
+        shareBackbone: true,
+      }),
+      relayE2eDockerMode: true,
     });
     const legacy = withDefaultRelayConfig({
       name: "legacy-pair",
