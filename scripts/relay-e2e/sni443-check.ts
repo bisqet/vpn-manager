@@ -116,8 +116,8 @@ server {
 EOF
 cat > /etc/nginx/conf.d/vpn-manager-sni443-e2e-vision-mock.conf <<'EOF'
 server {
-  listen ${ROUTE_PORT} ssl proxy_protocol;
-  listen [::]:${ROUTE_PORT} ssl proxy_protocol;
+  listen ${ROUTE_PORT} ssl;
+  listen [::]:${ROUTE_PORT} ssl;
   ssl_certificate /tmp/sni443-e2e-tls/vision-cert.pem;
   ssl_certificate_key /tmp/sni443-e2e-tls/vision-key.pem;
   location / { return 200 'vision-route\\n'; add_header Content-Type text/plain; }
