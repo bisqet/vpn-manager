@@ -173,7 +173,7 @@ if (process.env.RELAY_E2E_LOCAL_XRAY === "1") {
   if (!hadBackbone.trim()) {
     throw new Error("early_terminate: no entry tiered backbone xray for fail-closed test");
   }
-  sh(`${docker} exec ${entry} bash -c 'pkill -f "xray run -c /etc/vpn-relay/bb-" || true'`);
+  sh(`${docker} exec ${entry} bash -c 'pkill -f "xray run -c /etc/vpn-relay/bb-" 2>/dev/null; true'`);
   try {
     sh(
       `${docker} exec ${exitC} env HY2_SERVER='${hy2Server}' HY2_AUTH='${`${hy2Creds.user}:${hy2Creds.pass}`.replace(/'/g, "'\\''")}' HY2_OBFS='${hy2Obfs}' bash /docker/hy2-proof-expect-fail.sh`,
