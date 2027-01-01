@@ -24,15 +24,18 @@ function assertIncludes(hay: string, needle: string, label: string) {
 function parseHy2Userpass(yaml: string): { user: string; pass: string } {
   const lines = yaml.split("\n");
   let inBlock = false;
+  let blockIndent = 0;
   for (const line of lines) {
-    if (/^userpass:\s*$/.test(line)) {
+    if (/^\s*userpass:\s*$/.test(line)) {
       inBlock = true;
+      blockIndent = (line.match(/^\s*/)?.[0] ?? "").length + 2;
       continue;
     }
-    if (inBlock && /^\S/.test(line)) break;
     if (inBlock) {
+      const indent = (line.match(/^\s*/)?.[0] ?? "").length;
+      if (line.trim() && indent < blockIndent) break;
       const m = line.match(/^\s+([^:]+):\s*(.+?)\s*$/);
-      if (m) return { user: m[1]!, pass: m[2]! };
+      if (m && indent >= blockIndent) return { user: m[1]!.trim(), pass: m[2]!.trim() };
     }
   }
   throw new Error("early_terminate: could not parse entry hy2 userpass");
