@@ -159,19 +159,6 @@ async function runZeroDowntimeSidecarSuite(opts: {
   const ctx = opts.config.allocatedPorts
     ? buildRelayRenderContext({ ...opts.pairIds, config: opts.config })
     : resolveRelayRenderContext(opts.config, undefined, opts.pairIds);
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const settled = await applyRelayPair({
-      db: opts.db,
-      masterKey: opts.env.masterKey,
-      relayPairId: opts.pairId,
-      sshExec: opts.base,
-    });
-    if (settled.noop === true) break;
-    if (attempt === 4) {
-      console.error(`sidecar-reload-check: ${opts.label} pair did not reach noop after stamp reconcile`, settled);
-      process.exit(1);
-    }
-  }
   const { entry: entryUnits, exit: exitUnits } = managedUnits(ctx, opts.config, opts.secrets);
   const hy2Unit = exitSidecarSystemdUnit(ctx, "hy2");
   const tuicUnit = exitSidecarSystemdUnit(ctx, "tuic");

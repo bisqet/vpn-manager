@@ -259,12 +259,14 @@ export function runtimeInputPathsForExitSidecarUnit(
   if (slot === "hy2" || slot === "hy2b" || slot === "selfsteal") {
     paths.push(sidecarInstallScriptPathForContext(renderCtx));
   }
-  try {
-    const { certPath, keyPath } = requireTuicTlsPaths(secrets, config, renderCtx);
-    if (certPath) paths.push(certPath);
-    if (keyPath) paths.push(keyPath);
-  } catch {
-    /* render may omit tls on some adoption paths */
+  if (slot === "tuic" || slot === "vision") {
+    try {
+      const { certPath, keyPath } = requireTuicTlsPaths(secrets, config, renderCtx);
+      if (certPath) paths.push(certPath);
+      if (keyPath) paths.push(keyPath);
+    } catch {
+      /* render may omit tls on some adoption paths */
+    }
   }
   const sidecarDir = exitSidecarDir(renderCtx, slot === "selfsteal" ? "selfsteal" : slot);
   for (const p of keys) {
