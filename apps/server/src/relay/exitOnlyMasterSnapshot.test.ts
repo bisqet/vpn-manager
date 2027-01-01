@@ -55,6 +55,7 @@ function assertNoStage2Paths(files: Record<string, string>) {
   expect(joined.includes("chain-socks-in")).toBe(false);
   expect(joined.includes("chain-dial-in")).toBe(false);
   expect(joined.includes("local-chain-gw")).toBe(false);
+  expect(joined.includes("entry-selfsteal")).toBe(false);
 }
 
 function pair2Secrets(): RelayPairSecrets {
@@ -111,11 +112,11 @@ describe("exit_only render is byte-identical to master", () => {
     });
     const ctx = buildRelayRenderContext({
       pairId: 2,
-      entryProfileId: 1,
-      exitProfileId: 2,
+      entryProfileId: 6,
+      exitProfileId: 5,
       config,
     });
-    const pairIds = { pairId: 2, entryProfileId: 1, exitProfileId: 2 };
+    const pairIds = { pairId: 2, entryProfileId: 6, exitProfileId: 5 };
     const exitOnlyRouting = {
       entry: { terminationMode: "exit_only" as const, defaultAction: "use_chain" as const, rules: [] },
       exit: { terminationMode: "exit_only" as const, defaultAction: "direct" as const, rules: [] },

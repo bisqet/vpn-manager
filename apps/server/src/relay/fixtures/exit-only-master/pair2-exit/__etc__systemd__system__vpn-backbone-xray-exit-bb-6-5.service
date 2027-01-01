@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/lib/vpn-manager/xray/26.11.9/xray run -c /etc/vpn-relay/bb-1-2-exit/backbone.json
+ExecStart=/usr/local/lib/vpn-manager/xray/26.11.9/xray run -c /etc/vpn-relay/bb-6-5-exit/backbone.json
 Restart=on-failure
 RestartSec=3
 AmbientCapabilities=CAP_NET_BIND_SERVICE

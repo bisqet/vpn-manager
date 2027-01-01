@@ -12,15 +12,24 @@ import type { SshExecFn } from "../vpn/sshExec";
 
 type HostFs = Record<string, string>;
 
+const PAIR2_ENTRY_PROFILE_ID = 6;
+const PAIR2_EXIT_PROFILE_ID = 5;
+
 function seedEarlyPair(db: Database, mode: "exit_only" | "early_terminate") {
   db.query(
-    `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce, operational_status)
-     VALUES ('entry', 'entry.term.test', 22, 'root', x'00', x'00', 'working'),
-            ('exit', 'exit.term.test', 22, 'root', x'00', x'00', 'working')`,
-  ).run();
+    `INSERT INTO vpn_profiles (id, label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce, operational_status)
+     VALUES (?, 'firstvds', 'entry.term.test', 22, 'root', x'00', x'00', 'working'),
+            (?, 'avoro', 'exit.term.test', 22, 'root', x'00', x'00', 'working')`,
+  ).run(PAIR2_ENTRY_PROFILE_ID, PAIR2_EXIT_PROFILE_ID);
   const chainId = Number(db.query("INSERT INTO chains (name) VALUES ('term-chain')").run().lastInsertRowid);
-  db.query("INSERT INTO chain_hops (chain_id, position, vpn_profile_id) VALUES (?, 0, 1)").run(chainId);
-  db.query("INSERT INTO chain_hops (chain_id, position, vpn_profile_id) VALUES (?, 1, 2)").run(chainId);
+  db.query("INSERT INTO chain_hops (chain_id, position, vpn_profile_id) VALUES (?, 0, ?)").run(
+    chainId,
+    PAIR2_ENTRY_PROFILE_ID,
+  );
+  db.query("INSERT INTO chain_hops (chain_id, position, vpn_profile_id) VALUES (?, 1, ?)").run(
+    chainId,
+    PAIR2_EXIT_PROFILE_ID,
+  );
   const hop0 = db.query<{ id: number }, [number]>("SELECT id FROM chain_hops WHERE chain_id = ? AND position = 0").get(chainId)!.id;
   const hop1 = db.query<{ id: number }, [number]>("SELECT id FROM chain_hops WHERE chain_id = ? AND position = 1").get(chainId)!.id;
   const rp0 = Number(
@@ -50,12 +59,12 @@ async function prepareDb(mode: "exit_only" | "early_terminate") {
   );
   db.query(
     `INSERT INTO relay_pairs (id, name, entry_profile_id, exit_profile_id, config_json, apply_status)
-     VALUES (2, 'pair-2', 1, 2, '{}', 'applied')`,
-  ).run();
+     VALUES (2, 'pair-2', ?, ?, '{}', 'applied')`,
+  ).run(PAIR2_ENTRY_PROFILE_ID, PAIR2_EXIT_PROFILE_ID);
   const allocatedPorts = allocatePortsForPair(db, {
     pairId: 2,
-    entryProfileId: 1,
-    exitProfileId: 2,
+    entryProfileId: PAIR2_ENTRY_PROFILE_ID,
+    exitProfileId: PAIR2_EXIT_PROFILE_ID,
     shareBackbone: true,
     yahooEnabled: true,
     yahooSlitokEnabled: true,
@@ -152,6 +161,9 @@ describe("applyEntryTermination transactional routing apply", () => {
     expect(result.changed).toBe(true);
     expect(result.restartedUnits.length).toBeGreaterThan(0);
     expect(result.restartedUnits.some((u) => u.includes("entry-hy2"))).toBe(true);
+    expect(result.restartedUnits.some((u) => u.includes("selfsteal"))).toBe(false);
+    expect(result.restartedUnits.some((u) => u.includes("bb-1-2"))).toBe(false);
+    expect(result.restartedUnits.some((u) => u.includes("bb-6-5"))).toBe(true);
 
     const cfg = JSON.parse(
       db.query<{ config_json: string }, []>("SELECT config_json FROM relay_pairs WHERE id = 2").get()!.config_json,

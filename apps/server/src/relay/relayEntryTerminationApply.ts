@@ -58,7 +58,7 @@ function shellQuote(value: string): string {
 
 function entryTerminatorUnits(ctx: RelayRenderContext, files: Record<string, string>): string[] {
   const sd = ctx.entry.systemd;
-  const units = [sd.entrySidecarHy2, sd.entrySidecarHy2b, sd.entrySidecarTuic, sd.entrySidecarSelfsteal];
+  const units = [sd.entrySidecarHy2, sd.entrySidecarHy2b, sd.entrySidecarTuic];
   if (files[`/etc/systemd/system/${sd.entrySidecarVision}`]) units.push(sd.entrySidecarVision);
   if (files[`/etc/systemd/system/${sd.entrySidecarXray}`]) units.push(sd.entrySidecarXray);
   return units;
@@ -504,6 +504,17 @@ async function enableEarlyTerminate(opts: {
   installPath: string;
   statePath: string;
 }): Promise<EntryTerminationApplyResult> {
+  const remoteEntryBackbone = await readRemoteText(
+    opts.sshExec,
+    opts.entryTarget,
+    opts.layout.xrayConfigPath,
+  );
+  const remoteExitBackbone = await readRemoteText(
+    opts.sshExec,
+    opts.exitTarget,
+    opts.layout.xrayExitConfigPath,
+  );
+
   const installScript = renderEntrySidecarInstallScript();
   await opts.sftpUpload(
     connFromTarget(opts.entryTarget),
@@ -612,23 +623,33 @@ ${xrayTest(exitChainGatewayConfigPath(opts.renderCtx))}`,
 
   const restartedUnits: string[] = [];
   const terminatorUnits = entryTerminatorUnits(opts.renderCtx, entryUpload);
+  const desiredExitBackbone = exitUpload[opts.layout.xrayExitConfigPath] ?? "";
+  const exitBackboneChanged =
+    remoteExitBackbone === null ||
+    remoteExitBackbone.trim() !== desiredExitBackbone.trim();
+  const desiredEntryBackbone = entryUpload[opts.layout.xrayConfigPath] ?? "";
+  const entryBackboneChanged =
+    remoteEntryBackbone === null ||
+    remoteEntryBackbone.trim() !== desiredEntryBackbone.trim();
+
+  const exitRestart = exitBackboneChanged ? [opts.renderCtx.exit.systemd.backboneXrayExit] : [];
+  const exitStart = [opts.renderCtx.exit.systemd.exitChainGw];
   await sshOk(
     opts.sshExec,
     opts.exitTarget,
-    dockerAwareRestartScript("exit", [opts.renderCtx.exit.systemd.backboneXrayExit], [
-      opts.renderCtx.exit.systemd.exitChainGw,
-    ]),
-    "restart exit gateway",
+    dockerAwareRestartScript("exit", exitRestart, exitStart),
+    "restart exit chain gateway",
   );
-  restartedUnits.push(opts.renderCtx.exit.systemd.exitChainGw, opts.renderCtx.exit.systemd.backboneXrayExit);
+  restartedUnits.push(...exitStart, ...exitRestart);
 
+  const entryRestart = entryBackboneChanged ? [opts.layout.backboneUnit] : [];
   await sshOk(
     opts.sshExec,
     opts.entryTarget,
-    dockerAwareRestartScript("entry", [opts.layout.backboneUnit], terminatorUnits),
+    dockerAwareRestartScript("entry", entryRestart, terminatorUnits),
     "restart entry backbone and terminators",
   );
-  restartedUnits.push(opts.layout.backboneUnit, ...terminatorUnits);
+  restartedUnits.push(...entryRestart, ...terminatorUnits);
 
   const hy2Port = opts.config.allocatedPorts?.entry?.hy2?.port;
   await sshOk(

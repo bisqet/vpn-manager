@@ -20,8 +20,8 @@
       },
       "tls": {
         "enabled": true,
-        "certificate_path": "/etc/vpn-relay/bb-1-2-exit/udp-tls.crt",
-        "key_path": "/etc/vpn-relay/bb-1-2-exit/udp-tls.key",
+        "certificate_path": "/etc/vpn-relay/bb-6-5-exit/udp-tls.crt",
+        "key_path": "/etc/vpn-relay/bb-6-5-exit/udp-tls.key",
         "server_name": "relay.test"
       }
     },
@@ -39,8 +39,8 @@
       ],
       "tls": {
         "enabled": true,
-        "certificate_path": "/etc/vpn-relay/bb-1-2-exit/udp-tls.crt",
-        "key_path": "/etc/vpn-relay/bb-1-2-exit/udp-tls.key",
+        "certificate_path": "/etc/vpn-relay/bb-6-5-exit/udp-tls.crt",
+        "key_path": "/etc/vpn-relay/bb-6-5-exit/udp-tls.key",
         "server_name": "relay.test",
         "alpn": [
           "h3"

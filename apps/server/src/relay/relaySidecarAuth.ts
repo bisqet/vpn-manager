@@ -681,6 +681,8 @@ export function renderExitXraySidecarConfig(input: {
   entryRouting?: EffectiveEntryRouting | null;
   chainSocksPort?: number;
   listenHost?: string;
+  /** When set, omit these inbound tags (entry early_terminate skips selfsteal). */
+  omitInboundTags?: string[];
 }): string {
   const selfsteal = input.secrets.panelRealityByTag!["relay-selfsteal"]!;
   const xhttpRel = input.secrets.panelRealityByTag!["relay-xhttp-reality"]!;
@@ -785,6 +787,9 @@ export function renderExitXraySidecarConfig(input: {
     },
   ];
 
+  const omitInbound = new Set(input.omitInboundTags ?? []);
+  const inbounds = clientInbounds.filter((ib) => !omitInbound.has(String(ib.tag)));
+
   const baseDoc: Record<string, unknown> = {
     log: { loglevel: "warning" },
     stats: {},
@@ -806,7 +811,7 @@ export function renderExitXraySidecarConfig(input: {
         },
       },
     },
-    inbounds: clientInbounds,
+    inbounds,
     outbounds: [
       { tag: "direct", protocol: "freedom" },
       { tag: "block", protocol: "blackhole" },

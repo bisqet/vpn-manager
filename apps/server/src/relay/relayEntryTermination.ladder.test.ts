@@ -35,5 +35,8 @@ describe("entry termination ladder forward tags", () => {
     const tags = entryForwardInboundTagsForPlan(DEFAULT_RATHOLE_SERVICES, plan);
     expect(tags).toContain("chain-dial-in");
     expect(tags.some((t) => t.startsWith("fwd-"))).toBe(true);
+    expect(tags).toContain("fwd-selfsteal");
+    expect(plan.passthroughServices).toContain("selfsteal");
+    expect(plan.terminatedServices).not.toContain("selfsteal");
   });
 });

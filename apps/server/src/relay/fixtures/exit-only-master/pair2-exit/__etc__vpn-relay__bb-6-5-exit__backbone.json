@@ -357,7 +357,7 @@
           "tier5-reverse-tunnel"
         ],
         "domain": [
-          "full:vpn-backbone-tier5-bb-1-2.internal"
+          "full:vpn-backbone-tier5-bb-6-5.internal"
         ],
         "balancerTag": "tier5-reverse-balancer"
       },

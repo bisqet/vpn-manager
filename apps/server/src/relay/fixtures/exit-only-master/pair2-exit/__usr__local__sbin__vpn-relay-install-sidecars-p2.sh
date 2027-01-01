@@ -24,7 +24,7 @@ else
   [ "$(sha256sum "/usr/local/bin/caddy" | awk '{print $1}')" = "d3491373b2d78e4eaa3f498b42852d399d404b0df3f274bbee66d62c12084be0" ] || { echo "checksum failed for caddy"; exit 1; }
 fi
 
-mkdir -p "/opt/vpn-manager/sidecars/p2/tuic" "/etc/vpn-relay/bb-1-2-exit"
+mkdir -p "/opt/vpn-manager/sidecars/p2/tuic" "/etc/vpn-relay/bb-6-5-exit"
 ensure_cert() {
   local cert="$1" key="$2" cn="$3"
   if [ -f "$cert" ] && [ -f "$key" ]; then return 0; fi
@@ -35,4 +35,4 @@ ensure_cert() {
   fi
 }
 ensure_cert "/opt/vpn-manager/sidecars/p2/tuic/tuic.crt" "/opt/vpn-manager/sidecars/p2/tuic/tuic.key" "relay-tuic"
-ensure_cert "/etc/vpn-relay/bb-1-2-exit/udp-tls.crt" "/etc/vpn-relay/bb-1-2-exit/udp-tls.key" "relay-udp-tls"
+ensure_cert "/etc/vpn-relay/bb-6-5-exit/udp-tls.crt" "/etc/vpn-relay/bb-6-5-exit/udp-tls.key" "relay-udp-tls"

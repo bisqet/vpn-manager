@@ -130,7 +130,7 @@ ufw_untagged_allow_present() {
     END { exit !found }
   '
 }
-  UFW_TAG='vpn-manager-bb-1-2-entry'
+  UFW_TAG='vpn-manager-bb-6-5-entry'
   DESIRED="tcp/32612"
   while :; do
     stale_num="$(ufw status numbered 2>/dev/null | awk -v tag="$UFW_TAG" -v desired=" $DESIRED " '

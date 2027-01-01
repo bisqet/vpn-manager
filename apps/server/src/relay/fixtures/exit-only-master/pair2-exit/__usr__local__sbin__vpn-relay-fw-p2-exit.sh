@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -e
-# vpn-manager: isolated exit backbone UFW (bb-1-2)
+# vpn-manager: isolated exit backbone UFW (bb-6-5)
 if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -qi '^Status: active'; then
 ufw_untagged_allow_present() {
   local port="$1" proto="$2"
@@ -29,7 +29,7 @@ ufw_untagged_allow_present() {
     END { exit !found }
   '
 }
-  UFW_TAG='vpn-manager-bb-1-2-exit'
+  UFW_TAG='vpn-manager-bb-6-5-exit'
   DESIRED="udp/25010 tcp/36987 tcp/28280 udp/40586"
   while :; do
     stale_num="$(ufw status numbered 2>/dev/null | awk -v tag="$UFW_TAG" -v desired=" $DESIRED " '

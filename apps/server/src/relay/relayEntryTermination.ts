@@ -12,12 +12,11 @@ export const TERMINATED_FORWARD_SERVICE_NAMES = [
   "tuic",
   "xreality",
   "vision",
-  "selfsteal",
   "yahoo",
 ] as const;
 
-/** Always L4-passthrough on the entry (Stage 1 exit enforcement). */
-export const PASSTHROUGH_FORWARD_SERVICE_NAMES = ["awg", "yahoo_slitok"] as const;
+/** Always L4-passthrough on the entry (exit decrypts / enforces). */
+export const PASSTHROUGH_FORWARD_SERVICE_NAMES = ["awg", "yahoo_slitok", "selfsteal"] as const;
 
 export type EntryTerminationPlan = {
   early: boolean;
@@ -38,7 +37,8 @@ function serviceRenderedOnEntry(
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
 ): boolean {
-  if (name === "h3" || name === "xreality" || name === "selfsteal") {
+  if (name === "selfsteal") return false;
+  if (name === "h3" || name === "xreality") {
     return shouldRenderExitXraySidecar(config, secrets);
   }
   if (name === "vision" || name === "yahoo") {
