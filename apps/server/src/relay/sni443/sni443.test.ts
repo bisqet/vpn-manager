@@ -28,11 +28,13 @@ import {
 } from "./renderStreamFront";
 import { buildRelayRenderContext } from "../relayRenderContext";
 import {
+  replaceLoopbackListensWithPublic443,
   rewriteNginxHttpsListensToBackend,
   restoreNginxHttpsListensFromManifest,
   stripNginxProxyProtocolRealIp,
 } from "./httpsListenMove";
 import { renderSubscriptionNginxVhost } from "../../panel/panelNginx";
+import { DEBIAN_STOCK_NGINX_DEFAULT_SITE } from "./debianStockDefaultSite";
 import { cloneVlessLinkToPort443 } from "./subscriptionLinks";
 import { relayPairConfigSchema } from "../types";
 import { allocatePortsForPair } from "../portAllocator";
@@ -388,6 +390,37 @@ describe("sni443Apply host script", () => {
     expect(script).toContain('rm -rf "$STREAM_DIR"');
   });
 
+  test("migrate check uses comment-aware public 443 helper not raw grep", () => {
+    const script = renderSni443HostApplyScript({
+      streamConf: "stream {}",
+      httpsBackendPort: 10_443,
+      disableFront: false,
+      websiteSnisForVerify: ["site.example.test"],
+      routesForVerify: [],
+      stamp: "unit",
+    });
+    expect(script).toContain("_sni443_public_http_443_ssl_remaining");
+    expect(script).not.toMatch(
+      /grep -rE 'listen\[\[:space:\]\]\+\(\\\[::\\\]:\)\?443/,
+    );
+    expect(script).toContain("_sni443_ss_nginx_listens_443");
+    expect(script).toContain("_sni443_tls_out=");
+    expect(script).not.toMatch(/openssl s_client[^\n]*\| grep -q/);
+  });
+
+  test("successful apply keeps newest backup tarball only", () => {
+    const script = renderSni443HostApplyScript({
+      streamConf: "stream {}",
+      httpsBackendPort: 10_443,
+      disableFront: false,
+      websiteSnisForVerify: [],
+      routesForVerify: [],
+      stamp: "unit",
+    });
+    expect(script).toMatch(/sni443-nginx-lifecycle:[\s\S]*_sni443_prune_old_backups/);
+    expect(script).not.toMatch(/sni443-nginx-lifecycle:[\s\S]*rm -f "\$BACKUP_TAR"/);
+  });
+
   test("rollback ensures nginx is running after failed restart", () => {
     const script = renderSni443HostApplyScript({
       streamConf: "stream {}",
@@ -418,6 +451,49 @@ describe("sni443Apply host script", () => {
 });
 
 describe("httpsListenMove", () => {
+  test("production legacy loopback ssl http2 survives modern re-render and disable", () => {
+    const backend = 10_443;
+    const legacyMigrated = `# vpn-manager subscription (production sni443)
+server {
+  set_real_ip_from 127.0.0.1;
+  set_real_ip_from ::1;
+  real_ip_header proxy_protocol;
+  listen 127.0.0.1:${backend} ssl http2 proxy_protocol;
+  listen [::1]:${backend} ssl http2 proxy_protocol;
+  listen 8443 ssl http2;
+  listen [::]:8443 ssl http2;
+  server_name sub.example.test;
+  ssl_certificate /etc/letsencrypt/live/sub.example.test/fullchain.pem;
+  ssl_certificate_key /etc/letsencrypt/live/sub.example.test/privkey.pem;
+  location ^~ /sub/ { proxy_pass http://127.0.0.1:3000/sub/; }
+}
+`;
+    const modernRendered = renderSubscriptionNginxVhost({
+      subHost: "sub.example.test",
+      appPort: 3000,
+      sslCertPath: "/etc/letsencrypt/live/sub.example.test/fullchain.pem",
+      sslKeyPath: "/etc/letsencrypt/live/sub.example.test/privkey.pem",
+      subscriptionBaseUrl: "https://sub.example.test",
+      listenSslStyle: "modern_http2_directive",
+      sni443Front: { enabled: true, backendPort: backend },
+    });
+    expect((modernRendered.match(/http2 on;/g) ?? []).length).toBe(1);
+    expect(modernRendered).toContain(`listen 127.0.0.1:${backend} ssl proxy_protocol;`);
+    expect(modernRendered).not.toMatch(new RegExp(`listen 127\\.0\\.0\\.1:${backend} ssl http2`));
+
+    for (const body of [modernRendered, legacyMigrated]) {
+      const disabled = replaceLoopbackListensWithPublic443(
+        stripNginxProxyProtocolRealIp(body),
+        backend,
+        "modern_http2_directive",
+      );
+      expect(disabled).toContain("listen 443 ssl;");
+      expect(disabled).toContain("listen [::]:443 ssl;");
+      expect((disabled.match(/http2 on;/g) ?? []).length).toBe(1);
+      expect(disabled).not.toContain(`127.0.0.1:${backend}`);
+    }
+  });
+
   test("modern vhost with sni443 front disables to single http2 on public listens", () => {
     const backend = 10_443;
     const deployed = renderSubscriptionNginxVhost({
@@ -503,6 +579,29 @@ describe("httpsListenMove", () => {
     expect(restored).toContain("listen [::]:443 ssl http2");
     expect(restored).not.toContain(`127.0.0.1:${backend}`);
     expect(restored).not.toContain("real_ip_header proxy_protocol");
+  });
+
+  test("Debian stock default site: commented 443 ssl listens are not migrated", () => {
+    const moved = rewriteNginxHttpsListensToBackend(DEBIAN_STOCK_NGINX_DEFAULT_SITE, 10_443);
+    expect(moved.changed).toBe(false);
+    expect(moved.content).toBe(DEBIAN_STOCK_NGINX_DEFAULT_SITE);
+    expect(moved.manifest).toHaveLength(0);
+  });
+
+  test("does not treat listen 4430 ssl as public :443", () => {
+    const src = `server {
+  listen 4430 ssl;
+}`;
+    const moved = rewriteNginxHttpsListensToBackend(src, 10_443);
+    expect(moved.changed).toBe(false);
+    expect(moved.content).toContain("listen 4430 ssl");
+  });
+
+  test("disable restores Debian default byte-identically after enable migrate skipped", () => {
+    const backend = 10_443;
+    const moved = rewriteNginxHttpsListensToBackend(DEBIAN_STOCK_NGINX_DEFAULT_SITE, backend);
+    const restored = restoreNginxHttpsListensFromManifest(moved.content, moved.manifest, backend);
+    expect(restored).toBe(DEBIAN_STOCK_NGINX_DEFAULT_SITE);
   });
 
   test("rewrites 443 listens and restores from manifest", () => {

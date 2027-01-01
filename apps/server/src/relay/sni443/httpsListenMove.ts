@@ -1,4 +1,5 @@
 import type { NginxListenSslStyle } from "../../nginx/vpnManagerNginx";
+import { matchListen443SslLine, nginxActiveLine } from "./nginxConfigActive";
 
 export type HttpsListenManifestEntry = {
   file: string;
@@ -21,7 +22,8 @@ export function parseHttpsMoveManifest(raw: string): HttpsListenManifestEntry[] 
     });
 }
 
-export const LISTEN_LINE_RE = /^(\s*)listen\s+(\[::\]:)?443\s+ssl([^;]*);(.*)$/;
+/** @deprecated prefer {@link matchListen443SslLine} on {@link nginxActiveLine} — does not ignore comments. */
+export const LISTEN_LINE_RE = /^(\s*)listen\s+(\[::\]:)?443(?!\d)\s+ssl([^;]*);(.*)$/;
 
 const LOOPBACK_LISTEN_RE =
   /^(\s*)listen\s+(127\.0\.0\.1|\[::1\]):(\d+)\s+ssl([^;]*);(.*)$/;
@@ -42,7 +44,7 @@ export function loopbackListenLine(
 }
 
 export function vhostUsesModernHttp2Directive(content: string): boolean {
-  return /^\s*http2\s+on\s*;/m.test(content);
+  return content.split("\n").some((line) => /^\s*http2\s+on\s*;/.test(nginxActiveLine(line)));
 }
 
 export function loopbackListenLineFromPublic(
@@ -51,7 +53,7 @@ export function loopbackListenLineFromPublic(
   withProxyProtocol: boolean,
   opts: { modernHttp2Directive?: boolean },
 ): string | null {
-  const m = LISTEN_LINE_RE.exec(originalLine.trim());
+  const m = matchListen443SslLine(nginxActiveLine(originalLine));
   if (!m) return null;
   const indent = m[1] ?? "";
   const v6 = Boolean(m[2]);
@@ -84,7 +86,7 @@ export function ensureSingleHttp2OnInServerBlock(block: string, indent = "  "): 
   const out: string[] = [];
   let sawHttp2On = false;
   for (const line of lines) {
-    if (/^\s*http2\s+on\s*;/.test(line)) {
+    if (/^\s*http2\s+on\s*;/.test(nginxActiveLine(line))) {
       if (!sawHttp2On) {
         out.push(`${indent}http2 on;`);
         sawHttp2On = true;
@@ -96,7 +98,8 @@ export function ensureSingleHttp2OnInServerBlock(block: string, indent = "  "): 
   if (!sawHttp2On && /listen\s+.*\bssl\b/.test(block)) {
     let insertAt = out.length;
     for (let i = out.length - 1; i >= 0; i--) {
-      if (LOOPBACK_LISTEN_RE.test(out[i]!) || LISTEN_LINE_RE.test(out[i]!)) {
+      const active = nginxActiveLine(out[i]!);
+      if (LOOPBACK_LISTEN_RE.test(active) || LISTEN_LINE_RE.test(active)) {
         insertAt = i + 1;
         break;
       }
@@ -116,7 +119,7 @@ export function replaceLoopbackListensWithPublic443(
   let firstLoopbackIndent = "  ";
   let removedLoopback = false;
   for (const line of lines) {
-    const m = LOOPBACK_LISTEN_RE.exec(line);
+    const m = LOOPBACK_LISTEN_RE.exec(nginxActiveLine(line));
     if (!m) {
       out.push(line);
       continue;
@@ -133,7 +136,6 @@ export function replaceLoopbackListensWithPublic443(
       out.push(v4, v6);
       removedLoopback = true;
     }
-    // drop duplicate loopback lines (v4 and v6)
   }
   if (!removedLoopback) {
     return content;
@@ -166,12 +168,13 @@ export function rewriteNginxHttpsListensToBackend(
   const lines = content.split("\n");
   const out: string[] = [];
   for (const line of lines) {
-    const m = LISTEN_LINE_RE.exec(line);
+    const active = nginxActiveLine(line);
+    const m = matchListen443SslLine(active);
     if (!m) {
       out.push(line);
       continue;
     }
-    if (line.includes(`127.0.0.1:${backendPort}`) || line.includes(`[::1]:${backendPort}`)) {
+    if (active.includes(`127.0.0.1:${backendPort}`) || active.includes(`[::1]:${backendPort}`)) {
       out.push(line);
       continue;
     }
@@ -203,7 +206,7 @@ export function stripNginxProxyProtocolRealIp(content: string): string {
   return content
     .split("\n")
     .filter((line) => {
-      const s = line.trim();
+      const s = nginxActiveLine(line).trim();
       if (drop.has(s)) return false;
       if (s.startsWith("set_real_ip_from ") && s.endsWith(";")) return false;
       return s !== "real_ip_header proxy_protocol;";
@@ -225,5 +228,5 @@ export function hasLoopbackSslListen(content: string, backendPort: number): bool
     `^\\s*listen\\s+(127\\.0\\.0\\.1|\\[::1\\]):${backendPort}\\s+ssl`,
     "m",
   );
-  return re.test(content);
+  return content.split("\n").some((line) => re.test(nginxActiveLine(line)));
 }

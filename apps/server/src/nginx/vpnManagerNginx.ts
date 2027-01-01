@@ -1,4 +1,5 @@
 import type { LocalExecFn } from "../vpn/mgmtTunnelPortalApply";
+import { nginxActiveLine } from "../relay/sni443/nginxConfigActive";
 
 export const VPN_MANAGER_NGINX_BACKUP_ROOT = "/var/backups/vpn-manager/nginx";
 export const VPN_MANAGER_NGINX_LOCK_PATH = "/run/vpn-manager/nginx-apply.lock";
@@ -27,14 +28,7 @@ export function encodeNginxBackupBasename(logicalPath: string): string {
 
 /** Strip `#` comments (naive; sufficient for listen discovery). */
 export function stripNginxHashComments(text: string): string {
-  return text
-    .split("\n")
-    .map((line) => {
-      const idx = line.indexOf("#");
-      if (idx < 0) return line;
-      return line.slice(0, idx);
-    })
-    .join("\n");
+  return text.split("\n").map(nginxActiveLine).join("\n");
 }
 
 export function listenSpecHasHttpsPort(spec: string): boolean {
@@ -47,11 +41,10 @@ export function listenSpecHasHttpsPort(spec: string): boolean {
 }
 
 export function serverBlockListensOnHttpsPort(block: string): boolean {
-  const stripped = stripNginxHashComments(block);
-  const listenRe = /\blisten\s+([^;]+);/gm;
-  let match: RegExpExecArray | null;
-  while ((match = listenRe.exec(stripped)) !== null) {
-    if (listenSpecHasHttpsPort(match[1])) return true;
+  for (const line of block.split("\n")) {
+    const active = nginxActiveLine(line);
+    const match = /\blisten\s+([^;]+);/.exec(active);
+    if (match && listenSpecHasHttpsPort(match[1])) return true;
   }
   return false;
 }

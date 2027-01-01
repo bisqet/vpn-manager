@@ -168,6 +168,44 @@ describe.skipIf(!nginxAvailable)("panel nginx vhost syntax (real nginx -t)", () 
   });
 
   it.skipIf(!isModernHttp2)(
+    "production legacy loopback then modern re-render disables with nginx -t",
+    async () => {
+      const backend = 10_443;
+      const legacyMigrated = renderSubscriptionNginxVhost({
+        subHost: "sub.example.test",
+        appPort: 3000,
+        sslCertPath: "__CERT__",
+        sslKeyPath: "__KEY__",
+        subscriptionBaseUrl: "https://sub.example.test",
+        listenSslStyle: "legacy_http2_on_listen",
+        sni443Front: { enabled: true, backendPort: backend },
+      }).replace(
+        `listen 127.0.0.1:${backend} ssl proxy_protocol;`,
+        `listen 127.0.0.1:${backend} ssl http2 proxy_protocol;`,
+      );
+      const modernRendered = renderSubscriptionNginxVhost({
+        subHost: "sub.example.test",
+        appPort: 3000,
+        sslCertPath: "__CERT__",
+        sslKeyPath: "__KEY__",
+        subscriptionBaseUrl: "https://sub.example.test",
+        listenSslStyle: "modern_http2_directive",
+        sni443Front: { enabled: true, backendPort: backend },
+      });
+      for (const body of [modernRendered, legacyMigrated]) {
+        const disabled = replaceLoopbackListensWithPublic443(
+          stripNginxProxyProtocolRealIp(body),
+          backend,
+          "modern_http2_directive",
+        );
+        const { root, confPath } = await setupConfRoot(disabled);
+        roots.push(root);
+        nginxSyntaxOk(confPath);
+      }
+    },
+  );
+
+  it.skipIf(!isModernHttp2)(
     "modern subscription with sni443 front disables to public 443 and passes nginx -t",
     async () => {
       const backend = 10_443;
