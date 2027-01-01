@@ -310,6 +310,7 @@ code=\${code:-000}
 if [ -z "$code" ] || [ "$code" = "000" ]; then
   verify_fail "verify failed: HTTPS probe for route \${${v}} failed (curl error or no response)"
 fi
+sleep 2
 ${okVar}=0
 for _sni443_route_try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
   while IFS= read -r _sni443_line; do
@@ -434,7 +435,7 @@ ${websitePostChecks(input.websiteSnisForVerify)}
   const port443Check = !input.disableFront
     ? `
 _sni443_assert_stream_holds_443() {
-  printf '%s\\n' "$NGINX_T_DUMP" | grep -qE 'listen[[:space:]]+(\\[::\\]:)?443[[:space:];]' || verify_fail "stream front missing listen :443 in nginx -T"
+  printf '%s\\n' "$NGINX_T_DUMP" | grep -A500 'vpn-manager sni443 stream front' | grep -qE 'listen[[:space:]]+(\\[::\\]:)?443[[:space:];]' || verify_fail "stream front missing listen :443 in nginx -T"
   ss -ltnp 'sport = :443' 2>/dev/null | grep -q nginx || verify_fail "nginx not listening on tcp :443 (stream front)"
 }
 _sni443_assert_stream_holds_443
@@ -568,13 +569,11 @@ if ! nginx -t 2> /tmp/vpn-manager-sni443-nginx-t.err; then
 fi
 if [ "${input.disableFront ? "1" : "0"}" = "0" ]; then
   mkdir -p "$(dirname "$STREAM_LOG")"
-  if [ ! -e "$STREAM_LOG" ]; then
-    if ! install -o www-data -g adm -m 640 /dev/null "$STREAM_LOG" 2>/dev/null; then
-      touch "$STREAM_LOG"
-      chown www-data:adm "$STREAM_LOG" 2>/dev/null || true
-      chmod 640 "$STREAM_LOG" 2>/dev/null || true
-    fi
+  if ! install -o www-data -g adm -m 640 /dev/null "$STREAM_LOG" 2>/dev/null; then
+    touch "$STREAM_LOG"
   fi
+  chown www-data:adm "$STREAM_LOG" 2>/dev/null || true
+  chmod 640 "$STREAM_LOG" 2>/dev/null || true
   cat > ${logrotateConf} <<'VPN_MANAGER_SNI443_LOGROTATE_EOF'
 ${SNI443_LOG_PATH} {
   daily

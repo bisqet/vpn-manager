@@ -137,7 +137,6 @@ if pgrep -x nginx >/dev/null 2>&1; then
 else
   nginx
 fi
-touch /var/log/nginx/vpn-manager-sni443.log 2>/dev/null || true
 ${shaSumScript()} > /tmp/sni443-pre-enable.sha
 `);
   if (prep.code !== 0) {
