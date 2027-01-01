@@ -45,12 +45,30 @@ async function hy2ProofOnce(token: string, obfs: string, server: string): Promis
   return code === 0;
 }
 
-async function restartHy2ForPair(pairId: number): Promise<void> {
+async function syncIsolatedHy2ToLegacyE2e(pairId: number): Promise<boolean> {
   const pairNs = pairNamespace(pairId);
   const isolated = `/opt/vpn-manager/sidecars/${pairNs}/hy2/config.yaml`;
+  const isolatedDir = `/opt/vpn-manager/sidecars/${pairNs}/hy2`;
   const hasIsolated = (await dockerExec(`test -f '${isolated}'`)).code === 0;
-  const unit = hasIsolated ? `test-hy2-${pairNs}.service` : "test-hy2.service";
+  if (!hasIsolated) return false;
+  // Docker rathole fixtures still forward to legacy :443 HY2; mirror isolated subscriber auth there.
+  await dockerExec(`
+set -euo pipefail
+mkdir -p /opt/vpn-manager/test-hy2
+for f in tls.crt tls.key; do
+  if [ -f '${isolatedDir}/'"'$f'"' ]; then cp -f '${isolatedDir}/'"'$f'"' "/opt/vpn-manager/test-hy2/$f"; fi
+done
+cp -f '${isolated}' /opt/vpn-manager/test-hy2/config.yaml
+sed -i 's|${isolatedDir}/|/opt/vpn-manager/test-hy2/|g' /opt/vpn-manager/test-hy2/config.yaml
+grep -q '^listen:' /opt/vpn-manager/test-hy2/config.yaml && sed -i 's/^listen: .*/listen: :443/' /opt/vpn-manager/test-hy2/config.yaml
+`);
+  return true;
+}
+
+async function restartHy2ForPair(pairId: number): Promise<void> {
+  await syncIsolatedHy2ToLegacyE2e(pairId);
   await dockerExec("pkill -f 'hysteria server' || true");
+  const unit = "test-hy2.service";
   const r = await dockerExec(`/docker/e2e-restart-sidecar-unit.sh ${unit}`);
   if (r.code !== 0) throw new Error(`hy2 restart failed: ${r.stderr || r.stdout}`);
 }
