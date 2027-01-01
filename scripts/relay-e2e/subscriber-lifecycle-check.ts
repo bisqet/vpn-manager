@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { loadEnv } from "../../apps/server/src/env";
 import { pairNamespace } from "../../apps/server/src/relay/isolation";
 import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
+import type { RelaySubscriberMutation } from "../../apps/server/src/relay/relaySubscriberDesired";
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
 import { openE2eDatabase } from "./e2eDb";
 
@@ -82,6 +83,24 @@ grep -q '^listen:' /opt/vpn-manager/test-hy2/config.yaml && sed -i 's/^listen: .
   return true;
 }
 
+async function applySubscriberMutationAndRestartHy2(
+  pairId: number,
+  mutation: RelaySubscriberMutation,
+): Promise<void> {
+  const env = loadEnv();
+  const db = openE2eDatabase(join(ROOT, "scripts/relay-e2e/.tmp/e2e-api.db"), env.masterKey);
+  await applyRelayPair({
+    db,
+    masterKey: env.masterKey,
+    relayPairId: pairId,
+    sshExec: buildSshExecUsingSpawn(),
+    subscriberApply: { mutation },
+  });
+  db.close();
+  await dockerExec("/docker/e2e-relay-activate.sh exit");
+  await restartHy2ForPair(pairId);
+}
+
 async function restartHy2ForPair(pairId: number): Promise<void> {
   await syncIsolatedHy2ToLegacyE2e(pairId);
   await dockerExec("pkill -f 'hysteria server' || true");
@@ -149,20 +168,7 @@ async function main() {
   });
   if (!add.res.ok) throw new Error(`add subscriber: ${add.text}`);
   const addedId = (add.json as { id: number }).id;
-
-  const env = loadEnv();
-  const db = openE2eDatabase(join(ROOT, "scripts/relay-e2e/.tmp/e2e-api.db"), env.masterKey);
-  await applyRelayPair({
-    db,
-    masterKey: env.masterKey,
-    relayPairId: state.pairId,
-    sshExec: buildSshExecUsingSpawn(),
-    subscriberApply: { mutation: { kind: "add", subId: addedId } },
-  });
-  db.close();
-
-  await dockerExec("/docker/e2e-relay-activate.sh exit");
-  await restartHy2ForPair(state.pairId);
+  await applySubscriberMutationAndRestartHy2(state.pairId, { kind: "add", subId: addedId });
   const tokenPresent = await dockerExec(
     `grep -qF '${addToken}' /opt/vpn-manager/test-hy2/config.yaml || grep -qF '${addToken}' /opt/vpn-manager/sidecars/${pairNamespace(state.pairId)}/hy2/config.yaml`,
   );
@@ -187,7 +193,11 @@ async function main() {
   if (!rotate.res.ok) throw new Error(`rotate: ${rotate.text}`);
   const newToken = (rotate.json as { token: string }).token;
 
-  await restartHy2ForPair(state.pairId);
+  await applySubscriberMutationAndRestartHy2(state.pairId, {
+    kind: "rotate",
+    subId: added.id,
+    previousToken: addToken,
+  });
   if (await hy2ProofViaEntry(addToken, obfs)) throw new Error("old token still works after rotate");
   if (!(await hy2ProofViaEntry(newToken, obfs))) throw new Error("rotated token hy2 proof failed");
   if (!(await hy2ProofViaEntry(state.token, obfs))) throw new Error("original subscriber lost access after rotate");
@@ -195,7 +205,12 @@ async function main() {
   const del = await api(`/relay-pairs/${state.pairId}/subscribers/${added.id}`, { method: "DELETE" });
   if (!del.res.ok) throw new Error(`delete: ${del.text}`);
 
-  await restartHy2ForPair(state.pairId);
+  await applySubscriberMutationAndRestartHy2(state.pairId, {
+    kind: "remove",
+    subId: added.id,
+    token: newToken,
+    displayName: "Lifecycle-Add",
+  });
   if (await hy2ProofViaEntry(newToken, obfs)) throw new Error("deleted subscriber token still works");
   if (!(await hy2ProofViaEntry(state.token, obfs))) throw new Error("original subscriber lost access after delete");
 
