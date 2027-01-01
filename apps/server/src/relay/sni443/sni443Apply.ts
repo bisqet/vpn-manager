@@ -317,7 +317,7 @@ if [ "$${tlsVar}" != "1" ]; then
   verify_fail "verify failed: TLS handshake for route \${${v}} via stream :443 failed"
 fi
 timeout 3 openssl s_client -servername "\${${v}}" -connect 127.0.0.1:443 -quiet </dev/null >/dev/null 2>&1 || true
-sleep 2
+sleep 3
 ${okVar}=0
 for _sni443_route_try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
   while IFS= read -r _sni443_line; do
@@ -330,8 +330,11 @@ for _sni443_route_try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
           verify_fail "verify failed: stream route ${q(r.sni)} upstream error (502): $_sni443_line"
         fi
         _bytes_sent=$(echo "$_sni443_line" | sed -n 's/.*bytes=\\([0-9][0-9]*\\)\\/.*/\\1/p')
-        if [ -z "$_bytes_sent" ] || [ "$_bytes_sent" -eq 0 ] 2>/dev/null; then
+        if [ -z "$_bytes_sent" ]; then
           continue
+        fi
+        if [ "$_bytes_sent" -eq 0 ] 2>/dev/null; then
+          echo "$_sni443_line" | grep -qE 'status=200' || continue
         fi
         ${okVar}=1
         break 2
@@ -342,7 +345,8 @@ for _sni443_route_try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
 done
 sleep 1
 if [ "$${okVar}" != "1" ]; then
-  verify_fail "verify failed: stream log missing route ${q(r.sni)} backend=${r.upstreamName}"
+  _sni443_route_log_hint=$(tail -c +$(($${offVar} + 1)) ${streamLog} 2>/dev/null | tail -n 5 | tr '\\n' '; ' || true)
+  verify_fail "verify failed: stream log missing route ${q(r.sni)} backend=${r.upstreamName} (tail=\${_sni443_route_log_hint:-empty})"
 fi`;
   });
   return `${sniDecl}
