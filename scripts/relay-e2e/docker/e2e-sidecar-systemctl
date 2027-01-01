@@ -17,22 +17,22 @@ next_unit_arg() {
 is_active_unit() {
   local unit="$1"
   case "$unit" in
-    test-hy2.service) pgrep -f "hysteria server -c /opt/vpn-manager/test-hy2" >/dev/null ;;
-    test-hy2-b.service) pgrep -f "hysteria server -c /opt/vpn-manager/test-hy2-b" >/dev/null ;;
-    test-tuic.service) pgrep -f "sing-box run -c /opt/vpn-manager/test-tuic" >/dev/null ;;
+    test-hy2.service) pgrep -f "/opt/vpn-manager/test-hy2/config.yaml" >/dev/null ;;
+    test-hy2-b.service) pgrep -f "/opt/vpn-manager/test-hy2-b/config.yaml" >/dev/null ;;
+    test-tuic.service) pgrep -f "/opt/vpn-manager/test-tuic/config.json" >/dev/null ;;
     test-vless-vision.service) pgrep -f "sing-box run -c /opt/vpn-manager/test-vless-vision" >/dev/null ;;
     test-selfsteal-caddy.service) pgrep -f "/opt/vpn-manager/test-selfsteal/Caddyfile" >/dev/null ;;
     test-hy2-p*.service)
       local pair_ns="${unit#test-hy2-}"; pair_ns="${pair_ns%.service}"
-      pgrep -f "hysteria server -c /opt/vpn-manager/sidecars/${pair_ns}/hy2" >/dev/null
+      pgrep -f "/opt/vpn-manager/sidecars/${pair_ns}/hy2/config.yaml" >/dev/null
       ;;
     test-tuic-p*.service)
       local pair_ns="${unit#test-tuic-}"; pair_ns="${pair_ns%.service}"
-      pgrep -f "sing-box run -c /opt/vpn-manager/sidecars/${pair_ns}/tuic" >/dev/null
+      pgrep -f "/opt/vpn-manager/sidecars/${pair_ns}/tuic/config.json" >/dev/null
       ;;
     test-hy2-b-p*.service)
       local pair_ns="${unit#test-hy2-b-}"; pair_ns="${pair_ns%.service}"
-      pgrep -f "hysteria server -c /opt/vpn-manager/sidecars/${pair_ns}/hy2-b" >/dev/null
+      pgrep -f "/opt/vpn-manager/sidecars/${pair_ns}/hy2-b/config.yaml" >/dev/null
       ;;
     test-vless-vision-p*.service)
       local pair_ns="${unit#test-vless-vision-}"; pair_ns="${pair_ns%.service}"
