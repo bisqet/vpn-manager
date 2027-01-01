@@ -109,7 +109,10 @@ export function buildRelayRollbackScript(
   const units =
     dockerE2e && side === "entry"
       ? `# docker e2e: restore files only (stack left to proof harness)\n`
-      : `${stampClear}${buildRestartUnitsShell(restarted, { daemonReload: false, skipMissingUnits: true })}`;
+      : `${stampClear}${buildRestartUnitsShell(restarted, {
+          daemonReload: false,
+          skipMissingUnits: !(dockerE2e && side === "exit"),
+        })}`;
   const unitNames =
     side === "entry"
       ? renderCtx
