@@ -490,6 +490,15 @@ sni443_dump_verify_diagnostics() {
   tail -n 20 "$STREAM_LOG" 2>&1 >&2 || true
   echo "=== end sni443 diagnostics ===" >&2
 }
+_sni443_backup_had_stream() {
+  tar -tzf "$BACKUP_TAR" 2>/dev/null | grep -q 'etc/nginx/vpn-manager-sni443/stream.conf'
+}
+_sni443_discard_partial_enable() {
+  if ! _sni443_backup_had_stream; then
+    rm -rf "$STREAM_DIR"
+    sed -i '\\#${includeMarkerEsc}#d' /etc/nginx/nginx.conf 2>/dev/null || true
+  fi
+}
 restore_backup() {
   tar -xzf "$BACKUP_TAR" -C /
   _sni443_nginx_reload || true
@@ -498,14 +507,14 @@ verify_fail() {
   echo "$*" >&2
   sni443_dump_verify_diagnostics
   restore_backup
-  rm -rf "$STREAM_DIR"
+  _sni443_discard_partial_enable
   trap - ERR
   exit 1
 }
 on_apply_err() {
   echo "sni443 host apply failed (line $LINENO): \${BASH_COMMAND}" >&2
   restore_backup
-  rm -rf "$STREAM_DIR"
+  _sni443_discard_partial_enable
 }
 trap on_apply_err ERR
 if ! grep -rq ngx_stream_module /etc/nginx/modules-enabled /etc/nginx/nginx.conf 2>/dev/null; then
