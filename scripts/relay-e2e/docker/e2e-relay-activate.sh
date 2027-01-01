@@ -138,8 +138,10 @@ if [ "$ROLE" = exit ]; then
   shopt -u nullglob
   if [ "${isolated_hy2}" = 0 ]; then
     /usr/local/sbin/vpn-relay-reload-sidecars.sh 2>/dev/null || true
-    hysteria server -c /opt/vpn-manager/test-hy2/config.yaml >>/tmp/hy2.log 2>&1 &
-    echo "started legacy hy2 pid=$!"
+    if ! ss -ulnp 2>/dev/null | grep -qE ':443\s'; then
+      hysteria server -c /opt/vpn-manager/test-hy2/config.yaml >>/tmp/hy2.log 2>&1 &
+      echo "started legacy hy2 pid=$!"
+    fi
     for _ in $(seq 1 45); do
       ss -ulnp 2>/dev/null | grep -qE ':443\s' && break
       sleep 1

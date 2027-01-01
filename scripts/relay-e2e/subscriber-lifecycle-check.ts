@@ -114,6 +114,11 @@ async function applySubscriberMutation(pairId: number, mutation: RelaySubscriber
   if (hy2After === hy2Before) {
     throw new Error(`subscriber apply did not restart hy2 (${await hy2SystemdUnit(pairId)})`);
   }
+  const cfg = await hy2ConfigPathForPair(pairId);
+  const proc = await dockerExec(`pgrep -af '${cfg}'`);
+  if (proc.code !== 0 || !proc.stdout.includes(cfg)) {
+    throw new Error(`no running hysteria for ${cfg} after subscriber apply`);
+  }
 }
 
 async function hy2ProofViaEntry(token: string, obfs: string): Promise<boolean> {

@@ -8,6 +8,10 @@ kill_() { pkill -f "$1" 2>/dev/null || true; }
 
 restart_hy2_cfg() {
   local cfg="$1"
+  local listen_port=""
+  if [ -f "$cfg" ]; then
+    listen_port=$(awk '/^listen:/{ sub(/^listen:[[:space:]]*:?/, ""); print; exit }' "$cfg")
+  fi
   kill_ "hysteria server -c ${cfg%/*}"
   kill_ "$cfg"
   sleep 0.5
@@ -16,12 +20,24 @@ restart_hy2_cfg() {
     pgrep -f "$cfg" >/dev/null || break
     sleep 0.2
   done
+  if [ -n "$listen_port" ] && command -v fuser >/dev/null 2>&1; then
+    fuser -k "${listen_port}/udp" 2>/dev/null || true
+    for _try in $(seq 1 15); do
+      ss -lunH 2>/dev/null | grep -qE ":${listen_port}([[:space:]]|$)" || break
+      sleep 0.2
+    done
+  fi
   if [ ! -f "$cfg" ]; then return 0; fi
   hysteria server -c "$cfg" >>/tmp/hy2.log 2>&1 &
   for _try in $(seq 1 30); do
-    pgrep -f "$cfg" >/dev/null && break
+    pgrep -f "$cfg" >/dev/null || { sleep 0.2; continue; }
+    if [ -z "$listen_port" ]; then return 0; fi
+    if ss -lunH 2>/dev/null | grep -qE ":${listen_port}([[:space:]]|$)"; then return 0; fi
     sleep 0.2
   done
+  echo "hy2 restart failed to bind UDP :${listen_port:-?} for $cfg" >&2
+  tail -20 /tmp/hy2.log 2>/dev/null >&2 || true
+  return 1
 }
 
 ensure_tuic_tls_in_dir() {

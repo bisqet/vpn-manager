@@ -361,7 +361,7 @@ export async function applyPairExitSidecarReload(opts: {
         configSha256,
         unitStampPath: unitRuntimeStampPath(undefined, legacyUnit),
         unitFingerprint: configSha256,
-        listen: undefined,
+        listen: listenChecksForSidecarConfig(legacyHy2Path, legacyContent),
       });
     }
   }
