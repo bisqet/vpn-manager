@@ -64,7 +64,7 @@ export async function ensureSni443ForPairApply(
       : undefined;
   const reservedWebsiteNames = new Set<string>();
   if (args.sshExec && args.masterKey) {
-    const profile = args.db
+    const profile = db
       .query<
         {
           host: string;
@@ -81,7 +81,7 @@ export async function ensureSni443ForPairApply(
       .get(args.entryProfileId);
     if (profile?.ssh_password_ciphertext && profile.ssh_password_nonce) {
       try {
-        const endpoint = await resolveProfileSshEndpoint(args.db, args.entryProfileId, {
+        const endpoint = await resolveProfileSshEndpoint(db, args.entryProfileId, {
           host: profile.host,
           port: profile.ssh_port,
         });
@@ -261,10 +261,11 @@ export async function reconcileEntryHostSni443Front(opts: {
     const script = renderSni443HostApplyScript({
       streamConf,
       httpsBackendPort: backendPort,
-      firstEnable: shouldEnable && !front?.enabled,
       disableFront: !shouldEnable,
       websiteSnisForVerify: websiteForFront.slice(0, 3),
-      allocatedSnisForVerify: routes.map((r) => r.sni),
+      routesForVerify: shouldEnable
+        ? routes.map((r) => ({ sni: r.sni, upstreamName: r.upstreamName }))
+        : [],
       localBackendPortsForVerify,
       stamp: opts.stamp,
     });

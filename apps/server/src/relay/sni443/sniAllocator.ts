@@ -1,4 +1,3 @@
-import { randomInt } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import { isIsolatedRelayPair } from "../isolatedRelay";
 import {
@@ -59,12 +58,6 @@ export function protocolsForSni443(config: RelayPairConfig): Sni443TcpProtocol[]
     );
   }
   return [...SNI443_ALL_TCP_PROTOCOLS];
-}
-
-function pickRandomPoolSni(free: string[]): string {
-  if (free.length === 0) throw new Error("SNI443 pool exhausted for this entry host");
-  const idx = randomInt(free.length);
-  return free[idx]!;
 }
 
 function reserveWebsiteName(
@@ -203,6 +196,12 @@ export async function ensureSni443Allocations(
       }
       if (isSniTakenOnEntry(db, args.entryProfileId, sni, args.pairId)) {
         throw new Error(`sni443 override ${sni} already allocated on this entry host`);
+      }
+      if (args.probeDestReachable) {
+        const overrideOk = await args.probeDestReachable(sni);
+        if (!overrideOk) {
+          throw new Error(`sni443 override ${sni} failed dest probe`);
+        }
       }
       allocated[purpose] = sni;
       usedOnHost.add(sni);

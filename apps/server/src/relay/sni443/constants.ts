@@ -2,6 +2,8 @@ export const SNI443_STREAM_DIR = "/etc/nginx/vpn-manager-sni443";
 export const SNI443_STREAM_CONF = `${SNI443_STREAM_DIR}/stream.conf`;
 export const SNI443_HTTPS_MANIFEST = `${SNI443_STREAM_DIR}/https-move.manifest`;
 export const SNI443_HTTPS_REALIP_MANIFEST = `${SNI443_STREAM_DIR}/https-realip.manifest`;
+export const SNI443_HTTPS_SHA256_MANIFEST = `${SNI443_STREAM_DIR}/https-migrate-sha256.manifest`;
+export const SNI443_LOGROTATE_CONF = "/etc/logrotate.d/vpn-manager-sni443";
 export const SNI443_NGINX_INCLUDE_MARKER = "vpn-manager-sni443/stream.conf";
 export const SNI443_DEFAULT_HTTPS_BACKEND_PORT = 10_443;
 /** Loopback port for a stream hop that adds PROXY protocol toward {@link SNI443_DEFAULT_HTTPS_BACKEND_PORT}. */

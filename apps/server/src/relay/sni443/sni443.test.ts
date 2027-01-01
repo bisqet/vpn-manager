@@ -24,6 +24,7 @@ import { rewriteNginxHttpsListensToBackend, restoreNginxHttpsListensFromManifest
 import { cloneVlessLinkToPort443 } from "./subscriptionLinks";
 import { relayPairConfigSchema } from "../types";
 import { allocatePortsForPair } from "../portAllocator";
+import { renderSni443HostApplyScript } from "./sni443Apply";
 
 describe("sni443 allocator", () => {
   test("xreality is allocated before yahoo in pool order", () => {
@@ -275,6 +276,24 @@ describe("renderStreamFront", () => {
     expect(conf).toContain("server 127.0.0.1:39592");
     expect(conf).toContain("proxy_protocol off");
     expect(conf).not.toContain("proxy_protocol $sni443_send_proxy");
+  });
+});
+
+describe("sni443Apply host script", () => {
+  test("HTTPS verify uses shell SNI vars not quoted literals", () => {
+    const script = renderSni443HostApplyScript({
+      streamConf: "stream {}",
+      httpsBackendPort: 10_443,
+      disableFront: false,
+      websiteSnisForVerify: ["site.example.test"],
+      routesForVerify: [{ sni: "www.samsung.com", upstreamName: "p2_vision" }],
+      stamp: "unit",
+    });
+    expect(script).toContain('"https://${SNI443_VERIFY_0}/"');
+    expect(script).not.toMatch(/https:\/\/'/);
+    expect(script).toContain("SNI443_ROUTE_LOG_OFF_0");
+    expect(script).toContain("backend=p2_vision");
+    expect(script).toContain('rm -rf "$STREAM_DIR"');
   });
 });
 

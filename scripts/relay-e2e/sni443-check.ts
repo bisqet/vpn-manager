@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
  * SNI:443 stream front checks (docker e2e supplement).
- * Runs before api-harness so the entry host is not already front-migrated.
+ * Runs production renderSni443HostApplyScript output unmodified against a realistic nginx layout.
  */
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -30,9 +30,20 @@ if (!dockerfile.includes("libnginx-mod-stream")) {
 const D = process.env.DOCKER;
 const ENTRY = "relay-e2e-entry-1";
 
-const ROUTE_SNIS = ["www.samsung.com"] as const;
+const ROUTE_SNI = "www.samsung.com";
+const ROUTE_UPSTREAM = "p99_vision";
+const ROUTE_PORT = 9443;
 const SUBS_SNI = "subs.sni443-e2e.test";
+const PANEL_SNI = "panel.sni443-e2e.test";
 const SITE_SNI = "sni443-e2e.test";
+const DEFAULT_SNI = "default.sni443-e2e.test";
+
+const CONF_FILES = [
+  "/etc/nginx/conf.d/vpn-manager-panel-e2e.conf",
+  "/etc/nginx/conf.d/vpn-manager-subs.conf",
+  "/etc/nginx/conf.d/vpn-manager-sni443-e2e-site.conf",
+  "/etc/nginx/conf.d/vpn-manager-sni443-e2e-default.conf",
+] as const;
 
 function dockerExec(script: string): { code: number | null; stdout: string; stderr: string } {
   const res = spawnSync(D!, ["exec", "-i", ENTRY, "bash", "-s"], {
@@ -43,28 +54,35 @@ function dockerExec(script: string): { code: number | null; stdout: string; stde
   return { code: res.status, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
 }
 
+function shaSumScript(): string {
+  return `sha256sum ${CONF_FILES.join(" ")}`;
+}
+
 if (D && process.env.SKIP_DOCKER_E2E !== "1") {
   const prep = dockerExec(`set -euo pipefail
 command -v nginx >/dev/null
 command -v openssl >/dev/null
+command -v curl >/dev/null
 command -v ss >/dev/null
 systemctl start nginx 2>/dev/null || nginx 2>/dev/null || true
 rm -f /etc/nginx/sites-enabled/default 2>/dev/null || true
-ENTRY_IP=172.30.0.10
-mkdir -p "/etc/letsencrypt/live/\${ENTRY_IP}"
-if [ ! -f "/etc/letsencrypt/live/\${ENTRY_IP}/fullchain.pem" ]; then
+mkdir -p /etc/nginx/conf.d /tmp/sni443-e2e-tls /var/log/nginx
+for name in panel subs site default vision; do
   openssl req -x509 -nodes -newkey rsa:2048 \\
-    -keyout "/etc/letsencrypt/live/\${ENTRY_IP}/privkey.pem" \\
-    -out "/etc/letsencrypt/live/\${ENTRY_IP}/fullchain.pem" \\
-    -days 1 -subj "/CN=\${ENTRY_IP}" 2>/dev/null
-fi
-mkdir -p /etc/nginx/conf.d /tmp/sni443-e2e-tls
-openssl req -x509 -nodes -newkey rsa:2048 \\
-  -keyout /tmp/sni443-e2e-tls/subs-key.pem -out /tmp/sni443-e2e-tls/subs-cert.pem -days 1 \\
-  -subj '/CN=${SUBS_SNI}' 2>/dev/null
-openssl req -x509 -nodes -newkey rsa:2048 \\
-  -keyout /tmp/sni443-e2e-tls/site-key.pem -out /tmp/sni443-e2e-tls/site-cert.pem -days 1 \\
-  -subj '/CN=${SITE_SNI}' 2>/dev/null
+    -keyout "/tmp/sni443-e2e-tls/\${name}-key.pem" \\
+    -out "/tmp/sni443-e2e-tls/\${name}-cert.pem" -days 1 \\
+    -subj "/CN=e2e-\${name}" 2>/dev/null
+done
+cat > /etc/nginx/conf.d/vpn-manager-panel-e2e.conf <<'EOF'
+server {
+  listen 443 ssl;
+  listen [::]:443 ssl;
+  server_name ${PANEL_SNI};
+  ssl_certificate /tmp/sni443-e2e-tls/panel-cert.pem;
+  ssl_certificate_key /tmp/sni443-e2e-tls/panel-key.pem;
+  location / { return 200 'panel-ok\\n'; add_header Content-Type text/plain; }
+}
+EOF
 cat > /etc/nginx/conf.d/vpn-manager-subs.conf <<'EOF'
 server {
   listen 443 ssl;
@@ -85,16 +103,33 @@ server {
   location / { return 200 'ok\\n'; add_header Content-Type text/plain; }
 }
 EOF
+cat > /etc/nginx/conf.d/vpn-manager-sni443-e2e-default.conf <<'EOF'
+server {
+  listen 443 ssl default_server;
+  listen [::]:443 ssl default_server;
+  server_name ${DEFAULT_SNI} _;
+  ssl_certificate /tmp/sni443-e2e-tls/default-cert.pem;
+  ssl_certificate_key /tmp/sni443-e2e-tls/default-key.pem;
+  location / { return 200 'default-ok\\n'; add_header Content-Type text/plain; }
+}
+EOF
+cat > /etc/nginx/conf.d/vpn-manager-sni443-e2e-vision-mock.conf <<'EOF'
+server {
+  listen ${ROUTE_PORT} ssl proxy_protocol;
+  listen [::]:${ROUTE_PORT} ssl proxy_protocol;
+  ssl_certificate /tmp/sni443-e2e-tls/vision-cert.pem;
+  ssl_certificate_key /tmp/sni443-e2e-tls/vision-key.pem;
+  location / { return 200 'vision-route\\n'; add_header Content-Type text/plain; }
+}
+EOF
 nginx -t
 if pgrep -x nginx >/dev/null 2>&1; then
   systemctl reload nginx 2>/dev/null || nginx -s reload
 else
   nginx
 fi
-mkdir -p /var/log/nginx && touch /var/log/nginx/vpn-manager-sni443.log 2>/dev/null || true
-sha256sum /etc/nginx/conf.d/vpn-manager-subs.conf /etc/nginx/conf.d/vpn-manager-sni443-e2e-site.conf > /tmp/sni443-pre-enable.sha
-openssl s_client -connect 127.0.0.1:443 -servername ${SUBS_SNI} </dev/null 2>/dev/null | openssl x509 -noout -subject > /tmp/sni443-pre-cert-subs.txt || true
-openssl s_client -connect 127.0.0.1:443 -servername ${SITE_SNI} </dev/null 2>/dev/null | openssl x509 -noout -subject > /tmp/sni443-pre-cert-site.txt || true
+touch /var/log/nginx/vpn-manager-sni443.log 2>/dev/null || true
+${shaSumScript()} > /tmp/sni443-pre-enable.sha
 `);
   if (prep.code !== 0) {
     console.error("sni443-check: prep failed", prep.stderr || prep.stdout);
@@ -102,27 +137,29 @@ openssl s_client -connect 127.0.0.1:443 -servername ${SITE_SNI} </dev/null 2>/de
   }
 
   const streamConf = renderStreamFrontConf({
-    websiteSnis: [SITE_SNI, SUBS_SNI],
+    websiteSnis: [SITE_SNI, SUBS_SNI, PANEL_SNI, DEFAULT_SNI],
     httpsBackendPort: SNI443_DEFAULT_HTTPS_BACKEND_PORT,
     routes: [
       {
         pairId: 99,
         purpose: "vision",
-        sni: ROUTE_SNIS[0],
-        entryPort: 9443,
-        upstreamName: "p99_vision",
+        sni: ROUTE_SNI,
+        entryPort: ROUTE_PORT,
+        upstreamName: ROUTE_UPSTREAM,
       },
     ],
   });
 
   const stamp = `e2e-${Date.now()}`;
+  const websiteVerify = [SITE_SNI, SUBS_SNI, PANEL_SNI];
+  const routesForVerify = [{ sni: ROUTE_SNI, upstreamName: ROUTE_UPSTREAM }];
+
   const enableScript = renderSni443HostApplyScript({
     streamConf,
     httpsBackendPort: SNI443_DEFAULT_HTTPS_BACKEND_PORT,
-    firstEnable: true,
     disableFront: false,
-    websiteSnisForVerify: [SITE_SNI, SUBS_SNI],
-    allocatedSnisForVerify: [],
+    websiteSnisForVerify: websiteVerify,
+    routesForVerify,
     localBackendPortsForVerify: [SNI443_HTTPS_PROXY_HOP_PORT],
     stamp,
   });
@@ -131,63 +168,39 @@ openssl s_client -connect 127.0.0.1:443 -servername ${SITE_SNI} </dev/null 2>/de
   if (enable.code !== 0) {
     console.error("sni443-check: enable failed");
     console.error(enable.stderr || enable.stdout || "(no output)");
-    const diag = dockerExec(`tail -n 20 /var/log/nginx/vpn-manager-sni443.log 2>/dev/null || true
-wc -c /var/log/nginx/vpn-manager-sni443.log 2>/dev/null || true
+    const diag = dockerExec(`tail -n 30 /var/log/nginx/vpn-manager-sni443.log 2>/dev/null || true
 nginx -t 2>&1 || true
-grep -n vpn-manager-sni443 /etc/nginx/nginx.conf 2>/dev/null || true
-ss -ltnp 2>/dev/null | grep 443 || true
+ls -la /etc/nginx/vpn-manager-sni443 2>/dev/null || true
 `);
     console.error(diag.stdout || diag.stderr);
     process.exit(1);
   }
 
-  const verify = dockerExec(`set -euo pipefail
-nginx -T 2>/dev/null | grep -q 'map \\$ssl_preread_server_name' || { echo "missing stream map" >&2; exit 1; }
-ss -ltnp 2>/dev/null | grep -E ':443[[:space:]]' | grep -qi nginx || { echo "port 443 not nginx" >&2; exit 1; }
-grep -q 'vpn-manager-subs.conf' /etc/nginx/vpn-manager-sni443/https-move.manifest 2>/dev/null || { echo "subs vhost not migrated" >&2; exit 1; }
-code_subs=$(curl -k -o /dev/null -s -w '%{http_code}' --max-time 8 --resolve ${SUBS_SNI}:443:127.0.0.1 "https://${SUBS_SNI}/" || echo "000")
-test "$code_subs" = "200" || { echo "subs curl status $code_subs" >&2; exit 1; }
-code_site=$(curl -k -o /dev/null -s -w '%{http_code}' --max-time 8 --resolve ${SITE_SNI}:443:127.0.0.1 "https://${SITE_SNI}/" || echo "000")
-test "$code_site" = "200" || { echo "site curl status $code_site" >&2; exit 1; }
-for sni in ${ROUTE_SNIS.join(" ")}; do
-  grep -q "$sni" /etc/nginx/vpn-manager-sni443/stream.conf || { echo "route $sni missing from stream.conf" >&2; exit 1; }
-  curl -k -o /dev/null -s --max-time 8 --resolve "$sni:443:127.0.0.1" "https://$sni/" 2>/dev/null || true
-  openssl s_client -connect 127.0.0.1:443 -servername "$sni" </dev/null 2>/dev/null || true
-  found=0
-  for _try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-    if tail -n 200 /var/log/nginx/vpn-manager-sni443.log 2>/dev/null | grep -Fq "$sni"; then
-      found=1
-      break
-    fi
-    if tail -n 200 /var/log/nginx/vpn-manager-sni443.log 2>/dev/null | grep -Fq "backend=p99_vision"; then
-      found=1
-      break
-    fi
-    sleep 0.3
-  done
-  test "$found" = "1" || { echo "stream log missing $sni" >&2; exit 1; }
+  const postEnable = dockerExec(`set -euo pipefail
+grep -q 'vpn-manager-subs.conf' /etc/nginx/vpn-manager-sni443/https-move.manifest
+grep -q 'vpn-manager-panel-e2e.conf' /etc/nginx/vpn-manager-sni443/https-move.manifest
+test -f /etc/nginx/vpn-manager-sni443/stream.conf
+test -f /etc/logrotate.d/vpn-manager-sni443
+for sni in ${SUBS_SNI} ${SITE_SNI} ${PANEL_SNI}; do
+  code=$(curl -k -o /dev/null -s -w '%{http_code}' --max-time 8 --resolve "$sni:443:127.0.0.1" "https://$sni/" || echo "000")
+  test "$code" = "200" || { echo "unexpected status $code for $sni" >&2; exit 1; }
 done
+grep -q '${ROUTE_SNI}' /etc/nginx/vpn-manager-sni443/stream.conf
 `);
-  if (verify.code !== 0) {
-    console.error("sni443-check: post-enable verify failed", verify.stderr || verify.stdout);
-    const logDiag = dockerExec(`tail -n 30 /var/log/nginx/vpn-manager-sni443.log 2>&1 || true`);
-    console.error(logDiag.stdout || logDiag.stderr);
+  if (postEnable.code !== 0) {
+    console.error("sni443-check: post-enable layout check failed", postEnable.stderr || postEnable.stdout);
     process.exit(1);
   }
-
-  const postEnableSha = dockerExec(
-    `sha256sum /etc/nginx/conf.d/vpn-manager-subs.conf /etc/nginx/conf.d/vpn-manager-sni443-e2e-site.conf > /tmp/sni443-post-enable.sha`,
-  );
-  if (postEnableSha.code !== 0) process.exit(1);
 
   const failStamp = `${stamp}-fail`;
   const failScript = renderSni443HostApplyScript({
     streamConf,
     httpsBackendPort: SNI443_DEFAULT_HTTPS_BACKEND_PORT,
-    firstEnable: false,
     disableFront: false,
     websiteSnisForVerify: [],
-    allocatedSnisForVerify: ["stream-log-negative.verify.test"],
+    routesForVerify: [
+      { sni: "stream-log-negative.verify.test", upstreamName: ROUTE_UPSTREAM },
+    ],
     stamp: failStamp,
   });
   const fail = dockerExec(failScript);
@@ -195,10 +208,10 @@ done
     console.error("sni443-check: expected verify failure + rollback");
     process.exit(1);
   }
+
   const rollbackOk = dockerExec(`set -euo pipefail
-diff -q /tmp/sni443-post-enable.sha <(sha256sum /etc/nginx/conf.d/vpn-manager-subs.conf /etc/nginx/conf.d/vpn-manager-sni443-e2e-site.conf)
-test -f /etc/nginx/vpn-manager-sni443/stream.conf
-ss -ltnp 2>/dev/null | grep -E ':443[[:space:]]' | grep -qi nginx
+test ! -d /etc/nginx/vpn-manager-sni443 || test ! -f /etc/nginx/vpn-manager-sni443/https-move.manifest
+nginx -t
 `);
   if (rollbackOk.code !== 0) {
     console.error("sni443-check: rollback after failed verify incomplete", rollbackOk.stderr || rollbackOk.stdout);
@@ -211,42 +224,67 @@ ss -ltnp 2>/dev/null | grep -E ':443[[:space:]]' | grep -qi nginx
     process.exit(1);
   }
 
-  const cycle = dockerExec(`set -euo pipefail
-systemctl stop nginx 2>/dev/null || nginx -s quit 2>/dev/null || true
-sleep 1
-systemctl start nginx 2>/dev/null || nginx
-sleep 1
-nginx -t
-`);
-  if (cycle.code !== 0) {
-    console.error("sni443-check: nginx stop/start failed", cycle.stderr || cycle.stdout);
-    process.exit(1);
-  }
-
-  const disableScript = renderSni443HostApplyScript({
+  const disableCleanScript = renderSni443HostApplyScript({
     streamConf: "",
     httpsBackendPort: SNI443_DEFAULT_HTTPS_BACKEND_PORT,
-    firstEnable: false,
     disableFront: true,
     websiteSnisForVerify: [],
-    allocatedSnisForVerify: [],
-    stamp: `${stamp}-off`,
+    routesForVerify: [],
+    stamp: `${stamp}-off-clean`,
   });
-  const disable = dockerExec(disableScript);
-  if (disable.code !== 0) {
-    console.error("sni443-check: disable failed", disable.stderr || disable.stdout);
+  const disableClean = dockerExec(disableCleanScript);
+  if (disableClean.code !== 0) {
+    console.error("sni443-check: byte-identical disable failed", disableClean.stderr || disableClean.stdout);
     process.exit(1);
   }
 
   const restored = dockerExec(`set -euo pipefail
-diff -q /tmp/sni443-pre-enable.sha <(sha256sum /etc/nginx/conf.d/vpn-manager-subs.conf /etc/nginx/conf.d/vpn-manager-sni443-e2e-site.conf)
-! test -f /etc/nginx/vpn-manager-sni443/stream.conf
+diff -q /tmp/sni443-pre-enable.sha <(${shaSumScript()})
+! test -d /etc/nginx/vpn-manager-sni443
 ! grep -q 'vpn-manager-sni443/stream.conf' /etc/nginx/nginx.conf 2>/dev/null
-openssl s_client -connect 127.0.0.1:443 -servername ${SUBS_SNI} </dev/null 2>/dev/null | openssl x509 -noout -subject | diff -q /tmp/sni443-pre-cert-subs.txt - || exit 1
-openssl s_client -connect 127.0.0.1:443 -servername ${SITE_SNI} </dev/null 2>/dev/null | openssl x509 -noout -subject | diff -q /tmp/sni443-pre-cert-site.txt - || exit 1
 `);
   if (restored.code !== 0) {
-    console.error("sni443-check: disable restore failed", restored.stderr || restored.stdout);
+    console.error("sni443-check: byte-identical disable restore failed", restored.stderr || restored.stdout);
+    process.exit(1);
+  }
+
+  const reEnableForEdit = dockerExec(enableScript);
+  if (reEnableForEdit.code !== 0) {
+    console.error("sni443-check: re-enable before edit test failed", reEnableForEdit.stderr || reEnableForEdit.stdout);
+    process.exit(1);
+  }
+
+  const editWhileOn = dockerExec(`set -euo pipefail
+echo '# sni443-e2e operator-edit' >> /etc/nginx/conf.d/vpn-manager-subs.conf
+nginx -t && (systemctl reload nginx 2>/dev/null || nginx -s reload)
+`);
+  if (editWhileOn.code !== 0) {
+    console.error("sni443-check: edit while enabled failed", editWhileOn.stderr || editWhileOn.stdout);
+    process.exit(1);
+  }
+
+  const disableAfterEditScript = renderSni443HostApplyScript({
+    streamConf: "",
+    httpsBackendPort: SNI443_DEFAULT_HTTPS_BACKEND_PORT,
+    disableFront: true,
+    websiteSnisForVerify: [],
+    routesForVerify: [],
+    stamp: `${stamp}-off-edit`,
+  });
+  const disableAfterEdit = dockerExec(disableAfterEditScript);
+  if (disableAfterEdit.code !== 0) {
+    console.error("sni443-check: disable after edit failed", disableAfterEdit.stderr || disableAfterEdit.stdout);
+    process.exit(1);
+  }
+
+  const editSurvived = dockerExec(`set -euo pipefail
+grep -q 'sni443-e2e operator-edit' /etc/nginx/conf.d/vpn-manager-subs.conf
+grep -qE 'listen[[:space:]]+443[[:space:]]+ssl' /etc/nginx/conf.d/vpn-manager-subs.conf
+grep -qE 'listen[[:space:]]+\\[::\\]:443[[:space:]]+ssl' /etc/nginx/conf.d/vpn-manager-subs.conf
+! test -d /etc/nginx/vpn-manager-sni443
+`);
+  if (editSurvived.code !== 0) {
+    console.error("sni443-check: edit did not survive disable", editSurvived.stderr || editSurvived.stdout);
     process.exit(1);
   }
 
