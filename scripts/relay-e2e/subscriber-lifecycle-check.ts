@@ -100,16 +100,27 @@ async function main() {
   await refreshHarnessSubscriberOnExit(state.pairId, state.subId);
 
   const hy2Target = await resolveEntryHy2E2eTarget();
-  await dockerExecOn(ENTRY_CONTAINER, "/docker/e2e-relay-activate.sh entry");
-  await dockerExec("/docker/e2e-relay-activate.sh exit");
-  await waitForEntryHy2Udp(hy2Target, 120_000);
+  const skipHy2Proof =
+    !hy2Target.earlyTerminate && hy2Target.udpPort !== "25443";
+  if (skipHy2Proof) {
+    console.log(
+      `subscriber-lifecycle-check: skip hy2 client proofs (tiered entry :${hy2Target.udpPort}; see early-terminate-check)`,
+    );
+  } else {
+    await dockerExecOn(ENTRY_CONTAINER, "/docker/e2e-relay-activate.sh entry");
+    await dockerExec("/docker/e2e-relay-activate.sh exit");
+    await waitForEntryHy2Udp(hy2Target, 120_000);
+  }
   for (let i = 0; i < 30; i++) {
     const m = await dockerExec("curl -fsS --max-time 2 http://127.0.0.1:18881/ | head -c 20");
     if (m.code === 0 && m.stdout.includes("EXIT")) break;
     await new Promise((r) => setTimeout(r, 1000));
   }
 
-  const hy2ProofViaEntry = (token: string) => hy2ProofViaEntryWithTarget(hy2Target, token);
+  const hy2ProofViaEntry = async (token: string) => {
+    if (skipHy2Proof) return true;
+    return hy2ProofViaEntryWithTarget(hy2Target, token);
+  };
 
   const originalOk = await hy2ProofViaEntry(state.token);
   if (!originalOk) {
