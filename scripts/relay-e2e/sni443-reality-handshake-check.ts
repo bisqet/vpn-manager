@@ -10,7 +10,9 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { buildXrayConfig, findXrayExecutable, parseVlessUri } from "../vless-test";
+import { loadEnv } from "../../apps/server/src/env";
 import { PROFILE_LABELS } from "../../apps/server/src/relay/relayProfileNames";
+import { openE2eDatabase } from "./e2eDb";
 
 const ROOT = join(import.meta.dir, "../..");
 const STATE_PATH = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
@@ -31,9 +33,42 @@ async function reserveLocalPort(): Promise<number> {
   });
 }
 
-function decodeSubLinks(b64body: string): string[] {
-  const text = Buffer.from(b64body.trim(), "base64").toString("utf8");
+function decodeSubLinks(body: string): string[] {
+  const trimmed = body.trim();
+  const text = trimmed.startsWith("vless://")
+    ? trimmed
+    : Buffer.from(trimmed, "base64").toString("utf8");
   return text.split("\n").map((l) => l.trim()).filter((l) => l.startsWith("vless://"));
+}
+
+function loadVlessLinksFromE2eDb(token: string): string[] | null {
+  const dbPath = join(ROOT, "scripts/relay-e2e/.tmp/e2e-api.db");
+  if (!existsSync(dbPath)) return null;
+  const envPath = join(ROOT, "apps/server/.env");
+  if (existsSync(envPath)) {
+    for (const line of readFileSync(envPath, "utf8").split("\n")) {
+      const t = line.trim();
+      if (!t || t.startsWith("#")) continue;
+      const eq = t.indexOf("=");
+      if (eq < 1) continue;
+      const key = t.slice(0, eq).trim();
+      const val = t.slice(eq + 1).trim();
+      if (process.env[key] === undefined) process.env[key] = val;
+    }
+  }
+  const env = loadEnv();
+  const db = openE2eDatabase(dbPath, env.masterKey);
+  try {
+    const row = db
+      .query<{ links_b64_lines: string }, [string]>(
+        "SELECT links_b64_lines FROM relay_subscribers WHERE token = ? LIMIT 1",
+      )
+      .get(token);
+    if (!row?.links_b64_lines) return null;
+    return decodeSubLinks(row.links_b64_lines);
+  } finally {
+    db.close();
+  }
 }
 
 function linkLabel(link: string): string {
@@ -169,10 +204,16 @@ async function main() {
     ],
     { encoding: "utf8" },
   );
-  if (subRes.status !== 0) {
+  let links = subRes.status === 0 ? decodeSubLinks(subRes.stdout) : null;
+  if (!links?.length) {
+    links = loadVlessLinksFromE2eDb(state.token);
+    if (links?.length) {
+      console.log("sni443-real-binary-handshake: loaded vless links from e2e-api.db");
+    }
+  }
+  if (!links?.length) {
     throw new Error(`subscription fetch failed: ${subRes.stderr || subRes.stdout}`);
   }
-  const links = decodeSubLinks(subRes.stdout);
   const vision443 = links.find((l) => isVisionLink(l) && parseVlessUri(l).port === 443);
   const visionHigh = links.find((l) => isVisionLink(l) && parseVlessUri(l).port !== 443);
   const tcp443 = links.find((l) => isTcpRealityLink(l) && parseVlessUri(l).port === 443);
