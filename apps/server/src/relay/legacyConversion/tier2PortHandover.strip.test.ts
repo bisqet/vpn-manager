@@ -55,6 +55,20 @@ describe("stripTier2InboundFromLegacyExitXrayJson", () => {
     assertOnlyTier2Removed(backboneOrder, strippedOrder);
   });
 
+  test("refuses strip when multiple tier2-xhttp-in inbounds exist", () => {
+    const dup = `${JSON.stringify(
+      {
+        inbounds: [
+          { tag: "tier2-xhttp-in", port: 12083 },
+          { tag: "tier2-xhttp-in", port: 12084 },
+        ],
+      },
+      null,
+      2,
+    )}\n`;
+    expect(() => stripTier2InboundFromLegacyExitXrayJson(dup)).toThrow(/multiple tier2-xhttp-in/);
+  });
+
   test("compact one-line JSON", () => {
     const compact =
       '{"inbounds":[{"tag":"tier1-reality-in","port":1},{"tag":"tier2-xhttp-in","port":12083},{"tag":"free1-ss2022-in","port":2}]}\n';

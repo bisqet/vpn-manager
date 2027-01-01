@@ -55,6 +55,7 @@ import {
   renderFinalizeTier2HandoverBackupScript,
   STALE_LEGACY_EXIT_XRAY_DECOY_PATH,
   stripTier2InboundFromLegacyExitXrayJson,
+  tier2NginxProbeLooksLikeNginxErrorPage,
 } from "./legacyConversion/tier2PortHandover";
 import {
   deadLegacyListenerPortsAfterSwitch,
@@ -220,10 +221,11 @@ type HandoverSimState = {
   subscriptionApplyScriptCount: number;
 };
 
+/** Healthy legacy xray XHTTP via nginx tier2 vhost (Pair-1 exit observation). */
 const DEFAULT_NGINX_BASELINE = {
-  httpCode: 403,
-  bodyB64: "dGllcjItYmFzZWxpbmU=",
-  headerLine: "content-type: application/octet-stream",
+  httpCode: 404,
+  bodyB64: "",
+  headerLine: "",
 } as const;
 
 function createHandoverSim(bbNs = "bb-1-2"): HandoverSimState {
@@ -375,11 +377,15 @@ function tryHandoverSshMock(script: string, sim: HandoverSimState): { code: numb
     const recCode = sim.nginxRecordHttpCode ?? DEFAULT_NGINX_BASELINE.httpCode;
     const recBody = sim.nginxRecordBodyB64 ?? DEFAULT_NGINX_BASELINE.bodyB64;
     const recHdr = sim.nginxRecordHeaderLine ?? DEFAULT_NGINX_BASELINE.headerLine;
-    if (recCode === 0 || recCode === 404 || recCode >= 500) {
+    if (
+      recCode === 0 ||
+      recCode >= 500 ||
+      tier2NginxProbeLooksLikeNginxErrorPage(recBody, recHdr)
+    ) {
       return {
         code: 1,
         stdout: `TIER2_PROBE_CODE=${recCode}\n`,
-        stderr: recCode === 404 ? "tier2 nginx probe: HTTP 404 on tier2 path (wrong path)" : "tier2 nginx probe failed",
+        stderr: "tier2 nginx record probe rejected",
       };
     }
     return {

@@ -34,10 +34,16 @@ export function legacyExitXrayBackupPath(pairId: number): string {
 export function stripTier2InboundFromLegacyExitXrayJson(jsonText: string): string {
   const original = JSON.parse(jsonText) as { inbounds?: { tag?: string }[] };
   const inbounds = original.inbounds ?? [];
-  const tier2Idx = inbounds.findIndex((inb) => inb.tag === "tier2-xhttp-in");
-  if (tier2Idx < 0) {
+  const tier2Tags = inbounds.filter((inb) => inb.tag === "tier2-xhttp-in");
+  if (tier2Tags.length === 0) {
     throw new Error("legacy exit xray config has no tier2-xhttp-in inbound to hand off");
   }
+  if (tier2Tags.length > 1) {
+    throw new Error(
+      "legacy exit xray config has multiple tier2-xhttp-in inbounds; refusing tier2 strip",
+    );
+  }
+  const tier2Idx = inbounds.findIndex((inb) => inb.tag === "tier2-xhttp-in");
   const tier2 = inbounds[tier2Idx]!;
   const nextInbound = inbounds.filter((inb) => inb.tag !== "tier2-xhttp-in");
   const stripped = { ...original, inbounds: nextInbound };
@@ -290,16 +296,8 @@ export function renderStopIsolatedExitForTier2Script(isolatedExitUnits: string[]
 set -euo pipefail
 stop_failed=0
 for u in ${quoted}; do
-  if ! systemctl stop "$u"; then
-    stop_rc=$?
-    echo "systemctl stop $u failed with $stop_rc" >&2
-    stop_failed=1
-  fi
-  if ! systemctl disable "$u"; then
-    disable_rc=$?
-    echo "systemctl disable $u failed with $disable_rc" >&2
-    stop_failed=1
-  fi
+  systemctl stop "$u" || { stop_rc=$?; echo "systemctl stop $u failed with $stop_rc" >&2; stop_failed=1; }
+  systemctl disable "$u" || { disable_rc=$?; echo "systemctl disable $u failed with $disable_rc" >&2; stop_failed=1; }
 done
 if [ "$stop_failed" -ne 0 ]; then
   exit 1
@@ -476,15 +474,53 @@ echo "TIER2_PROBE_HDR=$hdr_line"
 `;
 }
 
-export function assertTier2NginxProbeCodeAcceptable(httpCode: number, mode: "record" | "verify"): void {
-  if (httpCode === 0 || httpCode === 404) {
+/** True when the probe response looks like nginx's own HTML error page, not xray upstream. */
+export function tier2NginxProbeLooksLikeNginxErrorPage(bodyB64: string, headerLine: string): boolean {
+  if (/content-type:\s*text\/html/i.test(headerLine.trim())) {
+    return true;
+  }
+  if (!bodyB64) return false;
+  try {
+    const prefix = Buffer.from(bodyB64, "base64").toString("utf8");
+    return /<center>nginx/i.test(prefix);
+  } catch {
+    return false;
+  }
+}
+
+export function assertTier2NginxProbeRecordAcceptable(baseline: Tier2NginxProbeBaseline): void {
+  if (baseline.httpCode === 0) {
+    throw new Error("tier2 nginx record probe rejected HTTP 0 (curl error or no response)");
+  }
+  if (baseline.httpCode >= 500) {
+    throw new Error(`tier2 nginx record probe rejected HTTP ${baseline.httpCode} (5xx)`);
+  }
+  if (tier2NginxProbeLooksLikeNginxErrorPage(baseline.bodyB64, baseline.headerLine)) {
     throw new Error(
-      `tier2 nginx ${mode} probe rejected HTTP ${httpCode} (curl error or wrong path)`,
+      "tier2 nginx record probe rejected response that looks like an nginx error page (not xray upstream)",
     );
   }
-  if (httpCode >= 500) {
-    throw new Error(`tier2 nginx ${mode} probe rejected HTTP ${httpCode} (5xx)`);
-  }
+}
+
+function renderTier2NginxRecordRejectChecks(tlsPort: number): string {
+  return `
+if [ "$code" = "000" ] || [ -z "$code" ]; then
+  echo "tier2 nginx probe: no TLS response on :${tlsPort}" >&2
+  exit 1
+fi
+if [ "$code" -ge 500 ] 2>/dev/null; then
+  echo "tier2 nginx probe: HTTP $code (5xx) on tier2 path" >&2
+  exit 1
+fi
+if echo "$hdr_line" | grep -qi 'content-type:[[:space:]]*text/html'; then
+  echo "tier2 nginx probe: text/html Content-Type suggests nginx error page" >&2
+  exit 1
+fi
+if head -c 96 "$body_file" 2>/dev/null | grep -qi '<center>nginx'; then
+  echo "tier2 nginx probe: body contains nginx error page marker" >&2
+  exit 1
+fi
+`;
 }
 
 export function parseTier2NginxProbeResult(stdout: string): Tier2NginxProbeBaseline {
@@ -543,20 +579,7 @@ if [ "$hdr_line" != "${baseline.headerLine}" ]; then
   exit 1
 fi
 `
-      : `
-if [ "$code" = "000" ] || [ -z "$code" ]; then
-  echo "tier2 nginx probe: no TLS response on :${tlsPort}" >&2
-  exit 1
-fi
-if [ "$code" = "404" ]; then
-  echo "tier2 nginx probe: HTTP 404 on tier2 path (wrong path)" >&2
-  exit 1
-fi
-if [ "$code" -ge 500 ] 2>/dev/null; then
-  echo "tier2 nginx probe: HTTP $code (5xx) on tier2 path" >&2
-  exit 1
-fi
-`;
+      : renderTier2NginxRecordRejectChecks(tlsPort);
   return `#!/bin/bash
 set -euo pipefail
 echo "TIER2_PROBE_PATH=${shellQuote(path)}"
@@ -766,7 +789,7 @@ export async function recordTier2NginxBaselineOnExit(
   }
   const parsed = parseTier2NginxProbeResult(res.stdout);
   const baseline = { ...parsed, path: tier2Path };
-  assertTier2NginxProbeCodeAcceptable(baseline.httpCode, "record");
+  assertTier2NginxProbeRecordAcceptable(baseline);
   return baseline;
 }
 

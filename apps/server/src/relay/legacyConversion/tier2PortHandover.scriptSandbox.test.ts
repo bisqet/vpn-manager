@@ -321,72 +321,64 @@ describe("tier2 handover generated scripts (bash sandbox)", () => {
     expect(STALE_LEGACY_EXIT_XRAY_DECOY_PATH).toContain("/etc/vpn-backbone/");
   });
 
-  test("tier2 nginx probe record and verify rejects 5xx and 404", () => {
+  test("tier2 nginx probe accepts healthy xray 404 and rejects nginx HTML / 5xx", () => {
     const dir = mkdtempSync("/tmp/tier2-nginx-");
-    installFakeBinaries(
-      dir,
-      {
-        legacyMainPid: 912,
-        isolatedMainPid: 0,
-        listenerPid: 912,
-        curlCode: 503,
-        curlBody: "err",
-        curlHdr: "",
-      },
-      xrayBin,
-    );
-    const record = renderProbeTier2ThroughNginxScript(2083, "exit.example.test", "/cdn-cgi/trace", "record");
-    const bad = runScript(record, dir);
-    expect(bad.code).not.toBe(0);
-
-    installFakeBinaries(
-      dir,
-      {
-        legacyMainPid: 912,
-        isolatedMainPid: 0,
-        listenerPid: 912,
-        curlCode: 404,
-        curlBody: "missing",
-        curlHdr: "",
-      },
-      xrayBin,
-    );
-    const bad404 = runScript(
-      renderProbeTier2ThroughNginxScript(2083, "exit.example.test", "/cdn-cgi/trace", "record"),
-      dir,
-    );
-    expect(bad404.code).not.toBe(0);
-
-    installFakeBinaries(
-      dir,
-      {
-        legacyMainPid: 912,
-        isolatedMainPid: 0,
-        listenerPid: 912,
-        curlCode: 403,
-        curlBody: "same-body",
-        curlHdr: "content-type: text/plain",
-      },
-      xrayBin,
-    );
+    const healthy = {
+      legacyMainPid: 912,
+      isolatedMainPid: 0,
+      listenerPid: 912,
+      curlCode: 404,
+      curlBody: "",
+      curlHdr: "",
+    };
+    installFakeBinaries(dir, healthy, xrayBin);
     const goodRecord = runScript(
       renderProbeTier2ThroughNginxScript(2083, "exit.example.test", "/cdn-cgi/trace", "record"),
       dir,
     );
     expect(goodRecord.code).toBe(0);
-    const bodyB64 = spawnSync("bash", ["-c", `printf '%s' 'same-body' | head -c 96 | base64 -w 0`], {
-      encoding: "utf8",
-    }).stdout?.trim();
     const baseline = {
       path: "/cdn-cgi/trace",
-      httpCode: 403,
-      bodyB64: bodyB64 ?? "",
-      headerLine: "content-type: text/plain",
+      httpCode: 404,
+      bodyB64: "",
+      headerLine: "",
     };
-    const verify = runScript(
+    const verifyOk = runScript(
       renderProbeTier2ThroughNginxScript(2083, "exit.example.test", "/cdn-cgi/trace", "verify", baseline),
       dir,
     );
-    expect(verify.code).toBe(0);
+    expect(verifyOk.code).toBe(0);
+
+    installFakeBinaries(
+      dir,
+      { ...healthy, curlCode: 503, curlBody: "upstream error", curlHdr: "" },
+      xrayBin,
+    );
+    expect(
+      runScript(
+        renderProbeTier2ThroughNginxScript(2083, "exit.example.test", "/cdn-cgi/trace", "record"),
+        dir,
+      ).code,
+    ).not.toBe(0);
+
+    const nginxHtml =
+      "<html><body><center><h1>404 Not Found</h1></center><center>nginx</center></body></html>";
+    installFakeBinaries(
+      dir,
+      { ...healthy, curlCode: 404, curlBody: nginxHtml, curlHdr: "content-type: text/html" },
+      xrayBin,
+    );
+    expect(
+      runScript(
+        renderProbeTier2ThroughNginxScript(2083, "exit.example.test", "/cdn-cgi/trace", "record"),
+        dir,
+      ).code,
+    ).not.toBe(0);
+    expect(
+      runScript(
+        renderProbeTier2ThroughNginxScript(2083, "exit.example.test", "/cdn-cgi/trace", "verify", baseline),
+        dir,
+      ).code,
+    ).not.toBe(0);
   });
 });
