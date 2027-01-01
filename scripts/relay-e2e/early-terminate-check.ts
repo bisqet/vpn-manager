@@ -4,7 +4,6 @@
 import { execSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { reapplyHarnessEarlyTerminate } from "./reapplyHarnessEarlyTerminate";
 
 const docker = process.env.DOCKER ?? "docker";
 const entry = process.env.RELAY_E2E_ENTRY_CONTAINER ?? "relay-e2e-entry-1";
@@ -30,14 +29,8 @@ function hy2ProofClient(opts: { server: string; token: string; obfs: string }) {
 
 console.log("early-terminate-check: verifying early_terminate artifacts");
 
-const harness = JSON.parse(readFileSync(HARNESS_STATE, "utf8")) as { token: string; pairId: number };
+const harness = JSON.parse(readFileSync(HARNESS_STATE, "utf8")) as { token: string };
 const token = harness.token;
-const cookie = readFileSync(join(ROOT, "scripts/relay-e2e/.tmp/e2e-cookie.txt"), "utf8").trim();
-await reapplyHarnessEarlyTerminate({
-  pairId: harness.pairId,
-  apiBase: "http://127.0.0.1:3099/api",
-  cookie,
-});
 
 const statePath = sh(
   `${docker} exec ${entry} bash -c 'find /opt/vpn-manager/sidecars -path "*/entry/state.json" 2>/dev/null | head -1'`,

@@ -172,38 +172,6 @@ async function main() {
     sshExec,
   });
 
-  const entryHopRp = db
-    .query<{ id: number }, [number]>(
-      `SELECT rp.id
-       FROM routing_profiles rp
-       JOIN chain_hops ch ON ch.id = rp.chain_hop_id AND ch.position = 0
-       WHERE ch.chain_id IN (
-         SELECT h0.chain_id FROM chain_hops h0
-         JOIN relay_pairs p ON p.id = ?
-         WHERE h0.vpn_profile_id = p.entry_profile_id AND h0.position = 0
-         LIMIT 1
-       )
-       LIMIT 1`,
-    )
-    .get(pairId);
-  if (entryHopRp) {
-    console.log(`api-harness: enabling early_terminate on routing profile ${entryHopRp.id}`);
-    const patch = await api(`/routing/${entryHopRp.id}`, {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ terminationMode: "early_terminate", defaultAction: "use_chain", rules: [] }),
-    });
-    if (!patch.res.ok) throw new Error(`patch early_terminate: ${patch.text}`);
-    const applyRouting = await api(`/routing/${entryHopRp.id}/apply?sync=1`, { method: "POST" });
-    if (!applyRouting.res.ok) throw new Error(`apply routing early_terminate: ${applyRouting.text}`);
-    await applyRelayPair({
-      db,
-      masterKey: env.masterKey,
-      relayPairId: pairId,
-      sshExec,
-    });
-  }
-
   const skipEntrySubsSync =
     configWithPorts.relayE2eDockerMode === true || isolatedSkipsPerPairSubsPipeline(configWithPorts);
   if (!skipEntrySubsSync) {

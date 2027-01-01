@@ -5,14 +5,11 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  ENTRY_CONTAINER,
   EXIT_CONTAINER,
   hy2ProofViaEntryWithTarget,
-  prepareEarlyTerminateUseChainHy2,
   resolveEntryHy2E2eTarget,
   waitForEntryHy2Udp,
 } from "./entryHy2E2e";
-import { reapplyHarnessEarlyTerminate } from "./reapplyHarnessEarlyTerminate";
 
 const ROOT = join(import.meta.dir, "../..");
 const statePath = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
@@ -55,19 +52,9 @@ async function main() {
     return { res, json, text };
   }
 
-  await reapplyHarnessEarlyTerminate({
-    pairId: state.pairId,
-    apiBase: base,
-    cookie,
-  });
-
   const hy2Target = await resolveEntryHy2E2eTarget();
-  await dockerExecOn(ENTRY_CONTAINER, "/docker/e2e-relay-activate.sh entry");
   await dockerExec("/docker/e2e-relay-activate.sh exit");
   await waitForEntryHy2Udp(hy2Target);
-  if (hy2Target.earlyTerminate) {
-    await prepareEarlyTerminateUseChainHy2();
-  }
   for (let i = 0; i < 30; i++) {
     const m = await dockerExec("curl -fsS --max-time 2 http://127.0.0.1:18881/ | head -c 20");
     if (m.code === 0 && m.stdout.includes("EXIT")) break;
