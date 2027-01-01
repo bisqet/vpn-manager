@@ -12,6 +12,7 @@ function q(value: string): string {
 }
 
 const HTTPS_MIGRATE_RESTORE_PY = `import glob
+import hashlib
 import pathlib
 import re
 import sys
@@ -20,7 +21,12 @@ backend = int(sys.argv[1])
 mode = sys.argv[2]
 manifest_path = pathlib.Path(sys.argv[3])
 realip_manifest = pathlib.Path(sys.argv[4])
+ORIG_SNAPSHOT_DIR = "https-orig-snapshots"
 LISTEN_443 = re.compile(r"^(\\s*)listen\\s+(\\[::\\]:)?443\\s+ssl(.*);(.*)$")
+
+def orig_backup_path(store: pathlib.Path, conf: pathlib.Path) -> pathlib.Path:
+    digest = hashlib.sha256(str(conf).encode()).hexdigest()[:16]
+    return store / f"orig-{digest}.conf"
 
 def loopback_line(orig_line: str) -> str | None:
     m = LISTEN_443.match(orig_line.strip())
@@ -67,6 +73,11 @@ if mode == "migrate":
                 changed = True
             if not changed:
                 continue
+            store = manifest_path.parent / ORIG_SNAPSHOT_DIR
+            store.mkdir(parents=True, exist_ok=True)
+            bak = orig_backup_path(store, path)
+            if not bak.exists():
+                bak.write_bytes(path.read_bytes())
             body = "\\n".join(out)
             if "real_ip_header" not in body:
                 realip_block = (
@@ -94,20 +105,35 @@ if mode == "migrate":
 elif mode == "restore":
     if not manifest_path.is_file():
         sys.exit(0)
+    store = manifest_path.parent / ORIG_SNAPSHOT_DIR
+    touched: set[pathlib.Path] = set()
     for raw in manifest_path.read_text().splitlines():
         if not raw.strip():
             continue
         file, orig = raw.split("\\t", 1)
-        orig = orig.strip()
-        path = pathlib.Path(file)
+        path = pathlib.Path(file.strip())
+        touched.add(path)
+    for path in touched:
+        bak = orig_backup_path(store, path)
+        if bak.is_file():
+            path.write_bytes(bak.read_bytes())
+            bak.unlink(missing_ok=True)
+            continue
         if not path.is_file():
             continue
-        migrated = loopback_line(orig)
-        if not migrated:
-            continue
-        text = path.read_text()
-        if migrated in text:
-            path.write_text(text.replace(migrated, orig, 1))
+        for raw in manifest_path.read_text().splitlines():
+            if not raw.strip():
+                continue
+            file, orig = raw.split("\\t", 1)
+            if pathlib.Path(file.strip()) != path:
+                continue
+            orig = orig.strip()
+            migrated = loopback_line(orig)
+            if not migrated:
+                continue
+            text = path.read_text()
+            if migrated in text:
+                path.write_text(text.replace(migrated, orig, 1))
 `;
 
 export function renderSni443HostApplyScript(input: {
@@ -197,6 +223,7 @@ VPN_MANAGER_SNI443_HTTPS_PY
     done < ${realipManifest}
     rm -f ${realipManifest}
   fi
+  rm -rf "$(dirname ${manifest})/https-orig-snapshots"
   rm -f ${manifest}
 fi
 `
