@@ -51,7 +51,7 @@ import {
   exitSidecarRuntimeNeedsReconciliation,
   filterRestartUnitsByRemoteRuntimeStamp,
 } from "./relayUnitRuntimeApply";
-import { buildRelayRenderContext, resolveRelayRenderContext, subsSyncScriptPath } from "./relayRenderContext";
+import { buildRelayRenderContext, subsSyncScriptPath } from "./relayRenderContext";
 import { withRelayPairMutationLock } from "./relayPairMutationLock";
 import { isRelayPairStopped } from "./relayPairStopGuards";
 import { activeCdnFallback } from "./cdnFallback/schema";
@@ -624,9 +624,6 @@ async function applyRelayPairInner(
   const runtimePathKeys = [...new Set([...Object.keys(entryDesired), ...Object.keys(exitDesired)])];
   let exitSidecarReconcile = false;
   let backboneReconcile = false;
-  const backboneReconcileCtx =
-    renderCtx ??
-    (dockerE2e ? resolveRelayRenderContext(configForRender, undefined, pairIds) : undefined);
   if (renderCtx || dockerE2e) {
     exitSidecarReconcile = await exitSidecarRuntimeNeedsReconciliation({
       sshExec: opts.sshExec,
@@ -639,12 +636,12 @@ async function applyRelayPairInner(
       force: opts.force,
     });
   }
-  if (backboneReconcileCtx) {
+  if (renderCtx) {
     backboneReconcile = await backboneRuntimeNeedsReconciliation({
       sshExec: opts.sshExec,
       entryTarget,
       exitTarget,
-      renderCtx: backboneReconcileCtx,
+      renderCtx,
       config: configForRender,
       secrets,
       pathKeys: runtimePathKeys,
@@ -1095,10 +1092,10 @@ done
       runtimeStampByUnit = { ...runtimeStampByUnit, ...filtered.runtimeStampByUnit };
     }
   }
-  if (!sidecarOnlyReconcile && !fileDrift && backboneReconcile && backboneReconcileCtx) {
+  if (!sidecarOnlyReconcile && !fileDrift && backboneReconcile && renderCtx) {
     const entryBackboneUnits = backboneUnitsForRuntimeReconciliation(
       "entry",
-      backboneReconcileCtx,
+      renderCtx,
       configForRender,
       xrayTieredBackbone,
     );
@@ -1107,7 +1104,7 @@ done
         sshExec: opts.sshExec,
         target: entryTarget,
         side: "entry",
-        renderCtx: backboneReconcileCtx,
+        renderCtx,
         config: configForRender,
         secrets,
         units: entryBackboneUnits,
@@ -1119,7 +1116,7 @@ done
     }
     const exitBackboneUnits = backboneUnitsForRuntimeReconciliation(
       "exit",
-      backboneReconcileCtx,
+      renderCtx,
       configForRender,
       xrayTieredBackbone,
     );
@@ -1128,7 +1125,7 @@ done
         sshExec: opts.sshExec,
         target: exitTarget,
         side: "exit",
-        renderCtx: backboneReconcileCtx,
+        renderCtx,
         config: configForRender,
         secrets,
         units: exitBackboneUnits,
