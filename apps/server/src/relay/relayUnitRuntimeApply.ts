@@ -563,7 +563,9 @@ export function planExitSidecarUnitReloads(opts: {
       (inputPaths.some((p) => opts.changedPaths!.has(p)) ||
         (opts.changedPaths!.has(sidecarInstallScriptPathForContext(opts.renderCtx)) &&
           (slot === "hy2" || slot === "hy2b" || slot === "selfsteal")));
-    if (touched || remote !== fingerprint) {
+    const driftScopedReload = Boolean(opts.changedPaths && opts.changedPaths.size > 0);
+    const needsReload = touched || (!driftScopedReload && remote !== fingerprint);
+    if (needsReload) {
       targets.push({ unit, fingerprint, stampPath });
     }
   }

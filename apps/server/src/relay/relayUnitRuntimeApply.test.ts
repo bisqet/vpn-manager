@@ -17,6 +17,7 @@ import {
   managedExitSidecarSlots,
   planExitSidecarUnitReloads,
   runtimeInputPathsForExitSidecarUnit,
+  runtimeInputPathsForLegacyExitSidecarUnit,
   runtimeInputPathsForRelayBackboneUnit,
   systemdUnitFromUnitFilePath,
   unitRuntimeStampPath,
@@ -203,6 +204,37 @@ describe("relayUnitRuntimeApply", () => {
     expect(plans).toHaveLength(0);
   });
 
+  test("planExitSidecarUnitReloads with changed hy2 only skips tuic stamp drift", async () => {
+    const { config, secrets } = buildAdoptExistingPairFixture();
+    const hy2Cfg = exitSidecarConfigPath(undefined, "hy2", "yaml");
+    const tuicCfg = exitSidecarConfigPath(undefined, "tuic", "json");
+    const hy2Unit = exitSidecarSystemdUnit(undefined, "hy2");
+    const tuicUnit = exitSidecarSystemdUnit(undefined, "tuic");
+    const pathKeys = [hy2Cfg, tuicCfg, `/etc/systemd/system/${hy2Unit}`, `/etc/systemd/system/${tuicUnit}`];
+    const digestByPath: Record<string, string | null> = {
+      [hy2Cfg]: sha256Hex("hy2-new"),
+      [tuicCfg]: sha256Hex("tuic-stable"),
+      [`/etc/systemd/system/${hy2Unit}`]: sha256Hex("u-hy2"),
+      [`/etc/systemd/system/${tuicUnit}`]: sha256Hex("u-tuic"),
+    };
+    const tuicFp = computeUnitRuntimeFingerprintFromDigests(
+      runtimeInputPathsForLegacyExitSidecarUnit("tuic", pathKeys),
+      (p) => digestByPath[p] ?? null,
+    );
+    const plans = planExitSidecarUnitReloads({
+      renderCtx: undefined,
+      config,
+      secrets,
+      digestByPath,
+      remoteStampByPath: {
+        [unitRuntimeStampPath(undefined, tuicUnit)]: "stale-stamp-not-matching",
+      },
+      pathKeys,
+      changedPaths: new Set([hy2Cfg]),
+    });
+    expect(plans.map((p) => p.unit)).toEqual([hy2Unit]);
+  });
+
   test("exit rollback restarts isolated hy2 sidecar and clears runtime stamp", async () => {
     const { ctx, config } = isolatedCtx();
     const secrets = await generateRelayPairSecrets();
@@ -236,6 +268,14 @@ describe("relayUnitRuntimeApply", () => {
     const script = buildRelayRollbackScript("t", "entry", config, secrets, { changedPaths: changed });
     expect(script).toContain("vpn-relay.service");
     expect(script).toContain("systemctl restart");
+  });
+
+  test("exitChangedTouchesManagedSidecar ignores unrelated docker exit paths", () => {
+    const { config, secrets } = buildAdoptExistingPairFixture();
+    const e2eOnly = new Set(["/opt/vpn-manager/test-xray-exit/config.json"]);
+    expect(exitChangedTouchesManagedSidecar(e2eOnly, undefined, config, secrets)).toBe(false);
+    const hy2 = new Set(["/opt/vpn-manager/test-hy2/config.yaml"]);
+    expect(exitChangedTouchesManagedSidecar(hy2, undefined, config, secrets)).toBe(true);
   });
 
   test("exit backbone fingerprint includes udp-tls cert and key", () => {
