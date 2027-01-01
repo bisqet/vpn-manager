@@ -2,7 +2,7 @@
 /**
  * After api-harness: add/rotate/delete a subscriber on an applied pair via guarded apply only.
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadEnv } from "../../apps/server/src/env";
 import { pairNamespace } from "../../apps/server/src/relay/isolation";
@@ -13,6 +13,20 @@ import { openE2eDatabase } from "./e2eDb";
 const ROOT = join(import.meta.dir, "../..");
 const statePath = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
 const EXIT = "relay-e2e-exit-1";
+
+function loadServerDotenv() {
+  const envPath = join(ROOT, "apps/server/.env");
+  if (!existsSync(envPath)) return;
+  for (const line of readFileSync(envPath, "utf8").split("\n")) {
+    const t = line.trim();
+    if (!t || t.startsWith("#")) continue;
+    const eq = t.indexOf("=");
+    if (eq < 1) continue;
+    const key = t.slice(0, eq).trim();
+    const val = t.slice(eq + 1).trim();
+    if (process.env[key] === undefined || process.env[key] === "") process.env[key] = val;
+  }
+}
 
 async function dockerExec(script: string) {
   const proc = Bun.spawn(["docker", "exec", EXIT, "bash", "-lc", script], {
@@ -85,6 +99,8 @@ async function hy2ProofViaEntry(token: string, obfs: string): Promise<boolean> {
 }
 
 async function main() {
+  loadServerDotenv();
+  process.env.RELAY_E2E_LOCAL_XRAY = "1";
   const state = JSON.parse(readFileSync(statePath, "utf8")) as {
     pairId: number;
     subId: number;
