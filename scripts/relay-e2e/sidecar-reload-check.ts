@@ -339,27 +339,6 @@ async function main() {
   const rawSsh = buildSshExecUsingSpawn();
   const base: SshExecFn = (args) => rawSsh({ ...args, stdoutLimit: args.stdoutLimit ?? 0 });
 
-  const isolated = await createAndApplyIsolatedPair(db, env, base, legacyPairId);
-  const isolatedEntryConn = await loadConn(db, env, isolated.entryProfileId);
-  const isolatedExitConn = await loadConn(db, env, isolated.exitProfileId);
-  await runZeroDowntimeSidecarSuite({
-    label: "isolated",
-    exerciseNoop: false,
-    pairId: isolated.pairId,
-    db,
-    env,
-    base,
-    entryConn: isolatedEntryConn,
-    exitConn: isolatedExitConn,
-    config: isolated.config,
-    secrets: isolated.secrets,
-    pairIds: {
-      pairId: isolated.pairId,
-      entryProfileId: isolated.entryProfileId,
-      exitProfileId: isolated.exitProfileId,
-    },
-  });
-
   const legacyRow = db
     .query<
       {
@@ -396,6 +375,27 @@ async function main() {
       pairId: legacyPairId,
       entryProfileId: legacyRow.entry_profile_id,
       exitProfileId: legacyRow.exit_profile_id,
+    },
+  });
+
+  const isolated = await createAndApplyIsolatedPair(db, env, base, legacyPairId);
+  const isolatedEntryConn = await loadConn(db, env, isolated.entryProfileId);
+  const isolatedExitConn = await loadConn(db, env, isolated.exitProfileId);
+  await runZeroDowntimeSidecarSuite({
+    label: "isolated",
+    exerciseNoop: false,
+    pairId: isolated.pairId,
+    db,
+    env,
+    base,
+    entryConn: isolatedEntryConn,
+    exitConn: isolatedExitConn,
+    config: isolated.config,
+    secrets: isolated.secrets,
+    pairIds: {
+      pairId: isolated.pairId,
+      entryProfileId: isolated.entryProfileId,
+      exitProfileId: isolated.exitProfileId,
     },
   });
 
