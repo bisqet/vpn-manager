@@ -51,6 +51,12 @@ import { writeRelayPairConfigOnly } from "./cdnFallback/routePersist";
 import { buildRelayRenderedDesiredFiles } from "./relayDesiredState";
 import { refreshRelaySubscriberArtifactsInDb } from "./relaySubscriberSync";
 import { backboneLinkKey, backboneNamespace } from "./isolation";
+import { conversionTier2LadderEnabled } from "./legacyConversion/tier2Reuse";
+import { ensureRelayPairPortsOnApply, renderExitPortProbeScript } from "./relayPairPortsPreApply";
+import { resolveIsolatedPaths } from "./isolation";
+import { seedVpnUser } from "../testHelpers/protectedSeed";
+import { renderUnifiedUserSubscription } from "../users/unifiedSubscription";
+import { TIER2_XHTTP_TLS_PORT } from "./xrayTieredBackbone/constants";
 import { withIsolatedAllocationForApply } from "./legacyConversion/conversionConfig";
 import type { PairAllocatedPorts } from "./pairAllocatedPortsSchema";
 import {
@@ -623,6 +629,194 @@ describe("legacy conversion", () => {
       expect(u).not.toMatch(/xray-cdn/);
       expect(u).not.toMatch(/nginx/);
       expect(u).not.toMatch(/cdn-/);
+    }
+  });
+
+  test("tier2 ladder enables from switched (not only done)", () => {
+    const base = withDefaultRelayConfig({ name: "t2" });
+    expect(conversionTier2LadderEnabled(base)).toBe(true);
+    const committed = {
+      ...base,
+      legacyConversion: {
+        state: "committed" as const,
+        reuseLegacyTier2Vhost: true,
+        committedAt: new Date().toISOString(),
+        legacySnapshot: {},
+      },
+    };
+    expect(conversionTier2LadderEnabled(committed)).toBe(false);
+    const switched = { ...committed, legacyConversion: { ...committed.legacyConversion!, state: "switched" as const } };
+    expect(conversionTier2LadderEnabled(switched)).toBe(true);
+  });
+
+  test("rollback refuses when no conversion is active", async () => {
+    const { db, row, masterKey } = legacyPairFixture();
+    await expect(rollbackConversion({ db, masterKey, row })).rejects.toThrow(/no conversion in progress/);
+    await seedSecrets(db, masterKey);
+    await commitConversion({ db, masterKey, row });
+    await rollbackConversion({ db, masterKey, row: reloadRow(db) });
+    await expect(rollbackConversion({ db, masterKey, row: reloadRow(db) })).rejects.toThrow(/no conversion in progress/);
+  });
+
+  test("legacy tier2 probe script scans legacy nginx conf paths", () => {
+    const paths = resolveIsolatedPaths(1, "exit", "bb-1-2");
+    const script = renderExitPortProbeScript(paths, true, { legacyConversionTier2Reuse: true });
+    expect(script).toContain("/etc/vpn-relay/tier2-nginx.conf");
+    expect(script).toContain("/etc/nginx/sites-enabled/backbone-tls");
+  });
+
+  test("post-done apply accepts legacy tier2 nginx on pinned 2083", async () => {
+    const { db, row, masterKey } = legacyPairFixture();
+    await seedSecrets(db, masterKey);
+    await seedProfileSsh(db, masterKey);
+    await commitConversion({ db, masterKey, row });
+    let cfg = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
+    cfg = {
+      ...cfg,
+      allocatedPorts: cfg.legacyConversion!.pendingAllocatedPorts,
+      legacyConversion: {
+        ...cfg.legacyConversion!,
+        state: "done",
+        switchedAt: new Date().toISOString(),
+        cleanedAt: new Date().toISOString(),
+      },
+    };
+    await writeRelayPairConfigOnly(db, 1, cfg);
+    const tier2Port = TIER2_XHTTP_TLS_PORT;
+    const caddyPort = cfg.allocatedPorts!.exit.selfsteal_caddy!.port;
+    const caddyPid = 5151;
+    const exitSs = [
+      `tcp LISTEN 0 128 127.0.0.1:${caddyPort} 0.0.0.0:* users:(("caddy",pid=${caddyPid},fd=3))`,
+      `tcp LISTEN 0 128 0.0.0.0:${tier2Port} 0.0.0.0:* users:(("nginx",pid=1,fd=2),("nginx",pid=2,fd=2))`,
+    ].join("\n");
+    const sshExec = (async ({ remoteScript }: { remoteScript: string }) => {
+      if (remoteScript.includes("ss -H") && remoteScript.includes("backbone-tls")) {
+        return {
+          code: 0,
+          stdout: `${exitSs}\nOWN_CADDY_PID=${caddyPid}\nOWN_TIER2_NGINX_PORT=${tier2Port}\n`,
+          stderr: "",
+        };
+      }
+      if (remoteScript.includes("ss -H")) {
+        return { code: 0, stdout: "", stderr: "" };
+      }
+      return { code: 0, stdout: "", stderr: "" };
+    }) as import("../vpn/sshExec").SshExecFn;
+    const secrets = await generateRelayPairSecrets();
+    const result = await ensureRelayPairPortsOnApply({
+      db,
+      masterKey,
+      relayPairId: 1,
+      entryProfileId: row.entry_profile_id,
+      exitProfileId: row.exit_profile_id,
+      config: cfg,
+      sshExec,
+    });
+    expect(result.exitReassignments).toHaveLength(0);
+  });
+
+  test("cdn fallback pair shows CDN link and omits dead legacy listener ports after switch", async () => {
+    const { db, row, masterKey } = legacyPairFixture();
+    const secrets = await seedSecrets(db, masterKey);
+    db.run(
+      `UPDATE relay_pairs SET config_json = ? WHERE id = 1`,
+      [
+        JSON.stringify(
+          relayPairConfigSchema.parse({
+            ...JSON.parse(row.config_json),
+            cdnFallback: {
+              enabled: true,
+              provider: "yandex-cdn",
+              deliveryDomain: "edge.example.test",
+              xhttpPath: "/cdn-xhttp",
+            },
+          }),
+        ),
+      ],
+    );
+    const refreshed = reloadRow(db);
+    const cdnSubId = seedRelaySubscriber(db, { relayPairId: 1, displayName: "cdn-user", token: "tok-cdn" });
+    const preCfg = relayPairConfigSchema.parse(JSON.parse(refreshed.config_json));
+    refreshRelaySubscriberArtifactsInDb({ db, relayPairId: 1, subId: cdnSubId, config: preCfg, secrets });
+    const dryBefore = await buildConversionDryRun({ db, masterKey, row: reloadRow(db) });
+    expect(dryBefore.exitNginxWouldChange).toBe(false);
+    const exitNginxPaths = [...dryBefore.paths.exitWouldWrite].filter(
+      (p) => p.includes("nginx") && p.endsWith(".conf"),
+    );
+    expect(exitNginxPaths).toHaveLength(0);
+    await commitConversion({ db, masterKey, row: reloadRow(db) });
+    let cfg = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
+    cfg = mergeAfterStage(cfg, { stagedAt: new Date().toISOString(), stageBackupStamp: "cdn" });
+    cfg = {
+      ...cfg,
+      allocatedPorts: cfg.legacyConversion!.pendingAllocatedPorts,
+      legacyConversion: { ...cfg.legacyConversion!, state: "staged" as const },
+    };
+    await writeRelayPairConfigOnly(db, 1, cfg);
+    await switchConversionSubscription({ db, masterKey, row: reloadRow(db) });
+    const linksB64 = getRelaySubscriberRowById(db, cdnSubId)![RELAY_SUBSCRIBER_LINKS_FIELD];
+    const decoded = Buffer.from(linksB64, "base64").toString("utf8");
+    expect(decoded).toMatch(/edge\.example\.test|cdn/i);
+    for (const port of [HY2B_PORT, XHTTP_REALITY_PORT]) {
+      expect(decoded).not.toContain(`:${port}`);
+    }
+    const stopScript = renderStopIsolatedConversionStackShell(
+      backboneNamespace({
+        pairId: 1,
+        entryProfileId: row.entry_profile_id,
+        exitProfileId: row.exit_profile_id,
+        shareBackbone: true,
+      }),
+      pairNamespace(1),
+    );
+    expect(stopScript).not.toMatch(/xray-cdn/);
+    expect(stopScript).not.toMatch(/nginx/);
+  });
+
+  test("rollback restores /sub bodies byte-identically to pre-switch", async () => {
+    const { db, row, masterKey } = legacyPairFixture();
+    const secrets = await seedSecrets(db, masterKey);
+    const subToken = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    const subId = seedRelaySubscriber(db, { relayPairId: 1, displayName: "sub-user", token: subToken });
+    const preCfg = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
+    refreshRelaySubscriberArtifactsInDb({ db, relayPairId: 1, subId, config: preCfg, secrets });
+    seedVpnUser(db, { id: "u1", name: "Sub User", subscriptionToken: subToken });
+    db.run(`INSERT INTO chains (id, name) VALUES (1, 'c1')`);
+    db.run(`INSERT INTO vpn_user_chains (user_id, chain_id, relay_subscriber_id) VALUES ('u1', 1, ?)`, [subId]);
+
+    const formats = ["raw", "json", "singbox", "clash", "hiddify"] as const;
+    const captureBodies = async () => {
+      const bodies: Record<string, string> = {};
+      for (const format of formats) {
+        const rendered = await renderUnifiedUserSubscription({
+          db,
+          masterKey,
+          token: subToken,
+          userAgent: format === "clash" ? "clash" : format === "json" ? "v2rayN" : "sing-box",
+          formatParam: format,
+        });
+        expect(rendered).not.toBeNull();
+        bodies[format] = rendered!.body;
+      }
+      return bodies;
+    };
+    const beforeSwitch = await captureBodies();
+
+    await commitConversion({ db, masterKey, row });
+    let cfg = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
+    cfg = mergeAfterStage(cfg, { stagedAt: new Date().toISOString(), stageBackupStamp: "sub-bytes" });
+    cfg = {
+      ...cfg,
+      allocatedPorts: cfg.legacyConversion!.pendingAllocatedPorts,
+      legacyConversion: { ...cfg.legacyConversion!, state: "staged" as const },
+    };
+    await writeRelayPairConfigOnly(db, 1, cfg);
+    await switchConversionSubscription({ db, masterKey, row: reloadRow(db) });
+    await rollbackConversion({ db, masterKey, row: reloadRow(db) });
+
+    const afterRollback = await captureBodies();
+    for (const format of formats) {
+      expect(afterRollback[format]).toBe(beforeSwitch[format]);
     }
   });
 });

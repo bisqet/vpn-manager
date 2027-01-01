@@ -11,10 +11,17 @@ export function conversionReusesLegacyTier2Vhost(config: RelayPairConfig): boole
   return config.legacyConversion?.reuseLegacyTier2Vhost === true;
 }
 
-/** Isolated backbone may use tier2 only after legacy units are retired (state done). */
+/** Legacy tier2 vhost on :2083 — conversion never writes isolated nginx for these paths. */
+export const LEGACY_CONVERSION_TIER2_NGINX_CONF_PATHS = [
+  "/etc/vpn-relay/tier2-nginx.conf",
+  "/etc/nginx/sites-enabled/backbone-tls",
+] as const;
+
+/** Isolated backbone tier2 ladder: enabled after subscription switch (clients use isolated stack). */
 export function conversionTier2LadderEnabled(config: RelayPairConfig): boolean {
   if (!conversionReusesLegacyTier2Vhost(config)) return true;
-  return config.legacyConversion?.state === "done";
+  const st = config.legacyConversion?.state;
+  return st === "switched" || st === "done";
 }
 
 export function applyLegacyTier2PortPins(allocated: PairAllocatedPorts): PairAllocatedPorts {

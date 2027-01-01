@@ -9,7 +9,8 @@ import {
   RELAY_SUBSCRIBER_SINGBOX_FIELD,
   RELAY_SUBSCRIBER_XRAY_FIELD,
   RELAY_SUBSCRIBER_AMNEZIA_FIELD,
-  updateRelaySubscriberArtifacts,
+  restoreRelaySubscriberArtifactsFromSnapshot,
+  type RelaySubscriberDetailRow,
 } from "../../db/relaySubscriberSecrets";
 import { decryptRelaySecrets, encryptRelaySecrets } from "../relaySecretsCrypto";
 import { buildExitRelayApplyPhases } from "../applyPhases";
@@ -47,7 +48,7 @@ import {
   conversionBlocksStandardApply,
   isLegacyTieredPairForConversion,
 } from "./helpers";
-import { legacyConversionSchema } from "./schema";
+import { legacyConversionSchema, type LegacyConversion } from "./schema";
 import {
   applyLegacyTier2PortPins,
   conversionReusesLegacyTier2Vhost,
@@ -416,6 +417,27 @@ export async function stageConversionApply(opts: {
   return { backupStamp: result.backupStamp };
 }
 
+type SubscriberArtifactSnapshot = NonNullable<LegacyConversion["subscriberSnapshots"]>[string];
+
+function snapshotSubscriberArtifactsForConversion(sub: RelaySubscriberDetailRow): SubscriberArtifactSnapshot {
+  const links = sub[RELAY_SUBSCRIBER_LINKS_FIELD];
+  const xray = sub[RELAY_SUBSCRIBER_XRAY_FIELD];
+  const singbox = sub[RELAY_SUBSCRIBER_SINGBOX_FIELD];
+  if (typeof links !== "string") {
+    throw new Error(`subscription switch blocked: subscriber ${sub.id} has no stored link lines`);
+  }
+  if (typeof xray !== "string" || typeof singbox !== "string") {
+    throw new Error(`subscription switch blocked: subscriber ${sub.id} stored json artifacts are unavailable`);
+  }
+  return {
+    linksB64Lines: links,
+    xrayJson: xray,
+    singboxJson: singbox,
+    clashJson: sub[RELAY_SUBSCRIBER_CLASH_FIELD],
+    amneziawgConfig: sub[RELAY_SUBSCRIBER_AMNEZIA_FIELD] ?? null,
+  };
+}
+
 export async function switchConversionSubscription(opts: {
   db: Database;
   masterKey: Uint8Array;
@@ -437,15 +459,7 @@ export async function switchConversionSubscription(opts: {
   };
   const switchedAt = new Date().toISOString();
   for (const sub of subs) {
-    if (!snapshots[String(sub.id)]) {
-      snapshots[String(sub.id)] = {
-        linksB64Lines: sub[RELAY_SUBSCRIBER_LINKS_FIELD],
-        xrayJson: sub[RELAY_SUBSCRIBER_XRAY_FIELD] || "{}",
-        singboxJson: sub[RELAY_SUBSCRIBER_SINGBOX_FIELD] || "{}",
-        clashJson: sub[RELAY_SUBSCRIBER_CLASH_FIELD],
-        amneziawgConfig: sub[RELAY_SUBSCRIBER_AMNEZIA_FIELD] ?? null,
-      };
-    }
+    snapshots[String(sub.id)] = snapshotSubscriberArtifactsForConversion(sub);
     refreshRelaySubscriberArtifactsInDb({
       db: opts.db,
       relayPairId: opts.row.id,
@@ -533,7 +547,9 @@ export async function rollbackConversion(opts: {
 }): Promise<void> {
   const config = parseRowConfig(opts.row);
   const conv = config.legacyConversion;
-  if (!conv) throw new Error("no conversion in progress");
+  if (!conv?.state) {
+    throw new Error("no conversion in progress");
+  }
 
   if (
     opts.sshExec &&
@@ -606,36 +622,15 @@ export async function rollbackConversion(opts: {
     }
   }
 
-  const legacyConfig = relayPairConfigSchema.parse(conv.legacySnapshot);
-
   if (conv.state === "switched" || conv.state === "done") {
-    const secrets = await decryptRelaySecrets(opts.masterKey, opts.row.secrets_ciphertext, opts.row.secrets_nonce);
     const subs = listRelaySubscriberDetailRows(opts.db, opts.row.id);
     const snapshots = conv.subscriberSnapshots;
     for (const sub of subs) {
       const snap = snapshots?.[String(sub.id)];
-      if (
-        snap?.linksB64Lines &&
-        snap.xrayJson != null &&
-        snap.singboxJson != null &&
-        snap.clashJson !== undefined
-      ) {
-        updateRelaySubscriberArtifacts(opts.db, sub.id, {
-          linksB64Lines: snap.linksB64Lines,
-          xrayJson: snap.xrayJson,
-          singboxJson: snap.singboxJson,
-          clashJson: snap.clashJson,
-          amneziawgConfig: snap.amneziawgConfig ?? undefined,
-        });
-        continue;
+      if (!snap) {
+        throw new Error(`rollback: missing artifact snapshot for subscriber ${sub.id}`);
       }
-      refreshRelaySubscriberArtifactsInDb({
-        db: opts.db,
-        relayPairId: opts.row.id,
-        subId: sub.id,
-        config: legacyConfig,
-        secrets,
-      });
+      restoreRelaySubscriberArtifactsFromSnapshot(opts.db, sub.id, snap);
     }
   }
 

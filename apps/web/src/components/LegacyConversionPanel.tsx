@@ -40,12 +40,11 @@ export function LegacyConversionPanel({ relayPairId, legacyEligible, onUpdated }
     queryKey: ["legacy-conversion", relayPairId],
     queryFn: () =>
       apiFetch<{ conversion: ConversionStatus }>(`/api/relay-pairs/${relayPairId}/convert-to-isolated/status`),
-    enabled: legacyEligible,
+    enabled: relayPairId != null,
   });
 
   const conversion = statusQuery.data?.conversion;
-  const show = legacyEligible || conversion?.active;
-  if (!show) return null;
+  const show = legacyEligible || Boolean(conversion?.active);
 
   const invalidate = async () => {
     await queryClient.invalidateQueries({ queryKey: ["legacy-conversion", relayPairId] });
@@ -125,6 +124,8 @@ export function LegacyConversionPanel({ relayPairId, legacyEligible, onUpdated }
     rollback.isPending;
 
   const state = conversion?.state ?? null;
+
+  if (!show) return null;
 
   return (
     <div style={boxStyle} data-testid="legacy-conversion-panel">
