@@ -168,6 +168,12 @@ async function main() {
     if (!(await hy2ProofViaEntry(state.token))) throw new Error("original subscriber lost access after delete");
   }
 
+  await refreshHarnessSubscriberOnExit(state.pairId, state.subId);
+  if (!skipHy2Proof) {
+    await dockerExecOn(ENTRY_CONTAINER, "/docker/e2e-relay-activate.sh entry");
+    await dockerExec("/docker/e2e-relay-activate.sh exit");
+  }
+
   console.log(
     skipHy2Proof ? "subscriber-lifecycle-check OK (api-only hy2 deferred)" : "subscriber-lifecycle-check OK",
   );
