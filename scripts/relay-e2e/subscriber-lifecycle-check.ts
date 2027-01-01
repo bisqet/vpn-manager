@@ -14,6 +14,7 @@ import { openE2eDatabase } from "./e2eDb";
 const ROOT = join(import.meta.dir, "../..");
 const statePath = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
 const EXIT = "relay-e2e-exit-1";
+const ENTRY = "relay-e2e-entry-1";
 
 function loadServerDotenv() {
   const envPath = join(ROOT, "apps/server/.env");
@@ -149,7 +150,7 @@ async function main() {
   }
 
   for (let i = 0; i < 60; i++) {
-    const port = await dockerExec("bash -lc 'ss -ulnp | grep -qE \":25443\\\\s\"'");
+    const port = await dockerExecOn(ENTRY, "ss -ulnp | grep -qE ':25443\\s'");
     if (port.code === 0) break;
     await new Promise((r) => setTimeout(r, 1000));
   }
