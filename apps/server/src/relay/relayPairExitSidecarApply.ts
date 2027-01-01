@@ -329,9 +329,11 @@ export async function applyPairExitSidecarReload(opts: {
     opts.sshExec,
   );
 
+  const legacyHy2Uploaded = filesToUpload.some(
+    (f) => f.remotePath === "/opt/vpn-manager/test-hy2/config.yaml",
+  );
   const dockerLegacyHy2Restart =
-    opts.dockerE2e &&
-    withListen.some((t) => t.unit === opts.renderCtx.exit.systemd.sidecarHy2)
+    opts.dockerE2e && legacyHy2Uploaded
       ? `
 /docker/e2e-restart-sidecar-unit.sh test-hy2.service`
       : "";
@@ -347,7 +349,7 @@ if [ -x ${reloadScriptPath} ]; then
 fi${buildExitSubs}${dockerLegacyHy2Restart}${dockerBackfill}
 `);
 
-  if (withListen.length > 0 || opts.runSubsBuild) {
+  if (withListen.length > 0 || opts.runSubsBuild || legacyHy2Uploaded) {
     const reload = await execSshWithMgmtTunnelFallback(opts.sshExec, opts.exitTarget, {
       remoteScript: reloadRemoteScript,
       timeoutMs: 120_000,
