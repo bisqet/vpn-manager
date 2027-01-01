@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { subscriptionCacheStateDir } from "./subscriptionCache";
+import { ensureSubscriptionCacheStateDir, subscriptionCacheStateDir } from "./subscriptionCache";
 
 const GENERATION_FILE = "invalidation-generation";
 
@@ -28,7 +28,7 @@ export function readSubscriptionCacheGeneration(root: string): number {
 
 export function bumpSubscriptionCacheGeneration(root: string): number {
   const next = readSubscriptionCacheGeneration(root) + 1;
-  mkdirSync(subscriptionCacheStateDir(root), { recursive: true });
+  ensureSubscriptionCacheStateDir(root);
   writeFileSync(generationPath(root), `${next}\n`, { mode: 0o640 });
   memoryGeneration.set(root, next);
   return next;

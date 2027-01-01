@@ -7,8 +7,10 @@ import { DEFAULT_TEST_MASTER_KEY, seedVpnUser } from "../testHelpers/protectedSe
 import { setPanelRole } from "../panel/controlPlaneDb";
 import {
   afterSubscriptionCacheMutation,
+  afterSubscriptionCacheTrafficMutation,
   resetSubscriptionCacheInvalidationForTests,
 } from "./subscriptionCacheInvalidate";
+import { readSubscriptionCacheGeneration } from "./subscriptionCacheGeneration";
 import { subscriptionCacheCurrentLink } from "./subscriptionCache";
 
 describe("subscriptionCacheInvalidate", () => {
@@ -54,5 +56,25 @@ describe("subscriptionCacheInvalidate", () => {
       { root, allowStandby: true },
     );
     expect(ran?.tokenCount).toBe(1);
+  });
+
+  test("traffic debounce fires once trailing after a burst", async () => {
+    root = mkdtempSync(join(tmpdir(), "subcache-traffic-debounce-"));
+    process.env.VPN_MANAGER_SUBSCRIPTION_CACHE_DIR = root;
+    process.env.VPN_MANAGER_SUBSCRIPTION_CACHE_TRAFFIC_DEBOUNCE_SEC = "1";
+    const db = openTestDatabase();
+    seedVpnUser(db, { id: "u2", name: "U2", subscriptionToken: "tok-traffic-debounce-xyz" });
+    resetSubscriptionCacheInvalidationForTests();
+    expect(readSubscriptionCacheGeneration(root)).toBe(0);
+
+    afterSubscriptionCacheTrafficMutation(db, DEFAULT_TEST_MASTER_KEY, true);
+    afterSubscriptionCacheTrafficMutation(db, DEFAULT_TEST_MASTER_KEY, true);
+    afterSubscriptionCacheTrafficMutation(db, DEFAULT_TEST_MASTER_KEY, true);
+    expect(readSubscriptionCacheGeneration(root)).toBe(0);
+
+    await Bun.sleep(1_200);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(readSubscriptionCacheGeneration(root)).toBe(1);
+    delete process.env.VPN_MANAGER_SUBSCRIPTION_CACHE_TRAFFIC_DEBOUNCE_SEC;
   });
 });

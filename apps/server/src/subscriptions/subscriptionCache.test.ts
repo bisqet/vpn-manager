@@ -17,6 +17,7 @@ import {
   publishSubscriptionCacheRelease,
   refreshSubscriptionCacheAll,
   removeSubscriptionCacheTokens,
+  subscriptionCacheServiceGroupFromEnv,
   subscriptionCacheWritesEnabled,
   writeSubscriptionCacheRelease,
 } from "./subscriptionCache";
@@ -32,6 +33,18 @@ import {
 
 const masterKey = DEFAULT_TEST_MASTER_KEY;
 const token = "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+
+function resolveGroupGid(groupName: string): number | null {
+  try {
+    const proc = Bun.spawnSync(["getent", "group", groupName], { stdout: "pipe", stderr: "ignore" });
+    if (proc.exitCode !== 0) return null;
+    const parts = new TextDecoder().decode(proc.stdout).trim().split(":");
+    const gid = Number.parseInt(parts[2] ?? "", 10);
+    return Number.isFinite(gid) ? gid : null;
+  } catch {
+    return null;
+  }
+}
 
 describe("subscriptionCache", () => {
   let prevCache: string | undefined;
@@ -128,6 +141,28 @@ describe("subscriptionCache", () => {
     expect((statSync(variantsRoot).mode & 0o777).toString(8)).toBe("750");
     const headers = JSON.parse(readFileSync(headersPath, "utf8")) as Record<string, string>;
     expect(headers["Vary"]).toBe("User-Agent");
+
+    const expectedGid = resolveGroupGid(subscriptionCacheServiceGroupFromEnv());
+    const pathsToCheck = [
+      root,
+      join(root, "releases"),
+      join(root, "state"),
+      join(root, "current"),
+      tokenDir,
+      variantsRoot,
+      join(variantsRoot, "b64"),
+      headersPath,
+      join(tokenDir, "meta.json"),
+    ];
+    for (const p of pathsToCheck) {
+      expect(existsSync(p)).toBe(true);
+      const mode = statSync(p).mode;
+      const isDir = statSync(p).isDirectory();
+      expect((mode & 0o777).toString(8)).toBe(isDir ? "750" : "640");
+      if (expectedGid != null) {
+        expect(statSync(p).gid).toBe(expectedGid);
+      }
+    }
   });
 
   test("prune never deletes current or previous release", () => {

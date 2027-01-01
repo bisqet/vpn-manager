@@ -63,8 +63,9 @@ describe("panelDbSwap pre-swap backup hygiene", () => {
   test("renderWalSafeDbSwapScript prunes only after successful health check", () => {
     const script = renderWalSafeDbSwapScript({ appPort: 3000, webBasePathSlug: "panel" });
     expect(script).toContain("VPN_MANAGER_SUBSCRIPTION_CACHE");
+    expect(script).toContain("/etc/vpn-manager/env");
     const resetBlock = script.slice(
-      script.indexOf('if [ "${VPN_MANAGER_SUBSCRIPTION_CACHE:-}" = "1" ]'),
+      script.indexOf("_VPN_ENV_FILE="),
       script.indexOf("systemctl daemon-reload"),
     );
     expect(resetBlock).not.toContain("|| true");

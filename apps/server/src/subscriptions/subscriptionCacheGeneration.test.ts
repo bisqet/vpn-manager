@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdtempSync, readdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { SESSION_COOKIE } from "../auth/cookie";
@@ -12,7 +12,11 @@ import { seedTestSession } from "../testHelpers/session";
 import { seedVpnUser } from "../testHelpers/protectedSeed";
 import { refreshSubscriptionCacheAll } from "./subscriptionCache";
 import { subscriptionCacheTokenDirKey } from "./subscriptionCacheTokenKey";
-import { resetSubscriptionCacheGenerationForTests } from "./subscriptionCacheGeneration";
+import {
+  bumpSubscriptionCacheGeneration,
+  resetSubscriptionCacheGenerationForTests,
+} from "./subscriptionCacheGeneration";
+import { subscriptionCacheStateDir } from "./subscriptionCache";
 import { resetSubscriptionCacheInvalidationForTests } from "./subscriptionCacheInvalidate";
 
 const env: Env = {
@@ -37,6 +41,15 @@ describe("subscription cache generation", () => {
 
   afterAll(() => {
     delete process.env.VPN_MANAGER_SUBSCRIPTION_CACHE_TEST_BUILD_DELAY_MS;
+  });
+
+  test("bump creates state/ via secureDir permissions", () => {
+    const root = mkdtempSync(join(tmpdir(), "subcache-gen-state-"));
+    resetSubscriptionCacheGenerationForTests(root);
+    bumpSubscriptionCacheGeneration(root);
+    const state = subscriptionCacheStateDir(root);
+    expect(existsSync(state)).toBe(true);
+    expect((statSync(state).mode & 0o777).toString(8)).toBe("750");
   });
 
   test("slow rebuild does not republish revoked token after rotate/disable/delete", async () => {

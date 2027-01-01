@@ -145,6 +145,11 @@ function secureDir(path: string): void {
   applySecureOwnership(path, true);
 }
 
+/** Ensures `state/` exists with cache directory permissions (used by generation bumps). */
+export function ensureSubscriptionCacheStateDir(root: string): void {
+  secureDir(subscriptionCacheStateDir(root));
+}
+
 function secureFile(path: string, content: string): void {
   writeFileSync(path, content, { mode: 0o640 });
   chmodSync(path, 0o640);
@@ -417,13 +422,50 @@ export async function refreshSubscriptionCacheAll(
   }
 }
 
-/** Run on standby after DB swap: only when cache writes are enabled via env on the host. */
-export function renderStandbySubscriptionCacheResetShell(): string {
-  return `if [ "\${VPN_MANAGER_SUBSCRIPTION_CACHE:-}" = "1" ]; then
-  SUBCACHE_ROOT="\${VPN_MANAGER_SUBSCRIPTION_CACHE_DIR:-${DEFAULT_SUBSCRIPTION_CACHE_ROOT}}"
-  if [ -d "$SUBCACHE_ROOT" ]; then
-    rm -rf "$SUBCACHE_ROOT/releases" "$SUBCACHE_ROOT/state" "$SUBCACHE_ROOT/.staging"
-    rm -f "$SUBCACHE_ROOT/current"
+/** Run on standby after DB swap; reads cache flags from the panel EnvironmentFile (not SSH env). */
+export function renderStandbySubscriptionCacheResetShell(opts?: { envFile?: string }): string {
+  const envFile = opts?.envFile ?? "/etc/vpn-manager/env";
+  const defaultRoot = JSON.stringify(DEFAULT_SUBSCRIPTION_CACHE_ROOT);
+  const envPath = JSON.stringify(envFile);
+  return `_VPN_ENV_FILE=${envPath}
+_subcache_writes=0
+_subcache_disabled=0
+_subcache_root=${defaultRoot}
+if [ -r "$_VPN_ENV_FILE" ]; then
+  while IFS= read -r _line || [ -n "$_line" ]; do
+    _line="\${_line%%#*}"
+    _line="\${_line#"\${_line%%[![:space:]]*}"}"
+    _line="\${_line%"\${_line##*[![:space:]]}"}"
+    [ -z "$_line" ] && continue
+    case "$_line" in *=*) ;; *) continue ;; esac
+    _key="\${_line%%=*}"
+    _val="\${_line#*=}"
+    _key="\${_key#"\${_key%%[![:space:]]*}"}"
+    _key="\${_key%"\${_key##*[![:space:]]}"}"
+    _val="\${_val#"\${_val%%[![:space:]]*}"}"
+    _val="\${_val%"\${_val##*[![:space:]]}"}"
+    case "$_key" in
+      VPN_MANAGER_SUBSCRIPTION_CACHE)
+        _vl=$(printf '%s' "$_val" | tr '[:upper:]' '[:lower:]')
+        case "$_vl" in 1|true|yes) _subcache_writes=1 ;; *) _subcache_writes=0 ;; esac
+        ;;
+      VPN_MANAGER_SUBSCRIPTION_CACHE_DISABLED)
+        _vl=$(printf '%s' "$_val" | tr '[:upper:]' '[:lower:]')
+        case "$_vl" in 1|true|yes) _subcache_disabled=1 ;; esac
+        ;;
+      VPN_MANAGER_SUBSCRIPTION_CACHE_DIR)
+        [ -n "$_val" ] && _subcache_root="$_val"
+        ;;
+    esac
+  done < "$_VPN_ENV_FILE"
+fi
+if [ "$_subcache_disabled" = "1" ]; then
+  _subcache_writes=0
+fi
+if [ "$_subcache_writes" = "1" ]; then
+  if [ -d "$_subcache_root" ]; then
+    rm -rf "$_subcache_root/releases" "$_subcache_root/state" "$_subcache_root/.staging"
+    rm -f "$_subcache_root/current"
   fi
 fi
 `;

@@ -108,7 +108,8 @@ export function enqueueSubscriptionCacheInvalidation(
   return enqueueSubscriptionCacheRebuild(db, masterKey, opts);
 }
 
-let lastTrafficSubscriptionCacheInvalidateAt = 0;
+let trafficInvalidateTimer: ReturnType<typeof setTimeout> | null = null;
+let trafficInvalidatePending: { db: Database; masterKey: Uint8Array } | null = null;
 
 export function subscriptionCacheTrafficDebounceMs(): number {
   const raw = process.env.VPN_MANAGER_SUBSCRIPTION_CACHE_TRAFFIC_DEBOUNCE_SEC?.trim();
@@ -116,22 +117,31 @@ export function subscriptionCacheTrafficDebounceMs(): number {
   return Number.isFinite(sec) && sec > 0 ? Math.floor(sec * 1000) : 60_000;
 }
 
-/** Debounced rebuild for traffic-driven Subscription-Userinfo changes only. */
+/** Trailing debounced rebuild for traffic-driven Subscription-Userinfo changes (call after reconcileUserLimits). */
 export function afterSubscriptionCacheTrafficMutation(
   db: Database,
   masterKey: Uint8Array,
   affectsSubscriptionUserinfo: boolean,
 ): void {
   if (!subscriptionCacheWritesEnabled() || !affectsSubscriptionUserinfo) return;
-  const now = Date.now();
-  if (now - lastTrafficSubscriptionCacheInvalidateAt < subscriptionCacheTrafficDebounceMs()) {
-    return;
+  trafficInvalidatePending = { db, masterKey };
+  if (trafficInvalidateTimer) {
+    clearTimeout(trafficInvalidateTimer);
   }
-  lastTrafficSubscriptionCacheInvalidateAt = now;
-  void afterSubscriptionCacheMutation(db, masterKey);
+  trafficInvalidateTimer = setTimeout(() => {
+    trafficInvalidateTimer = null;
+    const pending = trafficInvalidatePending;
+    trafficInvalidatePending = null;
+    if (!pending) return;
+    void afterSubscriptionCacheMutation(pending.db, pending.masterKey);
+  }, subscriptionCacheTrafficDebounceMs());
 }
 
 export function resetSubscriptionCacheInvalidationForTests(): void {
   invalidationChain = Promise.resolve();
-  lastTrafficSubscriptionCacheInvalidateAt = 0;
+  if (trafficInvalidateTimer) {
+    clearTimeout(trafficInvalidateTimer);
+    trafficInvalidateTimer = null;
+  }
+  trafficInvalidatePending = null;
 }

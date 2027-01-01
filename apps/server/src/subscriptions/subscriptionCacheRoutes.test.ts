@@ -97,7 +97,9 @@ describe("subscription cache route hooks", () => {
     const releasePath = join(cacheRoot, "current");
     expect(readdirSync(releasePath).length).toBe(0);
     await rebuild;
-    expect(readdirSync(releasePath).length).toBeGreaterThanOrEqual(0);
+    const tokenDirKey = subscriptionCacheTokenDirKey(token);
+    expect(readdirSync(releasePath)).toContain(tokenDirKey);
+    expect(existsSync(join(releasePath, tokenDirKey))).toBe(true);
     delete process.env.VPN_MANAGER_SUBSCRIPTION_CACHE_TEST_BUILD_DELAY_MS;
   });
 });
