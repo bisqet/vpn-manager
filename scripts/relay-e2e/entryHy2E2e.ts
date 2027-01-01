@@ -1,7 +1,15 @@
 /**
- * Resolve hysteria2 client target for relay-docker-e2e under exit_only (rathole :25443)
- * vs early_terminate (entry terminator UDP port + obfs from entry sidecar).
+ * Resolve hysteria2 client target for relay-docker-e2e under exit_only (tiered public
+ * hy2 port or legacy rathole :25443) vs early_terminate (entry terminator UDP port).
  */
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { loadEnv } from "../../apps/server/src/env";
+import { relayPairConfigSchema } from "../../apps/server/src/relay/types";
+import { openE2eDatabase } from "./e2eDb";
+
+const ROOT = join(import.meta.dir, "../..");
+
 export const ENTRY_CONTAINER = "relay-e2e-entry-1";
 export const EXIT_CONTAINER = "relay-e2e-exit-1";
 
@@ -24,6 +32,43 @@ async function dockerExec(
   const stdout = await new Response(proc.stdout).text();
   const stderr = await new Response(proc.stderr).text();
   return { code, stdout, stderr };
+}
+
+function loadServerDotenv() {
+  const envPath = join(ROOT, "apps/server/.env");
+  if (!existsSync(envPath)) return;
+  for (const line of readFileSync(envPath, "utf8").split("\n")) {
+    const t = line.trim();
+    if (!t || t.startsWith("#")) continue;
+    const eq = t.indexOf("=");
+    if (eq < 1) continue;
+    const key = t.slice(0, eq).trim();
+    const val = t.slice(eq + 1).trim();
+    if (process.env[key] === undefined) process.env[key] = val;
+  }
+}
+
+function allocatedEntryHy2Port(pairId: number): number | null {
+  loadServerDotenv();
+  const dbPath = join(ROOT, "scripts/relay-e2e/.tmp/e2e-api.db");
+  if (!existsSync(dbPath)) return null;
+  process.env.DATABASE_PATH = dbPath;
+  const env = loadEnv();
+  const db = openE2eDatabase(dbPath, env.masterKey);
+  const row = db
+    .query<{ config_json: string }, [number]>("SELECT config_json FROM relay_pairs WHERE id = ?")
+    .get(pairId);
+  db.close();
+  if (!row) return null;
+  const config = relayPairConfigSchema.parse(JSON.parse(row.config_json));
+  return config.allocatedPorts?.entry?.hy2?.port ?? null;
+}
+
+function harnessPairId(): number | null {
+  const statePath = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
+  if (!existsSync(statePath)) return null;
+  const state = JSON.parse(readFileSync(statePath, "utf8")) as { pairId?: number };
+  return state.pairId ?? null;
 }
 
 async function parseEntryHy2SidecarTarget(hy2ConfigPath: string): Promise<EntryHy2E2eTarget> {
@@ -57,11 +102,14 @@ export async function resolveEntryHy2E2eTarget(): Promise<EntryHy2E2eTarget> {
   );
   const obfsTrim = obfs.stdout.trim();
   if (!obfsTrim) throw new Error("missing hy2 obfs on exit test-hy2");
+  const pairId = harnessPairId();
+  const allocated = pairId ? allocatedEntryHy2Port(pairId) : null;
+  const udpPort = allocated ? String(allocated) : "25443";
   return {
     earlyTerminate: false,
-    server: "172.30.0.10:25443",
+    server: `172.30.0.10:${udpPort}`,
     obfs: obfsTrim,
-    udpPort: "25443",
+    udpPort,
   };
 }
 
@@ -149,4 +197,15 @@ export async function hy2ProofViaEntryWithTarget(
     await Bun.sleep(1000);
   }
   return false;
+}
+
+if (import.meta.main) {
+  resolveEntryHy2E2eTarget()
+    .then((t) => {
+      console.log(JSON.stringify(t));
+    })
+    .catch((e) => {
+      console.error(e);
+      process.exit(1);
+    });
 }
