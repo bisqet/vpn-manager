@@ -39,6 +39,8 @@ export function buildRelayRollbackScript(
     restartedUnits?: string[];
     xrayTieredBackbone?: boolean;
     renderCtx?: RelayRenderContext;
+    /** Legacy conversion stage apply audit: never reload nginx on rollback. */
+    conversionParallelStage?: boolean;
   },
 ): string {
   const renderCtx = opts?.renderCtx;
@@ -91,15 +93,17 @@ export function buildRelayRollbackScript(
         : exitRelayUnitNames();
   const manualRollback = opts == null || !("changedPaths" in opts);
   const nginxReload: boolean | "manifest" =
-    manualRollback || manualIsolatedRollback
-      ? "manifest"
-      : side === "entry"
-        ? entryNginxPathsChanged(changed)
-        : relayNginxConfPathsChanged(changed) ||
-          paths.some(
-            (p) => p.startsWith("/etc/nginx/conf.d/vpn-manager-cdn") && p.endsWith(".conf"),
-          ) ||
-          (renderCtx && isTieredIsolatedPair(config) ? exitNginxPathsChanged(changed) : false);
+    opts?.conversionParallelStage === true
+      ? false
+      : manualRollback || manualIsolatedRollback
+        ? "manifest"
+        : side === "entry"
+          ? entryNginxPathsChanged(changed)
+          : relayNginxConfPathsChanged(changed) ||
+            paths.some(
+              (p) => p.startsWith("/etc/nginx/conf.d/vpn-manager-cdn") && p.endsWith(".conf"),
+            ) ||
+            (renderCtx && isTieredIsolatedPair(config) ? exitNginxPathsChanged(changed) : false);
   let script = buildRollbackScript(stamp, paths, units, {
     createdPaths: opts?.createdPaths,
     unitNames,

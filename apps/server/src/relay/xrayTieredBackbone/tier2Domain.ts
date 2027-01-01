@@ -30,10 +30,16 @@ export function resolveTier2TlsPlan(
 ): Tier2TlsPlan | null {
   const exitIp = config.exitAddresses.ipv4.trim();
   const sidecar = config.sidecarTls;
+  const bt = config.backboneTls;
   const tlsName = config.exitAddresses.tlsName?.trim();
   const isolated = ctx && config && isTieredIsolatedPair(config);
+  const backboneCertOverride =
+    isolated &&
+    Boolean(bt?.certPath?.trim()) &&
+    Boolean(bt?.keyPath?.trim());
   const sidecarCertOverride =
     isolated &&
+    !backboneCertOverride &&
     Boolean(sidecar?.certPath?.trim()) &&
     Boolean(sidecar?.keyPath?.trim());
   const customDomain = sidecar?.verified && sidecar.domain?.trim() ? sidecar.domain.trim() : tlsName;
@@ -43,7 +49,10 @@ export function resolveTier2TlsPlan(
     let certPath: string;
     let keyPath: string;
     if (isolated) {
-      if (sidecarCertOverride) {
+      if (backboneCertOverride) {
+        certPath = bt!.certPath!.trim();
+        keyPath = bt!.keyPath!.trim();
+      } else if (sidecarCertOverride) {
         certPath = sidecar!.certPath!.trim();
         keyPath = sidecar!.keyPath!.trim();
       } else {
@@ -55,7 +64,7 @@ export function resolveTier2TlsPlan(
       keyPath = sidecar?.keyPath?.trim() ?? `${certsBase}/${customDomain}/privkey.pem`;
     }
     const source =
-      isolated && sidecarCertOverride
+      isolated && (backboneCertOverride || sidecarCertOverride)
         ? "custom-cert"
         : !isolated && sidecar?.certPath?.trim()
           ? "custom-cert"
@@ -71,12 +80,12 @@ export function resolveTier2TlsPlan(
   }
 
   const sslip = defaultSslipDomainForExit(exitIp);
-  if (isolated && sidecarCertOverride) {
+  if (isolated && (backboneCertOverride || sidecarCertOverride)) {
     return {
       domain: sslip,
       certDir: `${certsBase}/${sslip}`,
-      certPath: sidecar!.certPath!.trim(),
-      keyPath: sidecar!.keyPath!.trim(),
+      certPath: (backboneCertOverride ? bt!.certPath! : sidecar!.certPath!).trim(),
+      keyPath: (backboneCertOverride ? bt!.keyPath! : sidecar!.keyPath!).trim(),
       source: "custom-cert",
       exitIpPinned: exitIp,
     };

@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import { cdnEndpointsQueryKey, fetchCdnEndpoints } from "../api/cdnEndpoints";
 import { ApiError, apiFetch } from "../api/client";
 import { CdnBypassChainEditor } from "./CdnBypassChainEditor";
+import { LegacyConversionPanel } from "./LegacyConversionPanel";
 import { ChainSegmentTunnelPanel, DistributedProfileStatsPanel } from "./ChainObservabilityPanels";
 import {
   createVpnUser,
@@ -193,6 +194,7 @@ export type ChainRelaySummary = {
     entry: Record<string, number>;
     exit: Record<string, number>;
   } | null;
+  legacyConversionActive?: boolean;
 };
 
 type ChainRelayPanelProps = {
@@ -905,6 +907,25 @@ export function ChainRelayPanel({
                 : "Apply chain"}
           </button>
         </div>
+        {viewMode && relayPairId != null ? (
+          <LegacyConversionPanel
+            relayPairId={relayPairId}
+            legacyEligible={
+              Boolean(relay?.lastApplyAt) &&
+              !relay?.allocatedPorts &&
+              relay?.applyStatus === "applied" &&
+              !relay?.stoppedAt
+            }
+            conversionStatusEnabled={
+              (Boolean(relay?.lastApplyAt) &&
+                !relay?.allocatedPorts &&
+                relay?.applyStatus === "applied" &&
+                !relay?.stoppedAt) ||
+              Boolean(relay?.legacyConversionActive)
+            }
+            onUpdated={onChainUpdated}
+          />
+        ) : null}
         {relay?.stoppedAt && !applyMutation.isPending ? (
           <div style={{ fontSize: "12px", color: "#6b7280", marginTop: "6px" }}>
             {relay.stopIncomplete

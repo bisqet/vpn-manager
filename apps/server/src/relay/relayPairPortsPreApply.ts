@@ -32,15 +32,53 @@ import {
 } from "./portProbe";
 import { DEFAULT_RATHOLE_SERVICES } from "./defaults";
 import type { RelayPairConfig } from "./types";
+import {
+  conversionReusesLegacyTier2Vhost,
+  LEGACY_CONVERSION_TIER2_NGINX_CONF_PATHS,
+} from "./legacyConversion/tier2Reuse";
 
 function shellSingleQuote(path: string): string {
   return `'${path.replace(/'/g, `'\\''`)}'`;
 }
 
+function renderTier2NginxListenOwnershipFromConfFiles(confPaths: readonly string[]): string {
+  if (confPaths.length === 0) return "";
+  const quoted = confPaths.map((p) => shellSingleQuote(p)).join(" ");
+  return `
+for tier2_conf in ${quoted}; do
+  if [ -f "$tier2_conf" ]; then
+    while IFS= read -r line; do
+      case "$line" in
+        *listen*)
+          rest="\${line#*listen}"
+          rest="\${rest#[[:space:]]}"
+          if [ "\${rest#[[]}" != "$rest" ]; then
+            rest="\${rest#[[]}"
+            rest="\${rest#::]}"
+            rest="\${rest#[[:space:]]}"
+          fi
+          port="\${rest%%[[:space:]]*}"
+          port="\${port%;*}"
+          if [ -n "$port" ] && [ "$port" -eq "$port" ] 2>/dev/null; then
+            echo "OWN_TIER2_NGINX_PORT=$port"
+          fi
+          ;;
+      esac
+    done < "$tier2_conf"
+  fi
+done
+`;
+}
+
 /** `ss` listing; optional exit ownership markers when the pair already has allocations. */
-export function renderExitPortProbeScript(paths: IsolatedPaths, includeOwnershipEvidence: boolean): string {
+export function renderExitPortProbeScript(
+  paths: IsolatedPaths,
+  includeOwnershipEvidence: boolean,
+  opts?: { legacyConversionTier2Reuse?: boolean },
+): string {
   const tier2Conf = shellSingleQuote(paths.nginxBackboneTier2Conf);
   const caddyUnit = shellSingleQuote(paths.systemd.sidecarSelfsteal);
+  const legacyTier2 = opts?.legacyConversionTier2Reuse === true;
   const ownershipBlock = includeOwnershipEvidence
     ? `
 if pid="$(systemctl show -p MainPID --value ${caddyUnit} 2>/dev/null || true)"; then
@@ -48,6 +86,7 @@ if pid="$(systemctl show -p MainPID --value ${caddyUnit} 2>/dev/null || true)"; 
     echo "OWN_CADDY_PID=$pid"
   fi
 fi
+${legacyTier2 ? renderTier2NginxListenOwnershipFromConfFiles(LEGACY_CONVERSION_TIER2_NGINX_CONF_PATHS) : ""}
 if [ -f ${tier2Conf} ]; then
   while IFS= read -r line; do
     case "$line" in
@@ -147,7 +186,9 @@ export async function ensureRelayPairPortsOnApply(opts: {
     ? rowsToOwnBoundPorts(opts.db, opts.relayPairId, opts.exitProfileId, "exit", bbKey, bbNs)
     : new Set<string>();
   const exitIsolatedPaths = resolveIsolatedPaths(opts.relayPairId, "exit", bbNs);
-  const exitProbeScript = renderExitPortProbeScript(exitIsolatedPaths, hadAllocated);
+  const exitProbeScript = renderExitPortProbeScript(exitIsolatedPaths, hadAllocated, {
+    legacyConversionTier2Reuse: conversionReusesLegacyTier2Vhost(opts.config),
+  });
   const previousExitAllocated = opts.config.allocatedPorts?.exit;
 
   const effectiveBackboneMode = resolvePairEffectiveBackboneMode(

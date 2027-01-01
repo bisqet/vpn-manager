@@ -58,6 +58,8 @@ import { assertRelayApplyHealthOrThrow } from "./healthProbe";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { compensatePanelMutations, type PanelMutationLedgerEntry } from "../xui/panelClientCompensate";
+import { withIsolatedAllocationForApply } from "./legacyConversion/conversionConfig";
+import { conversionBlocksStandardApply } from "./legacyConversion/helpers";
 import { isTieredIsolatedPair, isolatedSkipsPerPairSubsPipeline, pairStaysLegacyOnApply } from "./isolatedRelay";
 import {
   parseIsolatedBackboneTlsStdout,
@@ -83,7 +85,7 @@ import {
   wrapPhaseScriptWithErrTrap,
 } from "./relayApplyErrors";
 
-type SftpUploadFn = ReturnType<typeof buildSftpUploadFn>;
+export type SftpUploadFn = ReturnType<typeof buildSftpUploadFn>;
 
 const e2eXrayConfigPath = "/usr/local/etc/xray/e2e-config.json";
 
@@ -166,6 +168,10 @@ export async function applyRelayPairCore(opts: {
   subscriberApply?: { mutation?: RelaySubscriberMutation };
   force?: boolean;
   allowStopped?: boolean;
+  conversionParallelStage?: boolean;
+  /** Subscription switch: re-apply isolated stack while DB remains staged (host-first handover). */
+  conversionSubscriptionSwitch?: boolean;
+  conversionSwitchRenderConfig?: RelayPairConfig;
   sftpUpload?: SftpUploadFn;
 }): Promise<{ backupStamp: string | null; noop?: boolean }> {
   const backboneTlsTracker: BackboneTlsApplyTracker = { persisted: false };
@@ -210,6 +216,9 @@ async function applyRelayPairInner(
     subscriberApply?: { mutation?: RelaySubscriberMutation };
     force?: boolean;
     allowStopped?: boolean;
+    conversionParallelStage?: boolean;
+    conversionSubscriptionSwitch?: boolean;
+    conversionSwitchRenderConfig?: RelayPairConfig;
     sftpUpload?: SftpUploadFn;
   },
   backboneTlsTracker: BackboneTlsApplyTracker,
@@ -249,6 +258,19 @@ async function applyRelayPairInner(
   }
 
   const storedConfig = relayPairConfigSchema.parse(JSON.parse(row.config_json) as RelayPairConfig);
+  if (conversionBlocksStandardApply(storedConfig) && !opts.conversionParallelStage && !opts.conversionSubscriptionSwitch) {
+    throw new Error(
+      "relay pair has an in-progress legacy conversion; use POST /api/relay-pairs/:id/convert-to-isolated/stage instead of /apply",
+    );
+  }
+  if (opts.conversionSubscriptionSwitch) {
+    if (storedConfig.legacyConversion?.state !== "staged") {
+      throw new Error("subscription switch host apply requires conversion state staged");
+    }
+    if (!storedConfig.legacyConversion?.reuseLegacyTier2Vhost) {
+      throw new Error("subscription switch host apply requires reuseLegacyTier2Vhost");
+    }
+  }
   let secrets = effectiveCdnSecrets(
     opts.db,
     storedConfig,
@@ -300,7 +322,12 @@ async function applyRelayPairInner(
     }
   }
 
-  const config = relayPairConfigSchema.parse(withEffectiveCdnConfig(opts.db, persistedConfig));
+  let config = withIsolatedAllocationForApply(
+    relayPairConfigSchema.parse(withEffectiveCdnConfig(opts.db, persistedConfig)),
+  );
+  if (opts.conversionSubscriptionSwitch && opts.conversionSwitchRenderConfig) {
+    config = relayPairConfigSchema.parse(opts.conversionSwitchRenderConfig);
+  }
   secrets = effectiveCdnSecrets(opts.db, config, secrets);
 
   const loadProfile = (id: number) =>
@@ -407,6 +434,8 @@ async function applyRelayPairInner(
       config,
       force: opts.force,
       subscriberApply: Boolean(subscriberApply),
+      conversionParallelStage:
+        opts.conversionParallelStage === true || opts.conversionSubscriptionSwitch === true,
     })
   ) {
     const tier2Plan = resolveTier2TlsPlan(config, renderCtxEarly);
@@ -631,9 +660,12 @@ async function applyRelayPairInner(
       }
     : undefined;
   const xrayTieredBackbone = usesXrayTieredBackbone(config);
+  const conversionStageStyle =
+    opts.conversionParallelStage === true || opts.conversionSubscriptionSwitch === true;
   const phaseOpts = {
     config: configForRender,
     renderCtx,
+    conversionParallelStage: conversionStageStyle,
     skipSidecarInstall: config.adoption?.skipSidecarInstallScript === true,
     skipExitSubsPipeline,
     dockerE2e,
@@ -792,6 +824,7 @@ done
                 backboneActive,
                 xrayTieredBackbone,
                 renderCtx,
+                conversionParallelStage: conversionStageStyle,
               }),
             },
           ],
@@ -816,6 +849,7 @@ done
                 backboneActive,
                 xrayTieredBackbone,
                 renderCtx,
+                conversionParallelStage: conversionStageStyle,
               }),
             },
           ],

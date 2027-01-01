@@ -26,6 +26,7 @@ import {
   type RelayRenderPairIds,
 } from "./relayRenderContext";
 import { activeCdnFallback } from "./cdnFallback/schema";
+import { conversionReusesLegacyTier2Vhost } from "./legacyConversion/tier2Reuse";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { shellSystemctlWithJournal } from "./relayApplyErrors";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
@@ -300,7 +301,8 @@ export function relayBackupPathsForSide(
   }
   if (side === "exit" && ctx && usesXrayTieredBackbone(config)) {
     const layout = backboneLayout(ctx);
-    return [...new Set([...paths, layout.tier2NginxConfPath])].sort();
+    const tier2Nginx = conversionReusesLegacyTier2Vhost(config) ? [] : [layout.tier2NginxConfPath];
+    return [...new Set([...paths, ...tier2Nginx])].sort();
   }
   return paths;
 }
