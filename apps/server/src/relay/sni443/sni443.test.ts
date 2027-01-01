@@ -323,6 +323,23 @@ describe("sni443Apply host script", () => {
     }
   });
 
+  test("does not pre-create stream log before nginx reload", () => {
+    const script = renderSni443HostApplyScript({
+      streamConf: "stream {}",
+      httpsBackendPort: 10_443,
+      disableFront: false,
+      websiteSnisForVerify: [],
+      routesForVerify: [],
+      stamp: "unit",
+    });
+    const reloadIdx = script.indexOf("_sni443_nginx_reload");
+    const logPermsIdx = script.indexOf('chown www-data:adm "$STREAM_LOG"');
+    expect(reloadIdx).toBeGreaterThan(0);
+    expect(logPermsIdx).toBeGreaterThan(reloadIdx);
+    expect(script).not.toContain('install -o www-data -g adm -m 640 /dev/null "$STREAM_LOG"');
+    expect(script).not.toMatch(/touch "\$STREAM_LOG"/);
+  });
+
   test("discard partial enable removes logrotate conf", () => {
     const script = renderSni443HostApplyScript({
       streamConf: "stream {}",

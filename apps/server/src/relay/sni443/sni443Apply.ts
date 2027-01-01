@@ -569,11 +569,6 @@ if ! nginx -t 2> /tmp/vpn-manager-sni443-nginx-t.err; then
 fi
 if [ "${input.disableFront ? "1" : "0"}" = "0" ]; then
   mkdir -p "$(dirname "$STREAM_LOG")"
-  if ! install -o www-data -g adm -m 640 /dev/null "$STREAM_LOG" 2>/dev/null; then
-    touch "$STREAM_LOG"
-  fi
-  chown www-data:adm "$STREAM_LOG" 2>/dev/null || true
-  chmod 640 "$STREAM_LOG" 2>/dev/null || true
   cat > ${logrotateConf} <<'VPN_MANAGER_SNI443_LOGROTATE_EOF'
 ${SNI443_LOG_PATH} {
   daily
@@ -596,6 +591,10 @@ else
   _sni443_nginx_reload
 fi
 if [ "${input.disableFront ? "1" : "0"}" = "0" ]; then
+  if [ -f "$STREAM_LOG" ]; then
+    chown www-data:adm "$STREAM_LOG" 2>/dev/null || true
+    chmod 640 "$STREAM_LOG" 2>/dev/null || true
+  fi
   NGINX_T_DUMP=$(nginx -T 2>/dev/null || true)
   printf '%s\\n' "$NGINX_T_DUMP" | grep -q stream || verify_fail "stream module not loaded after reload"
 fi
