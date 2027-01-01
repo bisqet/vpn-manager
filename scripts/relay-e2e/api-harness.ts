@@ -184,33 +184,37 @@ async function main() {
         .config_json,
     ),
   );
-  const syncCtx = buildRelayRenderContext({
-    pairId,
-    entryProfileId: entryId,
-    exitProfileId: exitId,
-    config: pairConfigLatest,
-  });
-  const subsSyncBin = subsSyncScriptPath(syncCtx);
-  console.log(`api-harness: entry subs sync via ${subsSyncBin}`);
-
-  let entrySyncErr = "";
-  for (let attempt = 0; attempt < 90; attempt++) {
-    const sync = await sshExec({
-      host: ENTRY_SSH_HOST,
-      port: ENTRY_SSH_PORT,
-      user: "root",
-      credential: E2E_DOCKER_SSH_CREDENTIAL,
-      remoteScript: subsSyncBin,
-      timeoutMs: 120_000,
+  if (process.env.RELAY_E2E_SNI443 !== "1") {
+    const syncCtx = buildRelayRenderContext({
+      pairId,
+      entryProfileId: entryId,
+      exitProfileId: exitId,
+      config: pairConfigLatest,
     });
-    if (sync.code === 0) {
-      entrySyncErr = "";
-      break;
+    const subsSyncBin = subsSyncScriptPath(syncCtx);
+    console.log(`api-harness: entry subs sync via ${subsSyncBin}`);
+
+    let entrySyncErr = "";
+    for (let attempt = 0; attempt < 90; attempt++) {
+      const sync = await sshExec({
+        host: ENTRY_SSH_HOST,
+        port: ENTRY_SSH_PORT,
+        user: "root",
+        credential: E2E_DOCKER_SSH_CREDENTIAL,
+        remoteScript: subsSyncBin,
+        timeoutMs: 120_000,
+      });
+      if (sync.code === 0) {
+        entrySyncErr = "";
+        break;
+      }
+      entrySyncErr = sync.stderr || sync.stdout;
+      await Bun.sleep(2_000);
     }
-    entrySyncErr = sync.stderr || sync.stdout;
-    await Bun.sleep(2_000);
+    if (entrySyncErr) throw new Error(`entry subs sync: ${entrySyncErr}`);
+  } else {
+    console.log("api-harness: skipping entry subs sync (sni443 e2e uses DB-staged subscriber links)");
   }
-  if (entrySyncErr) throw new Error(`entry subs sync: ${entrySyncErr}`);
 
   writeFileSync(
     ARTIFACT,
