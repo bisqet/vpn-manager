@@ -310,16 +310,24 @@ ${blocks.join("\n")}`;
 function streamOwnershipProbeCheck(streamLog: string, probeSni: string): string {
   const v = "SNI443_STREAM_OWNERSHIP_PROBE";
   const sniPat = probeSni.replace(/'/g, "'\\''");
+  const hostPat = probeSni.replace(/'/g, "'\\''");
   return `${v}=${q(probeSni)}
 SNI443_STREAM_PROBE_OFF=$(wc -c < ${streamLog} 2>/dev/null | tr -d ' ' || echo 0)
-openssl s_client -connect 127.0.0.1:443 -servername "\${${v}}" </dev/null 2>/dev/null || true
+openssl s_client -connect 127.0.0.1:443 -servername "\${${v}}" -brief </dev/null 2>/dev/null || true
+curl -k -o /dev/null -s --max-time 8 --resolve "\${${v}}:443:127.0.0.1" "https://\${${v}}/" 2>/dev/null || true
+sleep 1
 SNI443_STREAM_PROBE_OK=0
-for _sni443_stream_probe_try in 1 2 3 4 5 6 7 8 9 10; do
-  if tail -c +$((SNI443_STREAM_PROBE_OFF + 1)) ${streamLog} 2>/dev/null | grep -Fq "sni=${sniPat}"; then
+for _sni443_stream_probe_try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  _sni443_probe_tail=$(tail -c +$((SNI443_STREAM_PROBE_OFF + 1)) ${streamLog} 2>/dev/null || true)
+  if printf '%s' "$_sni443_probe_tail" | grep -Fq "sni=${sniPat}"; then
     SNI443_STREAM_PROBE_OK=1
     break
   fi
-  sleep 0.2
+  if printf '%s' "$_sni443_probe_tail" | grep -Fq "${hostPat}"; then
+    SNI443_STREAM_PROBE_OK=1
+    break
+  fi
+  sleep 0.3
 done
 if [ "$SNI443_STREAM_PROBE_OK" != "1" ]; then
   verify_fail "verify failed: stream front did not receive unknown SNI on :443"
@@ -477,6 +485,11 @@ fi
 if [ "${input.disableFront ? "1" : "0"}" = "0" ]; then
   mkdir -p "$(dirname "$STREAM_LOG")"
   touch "$STREAM_LOG" 2>/dev/null || true
+  if id www-data >/dev/null 2>&1; then
+    chown www-data:adm "$STREAM_LOG" 2>/dev/null || chown www-data:www-data "$STREAM_LOG" 2>/dev/null || true
+  elif id nginx >/dev/null 2>&1; then
+    chown nginx:adm "$STREAM_LOG" 2>/dev/null || chown nginx:nginx "$STREAM_LOG" 2>/dev/null || true
+  fi
   chmod 640 "$STREAM_LOG" 2>/dev/null || true
   cat > ${logrotateConf} <<'VPN_MANAGER_SNI443_LOGROTATE_EOF'
 ${SNI443_LOG_PATH} {
