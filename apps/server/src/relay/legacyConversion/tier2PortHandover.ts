@@ -30,44 +30,23 @@ export function legacyExitXrayBackupPath(pairId: number): string {
   return `/var/lib/vpn-manager/legacy-conversion/pair-${pairId}/legacy-exit-xray-pre-tier2-strip.json`;
 }
 
-export function tier2HandoverStatePath(pairId: number): string {
-  return `/var/lib/vpn-manager/legacy-conversion/pair-${pairId}/tier2-handover-state.json`;
-}
-
-/** Remove only the tier2-xhttp-in inbound object; preserve surrounding bytes/format. */
+/** Remove tier2-xhttp-in via structured edit; backup retains original bytes for restore. */
 export function stripTier2InboundFromLegacyExitXrayJson(jsonText: string): string {
-  const tagRe = /"tag"\s*:\s*"tier2-xhttp-in"/;
-  const tagIdx = jsonText.search(tagRe);
-  if (tagIdx < 0) {
+  const original = JSON.parse(jsonText) as { inbounds?: { tag?: string }[] };
+  const inbounds = original.inbounds ?? [];
+  const tier2Idx = inbounds.findIndex((inb) => inb.tag === "tier2-xhttp-in");
+  if (tier2Idx < 0) {
     throw new Error("legacy exit xray config has no tier2-xhttp-in inbound to hand off");
   }
-  let start = tagIdx;
-  while (start > 0 && jsonText[start] !== "{") start--;
-  if (jsonText[start] !== "{") {
-    throw new Error("legacy exit xray config: cannot locate tier2-xhttp-in object start");
-  }
-  let depth = 0;
-  let end = start;
-  for (let i = start; i < jsonText.length; i++) {
-    const ch = jsonText[i]!;
-    if (ch === "{") depth++;
-    else if (ch === "}") {
-      depth--;
-      if (depth === 0) {
-        end = i + 1;
-        break;
-      }
-    }
-  }
-  if (depth !== 0) {
-    throw new Error("legacy exit xray config: unbalanced braces removing tier2-xhttp-in");
-  }
-  let out = `${jsonText.slice(0, start)}${jsonText.slice(end)}`;
-  out = out.replace(/,(\s*[\]}])/g, "$1");
-  out = out.replace(/([\[{])\s*,/g, "$1");
-  if (!out.trimEnd().endsWith("\n")) out = `${out.trimEnd()}\n`;
-  if (/"tag"\s*:\s*"tier2-xhttp-in"/.test(out)) {
-    throw new Error("legacy exit xray tier2-xhttp-in strip left tag in config");
+  const tier2 = inbounds[tier2Idx]!;
+  const nextInbound = inbounds.filter((inb) => inb.tag !== "tier2-xhttp-in");
+  const stripped = { ...original, inbounds: nextInbound };
+  const out = `${JSON.stringify(stripped, null, 2)}\n`;
+  JSON.parse(out);
+  const rebuilt = { ...stripped, inbounds: [...nextInbound] };
+  rebuilt.inbounds.splice(tier2Idx, 0, tier2);
+  if (JSON.stringify(rebuilt) !== JSON.stringify(original)) {
+    throw new Error("legacy exit xray tier2 strip altered more than tier2-xhttp-in inbound");
   }
   return out;
 }
@@ -133,8 +112,11 @@ export function classifyListenerPidOwner(opts: {
   listenerPid: number | null;
   legacyMainPid: number | null;
   isolatedMainPids: number[];
+  /** When true, ss reported a listener line but no pid (owner unknown). */
+  listenerLineWithoutPid?: boolean;
 }): Tier2InternalPortOwner {
-  const { listenerPid, legacyMainPid, isolatedMainPids } = opts;
+  const { listenerPid, legacyMainPid, isolatedMainPids, listenerLineWithoutPid } = opts;
+  if (listenerLineWithoutPid && listenerPid == null) return "unknown";
   if (listenerPid == null) return "free";
   if (legacyMainPid != null && listenerPid === legacyMainPid) return "legacy";
   if (isolatedMainPids.some((p) => p === listenerPid)) return "isolated";
@@ -273,7 +255,7 @@ fi
 mode=$(stat -c '%a' "$cfg")
 owner=$(stat -c '%u:%g' "$cfg")
 dir=$(dirname "$cfg")
-tmp=$(mktemp "$dir/.xray-tier2-strip.XXXXXX")
+tmp=$(mktemp "$dir/.xray-tier2-strip.XXXXXX.json")
 trap 'rm -f "$tmp"' EXIT
 cat > "$tmp" <<'XRAY_EXIT_CFG'
 ${opts.strippedJson}XRAY_EXIT_CFG
@@ -309,11 +291,13 @@ set -euo pipefail
 stop_failed=0
 for u in ${quoted}; do
   if ! systemctl stop "$u"; then
-    echo "systemctl stop $u failed with $?" >&2
+    stop_rc=$?
+    echo "systemctl stop $u failed with $stop_rc" >&2
     stop_failed=1
   fi
   if ! systemctl disable "$u"; then
-    echo "systemctl disable $u failed with $?" >&2
+    disable_rc=$?
+    echo "systemctl disable $u failed with $disable_rc" >&2
     stop_failed=1
   fi
 done
@@ -339,8 +323,12 @@ function probeScriptBodyForHeredoc(probeScript: string): string {
 
 function renderVerifyLegacyTierPortsBlock(legacyUnit: string, tierPorts: number[]): string {
   const u = shellQuote(legacyUnit);
-  const portList = tierPorts.length > 0 ? tierPorts.join(" ") : "";
+  const portList = tierPorts.join(" ");
   return `verify_legacy_tier_ports() {
+  if [ -z "${portList}" ]; then
+    echo "legacy tier port list empty (handover backup unreadable or has no tier listeners)" >&2
+    exit 1
+  fi
   legacy_main=$(systemctl show -p MainPID --value ${u} 2>/dev/null || true)
   if [ -z "$legacy_main" ] || [ "$legacy_main" -le 0 ] 2>/dev/null; then
     echo "legacy exit MainPID unavailable for tier port verify" >&2
@@ -426,15 +414,9 @@ else
   mode=$(stat -c '%a' "$cfg" 2>/dev/null || echo "644")
   owner_id=$(stat -c '%u:%g' "$cfg" 2>/dev/null || echo "0:0")
   dir=$(dirname "$cfg")
-  tmp=$(mktemp "$dir/.xray-tier2-restore.XXXXXX")
+  tmp=$(mktemp "$dir/.xray-tier2-restore.XXXXXX.json")
   trap 'rm -f "$tmp"' EXIT
   cp -a ${bq} "$tmp"
-  if command -v xray >/dev/null 2>&1; then
-    if ! xray run -test -c "$tmp" >/dev/null 2>&1; then
-      echo "xray run -test rejected restored legacy exit config" >&2
-      exit 1
-    fi
-  fi
   chmod "$mode" "$tmp"
   chown "$owner_id" "$tmp"
   mv -f "$tmp" "$cfg"
@@ -476,15 +458,33 @@ function renderTier2NginxCurlProbeBody(tlsPort: number, serverName: string, path
   return `body_file=$(mktemp)
 hdr_file=$(mktemp)
 trap 'rm -f "$body_file" "$hdr_file"' EXIT
+set +e
 code=$(curl -k -sS -D "$hdr_file" -o "$body_file" -w '%{http_code}' --connect-timeout 8 \\
   -H "Host: ${serverName}" \\
-  "https://127.0.0.1:${tlsPort}${urlPath}" 2>/dev/null || echo "000")
+  "https://127.0.0.1:${tlsPort}${urlPath}")
+curl_rc=$?
+set -e
+if [ "$curl_rc" -ne 0 ] || [ -z "$code" ]; then
+  echo "tier2 nginx probe: curl failed (rc=$curl_rc)" >&2
+  exit 1
+fi
 body_b64=$(head -c 96 "$body_file" | base64 -w 0 2>/dev/null || head -c 96 "$body_file" | base64)
 hdr_line=$(grep -i '^content-type:' "$hdr_file" 2>/dev/null | head -n 1 | tr -d '\\r' || true)
 echo "TIER2_PROBE_CODE=$code"
 echo "TIER2_PROBE_BODY_B64=$body_b64"
 echo "TIER2_PROBE_HDR=$hdr_line"
 `;
+}
+
+export function assertTier2NginxProbeCodeAcceptable(httpCode: number, mode: "record" | "verify"): void {
+  if (httpCode === 0 || httpCode === 404) {
+    throw new Error(
+      `tier2 nginx ${mode} probe rejected HTTP ${httpCode} (curl error or wrong path)`,
+    );
+  }
+  if (httpCode >= 500) {
+    throw new Error(`tier2 nginx ${mode} probe rejected HTTP ${httpCode} (5xx)`);
+  }
 }
 
 export function parseTier2NginxProbeResult(stdout: string): Tier2NginxProbeBaseline {
@@ -546,6 +546,10 @@ fi
       : `
 if [ "$code" = "000" ] || [ -z "$code" ]; then
   echo "tier2 nginx probe: no TLS response on :${tlsPort}" >&2
+  exit 1
+fi
+if [ "$code" = "404" ]; then
+  echo "tier2 nginx probe: HTTP 404 on tier2 path (wrong path)" >&2
   exit 1
 fi
 if [ "$code" -ge 500 ] 2>/dev/null; then
@@ -706,12 +710,10 @@ export async function restartLegacyExitXrayOnHost(ctx: Tier2HandoverHostContext)
 export async function releaseIsolatedAndRestoreLegacyTier2OnExitHost(ctx: Tier2HandoverHostContext): Promise<void> {
   const legacyUnit = ctx.legacyUnit ?? LEGACY_EXIT_XRAY_UNIT;
   const configPath = ctx.resolvedConfigPath ?? (await resolveLegacyExitXrayConfigOnHost(ctx));
-  let legacyTierListenPorts: number[] = [];
-  try {
-    const backupJson = await readLegacyExitTier2BackupOnHost(ctx);
-    legacyTierListenPorts = legacyExitNonTier2ListenPorts(backupJson);
-  } catch {
-    legacyTierListenPorts = [];
+  const backupJson = await readLegacyExitTier2BackupOnHost(ctx);
+  const legacyTierListenPorts = legacyExitNonTier2ListenPorts(backupJson);
+  if (legacyTierListenPorts.length === 0) {
+    throw new Error("legacy tier2 handover backup has no non-tier2 listener ports to verify after restore");
   }
   const probeScript = renderProbe12083OwnerScript({
     legacyUnit,
@@ -763,7 +765,9 @@ export async function recordTier2NginxBaselineOnExit(
     throw new Error(`tier2 nginx baseline probe failed: ${res.stderr || res.stdout}`.trim());
   }
   const parsed = parseTier2NginxProbeResult(res.stdout);
-  return { ...parsed, path: tier2Path };
+  const baseline = { ...parsed, path: tier2Path };
+  assertTier2NginxProbeCodeAcceptable(baseline.httpCode, "record");
+  return baseline;
 }
 
 export async function verifyTier2NginxBaselineOnExit(

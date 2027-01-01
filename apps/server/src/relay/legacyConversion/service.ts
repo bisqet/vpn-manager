@@ -660,46 +660,22 @@ export async function switchConversionSubscription(opts: {
       );
     }
 
-    const resumeStrippedWithLegacyOwner = async () => {
+    const ensureTier2StrippedOnHost = async () => {
+      owner = await probe12083OwnerOnExit(handoverCtx);
+      if (owner !== "legacy") return;
       const liveJson = await fetchLegacyExitXrayJson({ ...handoverCtx, resolvedConfigPath: resolvedPath });
       if (legacyExitJsonHasTier2Inbound(liveJson)) {
-        await stripLegacyTier2OnExitHost({ ...handoverCtx, resolvedConfigPath: resolvedPath });
-      } else {
-        await restartLegacyExitXrayOnHost(handoverCtx);
-      }
-      owner = await probe12083OwnerOnExit(handoverCtx);
-    };
-
-    if (handoverPhase === "isolated_applied" && owner === "isolated") {
-      await verifyNginxBaseline();
-    } else if (handoverPhase === "isolated_applied" && owner !== "isolated") {
-      await patchLegacyConversion(opts.db, opts.row.id, { tier2Handover: "stripped" });
-      convConfig = { ...convConfig, legacyConversion: { ...convConfig.legacyConversion!, tier2Handover: "stripped" } };
-      if (owner === "legacy") {
-        await resumeStrippedWithLegacyOwner();
-      }
-    } else {
-      if (owner === "foreign") {
-        throw new Error(
-          `tier2 internal port ${TIER2_XHTTP_INTERNAL_PORT} held by unexpected process (owner=foreign)`,
-        );
-      }
-      if (!handoverPhase && owner === "free") {
-        throw new Error(
-          `tier2 internal port ${TIER2_XHTTP_INTERNAL_PORT} is free before handover strip; legacy tier2 is not listening and cannot be backed up for rollback`,
-        );
-      }
-      if (handoverPhase === "stripped" && owner === "legacy") {
-        await resumeStrippedWithLegacyOwner();
-      } else if (!handoverPhase && owner === "legacy") {
-        const liveJson = await fetchLegacyExitXrayJson({ ...handoverCtx, resolvedConfigPath: resolvedPath });
-        const tier2Path = parseTier2XhttpPathFromExitXrayJson(liveJson);
-        const recorded = await recordTier2NginxBaselineOnExit(handoverCtx, tier2Name, tier2Path);
-        nginxBaseline = recorded;
-        await patchLegacyConversion(opts.db, opts.row.id, {
-          tier2Handover: "stripped",
-          tier2NginxProbeBaseline: recorded,
-        });
+        if (!nginxBaseline) {
+          const tier2Path = parseTier2XhttpPathFromExitXrayJson(liveJson);
+          const recorded = await recordTier2NginxBaselineOnExit(handoverCtx, tier2Name, tier2Path);
+          nginxBaseline = recorded;
+          await patchLegacyConversion(opts.db, opts.row.id, {
+            tier2Handover: "stripped",
+            tier2NginxProbeBaseline: recorded,
+          });
+        } else {
+          await patchLegacyConversion(opts.db, opts.row.id, { tier2Handover: "stripped" });
+        }
         try {
           await stripLegacyTier2OnExitHost({ ...handoverCtx, resolvedConfigPath: resolvedPath });
         } catch (stripErr) {
@@ -709,48 +685,58 @@ export async function switchConversionSubscription(opts: {
           });
           throw stripErr;
         }
-        owner = await probe12083OwnerOnExit(handoverCtx);
-      } else if (handoverPhase === "stripped" && owner !== "legacy" && owner !== "free") {
-        throw new Error(
-          `tier2 handover resume expected free or legacy on :${TIER2_XHTTP_INTERNAL_PORT} (owner=${owner})`,
-        );
+      } else {
+        await restartLegacyExitXrayOnHost(handoverCtx);
       }
+      owner = await probe12083OwnerOnExit(handoverCtx);
       if (owner === "legacy") {
         throw new Error("legacy exit still owns tier2 internal port after strip (or resume strip)");
       }
-      try {
-        const needsApply = handoverPhase !== "isolated_applied" || owner !== "isolated";
-        if (needsApply) {
-          await patchLegacyConversion(opts.db, opts.row.id, { tier2Handover: "isolated_applied" });
-          await applyRelayPairCore({
-            db: opts.db,
-            masterKey: opts.masterKey,
-            relayPairId: opts.row.id,
-            sshExec: opts.sshExec,
-            conversionSubscriptionSwitch: true,
-            conversionSwitchRenderConfig: switchRenderConfig,
-            force: true,
-            sftpUpload: opts.sftpUpload,
-          });
-        }
-        owner = await probe12083OwnerOnExit(handoverCtx);
-        if (owner !== "isolated") {
-          throw new Error(
-            `isolated exit must own tier2 internal port ${TIER2_XHTTP_INTERNAL_PORT} after switch apply (owner=${owner})`,
-          );
-        }
-        await verifyNginxBaseline();
-      } catch (err) {
-        try {
-          await rollbackHostTier2Handover({ ...handoverCtx, resolvedConfigPath: resolvedPath });
-        } catch (rollbackErr) {
-          throw new Error(
-            `subscription switch host apply failed and legacy tier2 rollback also failed: ${rollbackErr instanceof Error ? rollbackErr.message : rollbackErr}`,
-            { cause: err },
-          );
-        }
-        throw err;
+    };
+
+    if (owner === "foreign") {
+      throw new Error(
+        `tier2 internal port ${TIER2_XHTTP_INTERNAL_PORT} held by unexpected process (owner=foreign)`,
+      );
+    }
+    if (!handoverPhase && owner === "free") {
+      throw new Error(
+        `tier2 internal port ${TIER2_XHTTP_INTERNAL_PORT} is free before handover strip; legacy tier2 is not listening and cannot be backed up for rollback`,
+      );
+    }
+    try {
+      await ensureTier2StrippedOnHost();
+      const mustApply = owner !== "isolated";
+      if (mustApply) {
+        await patchLegacyConversion(opts.db, opts.row.id, { tier2Handover: "isolated_applied" });
+        await applyRelayPairCore({
+          db: opts.db,
+          masterKey: opts.masterKey,
+          relayPairId: opts.row.id,
+          sshExec: opts.sshExec,
+          conversionSubscriptionSwitch: true,
+          conversionSwitchRenderConfig: switchRenderConfig,
+          force: true,
+          sftpUpload: opts.sftpUpload,
+        });
       }
+      owner = await probe12083OwnerOnExit(handoverCtx);
+      if (owner !== "isolated") {
+        throw new Error(
+          `isolated exit must own tier2 internal port ${TIER2_XHTTP_INTERNAL_PORT} after switch apply (owner=${owner})`,
+        );
+      }
+      await verifyNginxBaseline();
+    } catch (err) {
+      try {
+        await rollbackHostTier2Handover({ ...handoverCtx, resolvedConfigPath: resolvedPath });
+      } catch (rollbackErr) {
+        throw new Error(
+          `subscription switch host apply failed and legacy tier2 rollback also failed: ${rollbackErr instanceof Error ? rollbackErr.message : rollbackErr}`,
+          { cause: err },
+        );
+      }
+      throw err;
     }
   } else if (opts.sshExec) {
     await applyRelayPairCore({

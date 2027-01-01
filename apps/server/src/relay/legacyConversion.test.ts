@@ -51,6 +51,8 @@ import {
 } from "./xrayTieredBackbone/constants";
 import {
   LEGACY_EXIT_XRAY_UNIT,
+  legacyExitXrayBackupPath,
+  renderFinalizeTier2HandoverBackupScript,
   STALE_LEGACY_EXIT_XRAY_DECOY_PATH,
   stripTier2InboundFromLegacyExitXrayJson,
 } from "./legacyConversion/tier2PortHandover";
@@ -209,7 +211,20 @@ type HandoverSimState = {
   listenerPid: number;
   backupExists: boolean;
   liveJson: string;
+  /** When set, record-mode nginx probe fails (curl/HTTP rejection). */
+  nginxRecordHttpCode?: number;
+  nginxRecordBodyB64?: string;
+  nginxRecordHeaderLine?: string;
+  /** When true, verify-mode nginx probe fails (baseline mismatch). */
+  nginxVerifyFail?: boolean;
+  subscriptionApplyScriptCount: number;
 };
+
+const DEFAULT_NGINX_BASELINE = {
+  httpCode: 403,
+  bodyB64: "dGllcjItYmFzZWxpbmU=",
+  headerLine: "content-type: application/octet-stream",
+} as const;
 
 function createHandoverSim(bbNs = "bb-1-2"): HandoverSimState {
   return {
@@ -219,6 +234,7 @@ function createHandoverSim(bbNs = "bb-1-2"): HandoverSimState {
     listenerPid: 912,
     backupExists: false,
     liveJson: sampleLegacyExitXrayJson(),
+    subscriptionApplyScriptCount: 0,
   };
 }
 
@@ -244,10 +260,33 @@ function probeStdoutFromSim(sim: HandoverSimState): string {
 }
 
 function tryHandoverSshMock(script: string, sim: HandoverSimState): { code: number; stdout: string; stderr: string } | null {
+  if (
+    script.includes("legacy-exit-xray-pre-tier2-strip") &&
+    script.includes("cat ") &&
+    !script.includes("cat >") &&
+    !script.includes("verify_legacy_tier_ports")
+  ) {
+    if (!sim.backupExists) {
+      return { code: 1, stdout: "", stderr: "backup missing" };
+    }
+    return { code: 0, stdout: sampleLegacyExitXrayJson(), stderr: "" };
+  }
   if (script.includes("XRAY_EXIT_CFG") && script.includes(".xray-tier2-strip")) {
     sim.liveJson = stripTier2InboundFromLegacyExitXrayJson(sim.liveJson);
     sim.listenerPid = 0;
     sim.backupExists = true;
+    return { code: 0, stdout: "", stderr: "" };
+  }
+  if (
+    script.includes("verify_legacy_tier_ports") &&
+    script.includes("legacy-exit-xray-pre-tier2-strip")
+  ) {
+    if (!sim.backupExists) {
+      return { code: 1, stdout: "", stderr: "legacy tier2 handover backup missing" };
+    }
+    sim.liveJson = sampleLegacyExitXrayJson();
+    sim.isolatedMainPid = 0;
+    sim.listenerPid = sim.legacyMainPid;
     return { code: 0, stdout: "", stderr: "" };
   }
   if (script.includes(".xray-tier2-restore")) {
@@ -313,24 +352,39 @@ function tryHandoverSshMock(script: string, sim: HandoverSimState): { code: numb
     return { code: 0, stdout: "", stderr: "" };
   }
   if (script.includes("TIER2_PROBE_CODE") || (script.includes("curl -k") && script.includes(`${TIER2_XHTTP_TLS_PORT}`))) {
-    const verifyCode = script.match(/if \[ "\$code" != "(\d+)" \]/)?.[1];
-    if (verifyCode) {
-      const bodyB64 = script.match(/body_b64" != "([^"]+)"/)?.[1] ?? "";
-      const headerLine = script.match(/hdr_line" != "([^"]*)"/)?.[1] ?? "";
+    const isVerify = script.includes("does not match baseline");
+    if (isVerify) {
+      if (sim.nginxVerifyFail) {
+        return {
+          code: 1,
+          stdout: "",
+          stderr: "tier2 nginx probe: response body prefix does not match baseline",
+        };
+      }
+      const httpCode = script.match(/\[ "\$code" != "(\d+)" \]/)?.[1] ?? `${DEFAULT_NGINX_BASELINE.httpCode}`;
+      const bodyB64 =
+        script.match(/\[ "\$body_b64" != "([^"]*)" \]/)?.[1] ?? DEFAULT_NGINX_BASELINE.bodyB64;
+      const headerLine =
+        script.match(/\[ "\$hdr_line" != "([^"]*)" \]/)?.[1] ?? DEFAULT_NGINX_BASELINE.headerLine;
       return {
         code: 0,
-        stdout: `TIER2_PROBE_PATH='/cdn-cgi/trace'\nTIER2_PROBE_CODE=${verifyCode}\nTIER2_PROBE_BODY_B64=${bodyB64}\nTIER2_PROBE_HDR=${headerLine}\n`,
+        stdout: `TIER2_PROBE_PATH='/cdn-cgi/trace'\nTIER2_PROBE_CODE=${httpCode}\nTIER2_PROBE_BODY_B64=${bodyB64}\nTIER2_PROBE_HDR=${headerLine}\n`,
         stderr: "",
       };
     }
-    const baseline = {
-      httpCode: 403,
-      bodyB64: "dGllcjItYmFzZWxpbmU=",
-      headerLine: "content-type: application/octet-stream",
-    };
+    const recCode = sim.nginxRecordHttpCode ?? DEFAULT_NGINX_BASELINE.httpCode;
+    const recBody = sim.nginxRecordBodyB64 ?? DEFAULT_NGINX_BASELINE.bodyB64;
+    const recHdr = sim.nginxRecordHeaderLine ?? DEFAULT_NGINX_BASELINE.headerLine;
+    if (recCode === 0 || recCode === 404 || recCode >= 500) {
+      return {
+        code: 1,
+        stdout: `TIER2_PROBE_CODE=${recCode}\n`,
+        stderr: recCode === 404 ? "tier2 nginx probe: HTTP 404 on tier2 path (wrong path)" : "tier2 nginx probe failed",
+      };
+    }
     return {
       code: 0,
-      stdout: `TIER2_PROBE_PATH='/cdn-cgi/trace'\nTIER2_PROBE_CODE=${baseline.httpCode}\nTIER2_PROBE_BODY_B64=${baseline.bodyB64}\nTIER2_PROBE_HDR=${baseline.headerLine}\n`,
+      stdout: `TIER2_PROBE_PATH='/cdn-cgi/trace'\nTIER2_PROBE_CODE=${recCode}\nTIER2_PROBE_BODY_B64=${recBody}\nTIER2_PROBE_HDR=${recHdr}\n`,
       stderr: "",
     };
   }
@@ -404,6 +458,12 @@ function buildConversionSshMock(opts: {
     if (useLocalXray) {
       if (script.includes("RELAY_E2E_INJECT_FAIL_PHASE=")) {
         return { code: 1, stdout: "", stderr: "injected phase failure" };
+      }
+      if (
+        script.includes("vpn-backbone-xray-exit-bb-") &&
+        (script.includes("___FILE___") || script.includes("systemctl restart"))
+      ) {
+        handoverSim.subscriptionApplyScriptCount += 1;
       }
       if (handoverSim.backupExists && /vpn-backbone-xray-exit-bb-/.test(script)) {
         handoverSim.isolatedMainPid = 13001;
@@ -883,6 +943,18 @@ describe("legacy conversion", () => {
     expect(releaseRestoreIdx).toBeGreaterThanOrEqual(0);
     expect(stackStopIdx).toBeGreaterThan(releaseRestoreIdx);
     expect(handoverSim.backupExists).toBe(false);
+    const finalizeScript = renderFinalizeTier2HandoverBackupScript(1);
+    expect(rollbackScripts.some((s) => s.trim() === finalizeScript.trim())).toBe(true);
+    const cleanupRoot = await import("node:fs/promises").then((fs) => fs.mkdtemp("/tmp/tier2-finalize-"));
+    const cleanupBackup = `${cleanupRoot}/legacy-exit-xray-pre-tier2-strip.json`;
+    await import("node:fs/promises").then((fs) => fs.writeFile(cleanupBackup, "backup-bytes"));
+    const runFinalize = await import("node:child_process").then(({ spawnSync }) =>
+      spawnSync("bash", ["-c", finalizeScript.replaceAll(legacyExitXrayBackupPath(1), cleanupBackup)], {
+        encoding: "utf8",
+      }),
+    );
+    expect(runFinalize.status).toBe(0);
+    expect(await import("node:fs").then((fs) => fs.existsSync(cleanupBackup))).toBe(false);
     const joined = rollbackScripts.join("\n");
     expect(joined).toContain("systemctl enable");
     expect(joined).toContain("vpn-backbone.service");
@@ -1496,6 +1568,201 @@ echo 'tcp LISTEN 0 128 0.0.0.0:${TIER2_XHTTP_TLS_PORT} 0.0.0.0:* users:(("nginx"
         }),
       ),
     ).rejects.toThrow(/free before handover strip/);
+  });
+
+  test("subscription switch fails and rolls back when tier2 nginx verify mismatches baseline", async () => {
+    const { db, masterKey } = legacyPairFixture();
+    await seedSecrets(db, masterKey);
+    await seedProfileSsh(db, masterKey);
+    await commitConversion({
+      db,
+      masterKey,
+      row: reloadRow(db),
+      sshExec: buildConversionSshMock({ domain: "exit.example.test" }),
+    });
+    let cfg = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
+    cfg = mergeAfterStage(cfg, { stagedAt: new Date().toISOString(), stageBackupStamp: "nginx-mismatch" });
+    cfg = {
+      ...cfg,
+      allocatedPorts: cfg.legacyConversion!.pendingAllocatedPorts,
+      legacyConversion: { ...cfg.legacyConversion!, state: "staged" as const },
+    };
+    await writeRelayPairConfigOnly(db, 1, cfg);
+    const handoverSim = createHandoverSim();
+    handoverSim.nginxVerifyFail = true;
+    await expect(
+      withRelayE2eLocalXray(() =>
+        switchConversionSubscription({
+          db,
+          masterKey,
+          row: reloadRow(db),
+          sshExec: buildConversionSshMock({ domain: "exit.example.test", handoverSim, useLocalXrayApply: true }),
+          sftpUpload: noopSftpUpload,
+        }),
+      ),
+    ).rejects.toThrow(/nginx verify failed|response body prefix|tier2/);
+    const after = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
+    expect(after.legacyConversion?.state).toBe("staged");
+    expect(handoverSim.listenerPid).toBe(handoverSim.legacyMainPid);
+  });
+
+  test("subscription switch resumes isolated_applied with verify-only when isolated owns 12083", async () => {
+    const { db, masterKey } = legacyPairFixture();
+    await seedSecrets(db, masterKey);
+    await seedProfileSsh(db, masterKey);
+    await commitConversion({
+      db,
+      masterKey,
+      row: reloadRow(db),
+      sshExec: buildConversionSshMock({ domain: "exit.example.test" }),
+    });
+    let cfg = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
+    cfg = mergeAfterStage(cfg, { stagedAt: new Date().toISOString(), stageBackupStamp: "resume-applied" });
+    cfg = {
+      ...cfg,
+      allocatedPorts: cfg.legacyConversion!.pendingAllocatedPorts,
+      legacyConversion: {
+        ...cfg.legacyConversion!,
+        state: "staged" as const,
+        tier2Handover: "isolated_applied",
+        tier2NginxProbeBaseline: {
+          path: "/cdn-cgi/trace",
+          httpCode: DEFAULT_NGINX_BASELINE.httpCode,
+          bodyB64: DEFAULT_NGINX_BASELINE.bodyB64,
+          headerLine: DEFAULT_NGINX_BASELINE.headerLine,
+        },
+      },
+    };
+    await writeRelayPairConfigOnly(db, 1, cfg);
+    const handoverSim = createHandoverSim();
+    handoverSim.liveJson = stripTier2InboundFromLegacyExitXrayJson(sampleLegacyExitXrayJson());
+    handoverSim.backupExists = true;
+    handoverSim.isolatedMainPid = 13001;
+    handoverSim.listenerPid = 13001;
+    const applyBefore = handoverSim.subscriptionApplyScriptCount;
+    await withRelayE2eLocalXray(() =>
+      switchConversionSubscription({
+        db,
+        masterKey,
+        row: reloadRow(db),
+        sshExec: buildConversionSshMock({ domain: "exit.example.test", handoverSim, useLocalXrayApply: true }),
+        sftpUpload: noopSftpUpload,
+      }),
+    );
+    expect(handoverSim.subscriptionApplyScriptCount).toBe(applyBefore);
+    const after = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
+    expect(after.legacyConversion?.state).toBe("switched");
+  });
+
+  test("subscription switch resumes every tier2 handover crash phase", async () => {
+    const baseline = {
+      path: "/cdn-cgi/trace",
+      httpCode: DEFAULT_NGINX_BASELINE.httpCode,
+      bodyB64: DEFAULT_NGINX_BASELINE.bodyB64,
+      headerLine: DEFAULT_NGINX_BASELINE.headerLine,
+    };
+    const cases = [
+      {
+        label: "before strip",
+        tier2Handover: undefined as string | undefined,
+        setup: (sim: HandoverSimState) => {
+          sim.listenerPid = sim.legacyMainPid;
+          sim.liveJson = sampleLegacyExitXrayJson();
+          sim.backupExists = false;
+        },
+      },
+      {
+        label: "stripped + legacy",
+        tier2Handover: "stripped" as const,
+        setup: (sim: HandoverSimState) => {
+          sim.liveJson = stripTier2InboundFromLegacyExitXrayJson(sampleLegacyExitXrayJson());
+          sim.listenerPid = sim.legacyMainPid;
+          sim.backupExists = true;
+        },
+      },
+      {
+        label: "stripped + free",
+        tier2Handover: "stripped" as const,
+        setup: (sim: HandoverSimState) => {
+          sim.liveJson = stripTier2InboundFromLegacyExitXrayJson(sampleLegacyExitXrayJson());
+          sim.listenerPid = 0;
+          sim.backupExists = true;
+        },
+      },
+      {
+        label: "isolated_applied + isolated",
+        tier2Handover: "isolated_applied" as const,
+        setup: (sim: HandoverSimState) => {
+          sim.liveJson = stripTier2InboundFromLegacyExitXrayJson(sampleLegacyExitXrayJson());
+          sim.isolatedMainPid = 13001;
+          sim.listenerPid = 13001;
+          sim.backupExists = true;
+        },
+      },
+      {
+        label: "isolated_applied + legacy",
+        tier2Handover: "isolated_applied" as const,
+        setup: (sim: HandoverSimState) => {
+          sim.liveJson = sampleLegacyExitXrayJson();
+          sim.listenerPid = sim.legacyMainPid;
+          sim.isolatedMainPid = 0;
+          sim.backupExists = true;
+        },
+      },
+      {
+        label: "isolated_applied + free",
+        tier2Handover: "isolated_applied" as const,
+        setup: (sim: HandoverSimState) => {
+          sim.liveJson = stripTier2InboundFromLegacyExitXrayJson(sampleLegacyExitXrayJson());
+          sim.listenerPid = 0;
+          sim.isolatedMainPid = 0;
+          sim.backupExists = true;
+        },
+      },
+    ] as const;
+
+    for (const c of cases) {
+      const { db, masterKey } = legacyPairFixture();
+      await seedSecrets(db, masterKey);
+      await seedProfileSsh(db, masterKey);
+      await commitConversion({
+        db,
+        masterKey,
+        row: reloadRow(db),
+        sshExec: buildConversionSshMock({ domain: "exit.example.test" }),
+      });
+      let cfg = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
+      cfg = mergeAfterStage(cfg, { stagedAt: new Date().toISOString(), stageBackupStamp: `resume-${c.label}` });
+      cfg = {
+        ...cfg,
+        allocatedPorts: cfg.legacyConversion!.pendingAllocatedPorts,
+        legacyConversion: {
+          ...cfg.legacyConversion!,
+          state: "staged" as const,
+          ...(c.tier2Handover === undefined
+            ? {}
+            : {
+                tier2Handover: c.tier2Handover,
+                tier2NginxProbeBaseline: baseline,
+              }),
+        },
+      };
+      await writeRelayPairConfigOnly(db, 1, cfg);
+      const handoverSim = createHandoverSim();
+      c.setup(handoverSim);
+      await withRelayE2eLocalXray(() =>
+        switchConversionSubscription({
+          db,
+          masterKey,
+          row: reloadRow(db),
+          sshExec: buildConversionSshMock({ domain: "exit.example.test", handoverSim, useLocalXrayApply: true }),
+          sftpUpload: noopSftpUpload,
+        }),
+      );
+      const after = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
+      expect(after.legacyConversion?.state, c.label).toBe("switched");
+      expect(handoverSim.listenerPid, c.label).toBe(handoverSim.isolatedMainPid);
+    }
   });
 
   test("subscription switch resumes stripped handover when legacy still owns 12083", async () => {

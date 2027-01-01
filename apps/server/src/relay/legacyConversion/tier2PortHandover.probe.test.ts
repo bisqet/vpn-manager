@@ -40,6 +40,21 @@ describe("tier2 port owner parse helpers", () => {
         isolatedMainPids: [12001],
       }),
     ).toBe("foreign");
+    expect(
+      classifyListenerPidOwner({
+        listenerPid: null,
+        legacyMainPid: 912,
+        isolatedMainPids: [12001],
+      }),
+    ).toBe("free");
+    expect(
+      classifyListenerPidOwner({
+        listenerPid: null,
+        legacyMainPid: 912,
+        isolatedMainPids: [12001],
+        listenerLineWithoutPid: true,
+      }),
+    ).toBe("unknown");
   });
 });
 
