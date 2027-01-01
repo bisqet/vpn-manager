@@ -292,6 +292,11 @@ export function sidecarReloadScriptPath(ctx: RelayRenderContext): string {
   return `/usr/local/sbin/vpn-relay-reload-sidecars-${ctx.pairNs}.sh`;
 }
 
+/** Ephemeral sequential reload driver (not part of desired-state bundle). */
+export function sequentialSidecarReloadRuntimeScriptPath(ctx: RelayRenderContext): string {
+  return `/run/vpn-manager/${ctx.pairNs}-sidecar-reload-seq.sh`;
+}
+
 export function tier2CertScriptPath(ctx: RelayRenderContext): string {
   return `/usr/local/sbin/vpn-backbone-tier2-cert-${ctx.bbNs}.sh`;
 }

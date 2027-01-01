@@ -48,16 +48,17 @@ import {
 } from "./relayApplyPaths";
 import { backboneStateDir } from "./relayRenderContext";
 import {
-  backboneRuntimeNeedsReconciliation,
   backboneUnitsForRuntimeReconciliation,
   exitChangedTouchesManagedSidecar,
-  exitSidecarRuntimeNeedsReconciliation,
   exitSidecarSystemdUnit,
   filterRestartUnitsByRemoteRuntimeStamp,
   managedExitSidecarSlots,
+  planExitSidecarUnitReloadsFromRemote,
   readRemoteUnitRuntimeStamps,
   renderRestoreUnitRuntimeStampShell,
   unitRuntimeStampPath,
+  writeAdoptedUnitRuntimeStampsOnHost,
+  type UnitRuntimeStampDecision,
 } from "./relayUnitRuntimeApply";
 import { buildRelayRenderContext, subsSyncScriptPath } from "./relayRenderContext";
 import { withRelayPairMutationLock } from "./relayPairMutationLock";
@@ -73,6 +74,7 @@ import { cdnDeliveryDomainResolved } from "./cdnFallback/schema";
 import { relayPairConfigSchema } from "./types";
 import { assertRelayApplyHealthOrThrow } from "./healthProbe";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
+import { WATCHDOG_TIER5_GRACE_SEC } from "./xrayTieredBackbone/constants";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { compensatePanelMutations, type PanelMutationLedgerEntry } from "../xui/panelClientCompensate";
 import { withIsolatedAllocationForApply } from "./legacyConversion/conversionConfig";
@@ -207,7 +209,12 @@ export async function applyRelayPairCore(opts: {
   conversionSubscriptionSwitch?: boolean;
   conversionSwitchRenderConfig?: RelayPairConfig;
   sftpUpload?: SftpUploadFn;
-}): Promise<{ backupStamp: string | null; noop?: boolean; sni443Degraded?: string }> {
+}): Promise<{
+  backupStamp: string | null;
+  noop?: boolean;
+  sni443Degraded?: string;
+  unitRuntime?: UnitRuntimeStampDecision[];
+}> {
   const backboneTlsTracker: BackboneTlsApplyTracker = { persisted: false };
   try {
     return await applyRelayPairInner(opts, backboneTlsTracker);
@@ -237,7 +244,12 @@ export async function applyRelayPair(opts: {
   subscriberApply?: { mutation?: RelaySubscriberMutation };
   force?: boolean;
   sftpUpload?: SftpUploadFn;
-}): Promise<{ backupStamp: string | null; noop?: boolean; sni443Degraded?: string }> {
+}): Promise<{
+  backupStamp: string | null;
+  noop?: boolean;
+  sni443Degraded?: string;
+  unitRuntime?: UnitRuntimeStampDecision[];
+}> {
   return withRelayPairMutationLock(opts.relayPairId, () => applyRelayPairCore(opts));
 }
 
@@ -711,8 +723,9 @@ async function applyRelayPairInner(
   const runtimePathKeys = [...new Set([...Object.keys(entryDesired), ...Object.keys(exitDesired)])];
   let exitSidecarReconcile = false;
   let backboneReconcile = false;
-  if (renderCtx || (dockerE2e && fileDrift)) {
-    exitSidecarReconcile = await exitSidecarRuntimeNeedsReconciliation({
+  const unitRuntimeDecisions: UnitRuntimeStampDecision[] = [];
+  if (renderCtx) {
+    const sidecarPlan = await planExitSidecarUnitReloadsFromRemote({
       sshExec: opts.sshExec,
       exitTarget,
       renderCtx,
@@ -720,21 +733,68 @@ async function applyRelayPairInner(
       secrets,
       pathKeys: runtimePathKeys,
       changedPaths: exitChangedSet,
-      force: opts.force,
     });
-  }
-  if (renderCtx) {
-    backboneReconcile = await backboneRuntimeNeedsReconciliation({
-      sshExec: opts.sshExec,
-      entryTarget,
-      exitTarget,
-      renderCtx,
-      config: configForRender,
-      secrets,
-      pathKeys: runtimePathKeys,
-      xrayTieredBackbone: xrayTieredBackbonePre,
-      force: opts.force,
-    });
+    if (!fileDrift) {
+      await writeAdoptedUnitRuntimeStampsOnHost(opts.sshExec, exitTarget, sidecarPlan.adopt);
+    }
+    exitSidecarReconcile = sidecarPlan.restart.length > 0;
+    for (const t of sidecarPlan.restart) {
+      unitRuntimeDecisions.push({
+        unit: t.unit,
+        action: "restart",
+        fingerprint: t.fingerprint,
+        stampPath: t.stampPath,
+        reason: fileDrift ? "sidecar-stamp" : "sidecar-restart",
+      });
+    }
+    for (const t of sidecarPlan.adopt) {
+      unitRuntimeDecisions.push({
+        unit: t.unit,
+        action: "adopt",
+        fingerprint: t.fingerprint,
+        stampPath: t.stampPath,
+        reason: "bootstrap",
+      });
+    }
+    let backboneRestartSides = 0;
+    for (const side of ["entry", "exit"] as const) {
+      const units = backboneUnitsForRuntimeReconciliation(
+        side,
+        renderCtx,
+        configForRender,
+        xrayTieredBackbonePre,
+      );
+      if (units.length === 0) continue;
+      const changedPaths = fileDrift
+        ? side === "entry"
+          ? entryChangedSet
+          : exitChangedSet
+        : new Set<string>();
+      const filtered = await filterRestartUnitsByRemoteRuntimeStamp({
+        sshExec: opts.sshExec,
+        target: side === "entry" ? entryTarget : exitTarget,
+        side,
+        renderCtx,
+        config: configForRender,
+        secrets,
+        units,
+        pathKeys: runtimePathKeys,
+        changedPaths,
+        force: opts.force,
+      });
+      if (!fileDrift) {
+        await writeAdoptedUnitRuntimeStampsOnHost(
+          opts.sshExec,
+          side === "entry" ? entryTarget : exitTarget,
+          filtered.adopted,
+        );
+      }
+      unitRuntimeDecisions.push(...filtered.decisions);
+      if (filtered.units.length > 0) backboneRestartSides += 1;
+    }
+    backboneReconcile = backboneRestartSides > 0;
+  } else if (dockerE2e && fileDrift) {
+    exitSidecarReconcile = true;
   }
   const blockNoopForExitSidecarStamp = renderCtx ? exitSidecarReconcile : false;
   const sidecarOnlyReconcile =
@@ -753,7 +813,7 @@ async function applyRelayPairInner(
         )
         .run(encEarly.ciphertext, encEarly.nonce, opts.relayPairId);
     }
-    return { backupStamp: null, noop: true };
+    return { backupStamp: null, noop: true, unitRuntime: unitRuntimeDecisions };
   }
 
   const cdnPrereqs = activeCdn
@@ -1155,7 +1215,10 @@ done
         units: entryCandidates,
         pathKeys: allPathKeys,
         changedPaths: entryChangedSet,
+        force: opts.force,
       });
+      await writeAdoptedUnitRuntimeStampsOnHost(opts.sshExec, entryTarget, filtered.adopted);
+      unitRuntimeDecisions.push(...filtered.decisions);
       entryRestartUnitsOverride = filtered.units;
       runtimeStampByUnit = { ...runtimeStampByUnit, ...filtered.runtimeStampByUnit };
     }
@@ -1179,7 +1242,10 @@ done
         units: exitCandidates,
         pathKeys: allPathKeys,
         changedPaths: exitChangedSet,
+        force: opts.force,
       });
+      await writeAdoptedUnitRuntimeStampsOnHost(opts.sshExec, exitTarget, filtered.adopted);
+      unitRuntimeDecisions.push(...filtered.decisions);
       exitRestartUnitsOverride = filtered.units;
       runtimeStampByUnit = { ...runtimeStampByUnit, ...filtered.runtimeStampByUnit };
     }
@@ -1202,7 +1268,10 @@ done
         units: entryBackboneUnits,
         pathKeys: allPathKeys,
         changedPaths: new Set(),
+        force: opts.force,
       });
+      await writeAdoptedUnitRuntimeStampsOnHost(opts.sshExec, entryTarget, filtered.adopted);
+      unitRuntimeDecisions.push(...filtered.decisions);
       entryRestartUnitsOverride = filtered.units;
       runtimeStampByUnit = { ...runtimeStampByUnit, ...filtered.runtimeStampByUnit };
     }
@@ -1223,7 +1292,10 @@ done
         units: exitBackboneUnits,
         pathKeys: allPathKeys,
         changedPaths: new Set(),
+        force: opts.force,
       });
+      await writeAdoptedUnitRuntimeStampsOnHost(opts.sshExec, exitTarget, filtered.adopted);
+      unitRuntimeDecisions.push(...filtered.decisions);
       exitRestartUnitsOverride = filtered.units;
       runtimeStampByUnit = { ...runtimeStampByUnit, ...filtered.runtimeStampByUnit };
     }
@@ -1248,8 +1320,23 @@ done
     !sidecarOnlyReconcile && exitPhaseWork,
     !sidecarOnlyReconcile && entryPhaseWork,
   );
+  const tier5GracePreExitSec = Math.max(WATCHDOG_TIER5_GRACE_SEC, 45);
   for (const hostSide of hostPhaseOrder) {
     if (hostSide === "exit" && exitPhaseWork) {
+      if (xrayTieredBackbone && renderCtx) {
+        const graceScript = renderBackboneFailoverGraceBumpShell(
+          backboneStateDir(renderCtx),
+          tier5GracePreExitSec,
+        );
+        const graceBump = await execSshWithMgmtTunnelFallback(opts.sshExec, entryTarget, {
+          remoteScript: graceScript,
+          timeoutMs: 30_000,
+        });
+        if (graceBump.code !== 0) {
+          const msg = (graceBump.stderr || graceBump.stdout || "tier5 grace bump failed").trim();
+          console.warn(`relay apply: entry tier5 failover grace pre-exit bump failed: ${msg}`);
+        }
+      }
       const exitPhases = buildExitRelayApplyPhases({
         backupStamp: stamp,
         backupPaths: exitBackupPaths,
@@ -1279,11 +1366,18 @@ done
         renderCtx &&
         exitRestartUnitsOverride?.some(unitRestartShouldBumpBackboneFailoverGrace)
       ) {
-        const graceScript = renderBackboneFailoverGraceBumpShell(backboneStateDir(renderCtx));
-        await execSshWithMgmtTunnelFallback(opts.sshExec, entryTarget, {
+        const graceScript = renderBackboneFailoverGraceBumpShell(
+          backboneStateDir(renderCtx),
+          WATCHDOG_TIER5_GRACE_SEC,
+        );
+        const graceRefresh = await execSshWithMgmtTunnelFallback(opts.sshExec, entryTarget, {
           remoteScript: graceScript,
           timeoutMs: 30_000,
         });
+        if (graceRefresh.code !== 0) {
+          const msg = (graceRefresh.stderr || graceRefresh.stdout || "tier5 grace refresh failed").trim();
+          console.warn(`relay apply: entry tier5 failover grace post-exit refresh failed: ${msg}`);
+        }
       }
     }
     if (hostSide === "entry" && entryPhaseWork) {
@@ -1679,7 +1773,7 @@ ss -ulnp 2>/dev/null | grep -qE ':25443\\s'
 
   void afterSubscriptionCacheMutation(opts.db, opts.masterKey);
 
-  return { backupStamp: stamp, sni443Degraded };
+  return { backupStamp: stamp, sni443Degraded, unitRuntime: unitRuntimeDecisions };
   } catch (phaseErr) {
     await runRollback(phaseErr);
   }

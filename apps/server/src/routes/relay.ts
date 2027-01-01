@@ -483,7 +483,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     const prevStatus = row.apply_status;
     db.query("UPDATE relay_pairs SET apply_status = ? WHERE id = ?").run("applying", id);
     try {
-      const { backupStamp, noop, sni443Degraded } = await applyRelayPair({
+      const { backupStamp, noop, sni443Degraded, unitRuntime } = await applyRelayPair({
         db,
         masterKey: opts.masterKey,
         relayPairId: id,
@@ -523,7 +523,16 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
         }
       }
       const updated = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id)!;
-      return c.json({ relayPair: toDto(updated), backupStamp, noop: noop === true });
+      return c.json({
+        relayPair: toDto(updated),
+        backupStamp,
+        noop: noop === true,
+        unitRuntime: unitRuntime?.map((d) => ({
+          unit: d.unit,
+          action: d.action === "adopt" ? "adopted" : d.action,
+          reason: d.reason,
+        })),
+      });
     } catch (e) {
       const fenced = mapPanelFenceError(c, e);
       if (fenced) return fenced;

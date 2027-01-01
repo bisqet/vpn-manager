@@ -17,8 +17,27 @@ import { readRemoteSha256HexByPath } from "./relayRoutingExitApply";
 import { backboneLayout } from "./relayBackboneLayout";
 import { RELAY_ETC_DIR } from "./defaults";
 import { tieredIsolatedSkipsRuexit } from "./isolatedRelay";
+import { relayXrayBinFor } from "./relayXrayBinary";
 
 const SYSTEMD_DIR = "/etc/systemd/system";
+
+/** de-144 / Pair-1 CDN: never restart via relay apply phase orchestration. */
+export const RELAY_PROTECTED_SYSTEMD_UNITS = new Set([
+  "xray-cdn.service",
+  "xray-cdn-retzor.service",
+  "nginx.service",
+  "cdn-quota-guard.service",
+]);
+
+export type UnitRuntimeStampAction = "unchanged" | "adopt" | "restart";
+
+export type UnitRuntimeStampDecision = {
+  unit: string;
+  action: UnitRuntimeStampAction;
+  fingerprint: string;
+  stampPath: string;
+  reason?: string;
+};
 
 const LEGACY_EXIT_SIDECAR_UNITS: Record<ExitSidecarSlot, string> = {
   hy2: "test-hy2.service",
@@ -202,7 +221,10 @@ function systemdDropInPathsFromKeys(unit: string, keys: Iterable<string>): strin
   return [...keys].filter((p) => p.startsWith(prefix) && p.endsWith(".conf"));
 }
 
-function binaryPathsForSidecarSlot(slot: ManagedExitSidecarSlot | "selfsteal"): string[] {
+function binaryPathsForSidecarSlot(
+  slot: ManagedExitSidecarSlot | "selfsteal",
+  config?: RelayPairConfig,
+): string[] {
   switch (slot) {
     case "hy2":
     case "hy2b":
@@ -213,7 +235,7 @@ function binaryPathsForSidecarSlot(slot: ManagedExitSidecarSlot | "selfsteal"): 
     case "selfsteal":
       return ["/usr/local/bin/caddy"];
     case "xrayExit":
-      return ["/usr/local/bin/xray"];
+      return [config ? relayXrayBinFor(config) : "/usr/local/bin/xray"];
     default: {
       const _exhaustive: never = slot;
       return _exhaustive;
@@ -255,7 +277,7 @@ export function runtimeInputPathsForExitSidecarUnit(
     const ext = slot === "hy2" || slot === "hy2b" ? "yaml" : "json";
     paths.push(exitSidecarConfigPath(renderCtx, slot, ext));
   }
-  paths.push(...binaryPathsForSidecarSlot(slot));
+  paths.push(...binaryPathsForSidecarSlot(slot, config));
   if (slot === "hy2" || slot === "hy2b" || slot === "selfsteal") {
     paths.push(sidecarInstallScriptPathForContext(renderCtx));
   }
@@ -307,21 +329,23 @@ export function runtimeInputPathsForRelayBackboneUnit(
   unit: string,
   renderCtx: RelayRenderContext | undefined,
   pathKeys: Iterable<string>,
+  config?: RelayPairConfig,
 ): string[] {
   const keys = [...pathKeys];
+  const xrayBin = config ? relayXrayBinFor(config) : "/usr/local/bin/xray";
   const paths: string[] = [`${SYSTEMD_DIR}/${unit}`, ...systemdDropInPathsFromKeys(unit, keys)];
   if (!renderCtx) {
-    paths.push("/usr/local/bin/xray");
+    paths.push(xrayBin);
     return [...new Set(paths)];
   }
   const layout = backboneLayout(renderCtx);
   if (side === "entry") {
     const sd = renderCtx.entry.systemd;
     if (unit === layout.backboneUnit || unit === sd.backbone) {
-      paths.push(layout.xrayConfigPath, layout.xrayActiveRoutingPath, "/usr/local/bin/xray");
+      paths.push(layout.xrayConfigPath, layout.xrayActiveRoutingPath, xrayBin);
     }
     if (unit === layout.backboneUdpBridgeUnit || unit === sd.backboneUdpBridge) {
-      paths.push(layout.udpBridgePath, "/usr/local/bin/xray");
+      paths.push(layout.udpBridgePath, xrayBin);
     }
     if (unit === layout.backboneWatchdogUnit || unit === sd.backboneWatchdog) {
       paths.push(layout.ladderPath, "/usr/local/lib/vpn-backbone/watchdog.py", "/usr/local/sbin/vpn-backbone-watchdog.sh");
@@ -330,22 +354,109 @@ export function runtimeInputPathsForRelayBackboneUnit(
     const sd = renderCtx.exit.systemd;
     const udpTlsCert = `${layout.exitEtc}/udp-tls.crt`;
     const udpTlsKey = `${layout.exitEtc}/udp-tls.key`;
-    if (unit === layout.backboneUnit || unit === sd.backboneXrayExit) {
-      paths.push(layout.xrayExitConfigPath, layout.udpExitPath, "/usr/local/bin/xray", udpTlsCert, udpTlsKey);
+    if (unit === layout.xrayExitUnit || unit === sd.backboneXrayExit) {
+      paths.push(layout.xrayExitConfigPath, layout.udpExitPath, xrayBin, udpTlsCert, udpTlsKey);
     }
     if (unit === layout.backboneUdpExitUnit) {
-      paths.push(layout.udpExitPath, "/usr/local/bin/xray", udpTlsCert, udpTlsKey);
+      paths.push(layout.udpExitPath, xrayBin, udpTlsCert, udpTlsKey);
     }
     if (unit === sd.backboneWatch) {
       paths.push("/usr/local/sbin/vpn-backbone-watch.sh");
     }
   }
-  for (const p of keys) {
-    if (p.startsWith(`${RELAY_ETC_DIR}/`) && (p.endsWith(".json") || p.endsWith(".toml"))) {
-      paths.push(p);
-    }
-  }
   return [...new Set(paths)];
+}
+
+export function classifyUnitRuntimeStampAction(opts: {
+  remote: string | null;
+  fingerprint: string;
+  touched: boolean;
+  force?: boolean;
+  bootstrap?: "adopt" | "restart" | null;
+}): UnitRuntimeStampAction {
+  if (!opts.touched && !opts.force && opts.remote === opts.fingerprint) return "unchanged";
+  if (opts.touched || opts.force) return "restart";
+  if (opts.remote != null && opts.remote !== opts.fingerprint) return "restart";
+  if (opts.bootstrap === "adopt") return "adopt";
+  return "restart";
+}
+
+function shellQuotePath(path: string): string {
+  return `'${path.replace(/'/g, "'\\''")}'`;
+}
+
+export function renderUnitRuntimeStampBootstrapProbeScript(
+  units: readonly { unit: string; paths: readonly string[] }[],
+): string {
+  const blocks = units.map(({ unit, paths }) => {
+    const unitQ = shellQuotePath(unit);
+    const pathQs = paths.map(shellQuotePath).join(" ");
+    return `unit=${unitQ}
+active=$(systemctl show -p ActiveState --value "$unit" 2>/dev/null || echo inactive)
+if [ "$active" != "active" ]; then
+  printf '%s\\trestart\\tinactive\\n' "$unit"
+else
+  start_epoch=$(date -d "$(systemctl show -p ActiveEnterTimestamp --value "$unit" 2>/dev/null)" +%s 2>/dev/null || echo 0)
+  newer=0
+  for f in ${pathQs}; do
+    [ -f "$f" ] || continue
+    mtime=$(stat -c %Y "$f" 2>/dev/null || echo 0)
+    if [ "$mtime" -gt "$start_epoch" ]; then newer=1; break; fi
+  done
+  if [ "$newer" = "1" ]; then
+    printf '%s\\trestart\\tinput-newer\\n' "$unit"
+  else
+    printf '%s\\tadopt\\tok\\n' "$unit"
+  fi
+fi`;
+  });
+  return `set -euo pipefail
+${blocks.join("\n")}
+`;
+}
+
+/** Probe units missing stamps — validates process start vs config mtimes for bootstrap adoption. */
+export async function readRemoteUnitRuntimeBootstrapDecisions(
+  sshExec: SshExecFn,
+  target: ProfileSshTarget,
+  units: readonly { unit: string; paths: readonly string[] }[],
+): Promise<Record<string, { action: "adopt" | "restart"; reason: string }>> {
+  if (units.length === 0) return {};
+  const script = renderUnitRuntimeStampBootstrapProbeScript(units);
+  const res = await execSshWithMgmtTunnelFallback(sshExec, target, {
+    remoteScript: script,
+    timeoutMs: 120_000,
+  });
+  if (res.code !== 0) {
+    throw new Error(
+      `Failed to probe unit runtime bootstrap (exit ${res.code}): ${res.stderr || res.stdout}`.trim(),
+    );
+  }
+  const out: Record<string, { action: "adopt" | "restart"; reason: string }> = {};
+  for (const line of res.stdout.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const [unit, action, reason] = trimmed.split("\t");
+    if (!unit || (action !== "adopt" && action !== "restart")) continue;
+    out[unit] = { action, reason: reason ?? "" };
+  }
+  return out;
+}
+
+export function renderWriteAdoptedUnitRuntimeStampsShell(
+  targets: readonly { stampPath: string; fingerprint: string }[],
+): string {
+  if (targets.length === 0) return "";
+  const writes = targets
+    .map((t) => {
+      const dirQ = shellQuotePath(t.stampPath.replace(/\/[^/]+$/, ""));
+      const stampQ = shellQuotePath(t.stampPath);
+      const shaQ = shellQuotePath(t.fingerprint);
+      return `mkdir -p ${dirQ}
+printf '%s\\n' ${shaQ} > ${stampQ}`;
+    })
+    .join("\n");
+  return `${writes}\n`;
 }
 
 export function unitsForChangedExitPath(
@@ -558,12 +669,16 @@ export function planExitSidecarUnitReloads(opts: {
   remoteStampByPath: Record<string, string | null>;
   pathKeys: Iterable<string>;
   changedPaths?: Set<string>;
-}): UnitRuntimeReloadTarget[] {
+  force?: boolean;
+  bootstrapByUnit?: Record<string, { action: "adopt" | "restart"; reason: string }>;
+}): { restart: UnitRuntimeReloadTarget[]; adopt: UnitRuntimeReloadTarget[] } {
   const pathKeys = [...opts.pathKeys];
-  const targets: UnitRuntimeReloadTarget[] = [];
+  const restart: UnitRuntimeReloadTarget[] = [];
+  const adopt: UnitRuntimeReloadTarget[] = [];
   const slots = collectExitSidecarReloadSlots(opts.renderCtx, opts.config, opts.secrets, pathKeys);
   for (const slot of slots) {
     const unit = exitSidecarSystemdUnit(opts.renderCtx, slot);
+    if (RELAY_PROTECTED_SYSTEMD_UNITS.has(unit)) continue;
     const inputPaths = runtimeInputPathsForExitSidecarUnit(
       slot,
       opts.renderCtx,
@@ -574,17 +689,31 @@ export function planExitSidecarUnitReloads(opts: {
     const fingerprint = computeUnitRuntimeFingerprintFromDigests(inputPaths, (p) => opts.digestByPath[p] ?? null);
     const stampPath = unitRuntimeStampPath(opts.renderCtx, unit);
     const remote = opts.remoteStampByPath[stampPath] ?? null;
-    const touched =
+    const touched = Boolean(
       opts.changedPaths &&
-      (inputPaths.some((p) => opts.changedPaths!.has(p)) ||
-        (opts.changedPaths!.has(sidecarInstallScriptPathForContext(opts.renderCtx)) &&
-          (slot === "hy2" || slot === "hy2b" || slot === "selfsteal")));
-    const needsReload = touched || remote !== fingerprint;
-    if (needsReload) {
-      targets.push({ unit, fingerprint, stampPath });
+        (inputPaths.some((p) => opts.changedPaths!.has(p)) ||
+          (opts.changedPaths!.has(sidecarInstallScriptPathForContext(opts.renderCtx)) &&
+            (slot === "hy2" || slot === "hy2b" || slot === "selfsteal"))),
+    );
+    const missingMaterial = inputPaths.some((p) => opts.digestByPath[p] == null);
+    const bootstrap =
+      remote === null && !touched && !opts.force && !missingMaterial
+        ? (opts.bootstrapByUnit?.[unit]?.action ?? null)
+        : null;
+    const action = classifyUnitRuntimeStampAction({
+      remote,
+      fingerprint,
+      touched,
+      force: opts.force,
+      bootstrap,
+    });
+    if (action === "restart") {
+      restart.push({ unit, fingerprint, stampPath });
+    } else if (action === "adopt") {
+      adopt.push({ unit, fingerprint, stampPath });
     }
   }
-  return targets;
+  return { restart, adopt };
 }
 
 export async function planExitSidecarUnitReloadsFromRemote(opts: {
@@ -595,7 +724,7 @@ export async function planExitSidecarUnitReloadsFromRemote(opts: {
   secrets: RelayPairSecrets;
   pathKeys: Iterable<string>;
   changedPaths?: Set<string>;
-}): Promise<UnitRuntimeReloadTarget[]> {
+}): Promise<{ restart: UnitRuntimeReloadTarget[]; adopt: UnitRuntimeReloadTarget[] }> {
   const pathKeys = [...opts.pathKeys];
   const slots = collectExitSidecarReloadSlots(opts.renderCtx, opts.config, opts.secrets, pathKeys);
   const allPaths = new Set<string>();
@@ -615,6 +744,31 @@ export async function planExitSidecarUnitReloadsFromRemote(opts: {
     unitRuntimeStampPath(opts.renderCtx, exitSidecarSystemdUnit(opts.renderCtx, slot)),
   );
   const remoteStampByPath = await readRemoteUnitRuntimeStamps(opts.sshExec, opts.exitTarget, stampPaths);
+  const bootstrapCandidates = slots
+    .map((slot) => {
+      const unit = exitSidecarSystemdUnit(opts.renderCtx, slot);
+      const stampPath = unitRuntimeStampPath(opts.renderCtx, unit);
+      const remote = remoteStampByPath[stampPath] ?? null;
+      const inputPaths = runtimeInputPathsForExitSidecarUnit(
+        slot,
+        opts.renderCtx,
+        opts.config,
+        opts.secrets,
+        pathKeys,
+      );
+      const touched = Boolean(opts.changedPaths?.size && inputPaths.some((p) => opts.changedPaths!.has(p)));
+      const missingMaterial = inputPaths.some((p) => digestByPath[p] == null);
+      if (remote === null && !touched && !missingMaterial) {
+        return { unit, paths: inputPaths };
+      }
+      return null;
+    })
+    .filter((row): row is { unit: string; paths: string[] } => row != null);
+  const bootstrapByUnit = await readRemoteUnitRuntimeBootstrapDecisions(
+    opts.sshExec,
+    opts.exitTarget,
+    bootstrapCandidates,
+  );
   return planExitSidecarUnitReloads({
     renderCtx: opts.renderCtx,
     config: opts.config,
@@ -623,6 +777,7 @@ export async function planExitSidecarUnitReloadsFromRemote(opts: {
     remoteStampByPath,
     pathKeys,
     changedPaths: opts.changedPaths,
+    bootstrapByUnit,
   });
 }
 
@@ -638,7 +793,27 @@ export async function exitSidecarRuntimeNeedsReconciliation(opts: {
 }): Promise<boolean> {
   if (opts.force) return true;
   const plans = await planExitSidecarUnitReloadsFromRemote(opts);
-  return plans.length > 0;
+  return plans.restart.length > 0;
+}
+
+export async function writeAdoptedUnitRuntimeStampsOnHost(
+  sshExec: SshExecFn,
+  target: ProfileSshTarget,
+  adopted: readonly UnitRuntimeReloadTarget[],
+): Promise<void> {
+  if (adopted.length === 0) return;
+  const script = renderWriteAdoptedUnitRuntimeStampsShell(
+    adopted.map((a) => ({ stampPath: a.stampPath, fingerprint: a.fingerprint })),
+  );
+  const res = await execSshWithMgmtTunnelFallback(sshExec, target, {
+    remoteScript: script,
+    timeoutMs: 60_000,
+  });
+  if (res.code !== 0) {
+    throw new Error(
+      `Failed to write adopted unit runtime stamps (exit ${res.code}): ${res.stderr || res.stdout}`.trim(),
+    );
+  }
 }
 
 export function backboneUnitsForRuntimeReconciliation(
@@ -720,16 +895,20 @@ export async function filterRestartUnitsByRemoteRuntimeStamp(opts: {
   units: string[];
   pathKeys: Iterable<string>;
   changedPaths: Set<string>;
+  force?: boolean;
 }): Promise<{
   units: string[];
+  adopted: UnitRuntimeReloadTarget[];
+  decisions: UnitRuntimeStampDecision[];
   runtimeStampByUnit: Record<string, { stampPath: string; fingerprint: string }>;
 }> {
-  if (opts.units.length === 0) {
-    return { units: [], runtimeStampByUnit: {} };
+  const managedUnits = opts.units.filter((u) => !RELAY_PROTECTED_SYSTEMD_UNITS.has(u));
+  if (managedUnits.length === 0) {
+    return { units: [], adopted: [], decisions: [], runtimeStampByUnit: {} };
   }
   const pathKeys = [...opts.pathKeys];
   const inputByUnit = new Map<string, string[]>();
-  for (const unit of opts.units) {
+  for (const unit of managedUnits) {
     const sidecarSlot = opts.renderCtx && opts.side === "exit" ? exitSidecarSlotForUnit(opts.renderCtx, unit) : null;
     const paths =
       sidecarSlot && opts.renderCtx
@@ -740,27 +919,73 @@ export async function filterRestartUnitsByRemoteRuntimeStamp(opts: {
             opts.secrets,
             pathKeys,
           )
-        : runtimeInputPathsForRelayBackboneUnit(opts.side, unit, opts.renderCtx, pathKeys);
+        : runtimeInputPathsForRelayBackboneUnit(opts.side, unit, opts.renderCtx, pathKeys, opts.config);
     inputByUnit.set(unit, paths);
   }
   const allPaths = [...new Set([...inputByUnit.values()].flat())];
   const digestByPath = await readRemoteSha256HexByPath(opts.sshExec, opts.target, allPaths);
-  const stampPaths = opts.units.map((u) => unitRuntimeStampPath(opts.renderCtx, u));
+  const stampPaths = managedUnits.map((u) => unitRuntimeStampPath(opts.renderCtx, u));
   const remoteStamps = await readRemoteUnitRuntimeStamps(opts.sshExec, opts.target, stampPaths);
-  const runtimeStampByUnit: Record<string, { stampPath: string; fingerprint: string }> = {};
-  const needRestart: string[] = [];
-  for (const unit of opts.units) {
+  const bootstrapCandidates: { unit: string; paths: string[] }[] = [];
+  const decisions: UnitRuntimeStampDecision[] = [];
+  for (const unit of managedUnits) {
     const paths = inputByUnit.get(unit) ?? [];
     const fingerprint = computeUnitRuntimeFingerprintFromDigests(paths, (p) => digestByPath[p] ?? null);
     const stampPath = unitRuntimeStampPath(opts.renderCtx, unit);
     const remote = remoteStamps[stampPath] ?? null;
     const touched = paths.some((p) => opts.changedPaths.has(p));
-    if (touched || remote !== fingerprint) {
-      needRestart.push(unit);
-      runtimeStampByUnit[unit] = { stampPath, fingerprint };
+    const missingMaterial = paths.some((p) => digestByPath[p] == null);
+    if (remote === null && !touched && !opts.force && !missingMaterial) {
+      bootstrapCandidates.push({ unit, paths });
     }
   }
-  return { units: needRestart, runtimeStampByUnit };
+  const bootstrapByUnit = await readRemoteUnitRuntimeBootstrapDecisions(
+    opts.sshExec,
+    opts.target,
+    bootstrapCandidates,
+  );
+  const runtimeStampByUnit: Record<string, { stampPath: string; fingerprint: string }> = {};
+  const needRestart: string[] = [];
+  const adopted: UnitRuntimeReloadTarget[] = [];
+  for (const unit of managedUnits) {
+    const paths = inputByUnit.get(unit) ?? [];
+    const fingerprint = computeUnitRuntimeFingerprintFromDigests(paths, (p) => digestByPath[p] ?? null);
+    const stampPath = unitRuntimeStampPath(opts.renderCtx, unit);
+    const remote = remoteStamps[stampPath] ?? null;
+    const touched = paths.some((p) => opts.changedPaths.has(p));
+    const missingMaterial = paths.some((p) => digestByPath[p] == null);
+    const bootstrap =
+      remote === null && !touched && !opts.force && !missingMaterial
+        ? (bootstrapByUnit[unit]?.action ?? null)
+        : null;
+    const action = classifyUnitRuntimeStampAction({
+      remote,
+      fingerprint,
+      touched,
+      force: opts.force,
+      bootstrap,
+    });
+    const reason =
+      action === "adopt"
+        ? (bootstrapByUnit[unit]?.reason ?? "bootstrap")
+        : action === "restart"
+          ? touched
+            ? "touched"
+            : opts.force
+              ? "force"
+              : remote === null
+                ? (bootstrapByUnit[unit]?.reason ?? "missing-stamp")
+                : "fingerprint-mismatch"
+          : undefined;
+    decisions.push({ unit, action, fingerprint, stampPath, reason });
+    if (action === "restart") {
+      needRestart.push(unit);
+      runtimeStampByUnit[unit] = { stampPath, fingerprint };
+    } else if (action === "adopt") {
+      adopted.push({ unit, fingerprint, stampPath });
+    }
+  }
+  return { units: needRestart, adopted, decisions, runtimeStampByUnit };
 }
 
 function shellQuoteSingle(value: string): string {

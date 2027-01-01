@@ -15,7 +15,9 @@ import {
   exitSidecarSystemdUnit,
   legacyExitSidecarUnitForSlot,
   managedExitSidecarSlots,
+  classifyUnitRuntimeStampAction,
   planExitSidecarUnitReloads,
+  RELAY_PROTECTED_SYSTEMD_UNITS,
   runtimeInputPathsForExitSidecarUnit,
   runtimeInputPathsForLegacyExitSidecarUnit,
   runtimeInputPathsForRelayBackboneUnit,
@@ -118,7 +120,48 @@ describe("relayUnitRuntimeApply", () => {
       pathKeys,
       changedPaths: new Set([cert]),
     });
-    expect(plans.map((p) => p.unit)).toContain(unit);
+    expect(plans.restart.map((p) => p.unit)).toContain(unit);
+  });
+
+  test("classifyUnitRuntimeStampAction bootstrap adopt vs restart", () => {
+    expect(
+      classifyUnitRuntimeStampAction({
+        remote: null,
+        fingerprint: "abc",
+        touched: false,
+        bootstrap: "adopt",
+      }),
+    ).toBe("adopt");
+    expect(
+      classifyUnitRuntimeStampAction({
+        remote: null,
+        fingerprint: "abc",
+        touched: false,
+        bootstrap: "restart",
+      }),
+    ).toBe("restart");
+    expect(
+      classifyUnitRuntimeStampAction({
+        remote: "abc",
+        fingerprint: "abc",
+        touched: false,
+      }),
+    ).toBe("unchanged");
+  });
+
+  test("backbone fingerprint on exit xray excludes unrelated etc vpn-relay json", () => {
+    const { ctx, config } = isolatedCtx();
+    const layout = backboneLayout(ctx);
+    const unrelated = "/etc/vpn-relay/xray-cdn-retzor.json";
+    const paths = runtimeInputPathsForRelayBackboneUnit("exit", layout.xrayExitUnit, ctx, [unrelated], config);
+    expect(paths).not.toContain(unrelated);
+    expect(paths).toContain(layout.xrayExitConfigPath);
+  });
+
+  test("protected CDN units are excluded from managed runtime stamp filtering", () => {
+    for (const u of ["xray-cdn-retzor.service", "nginx.service", "cdn-quota-guard.service"]) {
+      expect(RELAY_PROTECTED_SYSTEMD_UNITS.has(u)).toBe(true);
+    }
   });
 
   test("Caddyfile change is handled in pair sidecar reload (not exit systemd phase)", () => {
@@ -165,7 +208,7 @@ describe("relayUnitRuntimeApply", () => {
       pathKeys,
       changedPaths: new Set([caddy]),
     });
-    expect(plans.map((p) => p.unit)).toContain(unit);
+    expect(plans.restart.map((p) => p.unit)).toContain(unit);
   });
 
   test("planExitSidecarUnitReloads no-op when stamp matches remote fingerprint", async () => {
@@ -201,7 +244,8 @@ describe("relayUnitRuntimeApply", () => {
       remoteStampByPath,
       pathKeys,
     });
-    expect(plans).toHaveLength(0);
+    expect(plans.restart).toHaveLength(0);
+    expect(plans.adopt).toHaveLength(0);
   });
 
   test("planExitSidecarUnitReloads with changed hy2 also reconciles tuic stamp drift", async () => {
@@ -232,9 +276,9 @@ describe("relayUnitRuntimeApply", () => {
       pathKeys,
       changedPaths: new Set([hy2Cfg]),
     });
-    expect(plans.map((p) => p.unit)).toContain(hy2Unit);
-    expect(plans.map((p) => p.unit)).toContain(tuicUnit);
-    expect(plans.map((p) => p.unit)).not.toContain("test-xray-exit.service");
+    expect(plans.restart.map((p) => p.unit)).toContain(hy2Unit);
+    expect(plans.restart.map((p) => p.unit)).toContain(tuicUnit);
+    expect(plans.restart.map((p) => p.unit)).not.toContain("test-xray-exit.service");
   });
 
   test("exit rollback restarts isolated hy2 sidecar and clears runtime stamp", async () => {

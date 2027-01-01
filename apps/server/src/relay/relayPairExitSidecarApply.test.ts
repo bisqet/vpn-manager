@@ -8,13 +8,48 @@ import { buildRestartUnitsShell } from "./relayApplyPaths";
 import { buildAdoptExistingPairFixture } from "./adoptExistingPairFixture";
 import { withDefaultRelayConfig } from "./defaults";
 import { allocatePortsForPair } from "./portAllocator";
-import { buildRelayRenderContext } from "./relayRenderContext";
+import { buildRelayRenderContext, sequentialSidecarReloadRuntimeScriptPath, sidecarReloadScriptPath } from "./relayRenderContext";
+import { renderExitSidecarAuthFiles } from "./relaySidecarAuth";
+import { filterChangedFiles } from "./relayApplyPaths";
 import { Database } from "bun:sqlite";
 import { migrate } from "../db/migrate";
 import { backboneLayout } from "./relayBackboneLayout";
 import { generateRelayPairSecrets } from "./keys";
 
 describe("relayPairExitSidecarApply", () => {
+  test("sequential reload driver is not part of desired-state sidecar reload script path", async () => {
+    const db = new Database(":memory:");
+    migrate(db);
+    db.run(`INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce) VALUES ('e','1.2.3.4',22,'root',X'',X'')`);
+    db.run(`INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce) VALUES ('x','5.6.7.8',22,'root',X'',X'')`);
+    db.run(`INSERT INTO relay_pairs (id, name, entry_profile_id, exit_profile_id, config_json) VALUES (1,'p',1,2,'{}')`);
+    const allocated = allocatePortsForPair(db, {
+      pairId: 1,
+      entryProfileId: 1,
+      exitProfileId: 2,
+      shareBackbone: false,
+      yahooEnabled: true,
+      yahooSlitokEnabled: true,
+    });
+    const config = withDefaultRelayConfig({
+      shareBackbone: false,
+      allocatedPorts: allocated,
+      entryAddresses: { ipv4: "1.2.3.4" },
+      exitAddresses: { ipv4: "5.6.7.8", tlsName: "exit.test" },
+    });
+    const ctx = buildRelayRenderContext({ pairId: 1, entryProfileId: 1, exitProfileId: 2, config });
+    const secrets = await generateRelayPairSecrets();
+    const files = renderExitSidecarAuthFiles({ config, secrets, subscribers: [], ctx });
+    const reloadPath = sidecarReloadScriptPath(ctx);
+    const runtimePath = sequentialSidecarReloadRuntimeScriptPath(ctx);
+    expect(files[reloadPath]).toBeDefined();
+    expect(files[runtimePath]).toBeUndefined();
+    const seq = renderSequentialSidecarReloadScript([]);
+    expect(filterChangedFiles(files, files)).toEqual({});
+    expect(seq).not.toBe(files[reloadPath]);
+    db.close();
+  });
+
   test("renderSequentialSidecarReloadScript restarts one unit at a time and writes stamp", () => {
     const script = renderSequentialSidecarReloadScript([
       {

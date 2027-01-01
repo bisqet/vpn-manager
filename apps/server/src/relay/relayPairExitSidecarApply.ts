@@ -8,7 +8,7 @@ import { buildSftpUploadFn, type SftpUploadFile } from "../vpn/sshSftp";
 type SftpUploadFn = ReturnType<typeof buildSftpUploadFn>;
 import { wrapPhaseScriptWithErrTrap } from "./relayApplyErrors";
 import type { RelayRenderContext } from "./relayRenderContext";
-import { sidecarReloadScriptPath } from "./relayRenderContext";
+import { sequentialSidecarReloadRuntimeScriptPath, sidecarReloadScriptPath } from "./relayRenderContext";
 import type { HopRoutingProfile } from "./chainRoutingCompile";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import {
@@ -21,6 +21,7 @@ import {
   exitSidecarSystemdUnit,
   managedExitSidecarSlots,
   planExitSidecarUnitReloadsFromRemote,
+  writeAdoptedUnitRuntimeStampsOnHost,
   unitRuntimeStampPath,
   type ManagedExitSidecarSlot,
 } from "./relayUnitRuntimeApply";
@@ -308,15 +309,17 @@ export async function applyPairExitSidecarReload(opts: {
     await sftpUpload(opts.exitConn, filesToUpload, opts.sshExec, { parallelVerify: true });
   }
 
-  const unitReloadPlans = await planExitSidecarUnitReloadsFromRemote({
-    sshExec: opts.sshExec,
-    exitTarget: opts.exitTarget,
-    renderCtx: opts.renderCtx,
-    config: opts.config,
-    secrets: opts.secrets,
-    pathKeys,
-    changedPaths: opts.changedPaths,
-  });
+  const { restart: unitReloadPlans, adopt: sidecarAdoptStamps } =
+    await planExitSidecarUnitReloadsFromRemote({
+      sshExec: opts.sshExec,
+      exitTarget: opts.exitTarget,
+      renderCtx: opts.renderCtx,
+      config: opts.config,
+      secrets: opts.secrets,
+      pathKeys,
+      changedPaths: opts.changedPaths,
+    });
+  await writeAdoptedUnitRuntimeStampsOnHost(opts.sshExec, opts.exitTarget, sidecarAdoptStamps);
 
   const unitPlanByUnit = new Map(unitReloadPlans.map((p) => [p.unit, p]));
   const withListen = [...unitPlanByUnit.values()].map((plan) => {
@@ -367,11 +370,11 @@ export async function applyPairExitSidecarReload(opts: {
   }
 
   const reloadScriptContent = renderSequentialSidecarReloadScript(withListen);
-  await sftpUpload(
-    opts.exitConn,
-    [{ remotePath: reloadScriptPath, content: reloadScriptContent, mode: 0o755 }],
-    opts.sshExec,
-  );
+  const runtimeReloadPath = opts.renderCtx
+    ? sequentialSidecarReloadRuntimeScriptPath(opts.renderCtx)
+    : "/run/vpn-manager/sidecar-reload-seq.sh";
+  const runtimeReloadUpload = [{ remotePath: runtimeReloadPath, content: reloadScriptContent, mode: 0o755 }];
+  await sftpUpload(opts.exitConn, runtimeReloadUpload, opts.sshExec);
 
   const legacyHy2Uploaded = filesToUpload.some((f) => f.remotePath === legacyHy2Path);
   const dockerBackfill =
@@ -383,8 +386,8 @@ fi`
       : "";
   const subsBlock = opts.runSubsBuild ? buildExitSubs : "";
   const reloadRemoteScript = wrapPhaseScriptWithErrTrap(`set -euo pipefail
-if [ -x ${reloadScriptPath} ]; then
-  ${reloadScriptPath}
+if [ -x ${runtimeReloadPath} ]; then
+  ${runtimeReloadPath}
 fi${subsBlock}${dockerBackfill}
 `);
   if (

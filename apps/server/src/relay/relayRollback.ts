@@ -15,6 +15,7 @@ import {
 } from "./relayApplyPaths";
 import {
   exitRollbackRestartUnitsForChangedPaths,
+  RELAY_PROTECTED_SYSTEMD_UNITS,
   renderClearUnitRuntimeStampShell,
 } from "./relayUnitRuntimeApply";
 import type { RelayRenderContext } from "./relayRenderContext";
@@ -104,9 +105,10 @@ export function buildRelayRollbackScript(
           secrets,
         })
       : [];
+  const runtimeStampClearUnits = restarted.filter((u) => !RELAY_PROTECTED_SYSTEMD_UNITS.has(u));
   const stampClear =
-    side === "exit" && exitSidecarRollbackUnits.length > 0
-      ? renderClearUnitRuntimeStampShell(exitSidecarRollbackUnits, renderCtx)
+    runtimeStampClearUnits.length > 0
+      ? renderClearUnitRuntimeStampShell(runtimeStampClearUnits, renderCtx)
       : "";
   const restartUnits = restarted;
   const units =

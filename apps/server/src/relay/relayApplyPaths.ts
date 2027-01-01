@@ -575,11 +575,15 @@ done`;
 export const BACKBONE_FAILOVER_GRACE_UNTIL_BASENAME = "failover-grace-until";
 
 /** Bump entry-backbone watchdog grace so tier5-reverse probes can recover after coordinated restarts. */
-export function renderBackboneFailoverGraceBumpShell(stateDir = "/var/lib/vpn-backbone"): string {
+export function renderBackboneFailoverGraceBumpShell(
+  stateDir = "/var/lib/vpn-backbone",
+  graceSec?: number,
+): string {
   const dir = shellQuote(stateDir);
   const file = shellQuote(`${stateDir.replace(/\/$/, "")}/${BACKBONE_FAILOVER_GRACE_UNTIL_BASENAME}`);
+  const bumpSec = graceSec ?? 20;
   return `mkdir -p ${dir}
-grace_until=$(( $(date +%s) + \${WATCHDOG_TIER5_GRACE_S:-20} ))
+grace_until=$(( $(date +%s) + \${WATCHDOG_TIER5_GRACE_S:-${bumpSec}} ))
 printf '%s\\n' "$grace_until" > ${file}
 `;
 }

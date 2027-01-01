@@ -380,7 +380,7 @@ async function main() {
   const isolatedExitConn = await loadConn(db, env, isolated.exitProfileId);
   await runZeroDowntimeSidecarSuite({
     label: "isolated",
-    exerciseNoop: false,
+    exerciseNoop: true,
     pairId: isolated.pairId,
     db,
     env,

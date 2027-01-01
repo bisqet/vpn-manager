@@ -23,6 +23,8 @@ import {
   websiteSnisExcludingRoutes,
 } from "./renderStreamFront";
 import { probeDestFromExitHost } from "./destProbe";
+import { sha256Hex } from "../../vpn/sshSftp";
+import { SNI443_STREAM_CONF } from "./constants";
 import { renderSni443HostApplyScript } from "./sni443Apply";
 import {
   computeSni443FrontApplyFingerprint,
@@ -274,6 +276,29 @@ export async function reconcileEntryHostSni443Front(opts: {
       timeoutMs: 30_000,
     });
     const remoteStamp = stampProbe.stdout.trim();
+    if (!remoteStamp && shouldEnable && streamConf) {
+      const streamPathQ = `'${SNI443_STREAM_CONF.replace(/'/g, "'\\''")}'`;
+      const streamDigest = await execSshWithMgmtTunnelFallback(opts.sshExec, target, {
+        remoteScript: `if [ -f ${streamPathQ} ]; then sha256sum ${streamPathQ} | awk '{print $1}'; fi`,
+        timeoutMs: 30_000,
+      });
+      const onDiskSha = streamDigest.stdout.trim();
+      if (onDiskSha && onDiskSha === sha256Hex(streamConf)) {
+        await execSshWithMgmtTunnelFallback(opts.sshExec, target, {
+          remoteScript: `mkdir -p '/var/lib/vpn-manager-relay'
+printf '%s\\n' '${fingerprint.replace(/'/g, "'\\''")}' > '${SNI443_FRONT_RUNTIME_STAMP_PATH.replace(/'/g, "'\\''")}'`,
+          timeoutMs: 30_000,
+        });
+        setHostSni443Front(opts.db, {
+          entryProfileId: opts.entryProfileId,
+          enabled: shouldEnable,
+          httpsBackendPort: backendPort,
+          installedAt: front?.installed_at ?? new Date().toISOString(),
+          lastError: null,
+        });
+        return { ok: true };
+      }
+    }
     if (remoteStamp === fingerprint) {
       setHostSni443Front(opts.db, {
         entryProfileId: opts.entryProfileId,

@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { withDefaultRelayConfig } from "../defaults";
 import { generateRelayPairSecrets } from "../keys";
@@ -74,6 +75,19 @@ describe("xray tiered backbone regression (post PR #82)", () => {
       port: 443,
       outboundTag: "local-hy2",
     });
+  });
+
+  test("watchdog grace python helpers pass unittest", () => {
+    const pyDir = join(import.meta.dir);
+    const res = Bun.spawnSync(
+      ["python3", "-m", "unittest", "discover", "-s", pyDir, "-p", "watchdog_grace_test.py"],
+      { cwd: pyDir, stdout: "pipe", stderr: "pipe" },
+    );
+    if (res.exitCode !== 0) {
+      throw new Error(
+        `watchdog_grace_test failed: ${res.stderr.toString()}\n${res.stdout.toString()}`,
+      );
+    }
   });
 
   test("watchdog python requires HTTPS probe for xray tiers", () => {
