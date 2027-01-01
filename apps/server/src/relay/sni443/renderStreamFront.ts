@@ -141,7 +141,7 @@ ${upstreamBlocks}
     server {
         listen 443;
         listen [::]:443;
-        access_log ${SNI443_LOG_PATH} sni443 buffer=32k flush=1s;
+        access_log ${SNI443_LOG_PATH} sni443 flush=1s;
         ssl_preread on;
         proxy_pass $sni443_backend;
         proxy_connect_timeout 5s;

@@ -307,33 +307,6 @@ fi`;
 ${blocks.join("\n")}`;
 }
 
-function streamOwnershipProbeCheck(streamLog: string, probeSni: string): string {
-  const v = "SNI443_STREAM_OWNERSHIP_PROBE";
-  const sniPat = probeSni.replace(/'/g, "'\\''");
-  const hostPat = probeSni.replace(/'/g, "'\\''");
-  return `${v}=${q(probeSni)}
-SNI443_STREAM_PROBE_OFF=$(wc -c < ${streamLog} 2>/dev/null | tr -d ' ' || echo 0)
-openssl s_client -connect 127.0.0.1:443 -servername "\${${v}}" -brief </dev/null 2>/dev/null || true
-curl -k -o /dev/null -s --max-time 8 --resolve "\${${v}}:443:127.0.0.1" "https://\${${v}}/" 2>/dev/null || true
-sleep 1
-SNI443_STREAM_PROBE_OK=0
-for _sni443_stream_probe_try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-  _sni443_probe_tail=$(tail -c +$((SNI443_STREAM_PROBE_OFF + 1)) ${streamLog} 2>/dev/null || true)
-  if printf '%s' "$_sni443_probe_tail" | grep -Fq "sni=${sniPat}"; then
-    SNI443_STREAM_PROBE_OK=1
-    break
-  fi
-  if printf '%s' "$_sni443_probe_tail" | grep -Fq "${hostPat}"; then
-    SNI443_STREAM_PROBE_OK=1
-    break
-  fi
-  sleep 0.3
-done
-if [ "$SNI443_STREAM_PROBE_OK" != "1" ]; then
-  verify_fail "verify failed: stream front did not receive unknown SNI on :443"
-fi`;
-}
-
 export function renderSni443HostApplyScript(input: {
   streamConf: string;
   httpsBackendPort: number;
@@ -358,6 +331,12 @@ export function renderSni443HostApplyScript(input: {
   const includeMarkerEsc = includeMarker.replace(/\//g, "\\/");
   const ownershipProbeSni =
     input.streamOwnershipProbeSni ?? `sni443-probe.${input.stamp.replace(/[^a-zA-Z0-9-]/g, "-")}.invalid`;
+  const routesForVerifyAll: Sni443RouteVerify[] = input.disableFront
+    ? []
+    : [
+        ...input.routesForVerify,
+        { sni: ownershipProbeSni, upstreamName: "https_proxy_hop" },
+      ];
 
   const disableBlock = input.disableFront
     ? `
@@ -397,10 +376,10 @@ fi
   const postReloadVerify =
     !input.disableFront &&
     (input.websiteSnisForVerify.length > 0 ||
-      input.routesForVerify.length > 0 ||
+      routesForVerifyAll.length > 0 ||
       localBackendPorts.length > 0)
       ? `
-${routeLogChecks(input.routesForVerify, streamLog)}
+${routeLogChecks(routesForVerifyAll, streamLog)}
 ${localBackendPorts
   .map((port) => {
     const sniVar = input.websiteSnisForVerify[0]
@@ -422,7 +401,6 @@ ${websitePostChecks(input.websiteSnisForVerify)}
 if ! ss -ltnp 2>/dev/null | grep -E ':443[[:space:]]' | grep -qi nginx; then
   verify_fail "port 443 not held by nginx after reload (ss -ltnp)"
 fi
-${streamOwnershipProbeCheck(streamLog, ownershipProbeSni)}
 `
     : "";
 
