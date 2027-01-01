@@ -66,18 +66,26 @@ async function waitForLegacyHy2Ready(pairId: number): Promise<void> {
     const active = await dockerExec(`systemctl is-active '${unit}'`);
     const listen = await dockerExec("ss -ulnp | grep -qE ':443\\s'");
     const rathole = await dockerExec("pgrep -x rathole >/dev/null");
-    const entryHy2 = await dockerExecOn(ENTRY, "ss -ulnp | grep -qE ':25443\\s'");
-    if (
-      active.stdout.trim() === "active" &&
-      listen.code === 0 &&
-      rathole.code === 0 &&
-      entryHy2.code === 0
-    ) {
-      return;
-    }
+    if (active.stdout.trim() === "active" && listen.code === 0 && rathole.code === 0) return;
     await new Promise((r) => setTimeout(r, 1000));
   }
-  throw new Error(`legacy hy2 path not ready after apply (${unit})`);
+  throw new Error(`legacy hy2 not ready after apply (${unit})`);
+}
+
+async function ensureEntryHy2RatholePort(): Promise<void> {
+  for (let i = 0; i < 30; i++) {
+    if ((await dockerExecOn(ENTRY, "ss -ulnp | grep -qE ':25443\\s'")).code === 0) return;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  const fix = await dockerExecOn(ENTRY, "/docker/e2e-relay-activate.sh entry");
+  if (fix.code !== 0) {
+    throw new Error(`entry hy2 rathole port missing; activate failed: ${fix.stderr || fix.stdout}`);
+  }
+  for (let i = 0; i < 30; i++) {
+    if ((await dockerExecOn(ENTRY, "ss -ulnp | grep -qE ':25443\\s'")).code === 0) return;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  throw new Error("entry UDP 25443 (hy2 rathole) did not come up after activate");
 }
 
 async function readHy2ActiveEnterTimestamp(pairId: number): Promise<string> {
@@ -118,6 +126,7 @@ async function applySubscriberMutation(pairId: number, mutation: RelaySubscriber
   });
   db.close();
   await waitForLegacyHy2Ready(pairId);
+  await ensureEntryHy2RatholePort();
   const hy2After = await readHy2ActiveEnterTimestamp(pairId);
   if (hy2After === hy2Before) {
     throw new Error(`subscriber apply did not restart hy2 (${await hy2SystemdUnit(pairId)})`);

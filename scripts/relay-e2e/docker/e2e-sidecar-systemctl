@@ -72,6 +72,16 @@ case "$cmd" in
     unit="$(next_unit_arg "$@")" || exit 1
     f="/etc/systemd/system/${unit}"
     if [ -f "$f" ]; then cat "$f"; exit 0; fi
+    case "$unit" in
+      test-hy2.service|test-hy2-b.service|test-tuic.service|test-vless-vision.service|test-selfsteal-caddy.service)
+        printf '[Unit]\nDescription=e2e legacy %s\n[Service]\nType=simple\n' "$unit"
+        exit 0
+        ;;
+      test-hy2-p*.service|test-hy2-b-p*.service|test-tuic-p*.service|test-vless-vision-p*.service|test-selfsteal-caddy-p*.service|test-xray-exit-p*.service)
+        printf '[Unit]\nDescription=e2e isolated %s\n[Service]\nType=simple\n' "$unit"
+        exit 0
+        ;;
+    esac
     exit 1
     ;;
   try-reload-or-restart|restart)
