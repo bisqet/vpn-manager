@@ -127,7 +127,7 @@ async function applySubscriberMutation(pairId: number, mutation: RelaySubscriber
 }
 
 async function hy2ProofViaEntry(token: string, obfs: string): Promise<boolean> {
-  for (let attempt = 0; attempt < 90; attempt++) {
+  for (let attempt = 0; attempt < 40; attempt++) {
     if (await hy2ProofOnce(token, obfs, "172.30.0.10:25443")) return true;
     await new Promise((r) => setTimeout(r, 1000));
   }
