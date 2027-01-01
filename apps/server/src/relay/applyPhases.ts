@@ -28,6 +28,7 @@ import {
 import { buildCdnNginxDeletionShell } from "./cdnFallback/nginxMerge";
 import { activeCdnFallback } from "./cdnFallback/schema";
 import { xrayCdnConfigPath } from "./cdnFallback/render";
+import { renderRuntimeStampWriteShellForUnits } from "./relayUnitRuntimeApply";
 import {
   renderPinnedXrayInstallBlock,
   relayUsesPinnedXray,
@@ -424,13 +425,17 @@ ${entryFwScript}
   const dockerRealSystemd = opts.dockerE2e && process.env.RELAY_E2E_REAL_SYSTEMD === "1";
   if (opts.dockerE2e && !dockerRealSystemd) {
     if (entryRestartUnits.length > 0 || entryEnable.length > 0 || entryChmodLines.length > 0) {
+      const entryRuntimeStamps = renderRuntimeStampWriteShellForUnits(
+        entryRestartUnits,
+        opts.runtimeStampByUnit,
+      );
       phases.push({
         id: "systemd",
         title: "Activate entry relay stack (docker e2e)",
         script: `set -euo pipefail
 ${entryChmodLines}
 if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh entry; fi
-`,
+${entryRuntimeStamps}`,
       });
     }
   } else if (entryRestartUnits.length > 0 || entryEnable.length > 0 || entryChmodLines.length > 0) {
@@ -629,6 +634,10 @@ ${exitFwScript}
   const dockerRealSystemdExit = opts.dockerE2e && process.env.RELAY_E2E_REAL_SYSTEMD === "1";
   if (opts.dockerE2e && !dockerRealSystemdExit) {
     if (exitRestartUnits.length > 0 || exitEnable.length > 0 || exitChmodLines.length > 0) {
+      const exitRuntimeStamps = renderRuntimeStampWriteShellForUnits(
+        exitRestartUnits,
+        opts.runtimeStampByUnit,
+      );
       phases.push({
         id: "systemd",
         title: "Activate exit relay stack (docker e2e)",
@@ -638,7 +647,7 @@ if [ -f /docker/e2e-mode ]; then
   /docker/e2e-relay-activate.sh exit
   bash /docker/backbone-watch-docker.sh &
 fi
-`,
+${exitRuntimeStamps}`,
       });
     }
   } else if (exitRestartUnits.length > 0 || exitEnable.length > 0 || exitChmodLines.length > 0) {

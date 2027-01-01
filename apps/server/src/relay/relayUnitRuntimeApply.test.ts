@@ -23,6 +23,7 @@ import {
   runtimeInputPathsForRelayBackboneUnit,
   canBootstrapUnitRuntimeStamp,
   systemdUnitFromUnitFilePath,
+  renderRuntimeStampWriteShellForUnits,
   unitRuntimeStampPath,
 } from "./relayUnitRuntimeApply";
 import { WATCHDOG_SCRIPT_PATH } from "./xrayTieredBackbone/constants";
@@ -172,6 +173,15 @@ describe("relayUnitRuntimeApply", () => {
     );
     expect(paths).toContain(WATCHDOG_SCRIPT_PATH);
     expect(paths).not.toContain("/usr/local/sbin/vpn-backbone-watchdog.sh");
+  });
+
+  test("renderRuntimeStampWriteShellForUnits writes stamps for restarted units", () => {
+    const shell = renderRuntimeStampWriteShellForUnits(["a.service", "b.service"], {
+      "a.service": { stampPath: "/var/lib/stamps/a.applied-sha256", fingerprint: "faa" },
+    });
+    expect(shell).toContain("a.applied-sha256");
+    expect(shell).toContain("faa");
+    expect(shell).not.toContain("b.service");
   });
 
   test("canBootstrapUnitRuntimeStamp allows adopt when optional inputs are absent", () => {

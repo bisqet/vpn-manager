@@ -471,6 +471,17 @@ export async function readRemoteUnitRuntimeBootstrapDecisions(
   return out;
 }
 
+export function renderRuntimeStampWriteShellForUnits(
+  units: readonly string[],
+  runtimeStampByUnit?: Record<string, { stampPath: string; fingerprint: string }>,
+): string {
+  if (!runtimeStampByUnit || units.length === 0) return "";
+  const targets = units
+    .map((u) => runtimeStampByUnit[u])
+    .filter((t): t is { stampPath: string; fingerprint: string } => t != null);
+  return renderWriteAdoptedUnitRuntimeStampsShell(targets);
+}
+
 export function renderWriteAdoptedUnitRuntimeStampsShell(
   targets: readonly { stampPath: string; fingerprint: string }[],
 ): string {
