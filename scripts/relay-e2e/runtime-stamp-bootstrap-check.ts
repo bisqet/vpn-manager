@@ -110,8 +110,8 @@ done
 
   const pidsAfter = (
     await base({
-      ...(await loadPass(row.exit_profile_id)),
-      remoteScript: pidSnap.remoteScript!,
+      ...exitConn,
+      remoteScript: timestampSnapScript,
       timeoutMs: 30_000,
     })
   ).stdout.trim();
