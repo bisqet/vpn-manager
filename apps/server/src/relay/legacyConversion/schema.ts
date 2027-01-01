@@ -17,6 +17,15 @@ export const legacyConversionSchema = z.object({
   tier2Handover: z.enum(["stripped", "isolated_applied"]).optional(),
   /** Resolved from legacy unit ExecStart (not the stale /etc/vpn-backbone path). */
   resolvedLegacyExitXrayConfig: z.string().min(1).optional(),
+  /** Tier2 :2083 curl baseline recorded before strip (status + bytes + header). */
+  tier2NginxProbeBaseline: z
+    .object({
+      path: z.string().min(1),
+      httpCode: z.number().int(),
+      bodyB64: z.string(),
+      headerLine: z.string(),
+    })
+    .optional(),
   /** Config snapshot before commit (no allocatedPorts / no legacyConversion). */
   legacySnapshot: z.record(z.unknown()),
   /** Last isolated apply backup stamp from stage apply (rollback helper). */
