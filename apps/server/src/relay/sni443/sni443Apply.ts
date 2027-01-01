@@ -526,24 +526,23 @@ _sni443_public_http_443_ssl_remaining() {
   printf '%s' "$out"
 }
 _sni443_nginx_t_active_stream_listen_443() {
-  local in_block=0 line active
+  local line active
   while IFS= read -r line; do
-    case "$line" in
-      *'vpn-manager sni443 stream front'*) in_block=1 ;;
-    esac
-    [ "$in_block" -eq 1 ] || continue
     active="$(_sni443_nginx_strip_comment "$line")"
-    if [[ "$active" =~ ^[[:space:]]*listen[[:space:]]+(\\[::\\]:)?443([^0-9]|$) ]]; then
-      return 0
-    fi
-    case "$active" in
-      *'}'*) in_block=0 ;;
-    esac
-  done <<< "$NGINX_T_DUMP"
+    [[ "$active" =~ listen[[:space:]]+(\\[::\\]:)?443([^0-9]|$) ]] && return 0
+  done < <(printf '%s\\n' "$NGINX_T_DUMP" | grep -A500 'vpn-manager sni443 stream front')
   return 1
 }
 _sni443_ss_nginx_listens_443() {
-  ss -ltnp 2>/dev/null | grep -E ':443[[:space:]]|\\[::\\]:443[[:space:]]' | grep -q nginx
+  local ssout
+  ssout=$(ss -ltnp 2>/dev/null | grep -E ':443[[:space:]]|\\[::\\]:443[[:space:]]' || true)
+  if [ -n "$ssout" ] && echo "$ssout" | grep -q nginx; then
+    return 0
+  fi
+  if [ -n "$ssout" ] && echo "$ssout" | grep -qE 'users:\\(\\(\"'; then
+    return 1
+  fi
+  pgrep -x nginx >/dev/null 2>&1 && ss -ltn 2>/dev/null | grep -qE ':443[[:space:]]|\\[::\\]:443[[:space:]]'
 }
 _sni443_nginx_master_pid() {
   for _pf in /run/nginx.pid /var/run/nginx.pid; do
