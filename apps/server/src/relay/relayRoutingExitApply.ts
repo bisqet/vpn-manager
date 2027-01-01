@@ -446,17 +446,9 @@ export async function applyRoutingProfileToExitSidecars(opts: {
   const scriptReloadTargets = buildExitSidecarReloadTargetsFromRendered({
     rendered,
     renderCtx,
-    includeVision,
     includeExitXray,
+    includeVision,
   });
-
-  if (reloadTargets.length === 0 && filesToUpload.length === 0) {
-    return {
-      ok: true,
-      appliedTo: "subscriptions_and_exit_sidecars",
-      reloadedUnits: [],
-    };
-  }
 
   const reloadScriptPath = renderCtx
     ? sidecarReloadScriptPath(renderCtx)
@@ -464,6 +456,20 @@ export async function applyRoutingProfileToExitSidecars(opts: {
   const reloadScriptContent = renderSidecarReloadScript({
     reloadTargets: scriptReloadTargets.length > 0 ? scriptReloadTargets : reloadTargets,
   });
+  const syncReloadScriptOnly =
+    filesToUpload.length === 0 &&
+    reloadTargets.length === 0 &&
+    scriptReloadTargets.length > 0 &&
+    isIsolatedRelayPair(config);
+
+  if (filesToUpload.length === 0 && reloadTargets.length === 0 && !syncReloadScriptOnly) {
+    return {
+      ok: true,
+      appliedTo: "subscriptions_and_exit_sidecars",
+      reloadedUnits: [],
+    };
+  }
+
   await defaultSftpUpload(
     exitConn,
     [{ remotePath: reloadScriptPath, content: reloadScriptContent, mode: 0o755 }],
