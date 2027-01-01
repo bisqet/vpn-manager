@@ -11,6 +11,7 @@ import { loadEnv } from "../../apps/server/src/env";
 import { createApp } from "../../apps/server/src/index";
 import { hashPassword } from "../../apps/server/src/auth/password";
 import { encryptVpnPassword } from "../../apps/server/src/crypto/vpnSecret";
+import { buildRelayRenderContext, subsSyncScriptPath } from "../../apps/server/src/relay/relayRenderContext";
 import { allocatePortsForPair } from "../../apps/server/src/relay/portAllocator";
 import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
 import { relayPairConfigSchema } from "../../apps/server/src/relay/types";
@@ -177,6 +178,21 @@ async function main() {
     sshExec,
   });
 
+  const pairConfigLatest = relayPairConfigSchema.parse(
+    JSON.parse(
+      db.query<{ config_json: string }, [number]>("SELECT config_json FROM relay_pairs WHERE id = ?").get(pairId)!
+        .config_json,
+    ),
+  );
+  const syncCtx = buildRelayRenderContext({
+    pairId,
+    entryProfileId: entryId,
+    exitProfileId: exitId,
+    config: pairConfigLatest,
+  });
+  const subsSyncBin = subsSyncScriptPath(syncCtx);
+  console.log(`api-harness: entry subs sync via ${subsSyncBin}`);
+
   let entrySyncErr = "";
   for (let attempt = 0; attempt < 90; attempt++) {
     const sync = await sshExec({
@@ -184,7 +200,7 @@ async function main() {
       port: ENTRY_SSH_PORT,
       user: "root",
       credential: E2E_DOCKER_SSH_CREDENTIAL,
-      remoteScript: "/usr/local/bin/vpn-subs-sync",
+      remoteScript: subsSyncBin,
       timeoutMs: 120_000,
     });
     if (sync.code === 0) {
