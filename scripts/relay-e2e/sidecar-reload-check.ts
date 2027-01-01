@@ -9,10 +9,7 @@ import { encryptVpnPassword } from "../../apps/server/src/crypto/vpnSecret";
 import { loadEnv } from "../../apps/server/src/env";
 import { generateRelayPairSecrets } from "../../apps/server/src/relay/keys";
 import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
-import {
-  buildRelayRenderContext,
-  resolveRelayRenderContext,
-} from "../../apps/server/src/relay/relayRenderContext";
+import { buildRelayRenderContext } from "../../apps/server/src/relay/relayRenderContext";
 import { buildRelayRollbackScript } from "../../apps/server/src/relay/relayRollback";
 import { decryptRelaySecrets, encryptRelaySecrets } from "../../apps/server/src/relay/relaySecretsCrypto";
 import { exitSidecarConfigPath } from "../../apps/server/src/relay/relaySidecarAuth";
@@ -113,12 +110,12 @@ function assertTimestampsUnchanged(before: Record<string, string>, after: Record
 }
 
 function managedUnits(
-  ctx: ReturnType<typeof resolveRelayRenderContext>,
+  renderCtx: ReturnType<typeof buildRelayRenderContext> | undefined,
   config: RelayPairConfig,
   secrets: Awaited<ReturnType<typeof decryptRelaySecrets>>,
 ) {
   const slots = managedExitSidecarSlots(config, secrets);
-  const sidecars = slots.map((s) => exitSidecarSystemdUnit(ctx, s));
+  const sidecars = slots.map((s) => exitSidecarSystemdUnit(renderCtx, s));
   return { entry: [] as string[], exit: sidecars };
 }
 
@@ -158,13 +155,13 @@ async function runZeroDowntimeSidecarSuite(opts: {
   secrets: Awaited<ReturnType<typeof decryptRelaySecrets>>;
   pairIds: { pairId: number; entryProfileId: number; exitProfileId: number };
 }) {
-  const ctx = opts.config.allocatedPorts
+  const renderCtx = opts.config.allocatedPorts
     ? buildRelayRenderContext({ ...opts.pairIds, config: opts.config })
-    : resolveRelayRenderContext(opts.config, undefined, opts.pairIds);
-  const { entry: entryUnits, exit: exitUnits } = managedUnits(ctx, opts.config, opts.secrets);
-  const hy2Unit = exitSidecarSystemdUnit(ctx, "hy2");
-  const tuicUnit = exitSidecarSystemdUnit(ctx, "tuic");
-  const hy2Path = exitSidecarConfigPath(ctx, "hy2", "yaml");
+    : undefined;
+  const { entry: entryUnits, exit: exitUnits } = managedUnits(renderCtx, opts.config, opts.secrets);
+  const hy2Unit = exitSidecarSystemdUnit(renderCtx, "hy2");
+  const tuicUnit = exitSidecarSystemdUnit(renderCtx, "tuic");
+  const hy2Path = exitSidecarConfigPath(renderCtx, "hy2", "yaml");
 
   if (opts.exerciseNoop !== false) {
     for (let attempt = 0; attempt < 5; attempt++) {
@@ -241,7 +238,7 @@ printf '\\n# e2e-hy2-drift\\n' >> ${shellQuote(hy2Path)}
   await new Promise((r) => setTimeout(r, 1100));
 
   const rollbackScript = buildRelayRollbackScript(exitRollbackStamp, "exit", opts.config, opts.secrets, {
-    renderCtx: opts.config.allocatedPorts ? ctx : undefined,
+    renderCtx,
     changedPaths: new Set([hy2Path]),
     dockerE2e: true,
   });
