@@ -5,6 +5,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  ENTRY_CONTAINER,
   EXIT_CONTAINER,
   hy2ProofViaEntryWithTarget,
   prepareEarlyTerminateUseChainHy2,
@@ -16,8 +17,8 @@ import { reapplyHarnessEarlyTerminate } from "./reapplyHarnessEarlyTerminate";
 const ROOT = join(import.meta.dir, "../..");
 const statePath = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
 
-async function dockerExec(script: string) {
-  const proc = Bun.spawn(["docker", "exec", EXIT_CONTAINER, "bash", "-lc", script], {
+async function dockerExecOn(container: string, script: string) {
+  const proc = Bun.spawn(["docker", "exec", container, "bash", "-lc", script], {
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -25,6 +26,10 @@ async function dockerExec(script: string) {
   const stdout = await new Response(proc.stdout).text();
   const stderr = await new Response(proc.stderr).text();
   return { code, stdout, stderr };
+}
+
+function dockerExec(script: string) {
+  return dockerExecOn(EXIT_CONTAINER, script);
 }
 
 async function main() {
@@ -57,6 +62,7 @@ async function main() {
   });
 
   const hy2Target = await resolveEntryHy2E2eTarget();
+  await dockerExecOn(ENTRY_CONTAINER, "/docker/e2e-relay-activate.sh entry");
   await dockerExec("/docker/e2e-relay-activate.sh exit");
   await waitForEntryHy2Udp(hy2Target);
   if (hy2Target.earlyTerminate) {

@@ -16,6 +16,7 @@ import { relayPairConfigSchema } from "../../apps/server/src/relay/types";
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
 import { E2E_DOCKER_SSH_CREDENTIAL } from "./e2eSsh";
 import { e2eRelayConfig } from "./render-fixtures";
+import { reapplyHarnessEarlyTerminate } from "./reapplyHarnessEarlyTerminate";
 
 const ROOT = join(import.meta.dir, "../..");
 
@@ -237,6 +238,19 @@ fi`;
   db.query(
     `UPDATE relay_pairs SET apply_status = ?, last_apply_error = NULL, last_apply_at = datetime('now') WHERE id = ?`,
   ).run("applied", pair1);
+
+  const cookie = readFileSync(join(ROOT, "scripts/relay-e2e/.tmp/e2e-cookie.txt"), "utf8").trim();
+  await reapplyHarnessEarlyTerminate({
+    pairId: pair1,
+    apiBase: "http://127.0.0.1:3099/api",
+    cookie,
+  });
+  await sshOk(
+    ENTRY_SSH.host,
+    ENTRY_SSH.port,
+    "/docker/e2e-relay-activate.sh entry",
+    120_000,
+  );
 
   console.log("multi-chain teardown check passed: pair1 healthy, pair2 removed");
 }

@@ -53,6 +53,23 @@ if [ "$ROLE" = entry ]; then
   start_bg subs-http python3 /usr/local/lib/vpn-subs/server.py
   nginx -t
   nginx || true
+  while IFS= read -r hy2cfg; do
+    [ -n "$hy2cfg" ] || continue
+    [ -f "$hy2cfg" ] || continue
+    tls_dir="$(dirname "$hy2cfg")/../tls"
+    if [ ! -f "$tls_dir/tls.crt" ] && [ -f "$(dirname "$hy2cfg")/../../tuic/tuic.crt" ]; then
+      mkdir -p "$tls_dir"
+      cp -f "$(dirname "$hy2cfg")/../../tuic/tuic.crt" "$tls_dir/tls.crt"
+      cp -f "$(dirname "$hy2cfg")/../../tuic/tuic.key" "$tls_dir/tls.key"
+    fi
+  done < <(find /opt/vpn-manager/sidecars -path '*/entry/hy2/config.yaml' 2>/dev/null || true)
+  while IFS= read -r hy2cfg; do
+    [ -n "$hy2cfg" ] || continue
+    [ -f "$hy2cfg" ] || continue
+    kill_ "hysteria server -c ${hy2cfg}"
+    hysteria server -c "$hy2cfg" >>"/tmp/entry-hy2-$(basename "$(dirname "$(dirname "$hy2cfg")")").log" 2>&1 &
+    echo "started entry hysteria pid=$! config=${hy2cfg}"
+  done < <(find /opt/vpn-manager/sidecars -path '*/entry/hy2/config.yaml' 2>/dev/null || true)
   exit 0
 fi
 
