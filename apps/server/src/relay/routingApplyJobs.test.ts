@@ -22,12 +22,14 @@ describe("routingApplyJobs", () => {
       ok: true,
       appliedTo: "subscriptions_and_exit_sidecars",
       reloadedUnits: ["test-hy2.service"],
+      skippedUnits: ["test-tuic.service"],
     });
 
     const done = getRoutingApplyJob(jobId);
     expect(done?.status).toBe("succeeded");
     expect(done?.appliedTo).toBe("subscriptions_and_exit_sidecars");
     expect(done?.restartedUnits).toEqual(["test-hy2.service"]);
+    expect(done?.skippedUnits).toEqual(["test-tuic.service"]);
     expect(done?.finishedAt).toBeDefined();
   });
 

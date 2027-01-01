@@ -37,6 +37,7 @@ import {
 import { isPrimaryPanel } from "../panel/controlPlaneDb";
 import { findVpnUserIdBySubscriptionToken } from "../db/vpnUserTokens";
 import { reconcileUserLimits } from "../users/userLimitEnforcement";
+import { afterSubscriptionCacheTrafficMutation } from "../subscriptions/subscriptionCacheInvalidate";
 
 export type TrafficDelta = {
   upload: number;
@@ -889,9 +890,14 @@ export async function syncAllRelayTrafficStats(opts: {
   masterKey: Uint8Array;
   sshExec: SshExecFn;
   singboxCache?: Map<string, SingboxConnSnapshot>;
-}): Promise<{ syncedPairs: number; results: PairStatsSyncResult[]; errors: string[] }> {
+}): Promise<{
+  syncedPairs: number;
+  results: PairStatsSyncResult[];
+  errors: string[];
+  affectsSubscriptionUserinfo: boolean;
+}> {
   if (!isPrimaryPanel(opts.db)) {
-    return { syncedPairs: 0, results: [], errors: [] };
+    return { syncedPairs: 0, results: [], errors: [], affectsSubscriptionUserinfo: false };
   }
   const pairs = opts.db
     .query<{ id: number }, []>(
@@ -902,6 +908,8 @@ export async function syncAllRelayTrafficStats(opts: {
   const results: PairStatsSyncResult[] = [];
   const errors: string[] = [];
   let syncedPairs = 0;
+
+  let affectsSubscriptionUserinfo = false;
 
   for (const p of pairs) {
     const res = await syncRelayPairTrafficStats({
@@ -914,12 +922,15 @@ export async function syncAllRelayTrafficStats(opts: {
     results.push(res);
     if (res.ok) {
       syncedPairs += 1;
+      if (res.updatedSubscribers > 0 || res.updatedUsers > 0) {
+        affectsSubscriptionUserinfo = true;
+      }
     } else if (res.error) {
       errors.push(`Pair #${p.id}: ${res.error}`);
     }
   }
 
-  return { syncedPairs, results, errors };
+  return { syncedPairs, results, errors, affectsSubscriptionUserinfo };
 }
 
 let collectorHandle: ReturnType<typeof setInterval> | null = null;
@@ -936,12 +947,14 @@ export function startTrafficStatsCollector(opts: {
   const tick = async () => {
     if (collectorInFlight) return;
     collectorInFlight = true;
+    let affectsSubscriptionUserinfo = false;
     try {
-      await syncAllRelayTrafficStats({
+      const sync = await syncAllRelayTrafficStats({
         db: opts.db,
         masterKey: opts.masterKey,
         sshExec: opts.sshExec,
       });
+      affectsSubscriptionUserinfo = sync.affectsSubscriptionUserinfo;
     } catch (err) {
       console.warn(
         "[relay-traffic] background traffic stats sync failed:",
@@ -960,6 +973,11 @@ export function startTrafficStatsCollector(opts: {
           err instanceof Error ? err.message : String(err),
         );
       }
+      afterSubscriptionCacheTrafficMutation(
+        opts.db,
+        opts.masterKey,
+        affectsSubscriptionUserinfo,
+      );
       collectorInFlight = false;
     }
   };

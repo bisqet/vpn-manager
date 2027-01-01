@@ -215,7 +215,7 @@ async function main() {
 
   const pair1Unit = `vpn-relay-p${pair1}-entry.service`;
   // Docker e2e has no systemd (see docker/e2e-relay-activate.sh); production uses units.
-  const entryRelayHealthCheck = `if command -v systemctl >/dev/null 2>&1; then
+  const entryRelayHealthCheck = `if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1 && systemctl is-system-running >/dev/null 2>&1; then
   systemctl is-active ${pair1Unit} 2>/dev/null || systemctl is-active vpn-relay.service
 else
   pgrep -x rathole >/dev/null && ss -tlnp 2>/dev/null | grep -qE ':24680\\s' && echo active

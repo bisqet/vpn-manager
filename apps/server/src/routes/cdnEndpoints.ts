@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { Hono } from "hono";
 import { decryptSshCredential } from "../vpn/sshCredential";
+import { sni443FrontOptsForProfile } from "../relay/sni443/frontAware";
 import {
   configureOriginLocalPlan,
   type ConfigureOriginResult,
@@ -107,7 +108,8 @@ export function cdnEndpointsRoutes(db: Database, opts: CdnEndpointsRoutesOptions
       .get(row.origin_profile_id);
     if (!profile) return c.json({ error: "origin profile not found" }, 404);
 
-    const plan = configureOriginLocalPlan(row, profile.host);
+    const sni443Front = sni443FrontOptsForProfile(db, row.origin_profile_id);
+    const plan = configureOriginLocalPlan(row, profile.host, sni443Front);
     const steps: ConfigureOriginResult["steps"] = [];
 
     if (!opts.sshExec) {

@@ -9,6 +9,7 @@ import {
   planMgmtTunnelNginxVhostPatches,
   renderMgmtTunnelNginxApplyScript,
   upsertMarkedBlock,
+  upsertMarkedBlockAnyIndent,
   upsertMgmtTunnelIncludeInVhost,
 } from "./mgmtTunnelNginxApply";
 import { defaultLocalExec } from "./mgmtTunnelPortalApply";
@@ -96,7 +97,7 @@ describe("mgmtTunnelNginxApply", () => {
     expect(result.nginxError).not.toContain("Could not find an nginx HTTPS");
   });
 
-  it("apply script rolls back vhost and snippet when nginx -t fails", () => {
+  it("apply script uses external backup dir and rollback traps", () => {
     const snippet = buildMgmtTunnelNginxSnippetFile("location /mgmt-tunnel { proxy_pass http://127.0.0.1:24444; }");
     const script = renderMgmtTunnelNginxApplyScript({
       snippetFileContent: snippet,
@@ -108,10 +109,38 @@ describe("mgmtTunnelNginxApply", () => {
         },
       ],
     });
-    expect(script).toContain("trap rollback ERR");
-    expect(script).toContain("nginx -t");
-    expect(script).toContain("rollback");
-    expect(script).toContain("vpn-manager-mgmt-nginx.bak");
-    expect(script).toContain("systemctl reload nginx");
+    expect(script).toContain("vpnmgr_rollback");
+    expect(script).toContain("vpnmgr_nginx_test");
+    expect(script).not.toMatch(/cp\s+.*vpn-manager-mgmt-nginx\.bak/);
+    expect(script).toContain("/var/backups/vpn-manager/nginx");
+    expect(script).toContain("flock");
+  });
+
+  it("upserts marked blocks with mismatched indentation without duplicating", () => {
+    const source = `server {
+  listen 443 ssl;
+  # BEGIN VPN_MANAGER_MGMT_TUNNEL
+    include /etc/nginx/snippets/vpn-manager-mgmt-tunnel.conf;
+  # END VPN_MANAGER_MGMT_TUNNEL
+}`;
+    const next = upsertMarkedBlockAnyIndent(
+      source,
+      "# BEGIN VPN_MANAGER_MGMT_TUNNEL",
+      "# END VPN_MANAGER_MGMT_TUNNEL",
+      "    include /etc/nginx/snippets/vpn-manager-mgmt-tunnel.conf;",
+    );
+    expect((next.match(/BEGIN VPN_MANAGER_MGMT_TUNNEL/g) ?? []).length).toBe(1);
+    expect(next).toContain("include /etc/nginx/snippets/vpn-manager-mgmt-tunnel.conf;");
+  });
+
+  it("does not treat commented 443 listen as HTTPS server block", () => {
+    const httpOnlyWithComment = `server {
+  listen 80 default_server;
+  # listen 443 ssl default_server;
+}`;
+    const patches = planMgmtTunnelNginxVhostPatches([
+      { path: "/etc/nginx/sites-enabled/default", content: httpOnlyWithComment },
+    ]);
+    expect(patches).toHaveLength(0);
   });
 });

@@ -91,6 +91,12 @@ describe("VpnsPage", () => {
           headers: { "Content-Type": "application/json" },
         });
       }
+      if (url.includes("/host-netheal/status")) {
+        return new Response(JSON.stringify({ timerActive: false, journalLines: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
       if (url.endsWith("/api/profiles/2/check") && init?.method === "POST") {
         return new Response(
           JSON.stringify({
@@ -137,6 +143,8 @@ describe("VpnsPage", () => {
     expect(text).toContain("Unreachable");
     expect(text).toContain("Connection timed out");
     expect(text).toContain("Check all");
+    expect(text).toContain("Network self-heal");
+    expect(text).toContain("Install / Reinstall");
     expect(text).not.toContain("Setup");
     expect(text).not.toContain("Panel user");
     expect(text).not.toContain("Panel pass");

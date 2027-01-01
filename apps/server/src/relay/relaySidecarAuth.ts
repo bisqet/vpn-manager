@@ -14,6 +14,7 @@ import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { RU_HUB_SOCKS_PORT } from "./xrayTieredBackbone/constants";
 import { mergeSingboxOnChainObservabilityLog } from "../observability/onChainLogConfig";
 import { renderExitSidecarReloadScriptForDesiredState } from "./relaySidecarReloadPlan";
+import { allocatedRealitySniOptional } from "./sni443/resolveSni";
 
 export type ExitSidecarSlot = "hy2" | "hy2b" | "tuic" | "vision" | "selfsteal" | "xrayExit";
 
@@ -702,6 +703,10 @@ export function renderExitXraySidecarConfig(input: {
   const selfstealPort = exitClientPort(ctx, "selfsteal", 8443);
   const selfstealCaddyPort = ctx ? portOnSideOptional(ctx, "exit", "selfsteal_caddy") ?? 8444 : 8444;
   const xrealityPort = exitClientPort(ctx, "xreality", 2053);
+  const xhttpSni =
+    allocatedRealitySniOptional(input.config, "xreality", ctx) ?? DEFAULT_XHTTP_REALITY_SNI;
+  const selfstealSni =
+    allocatedRealitySniOptional(input.config, "selfsteal", ctx) ?? input.tlsName;
   const sniffing = {
     enabled: true,
     destOverride: ["http", "tls", "quic"],
@@ -749,7 +754,7 @@ export function renderExitXraySidecarConfig(input: {
         security: "reality",
         realitySettings: {
           dest: `127.0.0.1:${selfstealCaddyPort}`,
-          serverNames: [input.tlsName],
+          serverNames: [selfstealSni],
           privateKey: selfsteal.privateKeyB64,
           shortIds: selfsteal.shortIds,
         },
@@ -770,8 +775,8 @@ export function renderExitXraySidecarConfig(input: {
         xhttpSettings: { path: "/assets/chunk", mode: "auto" },
         security: "reality",
         realitySettings: {
-          dest: `${DEFAULT_XHTTP_REALITY_SNI}:443`,
-          serverNames: [DEFAULT_XHTTP_REALITY_SNI],
+          dest: `${xhttpSni}:443`,
+          serverNames: [xhttpSni],
           privateKey: xhttpRel.privateKeyB64,
           shortIds: xhttpRel.shortIds,
         },
@@ -859,6 +864,28 @@ function shellQuoteSingle(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
+export function parseSidecarReloadScriptMarkers(stdout: string): {
+  restartedUnits: string[];
+  skippedUnits: string[];
+} {
+  const restartedUnits: string[] = [];
+  const skippedUnits: string[] = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const restarted = /^RESTARTED (.+)$/.exec(trimmed);
+    if (restarted) {
+      restartedUnits.push(restarted[1]!);
+      continue;
+    }
+    const skipped = /^SKIPPED_MISSING (.+)$/.exec(trimmed);
+    if (skipped) {
+      skippedUnits.push(skipped[1]!);
+    }
+  }
+  return { restartedUnits, skippedUnits };
+}
+
 export function renderSidecarReloadScript(opts?: {
   includeVision?: boolean;
   includeExitXray?: boolean;
@@ -884,10 +911,13 @@ exit 0
         return `if systemctl cat ${unitQ} >/dev/null 2>&1; then
   if systemctl try-reload-or-restart ${unitQ} || systemctl restart ${unitQ}; then
     printf '%s\\n' ${shaQ} > ${stampQ}
+    echo "RESTARTED ${target.unit}"
   else
     echo "systemctl reload failed for ${target.unit}" >&2
     exit 1
   fi
+else
+  echo "SKIPPED_MISSING ${target.unit}"
 fi`;
       })
       .join("\n");
@@ -1020,9 +1050,13 @@ export function renderExitSidecarAuthFiles(input: {
   if (includeVision) {
     const vision = input.secrets.panelRealityByTag!["relay-vision"]!;
     const tcpRel = input.secrets.panelRealityByTag?.["relay-tcp-reality"];
+    const visionSni =
+      allocatedRealitySniOptional(input.config, "vision", ctx) ?? DEFAULT_VISION_REALITY_SNI;
+    const tcpSni =
+      allocatedRealitySniOptional(input.config, "yahoo", ctx) ?? DEFAULT_TCP_REALITY_SNI;
     out[exitSidecarConfigPath(ctx, "vision", "json")] = renderVlessVisionSingboxConfig({
       listenPort: exitClientPort(ctx, "vision", 9443),
-      sni: DEFAULT_VISION_REALITY_SNI,
+      sni: visionSni,
       privateKeyB64: vision.privateKeyB64,
       shortIds: vision.shortIds,
       subscribers: input.subscribers,
@@ -1033,7 +1067,7 @@ export function renderExitSidecarAuthFiles(input: {
         tcpRel?.privateKeyB64 && tcpRel.shortIds[0]
           ? {
               listenPort: exitClientPort(ctx, "yahoo", 51468),
-              sni: DEFAULT_TCP_REALITY_SNI,
+              sni: tcpSni,
               privateKeyB64: tcpRel.privateKeyB64,
               shortIds: tcpRel.shortIds,
             }

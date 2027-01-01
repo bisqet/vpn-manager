@@ -191,6 +191,30 @@ export function updateRelaySubscriberArtifacts(
   ).run(enc.links, enc.xray, enc.singbox, enc.clash, enc.amnezia, subscriberId);
 }
 
+/** Restore every stored artifact column from a conversion snapshot (null amnezia stays null). */
+export function restoreRelaySubscriberArtifactsFromSnapshot(
+  db: Database,
+  subscriberId: number,
+  snap: {
+    linksB64Lines: string;
+    xrayJson: string;
+    singboxJson: string;
+    clashJson: string | null;
+    amneziawgConfig?: string | null;
+  },
+): void {
+  const enc = encodeArtifactFields(db, {
+    linksB64Lines: snap.linksB64Lines,
+    xrayJson: snap.xrayJson,
+    singboxJson: snap.singboxJson,
+    clashJson: snap.clashJson,
+    amneziawgConfig: snap.amneziawgConfig ?? null,
+  });
+  db.query(
+    `UPDATE relay_subscribers SET links_b64_lines = ?, xray_json = ?, singbox_json = ?, clash_json = ?, amneziawg_config = ?, updated_at = datetime('now') WHERE id = ?`,
+  ).run(enc.links, enc.xray, enc.singbox, enc.clash, enc.amnezia, subscriberId);
+}
+
 export function updateRelaySubscriberArtifactsByPairAndToken(
   db: Database,
   relayPairId: number,

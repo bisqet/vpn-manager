@@ -45,6 +45,7 @@ import {
   MGMT_PORTAL_SERVICE_NAME,
   renderCdnNginxLocationSnippet,
 } from "../vpn/mgmtTunnelConfig";
+import { nginxListenSslStyleFromVersion } from "../nginx/vpnManagerNginx";
 import { buildMgmtTunnelNginxSnippetFile } from "../vpn/mgmtTunnelNginxApply";
 import {
   captureSourcePanelState,
@@ -62,6 +63,19 @@ import {
   getPersistedPrimaryPublicPanelUrl,
   setPrimaryPublicPanelUrl,
 } from "./panelPublicUrl";
+/** True when the target host has the read-only subcache unit running (not local primary state). */
+export async function subscriptionCacheFallbackActiveOnTarget(
+  deps: PanelTransferDeps,
+  ssh: ProfileSshTarget,
+): Promise<boolean> {
+  const script = `if [ -f /usr/local/lib/vpn-manager/subcache-server.py ]; then
+  if systemctl is-active --quiet vpn-manager-subcache.service 2>/dev/null; then echo yes; else echo no; fi
+else
+  echo no
+fi`;
+  const res = await remoteExec(deps.sshExec, ssh, script, 30_000);
+  return res.stdout.trim() === "yes";
+}
 import {
   MGMT_CDN_DEDICATED_VHOST_PATH,
   MGMT_TUNNEL_NGINX_SNIPPET_PATH,
@@ -75,6 +89,7 @@ import {
   shouldProvisionSubscriptionNginxVhost,
   type NginxFilePatch,
 } from "./panelNginx";
+import { sni443FrontOptsForProfile } from "../relay/sni443/frontAware";
 import {
   missingToolIdsFromChecks,
   renderBootstrapDepsScript,
@@ -82,6 +97,7 @@ import {
   renderPanelNginxWithTls,
   renderResolvePanelTlsScript,
   renderReadRemoteStagedCommitScript,
+  RELAY_RUNTIME_OPT_PRESERVED,
   renderStageCodeFromArchiveScript,
 } from "./panelTransferScripts";
 import { getVpnProfileRow, resolveProfileSshConnection } from "./profileSshConn";
@@ -786,6 +802,7 @@ const STAGE_ARCHIVE_TAR_EXCLUDES = [
   "*.db-journal",
   "*.tsbuildinfo",
   ".cursor/debug-*.log",
+  ...RELAY_RUNTIME_OPT_PRESERVED.map((entry) => `./${entry}`),
 ];
 
 export type RemotePanelCommitShaRead =
@@ -913,6 +930,7 @@ export async function configurePanelNginxOnTarget(
   ssh: ProfileSshTarget,
   input: {
     db: DatabaseType;
+    entryProfileId: number;
     panelHost: string;
     panelPort: number;
     appPort: number;
@@ -930,6 +948,7 @@ export async function configurePanelNginxOnTarget(
 > {
   const warnings: string[] = [];
   const dnsReminders: string[] = [];
+  const sni443Front = sni443FrontOptsForProfile(input.db, input.entryProfileId);
   const includeMgmtTunnelSnippet = listEnabledMgmtTunnelsWithSshPort(input.db).some(
     (t) => t.mode === "cdn-ws",
   );
@@ -949,6 +968,10 @@ export async function configurePanelNginxOnTarget(
       "Issued temporary self-signed TLS certificate until certbot/ACME provisions a trusted cert.",
     );
   }
+  const nginxVerRes = await remoteExec(deps.sshExec, ssh, "nginx -v 2>&1 || true", 30_000);
+  const listenSslStyle = nginxListenSslStyleFromVersion(
+    `${nginxVerRes.stdout}\n${nginxVerRes.stderr}`,
+  );
   const { vhostPath, vhost } = renderPanelNginxWithTls({
     panelHost: input.panelHost,
     panelPort: input.panelPort,
@@ -956,6 +979,8 @@ export async function configurePanelNginxOnTarget(
     webBasePathSlug: input.webBasePathSlug,
     sslCertPath: tlsKv.SSL_CERT ?? "",
     sslKeyPath: tlsKv.SSL_KEY ?? "",
+    sni443Front,
+    listenSslStyle,
   });
   const applyEntries: Array<{
     vhostPath: string;
@@ -1013,13 +1038,17 @@ export async function configurePanelNginxOnTarget(
       subSelfSigned = subTlsKv.SSL_SELF_SIGNED === "1";
     }
     const subVhostPath = SUBSCRIPTION_NGINX_VHOST_PATH;
+    const subcacheFallbackOnTarget = await subscriptionCacheFallbackActiveOnTarget(deps, ssh);
     const subVhost = renderSubscriptionNginxVhost({
       subHost,
       appPort: input.appPort,
+      subscriptionCacheFallbackEnabled: subcacheFallbackOnTarget,
       sslCertPath: subTlsKv.SSL_CERT ?? "",
       sslKeyPath: subTlsKv.SSL_KEY ?? "",
       subscriptionBaseUrl: subUrl,
       includeMgmtTunnelSnippet,
+      sni443Front,
+      listenSslStyle,
     });
     applyEntries.push({
       vhostPath: subVhostPath,
@@ -1065,6 +1094,8 @@ export async function configurePanelNginxOnTarget(
         sslCertPath: tlsKv.SSL_CERT ?? "",
         sslKeyPath: tlsKv.SSL_KEY ?? "",
         includeMgmtTunnelSnippet: true,
+        sni443Front,
+        listenSslStyle,
       });
       nginxPatches.push({
         path: MGMT_CDN_DEDICATED_VHOST_PATH,
@@ -1353,6 +1384,7 @@ echo BACKUP_OK`;
   t = Date.now();
   const nginx = await configurePanelNginxOnTarget(deps, ssh, {
     db,
+    entryProfileId: opts.targetProfileId,
     panelHost: preflight.targetHost,
     panelPort: preflight.targetPanelPort,
     appPort,

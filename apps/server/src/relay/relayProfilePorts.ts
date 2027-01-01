@@ -1,3 +1,4 @@
+import { subscriptionUsesIsolatedPorts } from "./legacyConversion/conversionConfig";
 import type { RelayPairConfig } from "./types";
 
 /** Default client-side listener ports for relay protocol profiles (entry host). */
@@ -17,6 +18,9 @@ export function clientEntryPort(
   purpose: string,
   legacy: number,
 ): number {
+  if (!subscriptionUsesIsolatedPorts(config)) {
+    return legacy;
+  }
   const allocated = config?.allocatedPorts?.entry?.[purpose]?.port;
   return allocated ?? legacy;
 }

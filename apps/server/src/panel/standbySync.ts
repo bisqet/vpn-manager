@@ -59,6 +59,8 @@ import { execSshWithMgmtTunnelFallback } from "../vpn/mgmtTunnelTransport";
 import type { ProfileSshTarget } from "../vpn/mgmtTunnelTransport";
 import { formatSshErrorMessage, isTransientSshTransportError } from "../vpn/sshTransportErrors";
 import { panelTransferJobBusy } from "./panelTransferJobs";
+import { getHostSni443Front } from "../relay/sni443/hostSni443Db";
+import { reconcileEntryHostSni443Front } from "../relay/sni443/sni443Reconcile";
 
 const DEFAULT_APP_PORT = 3000;
 
@@ -344,6 +346,7 @@ echo BACKUP_OK`;
   t = Date.now();
   const nginx = await configurePanelNginxOnTarget(deps, ssh, {
     db,
+    entryProfileId: opts.targetProfileId,
     panelHost: preflight.targetHost,
     panelPort: preflight.targetPanelPort,
     appPort,
@@ -357,6 +360,24 @@ echo BACKUP_OK`;
   warnings.push(...nginx.warnings);
   dnsReminders.push(...nginx.dnsReminders);
   recordStep(deps, steps, "configure_nginx", "ok", "nginx reloaded", t);
+
+  t = Date.now();
+  if (getHostSni443Front(db, opts.targetProfileId)?.enabled) {
+    const sniFront = await reconcileEntryHostSni443Front({
+      db,
+      masterKey: deps.masterKey,
+      entryProfileId: opts.targetProfileId,
+      sshExec: deps.sshExec,
+      stamp: `standby-init-${opts.targetProfileId}-${Date.now()}`,
+    });
+    if (!sniFront.ok) {
+      recordStep(deps, steps, "sni443_front", "fail", sniFront.error, t);
+      return { ok: false, code: "STEP_FAILED", steps, detail: sniFront.error };
+    }
+    recordStep(deps, steps, "sni443_front", "ok", "stream front reconciled", t);
+  } else {
+    recordStep(deps, steps, "sni443_front", "skipped", "host sni443 front disabled", t);
+  }
 
   t = Date.now();
   try {
@@ -459,6 +480,18 @@ async function syncStandbyMirrorToTarget(
     const healthOk = await verifyPanelHealthOnTarget(deps, ssh, appPort, webBasePath);
     if (!healthOk) {
       throw new Error("standby health check failed after sync");
+    }
+    if (getHostSni443Front(db, mirror.targetProfileId)?.enabled) {
+      const sniFront = await reconcileEntryHostSni443Front({
+        db,
+        masterKey: deps.masterKey,
+        entryProfileId: mirror.targetProfileId,
+        sshExec: deps.sshExec,
+        stamp: `standby-mirror-${mirror.targetProfileId}-${Date.now()}`,
+      });
+      if (!sniFront.ok) {
+        throw new Error(sniFront.error);
+      }
     }
     recordStandbyMirrorSyncResult(db, mirror.targetProfileId, { status: "ok" });
     return { ok: true };

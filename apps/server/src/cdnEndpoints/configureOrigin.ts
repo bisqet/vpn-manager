@@ -27,6 +27,7 @@ export function buildConfigureOriginScript(
   row: CdnEndpointRow,
   secrets: RelayPairSecrets,
   exitAddresses: RelayPairConfig["exitAddresses"],
+  sni443Front?: { enabled: boolean; backendPort: number },
 ): string {
   const cf = rowToCdnFallbackShape(row);
   const config: RelayPairConfig = {
@@ -54,7 +55,13 @@ NoNewPrivileges=yes
 [Install]
 WantedBy=multi-user.target
 `;
-  const nginxPlan = planCdnEndpointNginxApply(row.id, row.nginx_conf_name, cf, secrets);
+  const nginxPlan = planCdnEndpointNginxApply(
+    row.id,
+    row.nginx_conf_name,
+    cf,
+    secrets,
+    sni443Front,
+  );
   const nginxScript = renderCdnEndpointNginxApplyScript(nginxPlan);
   const quotaFiles = Object.entries(files).filter(([k]) => k.includes("cdn-quota"));
   const quotaWrites = quotaFiles
@@ -108,7 +115,11 @@ ${nginxScript}
 `;
 }
 
-export function configureOriginLocalPlan(row: CdnEndpointRow, exitIpv4: string): {
+export function configureOriginLocalPlan(
+  row: CdnEndpointRow,
+  exitIpv4: string,
+  sni443Front?: { enabled: boolean; backendPort: number },
+): {
   secrets: RelayPairSecrets;
   manualNginx: string;
   script: string;
@@ -116,10 +127,16 @@ export function configureOriginLocalPlan(row: CdnEndpointRow, exitIpv4: string):
   const secrets = endpointSecretsForRelay(row);
   const exitAddresses = { ipv4: exitIpv4, wanInterface: "ens3" as const, tlsName: row.delivery_domain };
   const cf = rowToCdnFallbackShape(row);
-  const manualNginx = planCdnEndpointNginxApply(row.id, row.nginx_conf_name, cf, secrets).snippetContent;
+  const manualNginx = planCdnEndpointNginxApply(
+    row.id,
+    row.nginx_conf_name,
+    cf,
+    secrets,
+    sni443Front,
+  ).snippetContent;
   return {
     secrets,
     manualNginx,
-    script: buildConfigureOriginScript(row, secrets, exitAddresses),
+    script: buildConfigureOriginScript(row, secrets, exitAddresses, sni443Front),
   };
 }

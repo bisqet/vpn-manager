@@ -19,6 +19,7 @@ import {
   runHostTeardown,
 } from "../relay/relayTeardown";
 import { getAppSettings } from "../db/appSettings";
+import { afterSubscriptionCacheMutation } from "../subscriptions/subscriptionCacheInvalidate";
 import type { Env } from "../env";
 import { vpnProfileCreate, vpnProfileUpdate } from "../types";
 import { createProfileSshWebSocketHandlers } from "../vpn/profileSshBridge";
@@ -31,6 +32,7 @@ import {
 import { mapPanelFenceError } from "../panel/panelFenceHttp";
 import { isPrimaryPanel } from "../panel/controlPlaneDb";
 import { enqueueAutoStandbyProvision } from "../panel/autoStandbyQueue";
+import { scheduleHostNethealInstallForNewProfile } from "../vpn/hostNethealApply";
 import { defaultPanelTransferDeps } from "../panel/panelTransfer";
 import { buildCopyFileToRemoteViaSsh } from "../panel/panelTransferCopy";
 import { assertCanMutateProfile } from "../panel/panelRemoteFence";
@@ -294,6 +296,14 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
     const newId = Number(result.lastInsertRowid);
     const sshExec = resolveMgmtTunnelSshExec(db, options);
     const databasePath = options.databasePath ?? env.databasePath;
+    if (sshExec && isPrimaryPanel(db)) {
+      scheduleHostNethealInstallForNewProfile({
+        db,
+        masterKey: env.masterKey,
+        profileId: newId,
+        sshExec,
+      });
+    }
     if (
       sshExec &&
       databasePath &&
@@ -692,11 +702,13 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
         db.exec("ROLLBACK");
         throw e;
       }
+      void afterSubscriptionCacheMutation(db, env.masterKey, { clearActiveRelease: true });
       return c.json({ ok: true });
     }
 
     try {
       db.query("DELETE FROM vpn_profiles WHERE id = ?").run(id);
+      void afterSubscriptionCacheMutation(db, env.masterKey, { clearActiveRelease: true });
       return c.json({ ok: true });
     } catch (error) {
       if (error instanceof Error && error.message.includes("FOREIGN KEY constraint failed")) {

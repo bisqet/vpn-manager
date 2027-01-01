@@ -88,6 +88,11 @@ import { isRelayPairStopped } from "../relay/relayPairStopGuards";
 import { listChainsSharingRelayPair } from "../relay/relayPairStopShared";
 import { relayPairStopIncomplete } from "../relay/relayPairStopTypes";
 import { withRelayPairMutationLock } from "../relay/relayPairMutationLock";
+import { afterSubscriptionCacheMutation } from "../subscriptions/subscriptionCacheInvalidate";
+import { deletePairSniAllocations } from "../relay/sni443/hostSni443Db";
+import { reconcileEntryHostSni443Front } from "../relay/sni443/sni443Reconcile";
+import { legacyConversionRoutes } from "./relayLegacyConversion";
+import { conversionBlocksStandardApply } from "../relay/legacyConversion/helpers";
 
 type RelayRoutesOptions = {
   masterKey: Uint8Array;
@@ -259,6 +264,7 @@ function toDto(row: RelayPairRow) {
 }
 
 export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
+  const conversion = legacyConversionRoutes(db, opts);
   const app = new Hono();
 
   app.get("/", (c) => {
@@ -445,6 +451,17 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     if (row.stopped_at) {
       return relayChainStoppedJson(c);
     }
+    const applyConfig = parseConfig(row.config_json);
+    if (conversionBlocksStandardApply(applyConfig)) {
+      return c.json(
+        {
+          error: "conversion_in_progress",
+          message:
+            "Use POST /api/relay-pairs/:id/convert-to-isolated/stage for parallel isolated apply during conversion.",
+        },
+        409,
+      );
+    }
     if (!opts.sshExec) {
       db.query("UPDATE relay_pairs SET apply_status = ?, last_apply_error = ?, updated_at = datetime('now') WHERE id = ?").run(
         "applied",
@@ -466,7 +483,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     const prevStatus = row.apply_status;
     db.query("UPDATE relay_pairs SET apply_status = ? WHERE id = ?").run("applying", id);
     try {
-      const { backupStamp, noop } = await applyRelayPair({
+      const { backupStamp, noop, sni443Degraded } = await applyRelayPair({
         db,
         masterKey: opts.masterKey,
         relayPairId: id,
@@ -480,10 +497,30 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
         db.query(
           `UPDATE relay_pairs SET apply_status = ?, last_apply_checked_at = datetime('now') WHERE id = ?`,
         ).run(nextOnNoop, id);
+      } else if (sni443Degraded) {
+        db.query(
+          `UPDATE relay_pairs SET apply_status = ?, last_apply_error = ?, last_apply_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`,
+        ).run("degraded", sni443Degraded, id);
       } else {
         db.query(
           `UPDATE relay_pairs SET apply_status = ?, last_apply_error = NULL, last_apply_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`,
         ).run("applied", id);
+        const appliedRow = db
+          .query<{ config_json: string; entry_profile_id: number }, [number]>(
+            "SELECT config_json, entry_profile_id FROM relay_pairs WHERE id = ?",
+          )
+          .get(id)!;
+        const appliedCfg = relayPairConfigSchema.parse(JSON.parse(appliedRow.config_json));
+        if (!sni443Degraded && appliedCfg.sni443?.enabled && opts.sshExec && opts.masterKey) {
+          await reconcileEntryHostSni443Front({
+            db,
+            masterKey: opts.masterKey,
+            entryProfileId: appliedRow.entry_profile_id,
+            sshExec: opts.sshExec,
+            stamp: `post-apply-${id}-${Date.now()}`,
+            forceActiveInFrontPairIds: [id],
+          });
+        }
       }
       const updated = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id)!;
       return c.json({ relayPair: toDto(updated), backupStamp, noop: noop === true });
@@ -580,6 +617,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
         JSON.stringify(updatedConfig),
         id,
       );
+      void afterSubscriptionCacheMutation(db, opts.masterKey);
       return c.json({ allocatedPorts });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -749,6 +787,16 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
           entryProfileId: row.entry_profile_id,
           exitProfileId: row.exit_profile_id,
         });
+        deletePairSniAllocations(db, id);
+        if (opts.sshExec && opts.masterKey) {
+          await reconcileEntryHostSni443Front({
+            db,
+            masterKey: opts.masterKey,
+            entryProfileId: row.entry_profile_id,
+            sshExec: opts.sshExec,
+            stamp: `teardown-${id}-${Date.now()}`,
+          });
+        }
       }
       } catch (e) {
         const fenced = mapPanelFenceError(c, e);
@@ -1338,6 +1386,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
       xrealityEntryPort?: unknown;
       shareBackbone?: unknown;
       backboneNetworkMode?: unknown;
+      sni443?: { enabled?: unknown; protocols?: unknown; overrides?: unknown };
       sidecarTls?: {
         verified?: unknown;
         domain?: unknown;
@@ -1366,6 +1415,31 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
         s.name === "xreality" ? { ...s, entryBindPort: raw.xrealityEntryPort as number } : s,
       );
       config = { ...config, ratholeServices: services };
+    }
+    if (raw.sni443 && typeof raw.sni443 === "object") {
+      const s = raw.sni443;
+      const prev = config.sni443 ?? { enabled: false };
+      const enabled = typeof s.enabled === "boolean" ? s.enabled : prev.enabled;
+      const protocols = Array.isArray(s.protocols)
+        ? (s.protocols as unknown[]).filter(
+            (p): p is "vision" | "yahoo" | "xreality" | "selfsteal" =>
+              p === "vision" || p === "yahoo" || p === "xreality" || p === "selfsteal",
+          )
+        : prev.protocols;
+      const overrides =
+        s.overrides && typeof s.overrides === "object"
+          ? (s.overrides as Record<string, string>)
+          : prev.overrides;
+      config = {
+        ...config,
+        sni443: enabled || protocols || overrides
+          ? { ...prev, enabled, ...(protocols?.length ? { protocols } : {}), ...(overrides ? { overrides } : {}) }
+          : undefined,
+      };
+      if (!enabled) {
+        const { sni443: _, ...rest } = config;
+        config = rest as RelayPairConfig;
+      }
     }
     if (raw.sidecarTls && typeof raw.sidecarTls === "object") {
       const st = raw.sidecarTls;
@@ -1534,6 +1608,8 @@ bash "$PROBE"
             : `CDN probe exited with code ${r.code}.`,
     });
   });
+
+  app.route("/", conversion);
 
   return app;
 }

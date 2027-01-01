@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import { cdnEndpointsQueryKey, fetchCdnEndpoints } from "../api/cdnEndpoints";
 import { ApiError, apiFetch } from "../api/client";
 import { CdnBypassChainEditor } from "./CdnBypassChainEditor";
+import { LegacyConversionPanel } from "./LegacyConversionPanel";
 import { ChainSegmentTunnelPanel, DistributedProfileStatsPanel } from "./ChainObservabilityPanels";
 import {
   createVpnUser,
@@ -193,6 +194,12 @@ export type ChainRelaySummary = {
     entry: Record<string, number>;
     exit: Record<string, number>;
   } | null;
+  legacyConversionActive?: boolean;
+  sni443?: {
+    enabled: boolean;
+    allocated: Record<string, string>;
+    entryFrontEnabled: boolean;
+  };
 };
 
 type ChainRelayPanelProps = {
@@ -297,6 +304,7 @@ export function ChainRelayPanel({
   const [tlsExpanded, setTlsExpanded] = useState(false);
   const [profilePrefix, setProfilePrefix] = useState(relay?.profileNamePrefix || "De-frankfurt");
   const [shareBackbone, setShareBackbone] = useState(relay?.shareBackbone !== false);
+  const [sni443Enabled, setSni443Enabled] = useState(Boolean(relay?.sni443?.enabled));
   const [backboneNetworkMode, setBackboneNetworkMode] = useState<
     "inherit" | "auto" | "free" | "censored"
   >(relay?.backboneNetworkMode ?? "inherit");
@@ -350,6 +358,7 @@ export function ChainRelayPanel({
     setCdnPath(relay?.cdnXhttpPath || "/assets/v2/feed");
     setProfilePrefix(relay?.profileNamePrefix || "De-frankfurt");
     setShareBackbone(relay?.shareBackbone !== false);
+    setSni443Enabled(Boolean(relay?.sni443?.enabled));
     setBackboneNetworkMode(relay?.backboneNetworkMode ?? "inherit");
     setXrealityPort(String(relay?.xrealityEntryPort ?? 2083));
     setTlsVerified(Boolean(relay?.sidecarTls?.verified));
@@ -566,6 +575,7 @@ export function ChainRelayPanel({
           shareBackbone,
           backboneNetworkMode,
           xrealityEntryPort: parsedPort,
+          sni443: { enabled: sni443Enabled },
           sidecarTls: {
             verified: tlsVerified,
             domain: tlsDomain.trim(),
@@ -905,6 +915,25 @@ export function ChainRelayPanel({
                 : "Apply chain"}
           </button>
         </div>
+        {viewMode && relayPairId != null ? (
+          <LegacyConversionPanel
+            relayPairId={relayPairId}
+            legacyEligible={
+              Boolean(relay?.lastApplyAt) &&
+              !relay?.allocatedPorts &&
+              relay?.applyStatus === "applied" &&
+              !relay?.stoppedAt
+            }
+            conversionStatusEnabled={
+              (Boolean(relay?.lastApplyAt) &&
+                !relay?.allocatedPorts &&
+                relay?.applyStatus === "applied" &&
+                !relay?.stoppedAt) ||
+              Boolean(relay?.legacyConversionActive)
+            }
+            onUpdated={onChainUpdated}
+          />
+        ) : null}
         {relay?.stoppedAt && !applyMutation.isPending ? (
           <div style={{ fontSize: "12px", color: "#6b7280", marginTop: "6px" }}>
             {relay.stopIncomplete
@@ -1167,6 +1196,30 @@ export function ChainRelayPanel({
                 onChange={(e) => setShareBackbone(e.target.checked)}
               />
               Share backbone with other chains on the same Entry → Exit hop
+            </label>
+
+            <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "14px", fontWeight: 500 }}>
+              <input
+                type="checkbox"
+                checked={sni443Enabled}
+                onChange={(e) => setSni443Enabled(e.target.checked)}
+                style={{ marginTop: "3px" }}
+              />
+              <span>
+                Доступен на порту 443 (SNI)
+                {relay?.sni443?.allocated && Object.keys(relay.sni443.allocated).length > 0 ? (
+                  <span style={{ display: "block", fontSize: "12px", color: "#6b7280", fontWeight: 400, marginTop: "4px" }}>
+                    {Object.entries(relay.sni443.allocated)
+                      .map(([purpose, sni]) => `${purpose}: ${sni}`)
+                      .join(" · ")}
+                  </span>
+                ) : null}
+                {sni443Enabled ? (
+                  <span style={{ display: "block", fontSize: "12px", color: "#b45309", fontWeight: 400, marginTop: "4px" }}>
+                    Первое включение переносит существующие сайты на :443 за stream-фронт (короткий reload nginx).
+                  </span>
+                ) : null}
+              </span>
             </label>
             {relay?.pairNamespace ? (
               <div style={{ fontSize: "12px", color: "#4b5563", lineHeight: 1.5 }}>

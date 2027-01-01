@@ -17,6 +17,11 @@ const UA_RULES: UaRule[] = [
   { format: "json", pattern: /happ|v2rayng|v2rayn|v2raytun|incy/i },
 ];
 
+/** Throne 1.4.1+ subscription routing header (narrow match; not NekoRay/NekoBox). */
+export function isThroneUserAgent(userAgent: string | null | undefined): boolean {
+  return /^throne\/\d/i.test(userAgent ?? "");
+}
+
 export function pickSubscriptionFormat(
   userAgent: string | null | undefined,
   explicitSuffix?: string | null,

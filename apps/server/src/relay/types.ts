@@ -1,5 +1,19 @@
 import { z } from "zod";
 import { cdnFallbackEndpointSchema } from "./cdnFallback/schema";
+import { legacyConversionSchema } from "./legacyConversion/schema";
+import {
+  pairAllocatedPortRefSchema,
+  pairAllocatedPortsSchema,
+  type PairAllocatedPortRef,
+  type PairAllocatedPorts,
+} from "./pairAllocatedPortsSchema";
+
+export {
+  pairAllocatedPortRefSchema,
+  pairAllocatedPortsSchema,
+  type PairAllocatedPortRef,
+  type PairAllocatedPorts,
+};
 
 /** Public addressing for one relay side (entry or exit). */
 export const relayNodeAddressesSchema = z.object({
@@ -167,24 +181,6 @@ export const relaySidecarTlsSchema = z.object({
 
 export type RelaySidecarTls = z.infer<typeof relaySidecarTlsSchema>;
 
-export const pairAllocatedPortRefSchema = z.object({
-  port: z.number().int().positive(),
-  protocol: z.enum(["tcp", "udp"]),
-  bindScope: z.enum(["public", "loopback"]),
-  purpose: z.string().min(1),
-});
-
-export type PairAllocatedPortRef = z.infer<typeof pairAllocatedPortRefSchema>;
-
-export const pairAllocatedPortsSchema = z.object({
-  backboneLinkKey: z.string().min(1),
-  shareBackbone: z.boolean(),
-  entry: z.record(z.string(), pairAllocatedPortRefSchema),
-  exit: z.record(z.string(), pairAllocatedPortRefSchema),
-});
-
-export type PairAllocatedPorts = z.infer<typeof pairAllocatedPortsSchema>;
-
 export const relayPairConfigSchema = z.object({
   name: z.string().min(1),
   entryAddresses: relayNodeAddressesSchema,
@@ -213,18 +209,36 @@ export const relayPairConfigSchema = z.object({
   backboneNetworkMode: z.enum(["inherit", "auto", "free", "censored"]).default("inherit").optional(),
   /** Persisted per-pair port plan from {@link allocatePortsForPair} (PR2+ apply consumes this). */
   allocatedPorts: pairAllocatedPortsSchema.optional(),
+  /** Explicit legacy→isolated conversion state machine (operator-driven; never auto-run). */
+  legacyConversion: legacyConversionSchema.optional(),
   /** Last isolated backbone TLS probe on exit (tier2 / free TLS tiers). */
   backboneTls: z
     .object({
       domain: z.string().min(1),
       available: z.boolean(),
       checkedAt: z.string().min(1),
+      /** Legacy tier2 vhost cert paths (conversion reuse only; does not change sidecarTls / client SNIs). */
+      certPath: z.string().min(1).optional(),
+      keyPath: z.string().min(1).optional(),
     })
     .optional(),
   /** Leaf SHA-256 (hex) of isolated sidecar TLS cert for Xray pinnedPeerCertSha256. */
   sidecarCertSha256: z
     .string()
     .regex(/^[0-9a-f]{64}$/)
+    .optional(),
+  /** Public TCP :443 SNI multiplexing on the entry host (off by default). */
+  sni443: z
+    .object({
+      enabled: z.boolean().default(false),
+      protocols: z
+        .array(z.enum(["vision", "yahoo", "xreality", "selfsteal"]))
+        .optional(),
+      /** Persisted allocation: purpose → deployed SNI (echoed in API; canonical copy in DB). */
+      allocated: z.record(z.string(), z.string()).optional(),
+      /** Operator overrides: purpose → SNI (selfsteal must be self-owned, not a pool domain). */
+      overrides: z.record(z.string(), z.string()).optional(),
+    })
     .optional(),
 });
 

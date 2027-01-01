@@ -135,6 +135,12 @@ export function parseSsListeningSockets(stdout: string): SsListeningSocket[] {
   return out;
 }
 
+/** Listening TCP + UDP sockets (`-tlnp` / `-ulnp`); avoids huge combined `ss -tulnp` on busy hosts. */
+export const SS_LISTEN_PROBE_SCRIPT = `set -euo pipefail
+ss -H -tlnp 2>/dev/null || ss -H -tln 2>/dev/null || true
+ss -H -ulnp 2>/dev/null || ss -H -uln 2>/dev/null || true
+`;
+
 /** Parse `ss -H -tuln` lines into `"tcp:<port>"` / `"udp:<port>"` sets. */
 export function parseSsListeningPorts(stdout: string): Set<string> {
   const out = new Set<string>();

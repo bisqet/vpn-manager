@@ -1,3 +1,4 @@
+import type { NginxListenSslStyle } from "../nginx/vpnManagerNginx";
 import {
   PANEL_NGINX_VHOST_PATH,
   renderPanelNginxVhost,
@@ -24,36 +25,74 @@ export function missingToolIdsFromChecks(
   return missing;
 }
 
-/** Relay-managed runtime directories under /opt/vpn-manager that must survive code staging. */
-export const RELAY_RUNTIME_OPT_SUBDIRS = ["sidecars", "geo"] as const;
+/**
+ * Top-level entries under the panel code root preserved across staging wipes.
+ * `test-*` matches relay sidecar runtime dirs (rathole, hy2, etc.).
+ */
+export const RELAY_RUNTIME_OPT_PRESERVED = ["sidecars", "geo", "test-*"] as const;
+
+/** Fixed preserved names (excludes the `test-*` glob token). */
+export const RELAY_RUNTIME_OPT_SUBDIRS = RELAY_RUNTIME_OPT_PRESERVED.filter(
+  (entry): entry is "sidecars" | "geo" => entry !== "test-*",
+);
 
 /**
- * Move existing relay runtime dirs aside before wiping /opt/vpn-manager; registers an EXIT trap
+ * Move existing relay runtime dirs aside before wiping the code root; registers an EXIT trap
  * to restore them if a later step fails before {@link renderRelayRuntimeDirsRestoreAfterStageShell}.
  */
 export function renderRelayRuntimeDirsPreserveBeforeWipeShell(): string {
-  return `RELAY_RUNTIME_PRESERVE_DIR=$(mktemp -d /tmp/vpn-manager-relay-preserve.XXXXXX)
+  const fixedNames = RELAY_RUNTIME_OPT_SUBDIRS;
+  const stashFixed = fixedNames.map((name) => `relay_runtime_stash ${name}`).join("\n");
+  const restoreFixed = fixedNames.map((name) => `relay_runtime_restore_entry ${name}`).join("\n  ");
+  return `VM_ROOT="\${VPN_MANAGER_OPT_ROOT:-/opt/vpn-manager}"
+VM_PARENT=$(dirname "$VM_ROOT")
+RELAY_RUNTIME_PRESERVE_DIR=$(mktemp -d "$VM_PARENT/.vpn-manager-preserve.XXXXXX")
 relay_runtime_stash() {
   local name="$1"
-  if [ -e "/opt/vpn-manager/$name" ]; then
-    mv "/opt/vpn-manager/$name" "$RELAY_RUNTIME_PRESERVE_DIR/$name"
+  if [ -e "$VM_ROOT/$name" ]; then
+    mv -T "$VM_ROOT/$name" "$RELAY_RUNTIME_PRESERVE_DIR/$name"
   fi
 }
-relay_runtime_restore_all() {
-  local name
-  for name in sidecars geo; do
-    if [ -e "$RELAY_RUNTIME_PRESERVE_DIR/$name" ]; then
-      if [ -e "/opt/vpn-manager/$name" ]; then
-        rm -rf "/opt/vpn-manager/$name"
-      fi
-      mv "$RELAY_RUNTIME_PRESERVE_DIR/$name" "/opt/vpn-manager/$name"
-    fi
+relay_runtime_stash_test_glob() {
+  local target base
+  shopt -s nullglob
+  for target in "$VM_ROOT"/test-*; do
+    base=$(basename "$target")
+    mv -T "$target" "$RELAY_RUNTIME_PRESERVE_DIR/$base"
   done
+  shopt -u nullglob
+}
+relay_runtime_restore_entry() {
+  local name="$1"
+  if [ ! -e "$RELAY_RUNTIME_PRESERVE_DIR/$name" ]; then
+    return 0
+  fi
+  if [ -e "$VM_ROOT/$name" ]; then
+    local epoch
+    epoch=$(date +%s)
+    echo "relay_runtime_preserve: archive recreated \${name}; moving aside to \${name}.from-archive.\${epoch}" >&2
+    mv -T "$VM_ROOT/$name" "$VM_ROOT/\${name}.from-archive.\${epoch}"
+  fi
+  mv -T "$RELAY_RUNTIME_PRESERVE_DIR/$name" "$VM_ROOT/$name"
+}
+relay_runtime_restore_all() {
+  if [ "\${RELAY_RUNTIME_RESTORE_DONE:-0}" = "1" ]; then
+    return 0
+  fi
+  RELAY_RUNTIME_RESTORE_DONE=1
+  ${restoreFixed}
+  local target base
+  shopt -s nullglob
+  for target in "$RELAY_RUNTIME_PRESERVE_DIR"/test-*; do
+    base=$(basename "$target")
+    relay_runtime_restore_entry "$base"
+  done
+  shopt -u nullglob
   rm -rf "$RELAY_RUNTIME_PRESERVE_DIR" 2>/dev/null || true
 }
-relay_runtime_stash sidecars
-relay_runtime_stash geo
 trap relay_runtime_restore_all EXIT
+${stashFixed}
+relay_runtime_stash_test_glob
 `;
 }
 
@@ -138,17 +177,18 @@ export function renderStageCodeFromArchiveScript(remoteArchive: string, commitSh
   const escapedArchive = remoteArchive.replace(/'/g, "'\\''");
   const escapedSha = commitSha.replace(/'/g, "'\\''");
   return `set -euo pipefail
-mkdir -p /opt/vpn-manager
+VM_ROOT="\${VPN_MANAGER_OPT_ROOT:-/opt/vpn-manager}"
+mkdir -p "$VM_ROOT"
 ${renderRelayRuntimeDirsPreserveBeforeWipeShell()}
-find /opt/vpn-manager -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-tar -xzf '${escapedArchive}' -C /opt/vpn-manager
+find "$VM_ROOT" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+tar -xzf '${escapedArchive}' -C "$VM_ROOT"
 ${renderRelayRuntimeDirsRestoreAfterStageShell()}
-echo '${escapedSha}' > /opt/vpn-manager/.vpn-manager-staged-commit
+echo '${escapedSha}' > "$VM_ROOT/.vpn-manager-staged-commit"
 export PATH="/root/.bun/bin:/usr/local/bin:$PATH"
 BUN_SRC=$(command -v bun 2>/dev/null || true)
 if [ -z "$BUN_SRC" ] && [ -x /root/.bun/bin/bun ]; then BUN_SRC=/root/.bun/bin/bun; fi
 if [ -n "$BUN_SRC" ] && [ ! -e /usr/local/bin/bun ]; then ln -sf "$BUN_SRC" /usr/local/bin/bun; fi
-cd /opt/vpn-manager
+cd "$VM_ROOT"
 if bun install --frozen-lockfile < /dev/null 2>/dev/null; then echo BUN_INSTALL_MODE=frozen; else bun install < /dev/null; fi
 rm -rf apps/web/dist
 bun --cwd apps/web build < /dev/null
@@ -275,6 +315,8 @@ export function renderPanelNginxWithTls(input: {
   webBasePathSlug: string;
   sslCertPath: string;
   sslKeyPath: string;
+  sni443Front?: { enabled: boolean; backendPort: number };
+  listenSslStyle?: NginxListenSslStyle;
 }): { vhostPath: string; vhost: string } {
   const vhostPath = PANEL_NGINX_VHOST_PATH;
   const vhost = renderPanelNginxVhost({
@@ -284,6 +326,8 @@ export function renderPanelNginxWithTls(input: {
     webBasePathSlug: input.webBasePathSlug,
     sslCertPath: input.sslCertPath,
     sslKeyPath: input.sslKeyPath,
+    sni443Front: input.sni443Front,
+    listenSslStyle: input.listenSslStyle,
   });
   return { vhostPath, vhost };
 }

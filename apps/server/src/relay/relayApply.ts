@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { PanelFencedError } from "../panel/ownerFence";
+import { afterSubscriptionCacheMutation } from "../subscriptions/subscriptionCacheInvalidate";
 import { isPrimaryPanel } from "../panel/controlPlaneDb";
 import { assertCanMutateProfile } from "../panel/panelRemoteFence";
 import { decryptSshCredential } from "../vpn/sshCredential";
@@ -57,6 +58,8 @@ import { assertRelayApplyHealthOrThrow } from "./healthProbe";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { compensatePanelMutations, type PanelMutationLedgerEntry } from "../xui/panelClientCompensate";
+import { withIsolatedAllocationForApply } from "./legacyConversion/conversionConfig";
+import { conversionBlocksStandardApply } from "./legacyConversion/helpers";
 import { isTieredIsolatedPair, isolatedSkipsPerPairSubsPipeline, pairStaysLegacyOnApply } from "./isolatedRelay";
 import {
   parseIsolatedBackboneTlsStdout,
@@ -71,6 +74,11 @@ import { resolveTier2TlsPlan } from "./xrayTieredBackbone/tier2Domain";
 import { sidecarReloadScriptPath } from "./relayRenderContext";
 import { ensureRelayPairPortsOnApply } from "./relayPairPortsPreApply";
 import {
+  ensureSni443ForPairApply,
+  reconcileEntryHostSni443Front,
+} from "./sni443/sni443Reconcile";
+import { loadSni443IntoRenderContext } from "./sni443/resolveSni";
+import {
   needsSidecarCertPin,
   parseSidecarCertPinStdout,
   renderSidecarCertPinScript,
@@ -82,7 +90,7 @@ import {
   wrapPhaseScriptWithErrTrap,
 } from "./relayApplyErrors";
 
-type SftpUploadFn = ReturnType<typeof buildSftpUploadFn>;
+export type SftpUploadFn = ReturnType<typeof buildSftpUploadFn>;
 
 const e2eXrayConfigPath = "/usr/local/etc/xray/e2e-config.json";
 
@@ -165,8 +173,12 @@ export async function applyRelayPairCore(opts: {
   subscriberApply?: { mutation?: RelaySubscriberMutation };
   force?: boolean;
   allowStopped?: boolean;
+  conversionParallelStage?: boolean;
+  /** Subscription switch: re-apply isolated stack while DB remains staged (host-first handover). */
+  conversionSubscriptionSwitch?: boolean;
+  conversionSwitchRenderConfig?: RelayPairConfig;
   sftpUpload?: SftpUploadFn;
-}): Promise<{ backupStamp: string | null; noop?: boolean }> {
+}): Promise<{ backupStamp: string | null; noop?: boolean; sni443Degraded?: string }> {
   const backboneTlsTracker: BackboneTlsApplyTracker = { persisted: false };
   try {
     return await applyRelayPairInner(opts, backboneTlsTracker);
@@ -196,7 +208,7 @@ export async function applyRelayPair(opts: {
   subscriberApply?: { mutation?: RelaySubscriberMutation };
   force?: boolean;
   sftpUpload?: SftpUploadFn;
-}): Promise<{ backupStamp: string | null; noop?: boolean }> {
+}): Promise<{ backupStamp: string | null; noop?: boolean; sni443Degraded?: string }> {
   return withRelayPairMutationLock(opts.relayPairId, () => applyRelayPairCore(opts));
 }
 
@@ -209,10 +221,13 @@ async function applyRelayPairInner(
     subscriberApply?: { mutation?: RelaySubscriberMutation };
     force?: boolean;
     allowStopped?: boolean;
+    conversionParallelStage?: boolean;
+    conversionSubscriptionSwitch?: boolean;
+    conversionSwitchRenderConfig?: RelayPairConfig;
     sftpUpload?: SftpUploadFn;
   },
   backboneTlsTracker: BackboneTlsApplyTracker,
-): Promise<{ backupStamp: string | null; noop?: boolean }> {
+): Promise<{ backupStamp: string | null; noop?: boolean; sni443Degraded?: string }> {
   const sftpUpload = opts.sftpUpload ?? defaultSftpUpload;
   const row = opts.db
     .query<
@@ -248,6 +263,19 @@ async function applyRelayPairInner(
   }
 
   const storedConfig = relayPairConfigSchema.parse(JSON.parse(row.config_json) as RelayPairConfig);
+  if (conversionBlocksStandardApply(storedConfig) && !opts.conversionParallelStage && !opts.conversionSubscriptionSwitch) {
+    throw new Error(
+      "relay pair has an in-progress legacy conversion; use POST /api/relay-pairs/:id/convert-to-isolated/stage instead of /apply",
+    );
+  }
+  if (opts.conversionSubscriptionSwitch) {
+    if (storedConfig.legacyConversion?.state !== "staged") {
+      throw new Error("subscription switch host apply requires conversion state staged");
+    }
+    if (!storedConfig.legacyConversion?.reuseLegacyTier2Vhost) {
+      throw new Error("subscription switch host apply requires reuseLegacyTier2Vhost");
+    }
+  }
   let secrets = effectiveCdnSecrets(
     opts.db,
     storedConfig,
@@ -299,7 +327,12 @@ async function applyRelayPairInner(
     }
   }
 
-  const config = relayPairConfigSchema.parse(withEffectiveCdnConfig(opts.db, persistedConfig));
+  let config = withIsolatedAllocationForApply(
+    relayPairConfigSchema.parse(withEffectiveCdnConfig(opts.db, persistedConfig)),
+  );
+  if (opts.conversionSubscriptionSwitch && opts.conversionSwitchRenderConfig) {
+    config = relayPairConfigSchema.parse(opts.conversionSwitchRenderConfig);
+  }
   secrets = effectiveCdnSecrets(opts.db, config, secrets);
 
   const loadProfile = (id: number) =>
@@ -390,15 +423,41 @@ async function applyRelayPairInner(
   const previousBackboneTls = persistedConfig.backboneTls;
   backboneTlsTracker.previousBackboneTls = previousBackboneTls;
   backboneTlsTracker.persistedConfig = persistedConfig;
-  let configForRender = config;
-  const renderCtxEarly = config.allocatedPorts
+  const sni443Prep = await ensureSni443ForPairApply(opts.db, {
+    pairId: opts.relayPairId,
+    entryProfileId: row.entry_profile_id,
+    exitProfileId: row.exit_profile_id,
+    config,
+    masterKey: opts.masterKey,
+    sshExec: opts.sshExec,
+  });
+  if (sni443Prep.config !== config) {
+    opts.db
+      .query(`UPDATE relay_pairs SET config_json = ?, updated_at = datetime('now') WHERE id = ?`)
+      .run(JSON.stringify(sni443Prep.config), opts.relayPairId);
+  }
+  if (sni443Prep.warnings.length > 0) {
+    console.info(
+      `relay pair ${opts.relayPairId} sni443: ${sni443Prep.warnings.join("; ")}`,
+    );
+  }
+  let configForRender = sni443Prep.config;
+  let renderCtxEarly = configForRender.allocatedPorts
     ? buildRelayRenderContext({
         pairId: opts.relayPairId,
         entryProfileId: row.entry_profile_id,
         exitProfileId: row.exit_profile_id,
-        config,
+        config: configForRender,
       })
     : undefined;
+  if (renderCtxEarly && configForRender.sni443?.enabled) {
+    renderCtxEarly = loadSni443IntoRenderContext(
+      opts.db,
+      opts.relayPairId,
+      configForRender,
+      renderCtxEarly,
+    );
+  }
   if (
     renderCtxEarly &&
     isTieredIsolatedPair(config) &&
@@ -407,6 +466,8 @@ async function applyRelayPairInner(
       config,
       force: opts.force,
       subscriberApply: Boolean(subscriberApply),
+      conversionParallelStage:
+        opts.conversionParallelStage === true || opts.conversionSubscriptionSwitch === true,
     })
   ) {
     const tier2Plan = resolveTier2TlsPlan(config, renderCtxEarly);
@@ -555,7 +616,7 @@ async function applyRelayPairInner(
   const cdnNginxTouched = cdnNginxMerge.touchedPaths;
   const cdnNginxRemoved = cdnNginxMerge.removedPaths;
   const backboneActive = desiredState.backboneActive;
-  const renderCtx = configForRender.allocatedPorts
+  let renderCtx = configForRender.allocatedPorts
     ? buildRelayRenderContext({
         pairId: opts.relayPairId,
         entryProfileId: row.entry_profile_id,
@@ -563,6 +624,14 @@ async function applyRelayPairInner(
         config: configForRender,
       })
     : undefined;
+  if (renderCtx && configForRender.sni443?.enabled) {
+    renderCtx = loadSni443IntoRenderContext(
+      opts.db,
+      opts.relayPairId,
+      configForRender,
+      renderCtx,
+    );
+  }
   const pairIds = {
     pairId: opts.relayPairId,
     entryProfileId: row.entry_profile_id,
@@ -631,9 +700,12 @@ async function applyRelayPairInner(
       }
     : undefined;
   const xrayTieredBackbone = usesXrayTieredBackbone(config);
+  const conversionStageStyle =
+    opts.conversionParallelStage === true || opts.conversionSubscriptionSwitch === true;
   const phaseOpts = {
     config: configForRender,
     renderCtx,
+    conversionParallelStage: conversionStageStyle,
     skipSidecarInstall: config.adoption?.skipSidecarInstallScript === true,
     skipExitSubsPipeline,
     dockerE2e,
@@ -792,6 +864,7 @@ done
                 backboneActive,
                 xrayTieredBackbone,
                 renderCtx,
+                conversionParallelStage: conversionStageStyle,
               }),
             },
           ],
@@ -816,6 +889,7 @@ done
                 backboneActive,
                 xrayTieredBackbone,
                 renderCtx,
+                conversionParallelStage: conversionStageStyle,
               }),
             },
           ],
@@ -1015,6 +1089,30 @@ done
       applyErrorRedaction(),
     );
   }
+
+  let sni443Degraded: string | undefined;
+  const frontRow = opts.db
+    .query<{ enabled: number }, [number]>(
+      "SELECT enabled FROM host_sni443_front WHERE vpn_profile_id = ?",
+    )
+    .get(row.entry_profile_id);
+  const needsSni443Reconcile =
+    Boolean(opts.sshExec) &&
+    (configForRender.sni443?.enabled === true || frontRow?.enabled === 1);
+  if (needsSni443Reconcile) {
+    const sniFront = await reconcileEntryHostSni443Front({
+      db: opts.db,
+      masterKey: opts.masterKey,
+      entryProfileId: row.entry_profile_id,
+      sshExec: opts.sshExec!,
+      stamp,
+      forceActiveInFrontPairIds: [opts.relayPairId],
+    });
+    if (!sniFront.ok) {
+      sni443Degraded = sniFront.error;
+    }
+  }
+
   if (exitChangedSet.size > 0) {
     const exitPhases = buildExitRelayApplyPhases({
       backupStamp: stamp,
@@ -1226,7 +1324,9 @@ fi
     });
   }
 
-  return { backupStamp: stamp };
+  void afterSubscriptionCacheMutation(opts.db, opts.masterKey);
+
+  return { backupStamp: stamp, sni443Degraded };
   } catch (phaseErr) {
     await runRollback(phaseErr);
   }

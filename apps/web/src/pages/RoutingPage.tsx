@@ -145,6 +145,7 @@ export default function RoutingPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [applyMessage, setApplyMessage] = useState<string | null>(null);
+  const [applyWarning, setApplyWarning] = useState<string | null>(null);
   const [applyStatusHint, setApplyStatusHint] = useState<string | null>(null);
   const applyAbortRef = useRef<AbortController | null>(null);
 
@@ -274,12 +275,23 @@ export default function RoutingPage() {
     },
     onSuccess: (result) => {
       setApplyStatusHint(null);
+      setApplyWarning(null);
       if (result.appliedTo === "subscriptions_only") {
         setApplyMessage(result.message);
       } else if (result.reloadedUnits.length === 0) {
         setApplyMessage("Exit sidecar configs already matched; no services restarted.");
+        if (result.skippedUnits.length > 0) {
+          setApplyWarning(
+            `Systemd units not present on exit (skipped): ${result.skippedUnits.join(", ")}.`,
+          );
+        }
       } else {
         setApplyMessage(`Exit sidecars reloaded (${result.reloadedUnits.join(", ")}).`);
+        if (result.skippedUnits.length > 0) {
+          setApplyWarning(
+            `Some units were missing on exit and were not restarted: ${result.skippedUnits.join(", ")}.`,
+          );
+        }
       }
     },
     onError: (error) => {
@@ -329,6 +341,7 @@ export default function RoutingPage() {
     setFormError(null);
     setSaveMessage(null);
     setApplyMessage(null);
+    setApplyWarning(null);
     setApplyStatusHint(null);
   }
 
@@ -720,6 +733,7 @@ export default function RoutingPage() {
           ) : null}
           {saveMessage ? <div style={successStyle}>{saveMessage}</div> : null}
           {applyMessage ? <div style={successStyle}>{applyMessage}</div> : null}
+          {applyWarning ? <div style={warningStyle}>{applyWarning}</div> : null}
           {applyStatusHint ? <div style={mutedHintStyle}>{applyStatusHint}</div> : null}
 
           <div style={editorActionsStyle}>
@@ -985,6 +999,14 @@ const successStyle: CSSProperties = {
   background: "#ecfdf5",
   color: "#047857",
   border: "1px solid #a7f3d0",
+};
+
+const warningStyle: CSSProperties = {
+  padding: "12px 14px",
+  borderRadius: "10px",
+  background: "#fffbeb",
+  color: "#b45309",
+  border: "1px solid #fcd34d",
 };
 
 const mutedHintStyle: CSSProperties = {
