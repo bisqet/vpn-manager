@@ -101,6 +101,8 @@ export function buildRelayClashConfig(input: {
   includeTcpReality?: boolean;
   visionReality?: RelayClashVisionReality;
   tcpReality?: RelayClashVisionReality;
+  /** Duplicate VLESS proxies on port 443 when sni443 is enabled. */
+  sni443Port443Variants?: boolean;
 }): Record<string, unknown> {
   const { config, displayName, token, host } = input;
   const sidecarTls = resolveSidecarTls(config);
@@ -170,10 +172,13 @@ export function buildRelayClashConfig(input: {
         "short-id": input.visionReality.shortId,
       };
     }
+    if (input.sni443Port443Variants) {
+      proxies.push({ ...vision, name: `${vision.name as string} 443`, port: 443 });
+    }
     proxies.push(vision);
   }
   if (input.includeTcpReality !== false && input.tcpRealityPort && input.tcpReality) {
-    proxies.push({
+    const tcpProxy = {
       name: relayProfileName(config, displayName, "tcpReality"),
       type: "vless",
       server: host,
@@ -188,7 +193,11 @@ export function buildRelayClashConfig(input: {
         "public-key": input.tcpReality.publicKeyB64,
         "short-id": input.tcpReality.shortId,
       },
-    });
+    };
+    if (input.sni443Port443Variants) {
+      proxies.push({ ...tcpProxy, name: `${tcpProxy.name as string} 443`, port: 443 });
+    }
+    proxies.push(tcpProxy);
   }
   const proxyNames = proxies.map((p) => p.name as string);
   const clash = {

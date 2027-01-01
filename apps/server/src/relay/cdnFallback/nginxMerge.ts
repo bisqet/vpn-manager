@@ -9,6 +9,7 @@ import {
   embeddedPairsOnExitDomain,
 } from "./domains";
 import { renderCdnNginxOriginForRoutes, type CdnNginxRoute } from "./render";
+import { sni443FrontOptsForProfile } from "../sni443/frontAware";
 import { activeCdnFallback, cdnDeliveryDomainResolved } from "./schema";
 
 export const CDN_NGINX_MANAGED_HEADER = "# vpn-manager CDN origin (";
@@ -135,7 +136,8 @@ export async function mergeCdnNginxIntoExitDesired(
         ? applyingCf.nginxConfName
         : anchor.cdnFallback.nginxConfName;
     const confPath = `/etc/nginx/conf.d/${nginxConfName}`;
-    exitDesired[confPath] = renderCdnNginxOriginForRoutes(domain, token, routes);
+    const sni443Front = sni443FrontOptsForProfile(db, exitProfileId);
+    exitDesired[confPath] = renderCdnNginxOriginForRoutes(domain, token, routes, sni443Front);
     touchedPaths.push(confPath);
   }
 
