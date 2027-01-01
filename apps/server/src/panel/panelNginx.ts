@@ -1,6 +1,10 @@
 import { isIP } from "node:net";
 import { renderFrontAwareHttpsListenLines } from "../relay/sni443/panelListen";
 import {
+  renderNginxSslListenBlock,
+  type NginxListenSslStyle,
+} from "../nginx/vpnManagerNginx";
+import {
   MGMT_TUNNEL_NGINX_BEGIN,
   MGMT_TUNNEL_NGINX_END,
   buildMgmtTunnelNginxIncludeLines,
@@ -19,6 +23,8 @@ export type PanelNginxVhostInput = {
   sslCertPath?: string | null;
   sslKeyPath?: string | null;
   sni443Front?: { enabled: boolean; backendPort: number };
+  /** Derived from target nginx -v when available; defaults to legacy listen … http2. */
+  listenSslStyle?: NginxListenSslStyle;
 };
 
 /** Hostname for a subscription TLS vhost, or null when URL is missing, invalid, or an IP literal. */
@@ -73,13 +79,23 @@ const UPGRADE_MAP = `map $http_upgrade $connection_upgrade {
 `;
 
 function panelListenLines(input: PanelNginxVhostInput): string {
+  const listenStyle = input.listenSslStyle ?? "legacy_http2_on_listen";
   if (input.panelPort === 443 && input.sni443Front?.enabled) {
-    return renderFrontAwareHttpsListenLines({
+    const block = renderFrontAwareHttpsListenLines({
       frontEnabled: true,
       backendPort: input.sni443Front.backendPort,
+      listenSslStyle: listenStyle,
     });
+    if (listenStyle === "modern_http2_directive") {
+      return `${block}\n  http2 on;`;
+    }
+    return block;
   }
-  return `listen ${input.panelPort} ssl http2;\n  listen [::]:${input.panelPort} ssl http2;`;
+  return renderNginxSslListenBlock({
+    ports: [input.panelPort],
+    style: listenStyle,
+    indent: "  ",
+  });
 }
 
 export function renderPanelNginxVhost(input: PanelNginxVhostInput): string {
@@ -158,22 +174,36 @@ export type SubscriptionNginxVhostInput = {
   includeMgmtTunnelSnippet?: boolean;
   /** When the entry host sni443 stream front owns public :443. */
   sni443Front?: { enabled: boolean; backendPort: number };
+  listenSslStyle?: NginxListenSslStyle;
 };
 
 export function renderSubscriptionNginxVhost(input: SubscriptionNginxVhostInput): string {
   const ports = parseSubscriptionNginxPorts(input.subscriptionBaseUrl);
+  const listenStyle = input.listenSslStyle ?? "legacy_http2_on_listen";
   const front = input.sni443Front;
-  const listenLines = ports
-    .flatMap((p) => {
-      if (p === 443 && front?.enabled) {
-        return [`  ${renderFrontAwareHttpsListenLines({
-          frontEnabled: true,
-          backendPort: front.backendPort,
-        }).replace(/\n/g, "\n  ")}`];
-      }
-      return [`  listen ${p} ssl http2;`, `  listen [::]:${p} ssl http2;`];
-    })
-    .join("\n");
+  const listenParts: string[] = [];
+  if (front?.enabled && ports.includes(443)) {
+    listenParts.push(
+      renderFrontAwareHttpsListenLines({
+        frontEnabled: true,
+        backendPort: front.backendPort,
+        listenSslStyle: listenStyle,
+      }),
+    );
+  }
+  const otherPorts = ports.filter((p) => !(p === 443 && front?.enabled));
+  if (otherPorts.length > 0) {
+    listenParts.push(
+      renderNginxSslListenBlock({
+        ports: otherPorts,
+        style: listenStyle,
+        indent: "  ",
+      }),
+    );
+  } else if (listenStyle === "modern_http2_directive" && front?.enabled) {
+    listenParts.push("  http2 on;");
+  }
+  const listenLines = listenParts.join("\n");
   const proxyCommon = `    proxy_http_version 1.1;
     proxy_set_header Host $http_host;
     proxy_set_header X-Real-IP $remote_addr;
@@ -230,16 +260,29 @@ export function renderMgmtCdnDedicatedNginxVhost(input: {
   sslKeyPath: string;
   includeMgmtTunnelSnippet: boolean;
   sni443Front?: { enabled: boolean; backendPort: number };
+  listenSslStyle?: NginxListenSslStyle;
 }): string {
+  const listenStyle = input.listenSslStyle ?? "legacy_http2_on_listen";
   const mgmtInclude = input.includeMgmtTunnelSnippet
     ? `    ${MGMT_TUNNEL_NGINX_BEGIN}\n${buildMgmtTunnelNginxIncludeLines()}\n    ${MGMT_TUNNEL_NGINX_END}\n`
     : "";
-  const listenBlock = input.sni443Front?.enabled
-    ? renderFrontAwareHttpsListenLines({
-        frontEnabled: true,
-        backendPort: input.sni443Front.backendPort,
-      })
-    : "listen 443 ssl http2;\n  listen [::]:443 ssl http2;";
+  let listenBlock: string;
+  if (input.sni443Front?.enabled) {
+    listenBlock = renderFrontAwareHttpsListenLines({
+      frontEnabled: true,
+      backendPort: input.sni443Front.backendPort,
+      listenSslStyle: listenStyle,
+    });
+    if (listenStyle === "modern_http2_directive") {
+      listenBlock = `${listenBlock}\n  http2 on;`;
+    }
+  } else {
+    listenBlock = renderNginxSslListenBlock({
+      ports: [443],
+      style: listenStyle,
+      indent: "  ",
+    });
+  }
   return `# vpn-manager mgmt CDN (generated)
 server {
   ${listenBlock}

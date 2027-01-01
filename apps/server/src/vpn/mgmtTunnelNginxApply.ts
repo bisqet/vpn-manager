@@ -1,5 +1,13 @@
 import { renderCdnNginxLocationSnippet } from "./mgmtTunnelConfig";
 import { defaultLocalExec } from "./mgmtTunnelPortalApply";
+import {
+  parseNginxApplyScriptOutcome,
+  renderDiscoverNginxVhostFilesShell,
+  renderVpnManagerNginxTransactionalApplyScript,
+  serverBlockListensOnHttpsPort,
+  shellQuote,
+  type NginxApplyOutcome,
+} from "../nginx/vpnManagerNginx";
 
 export const MGMT_TUNNEL_NGINX_BEGIN = "# BEGIN VPN_MANAGER_MGMT_TUNNEL";
 export const MGMT_TUNNEL_NGINX_END = "# END VPN_MANAGER_MGMT_TUNNEL";
@@ -10,10 +18,7 @@ export const MGMT_TUNNEL_NGINX_VHOST_CANDIDATES = [
   "/etc/nginx/conf.d/*.conf",
 ] as const;
 
-export type NginxApplyResult = {
-  nginxConfigured: boolean;
-  nginxError?: string;
-};
+export type { NginxApplyOutcome };
 
 export type LocalExecResult = {
   code: number;
@@ -56,6 +61,28 @@ export function upsertMarkedBlock(
   return `${source.trimEnd()}\n${block}\n`;
 }
 
+/** Replace a marked block regardless of indentation on the marker lines. */
+export function upsertMarkedBlockAnyIndent(
+  source: string,
+  beginMarker: string,
+  endMarker: string,
+  inner: string,
+): string {
+  const pattern = new RegExp(
+    `^[ \\t]*${escapeRegExp(beginMarker)}[ \\t]*\\n[\\s\\S]*?^[ \\t]*${escapeRegExp(endMarker)}[ \\t]*$`,
+    "gm",
+  );
+  const indentMatch = source.match(
+    new RegExp(`^([ \\t]*)${escapeRegExp(beginMarker)}[ \\t]*$`, "m"),
+  );
+  const indent = indentMatch?.[1] ?? "    ";
+  const block = `${indent}${beginMarker}\n${inner.trimEnd()}\n${indent}${endMarker}`;
+  if (pattern.test(source)) {
+    return source.replace(pattern, block);
+  }
+  return `${source.trimEnd()}\n${block}\n`;
+}
+
 export function findServerBlockRanges(content: string): Array<{ start: number; end: number }> {
   const ranges: Array<{ start: number; end: number }> = [];
   let i = 0;
@@ -82,20 +109,26 @@ export function findServerBlockRanges(content: string): Array<{ start: number; e
   return ranges;
 }
 
+/** @deprecated Use serverBlockListensOnHttpsPort from nginx/vpnManagerNginx */
 export function serverBlockListensOn443(block: string): boolean {
-  return /\blisten\s+[^;]*\b443\b/m.test(block);
+  return serverBlockListensOnHttpsPort(block);
 }
 
 export function upsertMgmtTunnelIncludeInVhost(vhostContent: string): string {
   const includeInner = buildMgmtTunnelNginxIncludeLines();
-  const markedBegin = `    ${MGMT_TUNNEL_NGINX_BEGIN}`;
-  const markedEnd = `    ${MGMT_TUNNEL_NGINX_END}`;
   if (vhostContent.includes(MGMT_TUNNEL_NGINX_BEGIN)) {
-    return upsertMarkedBlock(vhostContent, markedBegin, markedEnd, includeInner);
+    return upsertMarkedBlockAnyIndent(
+      vhostContent,
+      MGMT_TUNNEL_NGINX_BEGIN,
+      MGMT_TUNNEL_NGINX_END,
+      includeInner,
+    );
   }
 
   const ranges = findServerBlockRanges(vhostContent);
-  const target = ranges.find((r) => serverBlockListensOn443(vhostContent.slice(r.start, r.end)));
+  const target = ranges.find((r) =>
+    serverBlockListensOnHttpsPort(vhostContent.slice(r.start, r.end)),
+  );
   if (!target) {
     return vhostContent;
   }
@@ -120,7 +153,11 @@ export function planMgmtTunnelNginxVhostPatches(
 ): PlannedNginxVhostPatch[] {
   const patches: PlannedNginxVhostPatch[] = [];
   for (const file of files) {
-    if (!serverBlockListensOn443(file.content)) continue;
+    const ranges = findServerBlockRanges(file.content);
+    const hasHttps = ranges.some((r) =>
+      serverBlockListensOnHttpsPort(file.content.slice(r.start, r.end)),
+    );
+    if (!hasHttps) continue;
     const next = upsertMgmtTunnelIncludeInVhost(file.content);
     if (next !== file.content) {
       patches.push({ path: file.path, previousContent: file.content, nextContent: next });
@@ -129,86 +166,15 @@ export function planMgmtTunnelNginxVhostPatches(
   return patches;
 }
 
-function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`;
-}
-
 export function renderMgmtTunnelNginxApplyScript(args: {
   snippetFileContent: string;
   patches: ReadonlyArray<{ path: string; nextContent: string; previousContent: string }>;
 }): string {
-  const backupStamp = "vpn-manager-mgmt-nginx";
-  const patchWrites = args.patches
-    .map((p) => {
-      const pathQ = shellQuote(p.path);
-      return `cp ${pathQ} ${pathQ}.${backupStamp}.bak
-cat > ${pathQ} <<'VPN_MANAGER_NGINX_VHOST_EOF'
-${p.nextContent}
-VPN_MANAGER_NGINX_VHOST_EOF`;
-    })
-    .join("\n");
-
-  const restorePatches = args.patches
-    .map((p) => {
-      const pathQ = shellQuote(p.path);
-      return `if [ -f ${pathQ}.${backupStamp}.bak ]; then
-  mv ${pathQ}.${backupStamp}.bak ${pathQ}
-else
-  rm -f ${pathQ}
-fi`;
-    })
-    .join("\n");
-
-  return `set -euo pipefail
-
-if ! command -v nginx >/dev/null 2>&1; then
-  echo "nginx is not installed on this panel server" >&2
-  exit 2
-fi
-
-install -d -m 755 /etc/nginx/snippets
-SNIPPET_PATH=${shellQuote(MGMT_TUNNEL_NGINX_SNIPPET_PATH)}
-SNIPPET_BACKUP="$SNIPPET_PATH.${backupStamp}.bak"
-if [ -f "$SNIPPET_PATH" ]; then
-  cp "$SNIPPET_PATH" "$SNIPPET_BACKUP"
-fi
-
-cat > "$SNIPPET_PATH" <<'VPN_MANAGER_NGINX_SNIPPET_EOF'
-${args.snippetFileContent}
-VPN_MANAGER_NGINX_SNIPPET_EOF
-
-rollback() {
-  if [ -f "$SNIPPET_BACKUP" ]; then
-    mv "$SNIPPET_BACKUP" "$SNIPPET_PATH"
-  else
-    rm -f "$SNIPPET_PATH"
-  fi
-${restorePatches}
-}
-
-trap rollback ERR
-
-${patchWrites || "# no vhost patches required"}
-
-NGINX_TEST_OUTPUT="$(nginx -t 2>&1)" || {
-  echo "$NGINX_TEST_OUTPUT" >&2
-  rollback
-  trap - ERR
-  echo "nginx -t failed after vpn-manager mgmt tunnel update" >&2
-  exit 1
-}
-
-trap - ERR
-rm -f "$SNIPPET_BACKUP" ${args.patches.map((p) => `${shellQuote(p.path)}.${backupStamp}.bak`).join(" ") || '""'}
-
-if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet nginx 2>/dev/null; then
-  systemctl reload nginx
-elif nginx -s reload 2>/dev/null; then
-  :
-else
-  echo "nginx reloaded (or reload skipped — nginx may not be running)" >&2
-fi
-`;
+  const writes = [
+    { path: MGMT_TUNNEL_NGINX_SNIPPET_PATH, content: args.snippetFileContent },
+    ...args.patches.map((p) => ({ path: p.path, content: p.nextContent })),
+  ];
+  return renderVpnManagerNginxTransactionalApplyScript({ writes });
 }
 
 export type DiscoverNginxVhostFilesResult =
@@ -218,14 +184,7 @@ export type DiscoverNginxVhostFilesResult =
 export async function discoverNginxVhostFiles(
   exec: LocalExecFn,
 ): Promise<DiscoverNginxVhostFilesResult> {
-  const res = await exec(`
-shopt -s nullglob
-for pattern in ${MGMT_TUNNEL_NGINX_VHOST_CANDIDATES.map((p) => shellQuote(p)).join(" ")}; do
-  for f in $pattern; do
-    if [ -f "$f" ]; then echo "$f"; fi
-  done
-done
-`);
+  const res = await exec(renderDiscoverNginxVhostFilesShell(MGMT_TUNNEL_NGINX_VHOST_CANDIDATES));
   if (res.code !== 0) {
     return { ok: false, code: res.code, stdout: res.stdout, stderr: res.stderr };
   }
@@ -245,7 +204,7 @@ export async function applyMgmtTunnelCdnNginx(opts: {
   cdnPath: string;
   originPort: number;
   localExec?: LocalExecFn;
-}): Promise<NginxApplyResult> {
+}): Promise<NginxApplyOutcome> {
   const exec = opts.localExec ?? defaultLocalExec;
   const locationSnippet = renderCdnNginxLocationSnippet({
     cdnPath: opts.cdnPath,
@@ -270,9 +229,27 @@ export async function applyMgmtTunnelCdnNginx(opts: {
     }
 
     const patches = planMgmtTunnelNginxVhostPatches(files);
+    const patchedPaths = new Set(patches.map((p) => p.path));
+    for (const file of files) {
+      if (patchedPaths.has(file.path)) continue;
+      const ranges = findServerBlockRanges(file.content);
+      const hasHttps = ranges.some((r) =>
+        serverBlockListensOnHttpsPort(file.content.slice(r.start, r.end)),
+      );
+      if (!hasHttps) continue;
+      patches.push({
+        path: file.path,
+        previousContent: file.content,
+        nextContent: file.content,
+      });
+    }
     const markedAlready = files.some((f) => f.content.includes(MGMT_TUNNEL_NGINX_BEGIN));
+    const snippetRes = await exec(`cat ${shellQuote(MGMT_TUNNEL_NGINX_SNIPPET_PATH)} 2>/dev/null || true`);
+    const snippetAlready =
+      snippetRes.stdout === snippetFileContent ||
+      snippetRes.stdout.trimEnd() === snippetFileContent.trimEnd();
 
-    if (patches.length === 0 && !markedAlready) {
+    if (patches.length === 0 && !markedAlready && !snippetAlready) {
       return {
         nginxConfigured: false,
         nginxError:
@@ -285,20 +262,14 @@ export async function applyMgmtTunnelCdnNginx(opts: {
       patches,
     });
     const res = await exec(script);
+    const outcome = parseNginxApplyScriptOutcome(res);
     if (res.code === 2) {
       return {
         nginxConfigured: false,
         nginxError: res.stderr.trim() || "nginx is not installed on this panel server",
       };
     }
-    if (res.code !== 0) {
-      return {
-        nginxConfigured: false,
-        nginxError: res.stderr.trim() || res.stdout.trim() || `nginx apply exited ${res.code}`,
-      };
-    }
-
-    return { nginxConfigured: true };
+    return outcome;
   } catch (err) {
     return {
       nginxConfigured: false,

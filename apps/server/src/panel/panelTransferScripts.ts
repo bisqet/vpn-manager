@@ -1,3 +1,4 @@
+import type { NginxListenSslStyle } from "../nginx/vpnManagerNginx";
 import {
   PANEL_NGINX_VHOST_PATH,
   renderPanelNginxVhost,
@@ -315,6 +316,7 @@ export function renderPanelNginxWithTls(input: {
   sslCertPath: string;
   sslKeyPath: string;
   sni443Front?: { enabled: boolean; backendPort: number };
+  listenSslStyle?: NginxListenSslStyle;
 }): { vhostPath: string; vhost: string } {
   const vhostPath = PANEL_NGINX_VHOST_PATH;
   const vhost = renderPanelNginxVhost({
@@ -325,6 +327,7 @@ export function renderPanelNginxWithTls(input: {
     sslCertPath: input.sslCertPath,
     sslKeyPath: input.sslKeyPath,
     sni443Front: input.sni443Front,
+    listenSslStyle: input.listenSslStyle,
   });
   return { vhostPath, vhost };
 }
