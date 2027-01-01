@@ -30,6 +30,7 @@ function loadServerDotenv() {
 
 async function main() {
   loadServerDotenv();
+  process.env.RELAY_E2E_LOCAL_XRAY = "1";
   process.env.VPN_SSH_ENABLED = "1";
   const state = JSON.parse(readFileSync(statePath, "utf8")) as { pairId: number };
   const cookie = readFileSync(join(ROOT, "scripts/relay-e2e/.tmp/e2e-cookie.txt"), "utf8").trim();
@@ -81,6 +82,15 @@ async function main() {
     );
   }
 
+  console.log(`enable-harness-early-terminate: priming tiered relay apply (exit_only) pair ${state.pairId}`);
+  await applyRelayPair({
+    db,
+    masterKey: env.masterKey,
+    relayPairId: state.pairId,
+    sshExec,
+    force: true,
+  });
+
   console.log(`enable-harness-early-terminate: profile ${entryHopRp.id} on pair ${state.pairId}`);
   const patch = await fetch(`${base}/routing/${entryHopRp.id}`, {
     method: "PATCH",
@@ -102,6 +112,7 @@ async function main() {
     masterKey: env.masterKey,
     relayPairId: state.pairId,
     sshExec,
+    force: true,
   });
 
   const entryActivate = Bun.spawn(
