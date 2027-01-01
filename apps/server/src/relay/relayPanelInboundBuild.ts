@@ -59,7 +59,7 @@ function realityStream(input: {
   material: PanelRealityMaterial;
   destHost: string;
   network: "tcp" | "xhttp";
-  sniHost: string;
+  serverNames: string[];
 }): string {
   const target = `${input.destHost}:443`;
   const stream: Record<string, unknown> = {
@@ -70,7 +70,7 @@ function realityStream(input: {
       show: false,
       xver: 0,
       target,
-      serverNames: [input.sniHost],
+      serverNames: input.serverNames,
       privateKey: input.material.privateKeyB64,
       minClientVer: "",
       maxClientVer: "",
@@ -106,6 +106,39 @@ const SNIFFING = JSON.stringify({
   routeOnly: false,
 });
 
+export function panelInboundLegacyRealityHosts(
+  kind: import("./relayPanelInboundCatalog").PanelInboundKind,
+  tlsName: string,
+): { destHost: string; sniHost: string } {
+  let destHost = YAHOO_HOST;
+  let sniHost = YAHOO_HOST;
+  switch (kind) {
+    case "vision-reality-tcp":
+    case "xreality-reality-tcp":
+      break;
+    case "yahoo-reality-tcp":
+      destHost = DEFAULT_TCP_REALITY_SNI;
+      sniHost = DEFAULT_TCP_REALITY_SNI;
+      break;
+    case "yahoo-reality-h3":
+      destHost = YAHOO_HOST;
+      sniHost = YAHOO_HOST;
+      break;
+    case "selfsteal-reality-tcp":
+      destHost = tlsName;
+      sniHost = tlsName;
+      break;
+    case "vision-reality-xhttp":
+    case "xhttp-tls":
+      break;
+    default: {
+      const _exhaustive: never = kind;
+      throw new Error(`unknown inbound kind: ${_exhaustive}`);
+    }
+  }
+  return { destHost, sniHost };
+}
+
 export function buildRelayPanelInboundBody(input: {
   tag: string;
   port: number;
@@ -114,8 +147,8 @@ export function buildRelayPanelInboundBody(input: {
   tlsName: string;
   material: PanelRealityMaterial;
   clients: PanelInboundClient[];
-  /** When sni443 is enabled, Reality serverNames/dest for this inbound. */
-  realitySniHost?: string;
+  /** When sni443 is enabled, allocated :443 SNI unioned into serverNames (dest stays legacy). */
+  realityExtraSni?: string;
 }): Record<string, unknown> {
   const clients = input.clients.length > 0 ? input.clients : [];
   const baseClient: PanelInboundClient = {
@@ -127,37 +160,22 @@ export function buildRelayPanelInboundBody(input: {
   };
   const clientList = clients.length > 0 ? clients : [baseClient];
 
-  let destHost = YAHOO_HOST;
-  let sniHost = YAHOO_HOST;
+  const legacyHosts = panelInboundLegacyRealityHosts(input.kind, input.tlsName);
+  let destHost = legacyHosts.destHost;
+  let sniHost = legacyHosts.sniHost;
   let network: "tcp" | "xhttp" = "tcp";
   switch (input.kind) {
-    case "vision-reality-tcp":
-      destHost = DEFAULT_VISION_REALITY_SNI;
-      sniHost = DEFAULT_VISION_REALITY_SNI;
-      break;
-    case "xreality-reality-tcp":
-      destHost = DEFAULT_XHTTP_REALITY_SNI;
-      sniHost = DEFAULT_XHTTP_REALITY_SNI;
-      break;
-    case "yahoo-reality-tcp":
-      destHost = DEFAULT_TCP_REALITY_SNI;
-      sniHost = DEFAULT_TCP_REALITY_SNI;
-      break;
     case "yahoo-reality-h3":
-      // Xray v25+ removed legacy `network: h3` (HTTP/3 transport); XHTTP covers H2/H3.
-      destHost = YAHOO_HOST;
-      sniHost = YAHOO_HOST;
       network = "xhttp";
-      break;
-    case "selfsteal-reality-tcp":
-      destHost = input.tlsName;
-      sniHost = input.tlsName;
       break;
     case "vision-reality-xhttp":
-      network = "xhttp";
-      break;
     case "xhttp-tls":
       network = "xhttp";
+      break;
+    case "vision-reality-tcp":
+    case "xreality-reality-tcp":
+    case "yahoo-reality-tcp":
+    case "selfsteal-reality-tcp":
       break;
     default: {
       const _exhaustive: never = input.kind;
@@ -165,11 +183,14 @@ export function buildRelayPanelInboundBody(input: {
     }
   }
 
-  const override = input.realitySniHost?.trim();
-  if (override && input.kind !== "xhttp-tls") {
-    destHost = override;
-    sniHost = override;
-  }
+  const serverNames =
+    input.kind === "xhttp-tls"
+      ? [sniHost]
+      : (() => {
+          const extra = input.realityExtraSni?.trim();
+          if (extra && extra !== sniHost) return [sniHost, extra];
+          return [sniHost];
+        })();
 
   return {
     remark: input.remark,
@@ -190,7 +211,7 @@ export function buildRelayPanelInboundBody(input: {
             externalProxy: [],
             xhttpSettings: { path: "/", host: sniHost, mode: "auto" },
           })
-        : realityStream({ material: input.material, destHost, network, sniHost }),
+        : realityStream({ material: input.material, destHost, network, serverNames }),
     sniffing: SNIFFING,
   };
 }

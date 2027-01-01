@@ -156,7 +156,7 @@ describe("managed relay engine stats config rendering", () => {
     const vision = JSON.parse(
       renderVlessVisionSingboxConfig({
         listenPort: 9443,
-        sni: "yahoo.com",
+        serverNames: ["yahoo.com"],
         privateKeyB64: "priv",
         shortIds: ["01234567"],
         subscribers: [{ token: "tok-1", disabled: false }],
@@ -717,7 +717,7 @@ describe("sing-box v2ray_api cumulative stats", () => {
     const visionCfg = JSON.parse(
       renderVlessVisionSingboxConfig({
         listenPort: 9443,
-        sni: "yahoo.com",
+        serverNames: ["yahoo.com"],
         privateKeyB64: "priv",
         shortIds: ["abcd"],
         subscribers: subs,

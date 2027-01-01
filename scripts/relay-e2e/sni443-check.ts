@@ -13,8 +13,111 @@ import {
   SNI443_HTTPS_PROXY_HOP_PORT,
 } from "../../apps/server/src/relay/sni443/constants";
 import { DEBIAN_STOCK_NGINX_DEFAULT_SITE } from "../../apps/server/src/relay/sni443/debianStockDefaultSite";
+import { buildSni443SubscriptionProbe } from "../../apps/server/src/relay/sni443/sni443SubscriptionProbe";
 
 const ROOT = join(import.meta.dir, "../..");
+
+const prevLocalXray = process.env.RELAY_E2E_LOCAL_XRAY;
+delete process.env.RELAY_E2E_LOCAL_XRAY;
+const PROBE_PAIR_ID = 99;
+const subscriptionProbe = await buildSni443SubscriptionProbe(PROBE_PAIR_ID);
+if (prevLocalXray !== undefined) process.env.RELAY_E2E_LOCAL_XRAY = prevLocalXray;
+
+const PROBE_BACKEND_BASE = 49_600;
+const probeStreamRoutes = subscriptionProbe.port443.map((row, idx) => ({
+  pairId: PROBE_PAIR_ID,
+  purpose: row.purpose,
+  sni: row.sni,
+  entryPort: PROBE_BACKEND_BASE + idx,
+  upstreamName: row.upstreamName,
+}));
+const probeHighPortBackends = subscriptionProbe.highPort.map((row, idx) => ({
+  sni: row.sni,
+  listenPort: PROBE_BACKEND_BASE + 20 + idx,
+}));
+
+function shellSingleQuote(s: string): string {
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+function renderProbeBackendPrep(): string {
+  const chunks: string[] = [];
+  for (const r of probeStreamRoutes) {
+    const tag = r.purpose.replace(/[^a-z0-9]/gi, "_");
+    chunks.push(`
+openssl req -x509 -nodes -newkey rsa:2048 \\
+  -keyout "/tmp/sni443-e2e-tls/probe-${tag}-key.pem" \\
+  -out "/tmp/sni443-e2e-tls/probe-${tag}-cert.pem" -days 1 \\
+  -subj "/CN=${r.sni.replace(/"/g, "")}" 2>/dev/null
+if [ -f "/tmp/sni443-e2e-probe-${tag}.pid" ]; then
+  kill "$(cat /tmp/sni443-e2e-probe-${tag}.pid)" 2>/dev/null || true
+fi
+( while true; do
+  openssl s_server -accept 127.0.0.1:${r.entryPort} \\
+    -cert /tmp/sni443-e2e-tls/probe-${tag}-cert.pem \\
+    -key /tmp/sni443-e2e-tls/probe-${tag}-key.pem -quiet -naccept 1 </dev/null >/dev/null 2>&1 || true
+done ) >/tmp/sni443-e2e-probe-${tag}.log 2>&1 &
+echo $! > /tmp/sni443-e2e-probe-${tag}.pid
+`);
+  }
+  for (const h of probeHighPortBackends) {
+    const tag = `hp-${h.listenPort}`;
+    chunks.push(`
+openssl req -x509 -nodes -newkey rsa:2048 \\
+  -keyout "/tmp/sni443-e2e-tls/${tag}-key.pem" \\
+  -out "/tmp/sni443-e2e-tls/${tag}-cert.pem" -days 1 \\
+  -subj "/CN=${h.sni.replace(/"/g, "")}" 2>/dev/null
+if [ -f "/tmp/sni443-e2e-${tag}.pid" ]; then
+  kill "$(cat /tmp/sni443-e2e-${tag}.pid)" 2>/dev/null || true
+fi
+( while true; do
+  openssl s_server -accept 127.0.0.1:${h.listenPort} \\
+    -cert /tmp/sni443-e2e-tls/${tag}-cert.pem \\
+    -key /tmp/sni443-e2e-tls/${tag}-key.pem -quiet -naccept 1 </dev/null >/dev/null 2>&1 || true
+done ) >/tmp/sni443-e2e-${tag}.log 2>&1 &
+echo $! > /tmp/sni443-e2e-${tag}.pid
+`);
+  }
+  const waitPorts = [
+    ...probeStreamRoutes.map((r) => r.entryPort),
+    ...probeHighPortBackends.map((h) => h.listenPort),
+  ];
+  chunks.push(`
+for _port in ${waitPorts.join(" ")}; do
+  _ok=0
+  for _try in 1 2 3 4 5 6 7 8 9 10; do
+    if ss -ltn | grep -qE ":${_port}[[:space:]]"; then _ok=1; break; fi
+    sleep 0.2
+  done
+  if [ "$_ok" != "1" ]; then echo "probe backend not listening on $_port" >&2; exit 1; fi
+done
+`);
+  return chunks.join("\n");
+}
+
+function renderProbePostEnableChecks(): string {
+  const streamChecks = probeStreamRoutes
+    .map(
+      (r) => `
+grep -q ${shellSingleQuote(r.sni)} /etc/nginx/vpn-manager-sni443/stream.conf
+_sni443_tls_out=$(timeout 5 openssl s_client -servername ${shellSingleQuote(r.sni)} -connect 127.0.0.1:443 </dev/null 2>&1) || true
+echo "$_sni443_tls_out" | grep -qE 'CONNECTED|Cipher is|SSL-Session'
+sleep 1
+tail -c +$((_log_off + 1)) /var/log/nginx/vpn-manager-sni443.log 2>/dev/null | grep -q ${shellSingleQuote(`sni=${r.sni}.*backend=${r.upstreamName}`)}
+_log_off=$(wc -c < /var/log/nginx/vpn-manager-sni443.log 2>/dev/null | tr -d ' ' || echo 0)
+`,
+    )
+    .join("");
+  const highChecks = probeHighPortBackends
+    .map(
+      (h) => `
+_hp_out=$(timeout 5 openssl s_client -servername ${shellSingleQuote(h.sni)} -connect 127.0.0.1:${h.listenPort} </dev/null 2>&1) || true
+echo "$_hp_out" | grep -qE 'CONNECTED|Cipher is|SSL-Session'
+`,
+    )
+    .join("");
+  return streamChecks + highChecks;
+}
 
 const unit = spawnSync("bun", ["test", "apps/server/src/relay/sni443"], {
   cwd: ROOT,
@@ -31,10 +134,9 @@ if (!dockerfile.includes("libnginx-mod-stream")) {
 const D = process.env.DOCKER;
 const ENTRY = "relay-e2e-entry-1";
 
-const ROUTE_SNI = "vision-route.sni443-e2e.test";
-const ROUTE_UPSTREAM = "p99_vision";
-/** Must not collide with relay pair-1 vision bind on 9443 in the entry container. */
-const ROUTE_PORT = 49_592;
+const FIRST_PROBE = probeStreamRoutes[0];
+const ROUTE_SNI = FIRST_PROBE?.sni ?? "missing-probe-sni";
+const ROUTE_UPSTREAM = FIRST_PROBE?.upstreamName ?? "p99_vision";
 const SUBS_SNI = "subs.sni443-e2e.test";
 const PANEL_SNI = "panel.sni443-e2e.test";
 const SITE_SNI = "sni443-e2e.test";
@@ -98,10 +200,7 @@ for name in panel subs site default vision; do
     -out "/tmp/sni443-e2e-tls/\${name}-cert.pem" -days 1 \\
     -subj "/CN=e2e-\${name}" 2>/dev/null
 done
-openssl req -x509 -nodes -newkey rsa:2048 \\
-  -keyout /tmp/sni443-e2e-tls/route-vision-key.pem \\
-  -out /tmp/sni443-e2e-tls/route-vision-cert.pem -days 1 \\
-  -subj '/CN=${ROUTE_SNI}' 2>/dev/null
+${renderProbeBackendPrep()}
 cat > /etc/nginx/conf.d/vpn-manager-panel-e2e.conf <<'EOF'
 server {
   listen 443 ssl;
@@ -142,29 +241,6 @@ server {
   location / { return 200 'default-ok\\n'; add_header Content-Type text/plain; }
 }
 EOF
-# TLS-only vision backend (no HTTP) — route verify must use stream log + TLS, not curl.
-if [ -f /tmp/sni443-e2e-vision-s_server.pid ]; then
-  kill "$(cat /tmp/sni443-e2e-vision-s_server.pid)" 2>/dev/null || true
-fi
-( while true; do
-    openssl s_server -accept 127.0.0.1:${ROUTE_PORT} \\
-      -cert /tmp/sni443-e2e-tls/route-vision-cert.pem \\
-      -key /tmp/sni443-e2e-tls/route-vision-key.pem -quiet -naccept 1 </dev/null >/dev/null 2>&1 || true
-  done ) >/tmp/sni443-e2e-vision-s_server.log 2>&1 &
-echo $! > /tmp/sni443-e2e-vision-s_server.pid
-_sni443_s_server_ok=0
-for _try in 1 2 3 4 5 6 7 8 9 10; do
-  if ss -ltn | grep -qE ':${ROUTE_PORT}[[:space:]]'; then
-    _sni443_s_server_ok=1
-    break
-  fi
-  sleep 0.2
-done
-if [ "$_sni443_s_server_ok" != "1" ]; then
-  echo 'vision s_server not listening' >&2
-  cat /tmp/sni443-e2e-vision-s_server.log >&2 || true
-  exit 1
-fi
 nginx -t
 if pgrep -x nginx >/dev/null 2>&1; then
   nginx -s reload
@@ -181,20 +257,15 @@ ${shaSumScript()} > /tmp/sni443-pre-enable.sha
   const streamConf = renderStreamFrontConf({
     websiteSnis: [SITE_SNI, SUBS_SNI, PANEL_SNI, DEFAULT_SNI],
     httpsBackendPort: SNI443_DEFAULT_HTTPS_BACKEND_PORT,
-    routes: [
-      {
-        pairId: 99,
-        purpose: "vision",
-        sni: ROUTE_SNI,
-        entryPort: ROUTE_PORT,
-        upstreamName: ROUTE_UPSTREAM,
-      },
-    ],
+    routes: probeStreamRoutes,
   });
 
   const stamp = `e2e-${Date.now()}`;
   const websiteVerify = [SITE_SNI, SUBS_SNI, PANEL_SNI];
-  const routesForVerify = [{ sni: ROUTE_SNI, upstreamName: ROUTE_UPSTREAM }];
+  const routesForVerify = probeStreamRoutes.map((r) => ({
+    sni: r.sni,
+    upstreamName: r.upstreamName,
+  }));
 
   const enableScript = renderSni443HostApplyScript({
     streamConf,
@@ -227,12 +298,8 @@ for sni in ${SUBS_SNI} ${SITE_SNI} ${PANEL_SNI}; do
   code=$(curl -k -o /dev/null -s -w '%{http_code}' --max-time 8 --resolve "$sni:443:127.0.0.1" "https://$sni/" || echo "000")
   test "$code" = "200" || { echo "unexpected status $code for $sni" >&2; exit 1; }
 done
-grep -q '${ROUTE_SNI}' /etc/nginx/vpn-manager-sni443/stream.conf
 _log_off=$(wc -c < /var/log/nginx/vpn-manager-sni443.log 2>/dev/null | tr -d ' ' || echo 0)
-_sni443_tls_out=$(timeout 5 openssl s_client -servername '${ROUTE_SNI}' -connect 127.0.0.1:443 </dev/null 2>&1) || true
-echo "$_sni443_tls_out" | grep -qE 'CONNECTED|Cipher is|SSL-Session'
-sleep 2
-tail -c +$((_log_off + 1)) /var/log/nginx/vpn-manager-sni443.log 2>/dev/null | grep -q "sni=${ROUTE_SNI}.*backend=${ROUTE_UPSTREAM}"
+${renderProbePostEnableChecks()}
 `);
   if (postEnable.code !== 0) {
     console.error("sni443-check: post-enable layout check failed", postEnable.stderr || postEnable.stdout);

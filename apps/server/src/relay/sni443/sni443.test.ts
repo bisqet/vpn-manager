@@ -541,7 +541,7 @@ describe("subscriptions byte-identical when sni443 off", () => {
     );
     const linkBody = Buffer.from(enriched.linksB64Lines, "base64").toString("utf8");
     expect(linkBody).not.toContain(":443?");
-    expect(cloneVlessLinkToPort443("vless://u@h:9443?q=1#Name")).toContain(":443?");
+    expect(cloneVlessLinkToPort443("vless://u@h:9443?sni=alloc.test&q=1#Name", "alloc.test")).toContain(":443?");
   });
 });
 

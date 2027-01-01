@@ -12,7 +12,11 @@ import { deriveRelayStatsSecret, RELAY_STATS_PORTS } from "./relayStatsConfig";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { RU_HUB_SOCKS_PORT } from "./xrayTieredBackbone/constants";
 import { mergeSingboxOnChainObservabilityLog } from "../observability/onChainLogConfig";
-import { allocatedRealitySniOptional } from "./sni443/resolveSni";
+import {
+  allocatedRealitySniOptional,
+  legacyDirectRealitySni,
+  unionRealityServerNames,
+} from "./sni443/resolveSni";
 
 export type ExitSidecarSlot = "hy2" | "hy2b" | "tuic" | "vision" | "selfsteal" | "xrayExit";
 
@@ -388,14 +392,15 @@ export function shouldRenderVisionSidecar(
 
 export function renderVlessVisionSingboxConfig(input: {
   listenPort: number;
-  sni: string;
+  /** TLS Reality server_name(s) accepted on the inbound (legacy + optional :443 allocation). */
+  serverNames: string[];
   privateKeyB64: string;
   shortIds: string[];
   subscribers: SidecarSubscriber[];
   lockSeed?: string;
   tcpReality?: {
     listenPort: number;
-    sni: string;
+    serverNames: string[];
     privateKeyB64: string;
     shortIds: string[];
   };
@@ -418,6 +423,9 @@ export function renderVlessVisionSingboxConfig(input: {
     const lock = sidecarLockCredentials(input.lockSeed);
     users = [{ name: lock.hy2User, uuid: lock.tuicUuid, flow: "xtls-rprx-vision" }];
   }
+  const visionHandshake = input.serverNames[0] ?? "yahoo.com";
+  const visionTlsServerName =
+    input.serverNames.length > 1 ? input.serverNames : input.serverNames[0] ?? visionHandshake;
   const inbounds: Record<string, unknown>[] = [
     {
       type: "vless",
@@ -427,11 +435,11 @@ export function renderVlessVisionSingboxConfig(input: {
       users,
       tls: {
         enabled: true,
-        server_name: input.sni,
+        server_name: visionTlsServerName,
         reality: {
           enabled: true,
           handshake: {
-            server: input.sni,
+            server: visionHandshake,
             server_port: 443,
           },
           private_key: input.privateKeyB64,
@@ -441,6 +449,11 @@ export function renderVlessVisionSingboxConfig(input: {
     },
   ];
   if (input.tcpReality) {
+    const tcpHandshake = input.tcpReality.serverNames[0] ?? DEFAULT_TCP_REALITY_SNI;
+    const tcpTlsServerName =
+      input.tcpReality.serverNames.length > 1
+        ? input.tcpReality.serverNames
+        : input.tcpReality.serverNames[0] ?? tcpHandshake;
     const plainUsers = users.map((u) => ({ name: u.name, uuid: u.uuid }));
     inbounds.push({
       type: "vless",
@@ -450,11 +463,11 @@ export function renderVlessVisionSingboxConfig(input: {
       users: plainUsers,
       tls: {
         enabled: true,
-        server_name: input.tcpReality.sni,
+        server_name: tcpTlsServerName,
         reality: {
           enabled: true,
           handshake: {
-            server: input.tcpReality.sni,
+            server: tcpHandshake,
             server_port: 443,
           },
           private_key: input.tcpReality.privateKeyB64,
@@ -553,10 +566,16 @@ export function renderExitXraySidecarConfig(input: {
   const selfstealPort = exitClientPort(ctx, "selfsteal", 8443);
   const selfstealCaddyPort = ctx ? portOnSideOptional(ctx, "exit", "selfsteal_caddy") ?? 8444 : 8444;
   const xrealityPort = exitClientPort(ctx, "xreality", 2053);
-  const xhttpSni =
-    allocatedRealitySniOptional(input.config, "xreality", ctx) ?? DEFAULT_XHTTP_REALITY_SNI;
-  const selfstealSni =
-    allocatedRealitySniOptional(input.config, "selfsteal", ctx) ?? input.tlsName;
+  const xhttpLegacy = legacyDirectRealitySni(input.config, "xreality");
+  const xhttpServerNames = unionRealityServerNames(
+    xhttpLegacy,
+    allocatedRealitySniOptional(input.config, "xreality", ctx),
+  );
+  const selfstealLegacy = legacyDirectRealitySni(input.config, "selfsteal");
+  const selfstealServerNames = unionRealityServerNames(
+    selfstealLegacy,
+    allocatedRealitySniOptional(input.config, "selfsteal", ctx),
+  );
   const sniffing = {
     enabled: true,
     destOverride: ["http", "tls", "quic"],
@@ -601,7 +620,7 @@ export function renderExitXraySidecarConfig(input: {
         security: "reality",
         realitySettings: {
           dest: `127.0.0.1:${selfstealCaddyPort}`,
-          serverNames: [selfstealSni],
+          serverNames: selfstealServerNames,
           privateKey: selfsteal.privateKeyB64,
           shortIds: selfsteal.shortIds,
         },
@@ -622,8 +641,8 @@ export function renderExitXraySidecarConfig(input: {
         xhttpSettings: { path: "/assets/chunk", mode: "auto" },
         security: "reality",
         realitySettings: {
-          dest: `${xhttpSni}:443`,
-          serverNames: [xhttpSni],
+          dest: `${xhttpLegacy}:443`,
+          serverNames: xhttpServerNames,
           privateKey: xhttpRel.privateKeyB64,
           shortIds: xhttpRel.shortIds,
         },
@@ -882,13 +901,19 @@ export function renderExitSidecarAuthFiles(input: {
   if (includeVision) {
     const vision = input.secrets.panelRealityByTag!["relay-vision"]!;
     const tcpRel = input.secrets.panelRealityByTag?.["relay-tcp-reality"];
-    const visionSni =
-      allocatedRealitySniOptional(input.config, "vision", ctx) ?? DEFAULT_VISION_REALITY_SNI;
-    const tcpSni =
-      allocatedRealitySniOptional(input.config, "yahoo", ctx) ?? DEFAULT_TCP_REALITY_SNI;
+    const visionLegacy = legacyDirectRealitySni(input.config, "vision");
+    const visionServerNames = unionRealityServerNames(
+      visionLegacy,
+      allocatedRealitySniOptional(input.config, "vision", ctx),
+    );
+    const tcpLegacy = legacyDirectRealitySni(input.config, "yahoo");
+    const tcpServerNames = unionRealityServerNames(
+      tcpLegacy,
+      allocatedRealitySniOptional(input.config, "yahoo", ctx),
+    );
     out[exitSidecarConfigPath(ctx, "vision", "json")] = renderVlessVisionSingboxConfig({
       listenPort: exitClientPort(ctx, "vision", 9443),
-      sni: visionSni,
+      serverNames: visionServerNames,
       privateKeyB64: vision.privateKeyB64,
       shortIds: vision.shortIds,
       subscribers: input.subscribers,
@@ -899,7 +924,7 @@ export function renderExitSidecarAuthFiles(input: {
         tcpRel?.privateKeyB64 && tcpRel.shortIds[0]
           ? {
               listenPort: exitClientPort(ctx, "yahoo", 51468),
-              sni: tcpSni,
+              serverNames: tcpServerNames,
               privateKeyB64: tcpRel.privateKeyB64,
               shortIds: tcpRel.shortIds,
             }

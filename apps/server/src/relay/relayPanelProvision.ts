@@ -176,7 +176,7 @@ export async function provisionRelayExitPanel(input: {
       tlsName,
       material,
       clients: mergedClients,
-      realitySniHost: realitySniForKind(spec.kind),
+      realityExtraSni: realitySniForKind(spec.kind),
     });
 
     const inboundAdopt = input.config.adoption?.panelInboundAdoptions?.find((a) => a.catalogTag === spec.tag);
@@ -201,7 +201,7 @@ export async function provisionRelayExitPanel(input: {
         tlsName,
         material,
         clients: mergedForExisting,
-        realitySniHost: realitySniForKind(spec.kind),
+        realityExtraSni: realitySniForKind(spec.kind),
       });
       reconciled.streamSettings = preserveRealityPrivateKey(
         reconciled.streamSettings as string,

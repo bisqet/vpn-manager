@@ -27,8 +27,10 @@ import {
 } from "./sni443/subscriptionLinks";
 import {
   resolveSni443PurposeSnis,
+  sni443PurposeForSubscriberProfile,
   type Sni443SniResolveOpts,
 } from "./sni443/sni443PurposeSnis";
+import type { Sni443TcpProtocol } from "./sni443/constants";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { includeRelayProfileKind } from "./chainEnabledRelayProfiles";
 import {
@@ -147,9 +149,9 @@ export function enrichRelaySubscriberArtifacts(
   const uuid = normalizeVlessUuid(input.token);
   const sni443On = config.sni443?.enabled === true;
   const purposeSnis = sni443On ? resolveSni443PurposeSnis(config, sni443Resolve) : null;
-  const visionSni = purposeSnis?.vision ?? DEFAULT_VISION_REALITY_SNI;
-  const xhttpRealitySni = purposeSnis?.xreality ?? DEFAULT_XHTTP_REALITY_SNI;
-  const tcpRealitySni = purposeSnis?.yahoo ?? DEFAULT_TCP_REALITY_SNI;
+  const visionSni = DEFAULT_VISION_REALITY_SNI;
+  const xhttpRealitySni = DEFAULT_XHTTP_REALITY_SNI;
+  const tcpRealitySni = DEFAULT_TCP_REALITY_SNI;
 
   const obfs = secrets.hy2ObfsPassword?.trim();
   if (!obfs) {
@@ -163,9 +165,9 @@ export function enrichRelaySubscriberArtifacts(
   const hy2Auth = `${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}`;
   const vlessenc = secrets.exitXrayVlessencEncryption?.trim() || undefined;
   const exitXrayEnabled = !config.adoption && process.env.RELAY_E2E_LOCAL_XRAY !== "1" && config.relayE2eDockerMode !== true;
-  const selfstealSni =
-    purposeSnis?.selfsteal ??
-    (sidecarTls.verified ? sidecarTls.hy2Sni : (config.exitAddresses.tlsName ?? "relay.example"));
+  const selfstealSni = sidecarTls.verified
+    ? sidecarTls.hy2Sni
+    : (config.exitAddresses.tlsName ?? "relay.example");
   const hy2Port = clientEntryPort(config, "hy2", HY2_PORT);
   const hy2bPort = clientEntryPort(config, "hy2b", HY2B_PORT);
   const tuicPort = clientEntryPort(config, "tuic", TUIC_PORT);
@@ -180,9 +182,14 @@ export function enrichRelaySubscriberArtifacts(
   const panelXhttpPort = clientEntryPort(config, "yahoo_slitok", 42801);
 
   const lines: string[] = [];
-  const pushLine = (link: string) => {
-    if (sni443On && link.startsWith("vless://")) {
-      lines.push(cloneVlessLinkToPort443(link));
+  const sni443ForProfile = (profile: Parameters<typeof sni443PurposeForSubscriberProfile>[0]): string | undefined => {
+    if (!purposeSnis) return undefined;
+    return purposeSnis[sni443PurposeForSubscriberProfile(profile)];
+  };
+  const pushLine = (link: string, profile?: Parameters<typeof sni443PurposeForSubscriberProfile>[0]) => {
+    if (sni443On && link.startsWith("vless://") && profile) {
+      const sni443 = sni443ForProfile(profile);
+      if (sni443) lines.push(cloneVlessLinkToPort443(link, sni443));
     }
     lines.push(link);
   };
@@ -234,6 +241,7 @@ export function enrichRelaySubscriberArtifacts(
         extra: SELFSTEAL_XMUX_EXTRA,
         name: relayProfileName(config, input.displayName, "xhttpSelfsteal"),
       }),
+      "xhttpSelfsteal",
     );
   }
   if (exitXrayEnabled && xhttpRel && includeRelayProfileKind(filter, "xhttpReality")) {
@@ -251,6 +259,7 @@ export function enrichRelaySubscriberArtifacts(
         mode: "auto",
         name: relayProfileName(config, input.displayName, "xhttpReality"),
       }),
+      "xhttpReality",
     );
   }
   if (vision && includeRelayProfileKind(filter, "vision")) {
@@ -266,6 +275,7 @@ export function enrichRelaySubscriberArtifacts(
         flow: "xtls-rprx-vision",
         name: relayProfileName(config, input.displayName, "vision"),
       }),
+      "vision",
     );
   }
   if (exitXrayEnabled && tcpRel && includeRelayProfileKind(filter, "tcpReality")) {
@@ -281,6 +291,7 @@ export function enrichRelaySubscriberArtifacts(
         fingerprint: "chrome",
         name: relayProfileName(config, input.displayName, "tcpReality"),
       }),
+      "tcpReality",
     );
   }
   if (panelXhttp && includeRelayProfileKind(filter, "xhttp")) {
@@ -295,6 +306,7 @@ export function enrichRelaySubscriberArtifacts(
         network: "xhttp",
         name: relayProfileName(config, input.displayName, "xhttp"),
       }),
+      "vision",
     );
   }
 
@@ -329,6 +341,10 @@ export function enrichRelaySubscriberArtifacts(
           }
         : undefined,
     sni443Port443Variants: sni443On,
+    sni443ClashServernames:
+      sni443On && purposeSnis
+        ? { vision: purposeSnis.vision, tcpReality: purposeSnis.yahoo }
+        : undefined,
   });
 
   const xray = structuredClone(built.xray) as Record<string, unknown>;
@@ -518,17 +534,25 @@ export function enrichRelaySubscriberArtifacts(
     });
   }
 
-  if (sni443On && outbounds) {
+  const xrayTagSni443: Record<string, Sni443TcpProtocol | undefined> = {
+    vision: "vision",
+    "xhttp-reality": "xreality",
+    "tcp-reality": "yahoo",
+    "xhttp-selfsteal": "selfsteal",
+  };
+  if (sni443On && purposeSnis && outbounds) {
     for (const tag of ["vision", "xhttp-reality", "tcp-reality", "xhttp-selfsteal"] as const) {
       const ob = outbounds.find((o) => o.tag === tag);
-      if (ob) insertXrayBeforeDirect(duplicateXrayOutboundFor443(ob));
+      const purpose = xrayTagSni443[tag];
+      if (ob && purpose) insertXrayBeforeDirect(duplicateXrayOutboundFor443(ob, purposeSnis[purpose]));
     }
     const singOutbounds = singbox.outbounds as Record<string, unknown>[] | undefined;
     if (singOutbounds) {
       for (const tag of ["vision", "tcp-reality"] as const) {
         const ob = singOutbounds.find((o) => o.tag === tag);
-        if (ob) {
-          const dup = duplicateSingboxOutboundFor443(ob);
+        const purpose = xrayTagSni443[tag];
+        if (ob && purpose) {
+          const dup = duplicateSingboxOutboundFor443(ob, purposeSnis[purpose]);
           const di = singOutbounds.findIndex((o) => o.tag === "direct");
           if (di >= 0) singOutbounds.splice(di, 0, dup);
           else singOutbounds.push(dup);
