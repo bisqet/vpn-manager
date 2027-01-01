@@ -99,8 +99,7 @@ case "$unit" in
   test-selfsteal-caddy.service)
     restart_caddy_cfg /opt/vpn-manager/test-selfsteal/Caddyfile
     ;;
-  vpn-relay-p*-entry.service|vpn-relay.service)
-  vpn-fast-p*-entry.service)
+  vpn-relay-p*-entry.service|vpn-relay.service|vpn-fast-p*-entry.service)
     /docker/e2e-relay-activate.sh entry
     ;;
   vpn-relay-p*-exit.service|vpn-fast-p*-exit.service)
