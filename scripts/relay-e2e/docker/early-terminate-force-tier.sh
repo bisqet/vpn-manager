@@ -28,9 +28,34 @@ else
   export XRAY_API_SERVER="${XRAY_API_SERVER:-127.0.0.1:10085}"
 fi
 
-printf '%s\n' "$TIER" > "${ETC_DIR}/backbone.active-tier"
-python3 - "$TIER" <<'PY'
-import os
+if [ "${RELAY_E2E_DOCKER:-}" = "1" ]; then
+  python3 - "$TIER" <<'PY'
+import sys
+
+sys.path.insert(0, "/usr/local/lib/vpn-backbone")
+import watchdog  # noqa: E402
+
+tier = sys.argv[1]
+doc = watchdog.load_ladder()
+watchdog.write_active_routing_file(tier, doc)
+watchdog.write_active_tier(tier)
+st = watchdog.load_state()
+st["active_tier"] = tier
+watchdog.save_state(st)
+print(f"hot_swap_ok:{tier}:docker-file-restart")
+PY
+  pkill -f "xray run -c ${ETC_DIR}/backbone.json" 2>/dev/null || true
+  sleep 1
+  if [ -f "${ETC_DIR}/backbone-active-routing.json" ]; then
+    xray run -c "${ETC_DIR}/backbone.json" -c "${ETC_DIR}/backbone-active-routing.json" \
+      >>/tmp/entry-xray-backbone.log 2>&1 &
+  else
+    xray run -c "${ETC_DIR}/backbone.json" >>/tmp/entry-xray-backbone.log 2>&1 &
+  fi
+  echo "docker_restarted_backbone_xray pid=$!"
+else
+  printf '%s\n' "$TIER" > "${ETC_DIR}/backbone.active-tier"
+  python3 - "$TIER" <<'PY'
 import sys
 
 sys.path.insert(0, "/usr/local/lib/vpn-backbone")
@@ -41,15 +66,4 @@ doc = watchdog.load_ladder()
 method = watchdog.hot_swap_tier(tier, doc, "relay_e2e_force_tier")
 print(f"hot_swap_ok:{tier}:{method}")
 PY
-
-if [ "${RELAY_E2E_DOCKER:-}" = "1" ] && [ -f "${ETC_DIR}/backbone.json" ]; then
-  if ! pgrep -f "xray run -c ${ETC_DIR}/backbone.json" >/dev/null 2>&1; then
-    if [ -f "${ETC_DIR}/backbone-active-routing.json" ]; then
-      xray run -c "${ETC_DIR}/backbone.json" -c "${ETC_DIR}/backbone-active-routing.json" \
-        >>/tmp/entry-xray-backbone.log 2>&1 &
-    else
-      xray run -c "${ETC_DIR}/backbone.json" >>/tmp/entry-xray-backbone.log 2>&1 &
-    fi
-    echo "docker_restarted_backbone_xray pid=$!"
-  fi
 fi
