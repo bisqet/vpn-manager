@@ -438,7 +438,7 @@ ${websitePostChecks(input.websiteSnisForVerify)}
     ? `
 _sni443_assert_stream_holds_443() {
   printf '%s\\n' "$NGINX_T_DUMP" | grep -A500 'vpn-manager sni443 stream front' | grep -qE 'listen[[:space:]]+(\\[::\\]:)?443[[:space:];]' || verify_fail "stream front missing listen :443 in nginx -T"
-  ss -ltnp 'sport = :443' 2>/dev/null | grep -q nginx || verify_fail "nginx not listening on tcp :443 (stream front)"
+  ss -ltn 2>/dev/null | grep -qE ':443[[:space:]]|\\[::\\]:443[[:space:]]' || verify_fail "nginx not listening on tcp :443 (stream front)"
 }
 _sni443_assert_stream_holds_443
 `
@@ -480,29 +480,50 @@ _sni443_nginx_pid_snapshot() {
 }
 _sni443_log_post_cycle_ss() {
   echo "-- sni443 post-cycle ss :443 --" >&2
-  ss -ltnp 'sport = :443' 2>&1 >&2 || true
+  ss -ltn 2>&1 | grep -E ':443|\\[::\\]:443' >&2 || true
   ps aux 2>/dev/null | grep '[n]ginx' >&2 || true
 }
 _sni443_nginx_reload() {
   SNI443_NGINX_RELOAD_COUNT=$((SNI443_NGINX_RELOAD_COUNT + 1))
   SNI443_NGINX_PIDS_BEFORE_RELOAD="$(_sni443_nginx_pid_snapshot)"
-  SNI443_RELOAD_VIA="nginx -s reload"
+  SNI443_RELOAD_VIA="kill -HUP master"
+  : > /tmp/sni443-nginx-reload.err 2>/dev/null || true
   if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet nginx 2>/dev/null; then
     SNI443_RELOAD_VIA="systemctl reload nginx"
     if ! systemctl reload nginx 2>/tmp/sni443-nginx-reload.err; then
-      SNI443_RELOAD_VIA="systemctl reload failed; nginx -s reload"
-      nginx -s reload 2>>/tmp/sni443-nginx-reload.err || SNI443_RELOAD_VIA="nginx -s reload failed"
+      SNI443_RELOAD_VIA="systemctl reload failed; kill -HUP master"
     fi
-  elif _sni443_nginx_master_pid >/dev/null 2>&1; then
-    nginx -s reload 2>/tmp/sni443-nginx-reload.err || SNI443_RELOAD_VIA="nginx -s reload failed"
-  elif ! pgrep -x nginx >/dev/null 2>&1; then
-    SNI443_RELOAD_VIA="nginx start (no master)"
-    nginx 2>/tmp/sni443-nginx-start.err || SNI443_RELOAD_VIA="nginx start failed"
-  else
-    nginx -s reload 2>/tmp/sni443-nginx-reload.err || SNI443_RELOAD_VIA="nginx -s reload failed"
   fi
+  case "\${SNI443_RELOAD_VIA}" in
+    systemctl\ reload\ nginx) ;;
+    *)
+      _mp=$(_sni443_nginx_master_pid 2>/dev/null || true)
+      if [ -n "$_mp" ] && kill -0 "$_mp" 2>/dev/null; then
+        SNI443_RELOAD_VIA="kill -HUP $_mp"
+        if ! kill -HUP "$_mp" 2>>/tmp/sni443-nginx-reload.err; then
+          SNI443_RELOAD_VIA="kill -HUP failed; nginx -s reload"
+          nginx -s reload -c /etc/nginx/nginx.conf 2>>/tmp/sni443-nginx-reload.err || SNI443_RELOAD_VIA="nginx -s reload failed"
+        fi
+      elif ! pgrep -x nginx >/dev/null 2>&1; then
+        SNI443_RELOAD_VIA="nginx start (no master)"
+        nginx -c /etc/nginx/nginx.conf 2>/tmp/sni443-nginx-start.err || SNI443_RELOAD_VIA="nginx start failed"
+      else
+        SNI443_RELOAD_VIA="nginx -s reload"
+        nginx -s reload -c /etc/nginx/nginx.conf 2>>/tmp/sni443-nginx-reload.err || SNI443_RELOAD_VIA="nginx -s reload failed"
+      fi
+      ;;
+  esac
   SNI443_NGINX_PIDS_AFTER_RELOAD="$(_sni443_nginx_pid_snapshot)"
   _sni443_log_post_cycle_ss
+}
+_sni443_wait_tcp_443() {
+  for _sni443_wait_443 in $(seq 1 25); do
+    if ss -ltn 2>/dev/null | grep -qE ':443[[:space:]]|\\[::\\]:443[[:space:]]'; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  return 1
 }
 _sni443_nginx_restart() {
   SNI443_NGINX_RESTART_COUNT=$((SNI443_NGINX_RESTART_COUNT + 1))
@@ -659,6 +680,9 @@ else
   _sni443_nginx_reload
 fi
 _sni443_assert_nginx_cycle_ok
+if [ "${input.disableFront ? "1" : "0"}" = "0" ]; then
+  _sni443_wait_tcp_443 || verify_fail "no tcp :443 listener after reload (ss -ltn)"
+fi
 if [ "${input.disableFront ? "1" : "0"}" = "0" ]; then
   if [ -f "$STREAM_LOG" ]; then
     chown www-data:adm "$STREAM_LOG" 2>/dev/null || true
