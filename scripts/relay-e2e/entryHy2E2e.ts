@@ -26,34 +26,29 @@ async function dockerExec(
   return { code, stdout, stderr };
 }
 
+async function parseEntryHy2SidecarTarget(hy2ConfigPath: string): Promise<EntryHy2E2eTarget> {
+  const yaml = await dockerExec(ENTRY_CONTAINER, `cat '${hy2ConfigPath.replace(/'/g, "'\\''")}'`);
+  const listenMatch = yaml.stdout.match(/^listen:\s*(?::|0\.0\.0\.0:)(\d+)/m);
+  const obfsMatch = yaml.stdout.match(/obfs:[\s\S]*?password:\s*(\S+)/m);
+  if (!listenMatch?.[1]) throw new Error("early_terminate: could not parse entry hy2 listen port");
+  if (!obfsMatch?.[1]) throw new Error("early_terminate: could not parse entry hy2 obfs password");
+  const udpPort = listenMatch[1];
+  return {
+    earlyTerminate: true,
+    server: `172.30.0.10:${udpPort}`,
+    obfs: obfsMatch[1],
+    udpPort,
+  };
+}
+
 export async function resolveEntryHy2E2eTarget(): Promise<EntryHy2E2eTarget> {
-  const state = await dockerExec(
+  const hy2Path = await dockerExec(
     ENTRY_CONTAINER,
-    `find /opt/vpn-manager/sidecars -path '*/entry/state.json' 2>/dev/null | head -1`,
+    `find /opt/vpn-manager/sidecars -path '*/entry/hy2/config.yaml' 2>/dev/null | head -1`,
   );
-  const statePath = state.stdout.trim();
-  if (statePath && state.code === 0) {
-    const body = await dockerExec(ENTRY_CONTAINER, `cat '${statePath.replace(/'/g, "'\\''")}'`);
-    if (body.stdout.includes("early_terminate")) {
-      const hy2Path = await dockerExec(
-        ENTRY_CONTAINER,
-        `find /opt/vpn-manager/sidecars -path '*/entry/hy2/config.yaml' 2>/dev/null | head -1`,
-      );
-      const path = hy2Path.stdout.trim();
-      if (!path) throw new Error("early_terminate: missing entry hy2 config.yaml");
-      const yaml = await dockerExec(ENTRY_CONTAINER, `cat '${path.replace(/'/g, "'\\''")}'`);
-      const listenMatch = yaml.stdout.match(/^listen:\s*:(\d+)/m);
-      const obfsMatch = yaml.stdout.match(/obfs:[\s\S]*?password:\s*(\S+)/m);
-      if (!listenMatch?.[1]) throw new Error("early_terminate: could not parse entry hy2 listen port");
-      if (!obfsMatch?.[1]) throw new Error("early_terminate: could not parse entry hy2 obfs password");
-      const udpPort = listenMatch[1];
-      return {
-        earlyTerminate: true,
-        server: `172.30.0.10:${udpPort}`,
-        obfs: obfsMatch[1],
-        udpPort,
-      };
-    }
+  const path = hy2Path.stdout.trim();
+  if (path) {
+    return parseEntryHy2SidecarTarget(path);
   }
 
   const obfs = await dockerExec(

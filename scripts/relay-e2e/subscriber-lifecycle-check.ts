@@ -11,6 +11,7 @@ import {
   resolveEntryHy2E2eTarget,
   waitForEntryHy2Udp,
 } from "./entryHy2E2e";
+import { reapplyHarnessEarlyTerminate } from "./reapplyHarnessEarlyTerminate";
 
 const ROOT = join(import.meta.dir, "../..");
 const statePath = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
@@ -48,6 +49,12 @@ async function main() {
     }
     return { res, json, text };
   }
+
+  await reapplyHarnessEarlyTerminate({
+    pairId: state.pairId,
+    apiBase: base,
+    cookie,
+  });
 
   const hy2Target = await resolveEntryHy2E2eTarget();
   await dockerExec("/docker/e2e-relay-activate.sh exit");

@@ -70,7 +70,7 @@ mark_stub_http
 
 echo "== hysteria2 client auth (must handshake) =="
 RELAY_E2E_EARLY=0
-if $D exec "$ENTRY" bash -lc 'grep -l early_terminate /opt/vpn-manager/sidecars/*/entry/state.json 2>/dev/null | head -1 | grep -q .'; then
+if $D exec "$ENTRY" bash -lc 'find /opt/vpn-manager/sidecars -path "*/entry/hy2/config.yaml" 2>/dev/null | head -1 | grep -q .'; then
   RELAY_E2E_EARLY=1
 fi
 
