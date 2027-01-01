@@ -61,7 +61,7 @@ import {
   writeAdoptedUnitRuntimeStampsOnHost,
   type UnitRuntimeStampDecision,
 } from "./relayUnitRuntimeApply";
-import { buildRelayRenderContext, subsSyncScriptPath } from "./relayRenderContext";
+import { buildRelayRenderContext, sidecarReloadScriptPath, subsSyncScriptPath } from "./relayRenderContext";
 import { withRelayPairMutationLock } from "./relayPairMutationLock";
 import { isRelayPairStopped } from "./relayPairStopGuards";
 import { activeCdnFallback } from "./cdnFallback/schema";
@@ -723,6 +723,11 @@ async function applyRelayPairInner(
     if (exitDesired[`${RELAY_ETC_DIR}/rathole-client.${backboneActive}.toml`] !== undefined) {
       exitChangedSet.add(`${RELAY_ETC_DIR}/rathole-client.toml`);
     }
+  }
+  if (renderCtx) {
+    const reloadScriptPath = sidecarReloadScriptPath(renderCtx);
+    delete exitChanged[reloadScriptPath];
+    exitChangedSet.delete(reloadScriptPath);
   }
 
   const exitStackOrchestrationDrift =
@@ -1814,19 +1819,6 @@ ss -ulnp 2>/dev/null | grep -qE ':25443\\s'
   ) {
     return { backupStamp: null, noop: true, unitRuntime: unitRuntimeDecisions, sni443Degraded };
   }
-  if (dockerE2e && !subscriberApply && !opts.force && onlyBenignUnitRuntime && hadMaterialFileWork) {
-    console.error(
-      "relay-apply-docker-settle-drift",
-      JSON.stringify({
-        relayPairId: opts.relayPairId,
-        entryChanged: Object.keys(entryChanged),
-        exitChanged: Object.keys(exitChanged),
-        cdnNginxRemovalDrift,
-        exitStackOrchestrationDrift,
-      }),
-    );
-  }
-
   recordRelayBackupRows(opts.db, opts.relayPairId, stamp, {
     entry: Object.keys(entryChanged).length > 0,
     exit: Object.keys(exitChanged).length > 0,
