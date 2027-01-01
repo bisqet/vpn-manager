@@ -18,8 +18,28 @@ import { backboneLayout } from "./relayBackboneLayout";
 import { RELAY_ETC_DIR } from "./defaults";
 import { tieredIsolatedSkipsRuexit } from "./isolatedRelay";
 import { relayXrayBinFor } from "./relayXrayBinary";
+import { WATCHDOG_SCRIPT_PATH } from "./xrayTieredBackbone/constants";
 
 const SYSTEMD_DIR = "/etc/systemd/system";
+const LEGACY_BACKBONE_WATCHDOG_SHELL = "/usr/local/sbin/vpn-backbone-watchdog.sh";
+
+export function runtimePathsPresentOnHost(
+  paths: readonly string[],
+  digestByPath: Record<string, string | null>,
+): string[] {
+  return paths.filter((p) => digestByPath[p] != null);
+}
+
+/** Bootstrap adoption only needs the unit file on disk; optional inputs may be absent on tiered isolated entry. */
+export function canBootstrapUnitRuntimeStamp(
+  paths: readonly string[],
+  digestByPath: Record<string, string | null>,
+): boolean {
+  const unitFile = paths.find(
+    (p) => p.startsWith(`${SYSTEMD_DIR}/`) && (p.endsWith(".service") || p.endsWith(".timer")),
+  );
+  return unitFile != null && digestByPath[unitFile] != null;
+}
 
 /** de-144 / Pair-1 CDN: never restart via relay apply phase orchestration. */
 export const RELAY_PROTECTED_SYSTEMD_UNITS = new Set([
@@ -348,7 +368,10 @@ export function runtimeInputPathsForRelayBackboneUnit(
       paths.push(layout.udpBridgePath, xrayBin);
     }
     if (unit === layout.backboneWatchdogUnit || unit === sd.backboneWatchdog) {
-      paths.push(layout.ladderPath, "/usr/local/lib/vpn-backbone/watchdog.py", "/usr/local/sbin/vpn-backbone-watchdog.sh");
+      paths.push(layout.ladderPath, WATCHDOG_SCRIPT_PATH);
+      if (unit === "vpn-backbone-watchdog.service") {
+        paths.push(LEGACY_BACKBONE_WATCHDOG_SHELL);
+      }
     }
   } else {
     const sd = renderCtx.exit.systemd;
@@ -700,9 +723,8 @@ export function planExitSidecarUnitReloads(opts: {
           (opts.changedPaths!.has(sidecarInstallScriptPathForContext(opts.renderCtx)) &&
             (slot === "hy2" || slot === "hy2b" || slot === "selfsteal"))),
     );
-    const missingMaterial = inputPaths.some((p) => opts.digestByPath[p] == null);
     const bootstrap =
-      remote === null && !touched && !opts.force && !missingMaterial
+      remote === null && !touched && !opts.force && canBootstrapUnitRuntimeStamp(inputPaths, opts.digestByPath)
         ? (opts.bootstrapByUnit?.[unit]?.action ?? null)
         : null;
     const action = classifyUnitRuntimeStampAction({
@@ -762,9 +784,11 @@ export async function planExitSidecarUnitReloadsFromRemote(opts: {
         pathKeys,
       );
       const touched = Boolean(opts.changedPaths?.size && inputPaths.some((p) => opts.changedPaths!.has(p)));
-      const missingMaterial = inputPaths.some((p) => digestByPath[p] == null);
-      if (remote === null && !touched && !missingMaterial) {
-        return { unit, paths: inputPaths };
+      if (remote === null && !touched && canBootstrapUnitRuntimeStamp(inputPaths, digestByPath)) {
+        return {
+          unit,
+          paths: runtimePathsPresentOnHost(inputPaths, digestByPath),
+        };
       }
       return null;
     })
@@ -939,9 +963,8 @@ export async function filterRestartUnitsByRemoteRuntimeStamp(opts: {
     const stampPath = unitRuntimeStampPath(opts.renderCtx, unit);
     const remote = remoteStamps[stampPath] ?? null;
     const touched = paths.some((p) => opts.changedPaths.has(p));
-    const missingMaterial = paths.some((p) => digestByPath[p] == null);
-    if (remote === null && !touched && !opts.force && !missingMaterial) {
-      bootstrapCandidates.push({ unit, paths });
+    if (remote === null && !touched && !opts.force && canBootstrapUnitRuntimeStamp(paths, digestByPath)) {
+      bootstrapCandidates.push({ unit, paths: runtimePathsPresentOnHost(paths, digestByPath) });
     }
   }
   const bootstrapByUnit = await readRemoteUnitRuntimeBootstrapDecisions(
@@ -958,9 +981,8 @@ export async function filterRestartUnitsByRemoteRuntimeStamp(opts: {
     const stampPath = unitRuntimeStampPath(opts.renderCtx, unit);
     const remote = remoteStamps[stampPath] ?? null;
     const touched = paths.some((p) => opts.changedPaths.has(p));
-    const missingMaterial = paths.some((p) => digestByPath[p] == null);
     const bootstrap =
-      remote === null && !touched && !opts.force && !missingMaterial
+      remote === null && !touched && !opts.force && canBootstrapUnitRuntimeStamp(paths, digestByPath)
         ? (bootstrapByUnit[unit]?.action ?? null)
         : null;
     const action = classifyUnitRuntimeStampAction({

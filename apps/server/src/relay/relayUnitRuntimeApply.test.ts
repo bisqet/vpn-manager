@@ -21,9 +21,11 @@ import {
   runtimeInputPathsForExitSidecarUnit,
   runtimeInputPathsForLegacyExitSidecarUnit,
   runtimeInputPathsForRelayBackboneUnit,
+  canBootstrapUnitRuntimeStamp,
   systemdUnitFromUnitFilePath,
   unitRuntimeStampPath,
 } from "./relayUnitRuntimeApply";
+import { WATCHDOG_SCRIPT_PATH } from "./xrayTieredBackbone/constants";
 import { backboneLayout } from "./relayBackboneLayout";
 import {
   entryRestartUnitsForChangedPaths,
@@ -156,6 +158,35 @@ describe("relayUnitRuntimeApply", () => {
     const paths = runtimeInputPathsForRelayBackboneUnit("exit", layout.xrayExitUnit, ctx, [unrelated], config);
     expect(paths).not.toContain(unrelated);
     expect(paths).toContain(layout.xrayExitConfigPath);
+  });
+
+  test("tiered isolated entry watchdog fingerprint omits legacy shell path", () => {
+    const { ctx, config } = isolatedCtx();
+    const layout = backboneLayout(ctx);
+    const paths = runtimeInputPathsForRelayBackboneUnit(
+      "entry",
+      layout.backboneWatchdogUnit,
+      ctx,
+      [],
+      config,
+    );
+    expect(paths).toContain(WATCHDOG_SCRIPT_PATH);
+    expect(paths).not.toContain("/usr/local/sbin/vpn-backbone-watchdog.sh");
+  });
+
+  test("canBootstrapUnitRuntimeStamp allows adopt when optional inputs are absent", () => {
+    const { ctx, config } = isolatedCtx();
+    const layout = backboneLayout(ctx);
+    const paths = runtimeInputPathsForRelayBackboneUnit(
+      "entry",
+      layout.backboneWatchdogUnit,
+      ctx,
+      [],
+      config,
+    );
+    const unitFile = `/etc/systemd/system/${layout.backboneWatchdogUnit}`;
+    const digestByPath: Record<string, string | null> = { [unitFile]: sha256Hex("unit") };
+    expect(canBootstrapUnitRuntimeStamp(paths, digestByPath)).toBe(true);
   });
 
   test("protected CDN units are excluded from managed runtime stamp filtering", () => {
