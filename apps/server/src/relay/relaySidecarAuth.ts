@@ -383,6 +383,10 @@ export function renderHy2ServerYaml(input: {
   const aclInline = (entryMode ? routingAcl : [...routingAcl, ...defaultAcl])
     .map((line) => `    - ${line}`)
     .join("\n");
+  const entryChainOnly =
+    entryMode &&
+    input.chainSocksPort != null &&
+    input.entryRouting?.defaultAction !== "direct";
   const sniffBlock =
     entryMode || exitRoutingActive(input.exitRouting)
     ? `sniff:
@@ -410,8 +414,9 @@ ${entryMode && input.chainSocksPort != null
     type: socks5
     socks5:
       addr: 127.0.0.1:${input.chainSocksPort}
-  - name: direct
+${entryChainOnly ? "" : `  - name: direct
     type: direct
+`}
 `
     : `  - name: ruexit
     type: socks5
