@@ -245,7 +245,11 @@ done
 echo "legacy tier2 nginx vhost not found" >&2
 exit 1
 `;
-    const res = await execSshWithMgmtTunnelFallback(opts.sshExec, target, { remoteScript: script, timeoutMs: 120_000 });
+    const res = await execSshWithMgmtTunnelFallback(opts.sshExec, target, {
+      remoteScript: script,
+      timeoutMs: 120_000,
+      stdoutLimit: 0,
+    });
     if (res.code !== 0 || !res.stdout?.trim()) {
       throw new Error(`legacy tier2 nginx vhost not found on exit host (checked: ${paths.join(", ")})`);
     }

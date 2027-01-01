@@ -29,6 +29,7 @@ import {
   parseExitPortProbeStdout,
   parseSsListeningSockets,
   reconcileBusyPorts,
+  SS_LISTEN_PROBE_SCRIPT,
 } from "./portProbe";
 import { DEFAULT_RATHOLE_SERVICES } from "./defaults";
 import type { RelayPairConfig } from "./types";
@@ -109,8 +110,7 @@ if [ -f ${tier2Conf} ]; then
 fi
 `
     : "";
-  return `set -euo pipefail
-ss -H -tulnp 2>/dev/null || ss -H -tuln 2>/dev/null || true
+  return `${SS_LISTEN_PROBE_SCRIPT}
 ${ownershipBlock}`;
 }
 

@@ -66,7 +66,7 @@ import {
 } from "./scopedCleanup";
 import { backboneNamespace, pairNamespace } from "../isolation";
 import type { SshExecFn } from "../../vpn/sshExec";
-import { parseSsListeningPorts } from "../portProbe";
+import { parseSsListeningPorts, SS_LISTEN_PROBE_SCRIPT } from "../portProbe";
 import {
   buildProfileSshTarget,
   execSshWithMgmtTunnelFallback,
@@ -148,6 +148,8 @@ function buildTier2HandoverHostContext(opts: {
     resolvedConfigPath: opts.resolvedConfigPath,
   };
 }
+
+const CONVERSION_SSH_READ: { stdoutLimit: 0 } = { stdoutLimit: 0 };
 
 export type ConversionRow = {
   id: number;
@@ -232,8 +234,14 @@ async function probeBusyPorts(
     });
     const paths = resolveIsolatedPaths(row.id, side, bbNs);
     const script =
-      side === "exit" ? renderExitPortProbeScript(paths, false) : "set -euo pipefail\nss -H -tulnp 2>/dev/null || ss -H -tuln 2>/dev/null || true\n";
-    const res = await execSshWithMgmtTunnelFallback(sshExec, target, { remoteScript: script, timeoutMs: 120_000 });
+      side === "exit"
+        ? renderExitPortProbeScript(paths, false)
+        : SS_LISTEN_PROBE_SCRIPT;
+    const res = await execSshWithMgmtTunnelFallback(sshExec, target, {
+      remoteScript: script,
+      timeoutMs: 120_000,
+      ...CONVERSION_SSH_READ,
+    });
     const stdout = res.stdout ?? "";
     const fromSs = parseSsListeningPorts(stdout);
     return new Set([...base, ...fromSs]);
@@ -300,6 +308,7 @@ export async function buildConversionDryRun(opts: {
     relayPairId: opts.row.id,
     config: renderConfig,
     secrets,
+    persistSubscriberArtifacts: false,
   });
   secrets = rendered.secrets;
   const { entryDesired: entryFiles, exitDesired: exitFiles, renderCtx, pairIds } = rendered;
