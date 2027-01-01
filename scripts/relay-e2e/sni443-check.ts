@@ -110,7 +110,7 @@ function renderProbePostEnableChecks(): string {
         '_log_off=$(wc -c < /var/log/nginx/vpn-manager-sni443.log 2>/dev/null | tr -d \' \' || echo 0)',
       ].join("\n"),
     )
-    .join("");
+    .join("\n");
   const highChecks = probeHighPortBackends
     .map(
       (h) => `
@@ -119,7 +119,7 @@ echo "$_hp_out" | grep -qE 'CONNECTED|Cipher is|SSL-Session'
 `,
     )
     .join("");
-  return streamChecks + highChecks;
+  return [streamChecks, highChecks].filter(Boolean).join("\n");
 }
 
 const unit = spawnSync("bun", ["test", "apps/server/src/relay/sni443"], {
