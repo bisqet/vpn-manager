@@ -171,7 +171,8 @@ if (process.env.RELAY_E2E_LOCAL_XRAY === "1") {
   if (hadBackbone !== "yes") {
     throw new Error("early_terminate: no entry backbone xray for fail-closed test");
   }
-  sh(`${docker} exec ${entry} sh -c 'pkill -x xray 2>/dev/null; true'`);
+  // Stop backbone and entry terminators so use_chain cannot egress (docker has no systemd tier-down hook).
+  sh(`${docker} exec ${entry} sh -c 'pkill -x xray 2>/dev/null; pkill -f "hysteria server" 2>/dev/null; true'`);
   try {
     sh(
       `${docker} exec ${exitC} env HY2_SERVER='${hy2Server}' HY2_AUTH='${`${hy2Creds.user}:${hy2Creds.pass}`.replace(/'/g, "'\\''")}' HY2_OBFS='${hy2Obfs}' bash /docker/hy2-proof-expect-fail.sh`,
