@@ -74,6 +74,10 @@ for name in panel subs site default vision; do
     -out "/tmp/sni443-e2e-tls/\${name}-cert.pem" -days 1 \\
     -subj "/CN=e2e-\${name}" 2>/dev/null
 done
+openssl req -x509 -nodes -newkey rsa:2048 \\
+  -keyout /tmp/sni443-e2e-tls/route-vision-key.pem \\
+  -out /tmp/sni443-e2e-tls/route-vision-cert.pem -days 1 \\
+  -subj '/CN=${ROUTE_SNI}' 2>/dev/null
 cat > /etc/nginx/conf.d/vpn-manager-panel-e2e.conf <<'EOF'
 server {
   listen 443 ssl;
@@ -118,8 +122,8 @@ cat > /etc/nginx/conf.d/vpn-manager-sni443-e2e-vision-mock.conf <<'EOF'
 server {
   listen ${ROUTE_PORT} ssl;
   listen [::]:${ROUTE_PORT} ssl;
-  ssl_certificate /tmp/sni443-e2e-tls/vision-cert.pem;
-  ssl_certificate_key /tmp/sni443-e2e-tls/vision-key.pem;
+  ssl_certificate /tmp/sni443-e2e-tls/route-vision-cert.pem;
+  ssl_certificate_key /tmp/sni443-e2e-tls/route-vision-key.pem;
   location / { return 200 'vision-route\\n'; add_header Content-Type text/plain; }
 }
 EOF
