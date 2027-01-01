@@ -418,6 +418,29 @@ describe("xray tiered backbone", () => {
     expect(tuic.zero_rtt_handshake).toBe(true);
   });
 
+  test("docker e2e can opt into tiered backbone when ports are allocated", () => {
+    const prev = process.env.RELAY_E2E_XRAY_TIERED_BACKBONE;
+    process.env.RELAY_E2E_XRAY_TIERED_BACKBONE = "1";
+    try {
+      const config = withDefaultRelayConfig({
+        name: "e2e",
+        entryAddresses: { ipv4: ENTRY_IP },
+        exitAddresses: { ipv4: EXIT_IP },
+        relayE2eDockerMode: true,
+        allocatedPorts: {
+          backboneLinkKey: "bb-e2e",
+          shareBackbone: true,
+          entry: { hy2: { port: 30_001, protocol: "udp", bindScope: "public", purpose: "hy2" } },
+          exit: { hy2: { port: 30_001, protocol: "udp", bindScope: "public", purpose: "hy2" } },
+        },
+      });
+      expect(usesXrayTieredBackbone(config)).toBe(true);
+    } finally {
+      if (prev === undefined) delete process.env.RELAY_E2E_XRAY_TIERED_BACKBONE;
+      else process.env.RELAY_E2E_XRAY_TIERED_BACKBONE = prev;
+    }
+  });
+
   test("backward compatibility: adopted pairs keep rathole bundle", async () => {
     const config = withDefaultRelayConfig({
       name: "legacy",

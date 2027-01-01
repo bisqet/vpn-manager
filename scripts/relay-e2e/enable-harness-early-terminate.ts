@@ -31,6 +31,7 @@ function loadServerDotenv() {
 async function main() {
   loadServerDotenv();
   process.env.RELAY_E2E_LOCAL_XRAY = "1";
+  process.env.RELAY_E2E_XRAY_TIERED_BACKBONE = "1";
   process.env.VPN_SSH_ENABLED = "1";
   const state = JSON.parse(readFileSync(statePath, "utf8")) as { pairId: number };
   const cookie = readFileSync(join(ROOT, "scripts/relay-e2e/.tmp/e2e-cookie.txt"), "utf8").trim();
