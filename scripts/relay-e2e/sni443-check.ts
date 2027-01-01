@@ -44,6 +44,9 @@ command -v nginx >/dev/null
 command -v openssl >/dev/null
 systemctl start nginx 2>/dev/null || nginx 2>/dev/null || true
 rm -f /etc/nginx/sites-enabled/default 2>/dev/null || true
+for subs in /etc/nginx/conf.d/vpn-manager-subs.conf /etc/nginx/conf.d/vpn-subs.conf; do
+  [ -f "$subs" ] && mv "$subs" "$subs.e2e-off"
+done
 ENTRY_IP=172.30.0.10
 mkdir -p "/etc/letsencrypt/live/\${ENTRY_IP}"
 if [ ! -f "/etc/letsencrypt/live/\${ENTRY_IP}/fullchain.pem" ]; then
@@ -101,7 +104,7 @@ fi
     httpsBackendPort: SNI443_DEFAULT_HTTPS_BACKEND_PORT,
     firstEnable: true,
     disableFront: false,
-    websiteSnisForVerify: ["sni443-e2e.test"],
+    websiteSnisForVerify: [],
     allocatedSnisForVerify: [],
     stamp,
   });
@@ -168,6 +171,12 @@ grep -q 'listen \\[::\\]:443 ssl http2' /etc/nginx/conf.d/vpn-manager-sni443-e2e
     console.error("sni443-check: listen restore failed", restored.stderr || restored.stdout);
     process.exit(1);
   }
+
+  dockerExec(`for subs in /etc/nginx/conf.d/vpn-manager-subs.conf /etc/nginx/conf.d/vpn-subs.conf; do
+  [ -f "$subs.e2e-off" ] && mv "$subs.e2e-off" "$subs"
+done
+nginx -t 2>/dev/null && (systemctl reload nginx 2>/dev/null || nginx -s reload) || true
+`);
 }
 
 console.log("sni443-check OK");

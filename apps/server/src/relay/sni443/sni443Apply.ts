@@ -63,7 +63,8 @@ export function renderSni443HostApplyScript(input: {
     .map((sni) => {
       const sniQ = q(sni);
       return `code=$(curl -k -o /dev/null -s -w '%{http_code}' --max-time 8 --resolve ${sniQ}:443:127.0.0.1 "https://${sniQ}/" 2>/dev/null || echo "000")
-BASELINE_WEBSITE="\${BASELINE_WEBSITE}${sni}=\${code}\\n"`;
+BASELINE_WEBSITE="\${BASELINE_WEBSITE}${sni}=\${code}
+"`;
     })
     .join("\n");
 
@@ -73,7 +74,7 @@ BASELINE_WEBSITE="\${BASELINE_WEBSITE}${sni}=\${code}\\n"`;
           .map((sni) => {
             const sniQ = q(sni);
             const sniRe = sni.replace(/\./g, "\\.");
-            return `want=$(printf '%s' "$BASELINE_WEBSITE" | grep -E '^${sniRe}=' | head -1 | cut -d= -f2- || true)
+            return `want=$(printf '%s' "$BASELINE_WEBSITE" | grep -E '^${sniRe}=' | head -1 | cut -d= -f2- | tr -d '\\r\\n' || true)
 got=$(curl -k -o /dev/null -s -w '%{http_code}' --max-time 8 --resolve ${sniQ}:443:127.0.0.1 "https://${sniQ}/" 2>/dev/null || echo "000")
 if [ -n "$want" ] && [ "$want" != "$got" ]; then
   echo "verify failed: website ${sniQ} status $got expected $want" >&2
