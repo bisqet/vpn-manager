@@ -47,6 +47,8 @@ export type ChainRelaySummary = {
     entry: Record<string, number>;
     exit: Record<string, number>;
   } | null;
+  /** Active legacy→isolated conversion state machine on this pair. */
+  legacyConversionActive: boolean;
 };
 
 const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
@@ -266,5 +268,6 @@ export function buildChainRelaySummary(
     effectiveBackboneMode: resolvePairEffectiveBackboneMode(db, entryProfileId, exitProfileId, config),
     pairNamespace: bbNs ?? pairNs,
     allocatedPorts,
+    legacyConversionActive: Boolean(config.legacyConversion),
   };
 }

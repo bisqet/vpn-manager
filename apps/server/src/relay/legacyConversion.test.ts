@@ -1,5 +1,5 @@
 import { createHash } from "crypto";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
   DEFAULT_TEST_MASTER_KEY,
@@ -16,8 +16,18 @@ import {
   rollbackConversion,
   stageConversionApply,
   switchConversionSubscription,
+  runConversionCleanup,
   type ConversionRow,
 } from "./legacyConversion/service";
+import * as relayApplyModule from "./relayApply";
+import {
+  parseLegacyTier2NginxForReuse,
+  sampleLegacyTier2NginxConf,
+} from "./legacyConversion/legacyTier2VhostParse";
+import {
+  backboneTlsLadderOpts,
+  shouldSkipIsolatedBackboneTlsProvision,
+} from "./xrayTieredBackbone/isolatedBackboneTls";
 import { mergeConfigAfterStageApply as mergeAfterStage } from "./legacyConversion/conversionConfig";
 import { legacyTieredDefaultBusyKeys } from "./legacyConversion/busyPorts";
 import { planPortsForPair } from "./portAllocator";
@@ -40,10 +50,16 @@ import {
   TIER2_XHTTP_TLS_PORT,
 } from "./xrayTieredBackbone/constants";
 import {
+  applyLegacyTier2PortPins,
   conversionStageScriptsTouchNginx,
+  conversionTier2LadderEnabled,
   persistLegacyTier2PortPinsInDb,
+  remoteScriptTouchesNginx,
 } from "./legacyConversion/tier2Reuse";
 import { buildRelaySubscriberArtifacts } from "./relayExitSubscriptionBuild";
+import { buildCdnVlessShareLink } from "./cdnFallback/subscription";
+import { normalizeVlessUuid } from "./relayPanelClientMerge";
+import { relayProfileName } from "./relayProfileNames";
 import { enrichRelaySubscriberArtifacts } from "./relaySubscriberRealityEnrich";
 import { loadChainRoutingForRelayPair } from "./chainRoutingCompile";
 import { relayPairConfigSchema } from "./types";
@@ -51,12 +67,10 @@ import { writeRelayPairConfigOnly } from "./cdnFallback/routePersist";
 import { buildRelayRenderedDesiredFiles } from "./relayDesiredState";
 import { refreshRelaySubscriberArtifactsInDb } from "./relaySubscriberSync";
 import { backboneLinkKey, backboneNamespace } from "./isolation";
-import { conversionTier2LadderEnabled } from "./legacyConversion/tier2Reuse";
 import { ensureRelayPairPortsOnApply, renderExitPortProbeScript } from "./relayPairPortsPreApply";
 import { resolveIsolatedPaths } from "./isolation";
 import { seedVpnUser } from "../testHelpers/protectedSeed";
 import { renderUnifiedUserSubscription } from "../users/unifiedSubscription";
-import { TIER2_XHTTP_TLS_PORT } from "./xrayTieredBackbone/constants";
 import { withIsolatedAllocationForApply } from "./legacyConversion/conversionConfig";
 import type { PairAllocatedPorts } from "./pairAllocatedPortsSchema";
 import {
@@ -157,6 +171,40 @@ function unifiedSubscriptionFingerprint(
     parts.push(JSON.stringify(built.bundle));
   }
   return parts.join("\n---\n");
+}
+
+function tier2NginxFetchStdout(body: string, path = "/etc/vpn-relay/tier2-nginx.conf"): string {
+  const bytes = Buffer.byteLength(body, "utf8");
+  return `___FILE___${path}___\n___BYTES___${bytes}___\n${body}\n___END___\n___FETCH_DONE___\n`;
+}
+
+function buildConversionSshMock(opts: {
+  domain: string;
+  scripts?: string[];
+}): import("../vpn/sshExec").SshExecFn {
+  const nginx = sampleLegacyTier2NginxConf(opts.domain);
+  return async (a: unknown, b?: { remoteScript: string }) => {
+    const args = b ?? (a as { remoteScript: string });
+    const script = args.remoteScript ?? "";
+    opts.scripts?.push(script);
+    if (script.includes("___FILE___/etc/vpn-relay/tier2-nginx.conf")) {
+      return { code: 0, stdout: tier2NginxFetchStdout(nginx), stderr: "" };
+    }
+    if (script.includes("___FILE___/etc/nginx/sites-enabled/backbone-tls")) {
+      return {
+        code: 0,
+        stdout: `___MISSING___/etc/nginx/sites-enabled/backbone-tls___\n___FETCH_DONE___\n`,
+        stderr: "",
+      };
+    }
+    if (script.includes("for f in ") && script.includes("tier2-nginx.conf")) {
+      return { code: 0, stdout: nginx, stderr: "" };
+    }
+    if (script.includes("ss -H")) {
+      return { code: 0, stdout: "", stderr: "" };
+    }
+    return { code: 0, stdout: "", stderr: "" };
+  };
 }
 
 function reloadRow(db: Database): ConversionRow {
@@ -632,11 +680,12 @@ describe("legacy conversion", () => {
     }
   });
 
-  test("tier2 ladder enables from switched (not only done)", () => {
+  test("tier2 ladder enables from switched when legacy backboneTls is derived", () => {
     const base = withDefaultRelayConfig({ name: "t2" });
     expect(conversionTier2LadderEnabled(base)).toBe(true);
     const committed = {
       ...base,
+      exitAddresses: { ipv4: "203.0.113.11", tlsName: "exit.example.test" },
       legacyConversion: {
         state: "committed" as const,
         reuseLegacyTier2Vhost: true,
@@ -647,6 +696,18 @@ describe("legacy conversion", () => {
     expect(conversionTier2LadderEnabled(committed)).toBe(false);
     const switched = { ...committed, legacyConversion: { ...committed.legacyConversion!, state: "switched" as const } };
     expect(conversionTier2LadderEnabled(switched)).toBe(true);
+    expect(backboneTlsLadderOpts(switched).tier2Enabled).toBe(false);
+    const switchedTls = {
+      ...switched,
+      backboneTls: { domain: "exit.example.test", available: true, checkedAt: new Date().toISOString() },
+    };
+    expect(conversionTier2LadderEnabled(switchedTls)).toBe(true);
+    expect(backboneTlsLadderOpts(switchedTls).tier2Enabled).toBe(true);
+    const doneTls = {
+      ...switchedTls,
+      legacyConversion: { ...switchedTls.legacyConversion!, state: "done" as const },
+    };
+    expect(conversionTier2LadderEnabled(doneTls)).toBe(true);
   });
 
   test("rollback refuses when no conversion is active", async () => {
@@ -658,11 +719,109 @@ describe("legacy conversion", () => {
     await expect(rollbackConversion({ db, masterKey, row: reloadRow(db) })).rejects.toThrow(/no conversion in progress/);
   });
 
-  test("legacy tier2 probe script scans legacy nginx conf paths", () => {
+  test("legacy tier2 probe script detects pinned 2083 from fixture files", async () => {
     const paths = resolveIsolatedPaths(1, "exit", "bb-1-2");
-    const script = renderExitPortProbeScript(paths, true, { legacyConversionTier2Reuse: true });
-    expect(script).toContain("/etc/vpn-relay/tier2-nginx.conf");
-    expect(script).toContain("/etc/nginx/sites-enabled/backbone-tls");
+    const work = await import("node:fs/promises").then((fs) => fs.mkdtemp("/tmp/legacy-tier2-probe-"));
+    const tier2Conf = `${work}/tier2-nginx.conf`;
+    await import("node:fs/promises").then((fs) =>
+      fs.writeFile(tier2Conf, sampleLegacyTier2NginxConf("exit.example.test")),
+    );
+    const bin = `${work}/bin`;
+    await import("node:fs/promises").then((fs) => fs.mkdir(bin, { recursive: true }));
+    await import("node:fs/promises").then((fs) =>
+      fs.writeFile(
+        `${bin}/ss`,
+        `#!/bin/sh
+echo 'tcp LISTEN 0 128 0.0.0.0:${TIER2_XHTTP_TLS_PORT} 0.0.0.0:* users:(("nginx",pid=11,fd=3),("nginx",pid=12,fd=3))'
+`,
+        { mode: 0o755 },
+      ),
+    );
+    await import("node:fs/promises").then((fs) =>
+      fs.writeFile(`${bin}/systemctl`, '#!/bin/sh\n[ "$1" = "show" ] && echo "0"\n', { mode: 0o755 }),
+    );
+    const script = renderExitPortProbeScript(
+      { ...paths, nginxBackboneTier2Conf: tier2Conf },
+      true,
+      { legacyConversionTier2Reuse: true },
+    );
+    const proc = Bun.spawn(["bash", "-c", script], {
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` },
+      stdout: "pipe",
+    });
+    const out = await new Response(proc.stdout).text();
+    expect(await proc.exited).toBe(0);
+    expect(out).toContain(`OWN_TIER2_NGINX_PORT=${TIER2_XHTTP_TLS_PORT}`);
+  });
+
+  test("post-done reuse vhost apply plan has no nginx tls provision", async () => {
+    const db = new Database(":memory:");
+    prepareProtectedDb(db);
+    db.run(
+      `INSERT INTO vpn_profiles (id, label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce, panel_hostname)
+       VALUES (1, 'e', '203.0.113.10', 22, 'root', X'', X'', '203.0.113.10'),
+              (2, 'x', '203.0.113.11', 22, 'root', X'', X'', '203.0.113.11')`,
+    );
+    db.run(
+      `INSERT INTO relay_pairs (id, name, entry_profile_id, exit_profile_id, config_json) VALUES (1, 'done', 1, 2, '{}')`,
+    );
+    const base = withDefaultRelayConfig({
+      name: "done-tls",
+      entryAddresses: { ipv4: "203.0.113.10" },
+      exitAddresses: { ipv4: "203.0.113.11", tlsName: "exit.example.test" },
+    });
+    const planned = planPortsForPair(db, {
+      pairId: 1,
+      entryProfileId: 1,
+      exitProfileId: 2,
+      shareBackbone: true,
+      yahooEnabled: true,
+      yahooSlitokEnabled: true,
+      cdnFallbackEnabled: false,
+      effectiveBackboneMode: "censored",
+    });
+    const cfg = {
+      ...base,
+      shareBackbone: true,
+      allocatedPorts: applyLegacyTier2PortPins(planned),
+      backboneTls: { domain: "exit.example.test", available: true, checkedAt: new Date().toISOString() },
+      legacyConversion: {
+        state: "done" as const,
+        reuseLegacyTier2Vhost: true,
+        committedAt: new Date().toISOString(),
+        legacySnapshot: {},
+        switchedAt: new Date().toISOString(),
+        cleanedAt: new Date().toISOString(),
+      },
+    };
+    expect(
+      shouldSkipIsolatedBackboneTlsProvision({ config: cfg, force: false, subscriberApply: false }),
+    ).toBe(true);
+    const renderCtx = buildRelayRenderContext({
+      pairId: 1,
+      entryProfileId: 1,
+      exitProfileId: 2,
+      config: cfg,
+    });
+    const tier2Plan = resolveTier2TlsPlan(cfg, renderCtx);
+    expect(tier2Plan).not.toBeNull();
+    const tlsScript = renderIsolatedBackboneTlsProvisionScript(tier2Plan!, cfg, renderCtx, {
+      effectiveBackboneMode: "censored",
+    });
+    expect(remoteScriptTouchesNginx(tlsScript)).toBe(false);
+    expect(tlsScript).not.toContain("renewal-hooks");
+    const secrets = await generateRelayPairSecrets();
+    const exitFiles = renderXrayTieredExitFiles(cfg, secrets, renderCtx, { effectiveBackboneMode: "censored" });
+    const phases = buildExitRelayApplyPhases({
+      backupStamp: "done",
+      backupPaths: [],
+      config: cfg,
+      renderCtx,
+      xrayTieredBackbone: true,
+      changedPaths: new Set(Object.keys(exitFiles)),
+      desiredPaths: new Set(Object.keys(exitFiles)),
+    });
+    expect(conversionStageScriptsTouchNginx([tlsScript, ...phases.map((p) => p.script)])).toBe(false);
   });
 
   test("post-done apply accepts legacy tier2 nginx on pinned 2083", async () => {
@@ -817,6 +976,148 @@ describe("legacy conversion", () => {
     const afterRollback = await captureBodies();
     for (const format of formats) {
       expect(afterRollback[format]).toBe(beforeSwitch[format]);
+    }
+  });
+
+  test("parseLegacyTier2NginxForReuse accepts pinned 2083 and 12083 backend", () => {
+    const parsed = parseLegacyTier2NginxForReuse(sampleLegacyTier2NginxConf("exit.example.test"));
+    expect(parsed?.serverName).toBe("exit.example.test");
+    expect(parsed?.listenPorts).toContain(TIER2_XHTTP_TLS_PORT);
+    expect(parsed?.proxyUpstreamPorts).toContain(TIER2_XHTTP_INTERNAL_PORT);
+  });
+
+  test("switched exit ladder includes tier2 when legacy TLS is derived", async () => {
+    const { db, row, masterKey } = legacyPairFixture();
+    const secrets = await seedSecrets(db, masterKey);
+    await seedProfileSsh(db, masterKey);
+    await commitConversion({
+      db,
+      masterKey,
+      row: reloadRow(db),
+      sshExec: buildConversionSshMock({ domain: "exit.example.test" }),
+    });
+    let cfg = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
+    expect(cfg.backboneTls?.available).toBe(true);
+    cfg = mergeAfterStage(cfg, { stagedAt: new Date().toISOString(), stageBackupStamp: "ladder" });
+    cfg = {
+      ...cfg,
+      allocatedPorts: cfg.legacyConversion!.pendingAllocatedPorts,
+      legacyConversion: { ...cfg.legacyConversion!, state: "staged" as const },
+    };
+    await writeRelayPairConfigOnly(db, 1, cfg);
+    const sshExec = buildConversionSshMock({ domain: "exit.example.test" });
+    const switchApply = spyOn(relayApplyModule, "applyRelayPairCore").mockResolvedValue({ backupStamp: "sw" });
+    await switchConversionSubscription({ db, masterKey, row: reloadRow(db), sshExec });
+    expect(switchApply.mock.calls.length).toBe(1);
+    switchApply.mockRestore();
+    const switchedCfg = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
+    expect(switchedCfg.legacyConversion?.state).toBe("switched");
+    const renderCtx = buildRelayRenderContext({
+      pairId: 1,
+      entryProfileId: row.entry_profile_id,
+      exitProfileId: row.exit_profile_id,
+      config: switchedCfg,
+    });
+    const exitFiles = renderXrayTieredExitFiles(switchedCfg, secrets, renderCtx, {
+      effectiveBackboneMode: "censored",
+    });
+    const ladderPath = Object.keys(exitFiles).find((p) => p.includes("ladder"));
+    expect(ladderPath).toBeDefined();
+    expect(exitFiles[ladderPath!]).toContain("tier2-xhttp-tls");
+    const xrayPath = Object.keys(exitFiles).find((p) => p.includes("backbone") && p.endsWith(".json"));
+    expect(xrayPath).toBeDefined();
+    expect(exitFiles[xrayPath!]).toContain(String(TIER2_XHTTP_INTERNAL_PORT));
+  });
+
+  test("Pair-1 CDN fixture: full conversion without touching xray-cdn-retzor or nginx", async () => {
+    const { db, row, masterKey } = legacyPairFixture();
+    await seedProfileSsh(db, masterKey);
+    const deliveryDomain = "cdn.pair1.example.test";
+    const cdnPath = "/assets/v2/retzor";
+    const cdnPort = 20444;
+    const serviceName = "xray-cdn-retzor";
+  const secrets = {
+      ...(await generateRelayPairSecrets()),
+      cdnEdgeTokenHex: "0123456789abcdef0123456789abcdef",
+      cdnVlessencServerDecryption: "mlkem768x25519plus.native.600s.TESTDEC",
+      cdnVlessencClientEncryption: "mlkem768x25519plus.native.0rtt.TESTENC",
+    };
+    const enc = await encryptRelaySecrets(masterKey, secrets);
+    db.run(`UPDATE relay_pairs SET secrets_ciphertext = ?, secrets_nonce = ? WHERE id = 1`, [
+      enc.ciphertext,
+      enc.nonce,
+    ]);
+    db.run(
+      `UPDATE relay_pairs SET config_json = ? WHERE id = 1`,
+      [
+        JSON.stringify(
+          relayPairConfigSchema.parse({
+            ...JSON.parse(row.config_json),
+            cdnFallback: {
+              enabled: true,
+              provider: "yandex-cdn",
+              deliveryDomain,
+              xhttpPath: cdnPath,
+              vlessencEnabled: true,
+              uplinkHTTPMethod: "GET",
+              uplinkDataPlacement: "header",
+              scMaxEachPostBytes: 2048,
+              scMinPostsIntervalMs: 30,
+              originLocalPort: cdnPort,
+              skipNginxOrigin: true,
+              serviceName,
+              xrayCdnListenPort: cdnPort,
+              cdnPath,
+            },
+          }),
+        ),
+      ],
+    );
+    const subId = seedRelaySubscriber(db, { relayPairId: 1, displayName: "pair1", token: "tok-pair1" });
+    const preCfg = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
+    refreshRelaySubscriberArtifactsInDb({ db, relayPairId: 1, subId, config: preCfg, secrets });
+    const allScripts: string[] = [];
+    const sshExec = buildConversionSshMock({ domain: "exit.example.test", scripts: allScripts });
+    const applySpy = spyOn(relayApplyModule, "applyRelayPairCore").mockResolvedValue({ backupStamp: "stage1" });
+    await commitConversion({ db, masterKey, row: reloadRow(db), sshExec });
+    await stageConversionApply({ db, masterKey, row: reloadRow(db), sshExec });
+    await switchConversionSubscription({ db, masterKey, row: reloadRow(db), sshExec });
+    expect(applySpy.mock.calls.length).toBe(2);
+    applySpy.mockRestore();
+    const switchedCfg = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
+    expect(switchedCfg.legacyConversion?.state).toBe("switched");
+    await runConversionCleanup({
+      db,
+      masterKey,
+      row: reloadRow(db),
+      sshExec,
+      force: true,
+    });
+    const joined = allScripts.join("\n");
+    expect(joined).not.toMatch(new RegExp(`systemctl\\s+(reload|restart|start|enable).*${serviceName}`, "i"));
+    expect(conversionStageScriptsTouchNginx([joined])).toBe(false);
+    const linksB64 = getRelaySubscriberRowById(db, subId)![RELAY_SUBSCRIBER_LINKS_FIELD];
+    const decoded = Buffer.from(linksB64, "base64").toString("utf8");
+    const expectedCdn = buildCdnVlessShareLink({
+      uuid: normalizeVlessUuid("tok-pair1"),
+      cdnDomain: deliveryDomain,
+      path: cdnPath,
+      clientEncryption: secrets.cdnVlessencClientEncryption,
+      vlessencEnabled: true,
+      uplinkHTTPMethod: "GET",
+      uplinkDataPlacement: "header",
+      scMaxEachPostBytes: 2048,
+      scMinPostsIntervalMs: 30,
+      displayName: "pair1",
+      profileName: relayProfileName(switchedCfg, "pair1", "cdn"),
+    });
+    expect(decoded.split("\n").filter(Boolean)).toContain(expectedCdn);
+    const hy2bPort = switchedCfg.allocatedPorts!.entry.hy2b?.port;
+    expect(hy2bPort).toBeDefined();
+    expect(decoded).toContain(`:${hy2bPort}`);
+    expect(decoded).not.toContain(`:${HY2B_PORT}`);
+    for (const dead of [24443, XHTTP_REALITY_PORT]) {
+      expect(decoded).not.toContain(`:${dead}`);
     }
   });
 });

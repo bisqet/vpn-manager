@@ -47,12 +47,7 @@ export function shouldSkipIsolatedBackboneTlsProvision(opts: {
   conversionParallelStage?: boolean;
 }): boolean {
   if (opts.conversionParallelStage) return true;
-  if (
-    opts.config.legacyConversion?.reuseLegacyTier2Vhost === true &&
-    opts.config.legacyConversion.state !== "done"
-  ) {
-    return true;
-  }
+  if (conversionReusesLegacyTier2Vhost(opts.config)) return true;
   if (opts.force) return false;
   if (isBackboneTlsCertificateRequired(opts.config)) return false;
   const bt = opts.config.backboneTls;
@@ -125,7 +120,7 @@ export function renderIsolatedBackboneTlsProvisionScript(
   ctx: RelayRenderContext,
   opts: { effectiveBackboneMode: EffectiveBackboneNetworkMode },
 ): string {
-  if (conversionReusesLegacyTier2Vhost(config) && config.legacyConversion?.state !== "done") {
+  if (conversionReusesLegacyTier2Vhost(config)) {
     return `#!/bin/bash
 set -euo pipefail
 # legacy conversion: tier2 TLS served by existing nginx vhost — no ACME/nginx changes

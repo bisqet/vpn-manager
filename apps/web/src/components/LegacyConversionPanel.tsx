@@ -13,6 +13,8 @@ type Props = {
   relayPairId: number;
   /** Legacy tiered pair: applied at least once and no isolated allocation yet. */
   legacyEligible: boolean;
+  /** Poll conversion status only when eligible or conversion may be in progress. */
+  conversionStatusEnabled: boolean;
   onUpdated: () => void | Promise<void>;
 };
 
@@ -30,7 +32,12 @@ const boxStyle: CSSProperties = {
   background: "#f9fafb",
 };
 
-export function LegacyConversionPanel({ relayPairId, legacyEligible, onUpdated }: Props) {
+export function LegacyConversionPanel({
+  relayPairId,
+  legacyEligible,
+  conversionStatusEnabled,
+  onUpdated,
+}: Props) {
   const queryClient = useQueryClient();
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -40,7 +47,7 @@ export function LegacyConversionPanel({ relayPairId, legacyEligible, onUpdated }
     queryKey: ["legacy-conversion", relayPairId],
     queryFn: () =>
       apiFetch<{ conversion: ConversionStatus }>(`/api/relay-pairs/${relayPairId}/convert-to-isolated/status`),
-    enabled: relayPairId != null,
+    enabled: relayPairId != null && conversionStatusEnabled,
   });
 
   const conversion = statusQuery.data?.conversion;

@@ -194,6 +194,7 @@ export type ChainRelaySummary = {
     entry: Record<string, number>;
     exit: Record<string, number>;
   } | null;
+  legacyConversionActive?: boolean;
 };
 
 type ChainRelayPanelProps = {
@@ -914,6 +915,13 @@ export function ChainRelayPanel({
               !relay?.allocatedPorts &&
               relay?.applyStatus === "applied" &&
               !relay?.stoppedAt
+            }
+            conversionStatusEnabled={
+              (Boolean(relay?.lastApplyAt) &&
+                !relay?.allocatedPorts &&
+                relay?.applyStatus === "applied" &&
+                !relay?.stoppedAt) ||
+              Boolean(relay?.legacyConversionActive)
             }
             onUpdated={onChainUpdated}
           />

@@ -76,6 +76,7 @@ import { decryptSshCredential } from "../../vpn/sshCredential";
 import { renderExitPortProbeScript } from "../relayPairPortsPreApply";
 import { resolveIsolatedPaths } from "../isolation";
 import { isTieredIsolatedPair } from "../isolatedRelay";
+import { deriveLegacyReuseBackboneTlsOnExit } from "./legacyTier2VhostParse";
 import { loadChainRoutingForRelayPair } from "../chainRoutingCompile";
 import { buildRelaySubscriberArtifacts } from "../relayExitSubscriptionBuild";
 import { enrichRelaySubscriberArtifacts } from "../relaySubscriberRealityEnrich";
@@ -371,7 +372,7 @@ export async function commitConversion(opts: {
     opts.row.exit_profile_id,
   );
 
-  const next: RelayPairConfig = {
+  let next: RelayPairConfig = {
     ...config,
     shareBackbone: true,
     legacyConversion: legacyConversionSchema.parse({
@@ -383,6 +384,16 @@ export async function commitConversion(opts: {
     }),
   };
 
+  if (opts.sshExec) {
+    next = await deriveLegacyReuseBackboneTlsOnExit({
+      db: opts.db,
+      masterKey: opts.masterKey,
+      exitProfileId: opts.row.exit_profile_id,
+      config: next,
+      sshExec: opts.sshExec,
+    });
+  }
+
   await writeRelayPairConfigOnly(opts.db, opts.row.id, next);
   return next;
 }
@@ -393,8 +404,18 @@ export async function stageConversionApply(opts: {
   row: ConversionRow;
   sshExec: SshExecFn;
 }): Promise<{ backupStamp: string | null }> {
-  const config = parseRowConfig(opts.row);
+  let config = parseRowConfig(opts.row);
   assertConversionState(config, ["committed"], "stage apply");
+  if (conversionReusesLegacyTier2Vhost(config) && !config.backboneTls?.available) {
+    config = await deriveLegacyReuseBackboneTlsOnExit({
+      db: opts.db,
+      masterKey: opts.masterKey,
+      exitProfileId: opts.row.exit_profile_id,
+      config,
+      sshExec: opts.sshExec,
+    });
+    await writeRelayPairConfigOnly(opts.db, opts.row.id, config);
+  }
   const result = await applyRelayPairCore({
     db: opts.db,
     masterKey: opts.masterKey,
@@ -442,6 +463,7 @@ export async function switchConversionSubscription(opts: {
   db: Database;
   masterKey: Uint8Array;
   row: ConversionRow;
+  sshExec?: SshExecFn;
 }): Promise<void> {
   const config = parseRowConfig(opts.row);
   assertConversionState(config, ["staged"], "subscription switch");
@@ -458,16 +480,7 @@ export async function switchConversionSubscription(opts: {
     ...(config.legacyConversion.subscriberSnapshots ?? {}),
   };
   const switchedAt = new Date().toISOString();
-  for (const sub of subs) {
-    snapshots[String(sub.id)] = snapshotSubscriberArtifactsForConversion(sub);
-    refreshRelaySubscriberArtifactsInDb({
-      db: opts.db,
-      relayPairId: opts.row.id,
-      subId: sub.id,
-      config: { ...promoted, allocatedPorts: allocated },
-      secrets,
-    });
-  }
+  const applyConfig: RelayPairConfig = { ...promoted, allocatedPorts: allocated };
   const next: RelayPairConfig = {
     ...promoted,
     allocatedPorts: allocated,
@@ -478,7 +491,33 @@ export async function switchConversionSubscription(opts: {
       pendingAllocatedPorts: undefined,
     },
   };
-  await writeRelayPairConfigOnly(opts.db, opts.row.id, next);
+
+  const tx = opts.db.transaction(() => {
+    for (const sub of subs) {
+      snapshots[String(sub.id)] = snapshotSubscriberArtifactsForConversion(sub);
+      refreshRelaySubscriberArtifactsInDb({
+        db: opts.db,
+        relayPairId: opts.row.id,
+        subId: sub.id,
+        config: applyConfig,
+        secrets,
+      });
+    }
+    opts.db
+      .query(`UPDATE relay_pairs SET config_json = ?, updated_at = datetime('now') WHERE id = ?`)
+      .run(JSON.stringify(next), opts.row.id);
+  });
+  tx();
+
+  if (opts.sshExec && conversionReusesLegacyTier2Vhost(next)) {
+    await applyRelayPairCore({
+      db: opts.db,
+      masterKey: opts.masterKey,
+      relayPairId: opts.row.id,
+      sshExec: opts.sshExec,
+      force: true,
+    });
+  }
 }
 
 export async function runConversionCleanup(opts: {
@@ -628,7 +667,9 @@ export async function rollbackConversion(opts: {
     for (const sub of subs) {
       const snap = snapshots?.[String(sub.id)];
       if (!snap) {
-        throw new Error(`rollback: missing artifact snapshot for subscriber ${sub.id}`);
+        throw new Error(
+          `rollback blocked: subscriber ${sub.id} was added after subscription switch (no artifact snapshot)`,
+        );
       }
       restoreRelaySubscriberArtifactsFromSnapshot(opts.db, sub.id, snap);
     }

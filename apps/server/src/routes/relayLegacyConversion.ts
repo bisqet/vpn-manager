@@ -105,8 +105,9 @@ export function legacyConversionRoutes(db: Database, opts: Options): Hono {
     if (!row) return c.json({ error: "not found" }, 404);
     try {
       assertPrimary(db);
+      if (!opts.sshExec) return c.json({ error: "ssh_not_configured" }, 503);
       await withRelayPairMutationLock(id, () =>
-        switchConversionSubscription({ db, masterKey: opts.masterKey, row }),
+        switchConversionSubscription({ db, masterKey: opts.masterKey, row, sshExec: opts.sshExec! }),
       );
       return c.json({ switched: true });
     } catch (e) {

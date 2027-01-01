@@ -38,7 +38,12 @@ describe("LegacyConversionPanel", () => {
       await act(async () => {
         root.render(
           <QueryClientProvider client={queryClient}>
-            <LegacyConversionPanel relayPairId={7} legacyEligible={false} onUpdated={async () => {}} />
+            <LegacyConversionPanel
+              relayPairId={7}
+              legacyEligible={false}
+              conversionStatusEnabled
+              onUpdated={async () => {}}
+            />
           </QueryClientProvider>,
         );
       });
@@ -91,7 +96,12 @@ describe("LegacyConversionPanel", () => {
       await act(async () => {
         root.render(
           <QueryClientProvider client={queryClient}>
-            <LegacyConversionPanel relayPairId={8} legacyEligible={false} onUpdated={async () => {}} />
+            <LegacyConversionPanel
+              relayPairId={8}
+              legacyEligible={false}
+              conversionStatusEnabled
+              onUpdated={async () => {}}
+            />
           </QueryClientProvider>,
         );
       });
