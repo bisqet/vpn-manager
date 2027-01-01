@@ -158,9 +158,17 @@ fi`;
     .map((sni) => {
       const sniQ = q(sni);
       const sniLog = sni.replace(/'/g, "'\\''");
-      return `openssl s_client -connect 127.0.0.1:443 -servername ${sniQ} </dev/null 2>&1 | grep -qE 'CONNECTED|Cipher|error:' || verify_fail "verify failed: sni route ${sniQ} (openssl)"
-if [ -f ${streamLog} ]; then
-  tail -n 80 ${streamLog} 2>/dev/null | grep -q "sni=${sniLog}" || verify_fail "verify failed: stream log missing sni ${sniQ}"
+      return `curl -k -o /dev/null -s --max-time 8 --resolve ${sniQ}:443:127.0.0.1 "https://${sniQ}/" 2>/dev/null || true
+sni_log_found=0
+for _sni443_log_try in 1 2 3 4 5 6 7 8 9 10; do
+  if tail -n 160 ${streamLog} 2>/dev/null | grep -Fq "sni=${sniLog}"; then
+    sni_log_found=1
+    break
+  fi
+  sleep 0.2
+done
+if [ -f ${streamLog} ] && [ "$sni_log_found" != "1" ]; then
+  verify_fail "verify failed: stream log missing sni ${sniQ}"
 fi`;
     })
     .join("\n");
@@ -280,6 +288,10 @@ VPN_MANAGER_SNI443_STREAM_EOF
 fi
 if ! nginx -t 2> /tmp/vpn-manager-sni443-nginx-t.err; then
   verify_fail "$(cat /tmp/vpn-manager-sni443-nginx-t.err 2>/dev/null || echo nginx -t failed during sni443 reconcile)"
+fi
+if [ "${input.disableFront ? "1" : "0"}" = "0" ]; then
+  mkdir -p "$(dirname ${streamLog})"
+  touch ${streamLog} 2>/dev/null || true
 fi
 ${baselineBlock}
 if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet nginx 2>/dev/null; then

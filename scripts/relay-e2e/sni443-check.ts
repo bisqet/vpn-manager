@@ -151,9 +151,16 @@ code_site=$(curl -k -o /dev/null -s -w '%{http_code}' --max-time 8 --resolve ${S
 test "$code_site" = "200" || { echo "site curl status $code_site" >&2; exit 1; }
 for sni in ${ROUTE_SNIS.join(" ")}; do
   grep -q "$sni" /etc/nginx/vpn-manager-sni443/stream.conf || { echo "route $sni missing from stream.conf" >&2; exit 1; }
-  out=$(openssl s_client -connect 127.0.0.1:443 -servername "$sni" </dev/null 2>&1 || true)
-  echo "$out" | grep -qE 'CONNECTED|Cipher|error:' || { echo "route sni $sni failed" >&2; exit 1; }
-  tail -n 100 /var/log/nginx/vpn-manager-sni443.log 2>/dev/null | grep -q "sni=$sni" || { echo "stream log missing $sni" >&2; exit 1; }
+  curl -k -o /dev/null -s --max-time 8 --resolve "$sni:443:127.0.0.1" "https://$sni/" 2>/dev/null || true
+  found=0
+  for _try in 1 2 3 4 5 6 7 8 9 10; do
+    if tail -n 160 /var/log/nginx/vpn-manager-sni443.log 2>/dev/null | grep -Fq "sni=$sni"; then
+      found=1
+      break
+    fi
+    sleep 0.2
+  done
+  test "$found" = "1" || { echo "stream log missing $sni" >&2; exit 1; }
 done
 `);
   if (verify.code !== 0) {
