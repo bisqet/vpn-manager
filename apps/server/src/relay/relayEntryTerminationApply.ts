@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import type { TerminationMode } from "./chainRoutingCompile";
 import {
   compileExitGatewayRouting,
+  entryHopWantsEarlyTermination,
   loadChainRouting,
 } from "./chainRoutingCompile";
 import { findRelayPairForChain } from "../users/userProvisioning";
@@ -263,14 +264,13 @@ export async function applyEntryTermination(opts: {
   secrets = await ensureRelaySecretsForRender(config, secrets);
 
   const chainRouting = loadChainRouting(opts.db, opts.chainId);
-  let terminationPlan = planEntryTermination(chainRouting, config, secrets);
-  const desiredMode: TerminationMode = terminationPlan.early ? "early_terminate" : "exit_only";
+  const wantsEarly = entryHopWantsEarlyTermination(chainRouting);
 
   if (config.adoption != null || isRelayPairStopped(opts.db, pair.pair_id)) {
     return { mode: "exit_only", changed: false, restartedUnits: [] };
   }
 
-  if (desiredMode === "early_terminate" || config.allocatedPorts) {
+  if (wantsEarly || config.allocatedPorts) {
     const allocatedPorts = allocatePortsForPair(opts.db, {
       pairId: pair.pair_id,
       entryProfileId: row.entry_profile_id,
@@ -278,15 +278,17 @@ export async function applyEntryTermination(opts: {
       shareBackbone: config.shareBackbone !== false,
       yahooEnabled: (config.ratholeServices ?? []).some((s) => s.name === "yahoo"),
       yahooSlitokEnabled: (config.ratholeServices ?? []).some((s) => s.name === "yahoo_slitok"),
-      chainGatewayPorts: desiredMode === "early_terminate",
+      chainGatewayPorts: wantsEarly,
     });
     config = persistAllocatedPorts(
       opts.db,
       pair.pair_id,
       relayPairConfigSchema.parse({ ...config, allocatedPorts }),
     );
-    terminationPlan = planEntryTermination(chainRouting, config, secrets);
   }
+
+  let terminationPlan = planEntryTermination(chainRouting, config, secrets);
+  const desiredMode: TerminationMode = terminationPlan.early ? "early_terminate" : "exit_only";
 
   if (!config.allocatedPorts || !isIsolatedRelayPair(config)) {
     return { mode: desiredMode, changed: false, restartedUnits: [] };

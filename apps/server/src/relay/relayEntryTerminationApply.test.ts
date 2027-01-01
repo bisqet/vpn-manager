@@ -181,6 +181,32 @@ describe("applyEntryTermination transactional routing apply", () => {
     expect(remote.uploads.some((u) => u.path.includes("/entry/hy2/config.yaml"))).toBe(true);
   });
 
+  test("enable early_terminate allocates ports when the docker pair has none yet", async () => {
+    const { db, chainId } = await prepareDb("early_terminate");
+    const row = db.query<{ config_json: string }, []>("SELECT config_json FROM relay_pairs WHERE id = 2").get()!;
+    const config = JSON.parse(row.config_json) as Record<string, unknown>;
+    delete config.allocatedPorts;
+    config.relayE2eDockerMode = true;
+    db.query("UPDATE relay_pairs SET config_json = ? WHERE id = 2").run(JSON.stringify(config));
+    db.query("DELETE FROM host_port_allocations WHERE relay_pair_id = 2").run();
+
+    const remote = makeRemote();
+    const result = await applyEntryTermination({
+      db,
+      masterKey: DEFAULT_TEST_MASTER_KEY,
+      chainId,
+      sshExec: remote.sshExec,
+      sftpUpload: remote.sftpUpload,
+    });
+    expect(result.mode).toBe("early_terminate");
+    expect(result.changed).toBe(true);
+    const cfg = JSON.parse(
+      db.query<{ config_json: string }, []>("SELECT config_json FROM relay_pairs WHERE id = 2").get()!.config_json,
+    ) as { allocatedPorts?: { entry?: Record<string, unknown>; exit?: Record<string, unknown> } };
+    expect(cfg.allocatedPorts?.entry?.bb_chain_socks).toBeDefined();
+    expect(cfg.allocatedPorts?.exit?.bb_chain_gw).toBeDefined();
+  });
+
   test("exit_only apply is a no-op when hosts have no entry sidecars", async () => {
     const { db, chainId } = await prepareDb("exit_only");
     const remote = makeRemote();
