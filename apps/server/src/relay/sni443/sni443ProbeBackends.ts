@@ -112,9 +112,14 @@ function xrayProbeConfig(
     const legacy = legacyDirectRealitySni(config, row.purpose);
     const tpl = row.purpose === "selfsteal" ? templateSelfsteal : templateXhttp;
     if (!tpl) continue;
-    const copy = JSON.parse(JSON.stringify(tpl)) as typeof tpl;
+    const copy = JSON.parse(JSON.stringify(tpl)) as typeof tpl & {
+      settings?: { decryption?: string; clients?: unknown[] };
+    };
     copy.listen = "127.0.0.1";
     copy.port = row.listenPort;
+    if (copy.settings) {
+      copy.settings.decryption = "none";
+    }
     const ss = (copy as { streamSettings?: { realitySettings?: { serverNames?: string[]; dest?: string } } })
       .streamSettings;
     if (ss?.realitySettings) {
