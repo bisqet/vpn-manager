@@ -45,6 +45,8 @@ import {
   relayBackupPathsForSide,
 } from "./relayApplyPaths";
 import {
+  backboneRuntimeNeedsReconciliation,
+  backboneUnitsForRuntimeReconciliation,
   exitSidecarRuntimeNeedsReconciliation,
   filterRestartUnitsByRemoteRuntimeStamp,
 } from "./relayUnitRuntimeApply";
@@ -617,7 +619,10 @@ async function applyRelayPairInner(
   }
 
   const fileDrift = entryChangedSet.size > 0 || exitChangedSet.size > 0;
+  const xrayTieredBackbonePre = usesXrayTieredBackbone(configForRender);
+  const runtimePathKeys = [...new Set([...Object.keys(entryDesired), ...Object.keys(exitDesired)])];
   let exitSidecarReconcile = false;
+  let backboneReconcile = false;
   if (renderCtx) {
     exitSidecarReconcile = await exitSidecarRuntimeNeedsReconciliation({
       sshExec: opts.sshExec,
@@ -625,14 +630,25 @@ async function applyRelayPairInner(
       renderCtx,
       config: configForRender,
       secrets,
-      pathKeys: Object.keys(exitDesired),
+      pathKeys: runtimePathKeys,
       changedPaths: exitChangedSet,
+      force: opts.force,
+    });
+    backboneReconcile = await backboneRuntimeNeedsReconciliation({
+      sshExec: opts.sshExec,
+      entryTarget,
+      exitTarget,
+      renderCtx,
+      config: configForRender,
+      secrets,
+      pathKeys: runtimePathKeys,
+      xrayTieredBackbone: xrayTieredBackbonePre,
       force: opts.force,
     });
   }
   const sidecarOnlyReconcile =
-    !fileDrift && !subscriberApply && !opts.force && exitSidecarReconcile;
-  if (!fileDrift && !subscriberApply && !opts.force && !exitSidecarReconcile) {
+    !fileDrift && !subscriberApply && !opts.force && exitSidecarReconcile && !backboneReconcile;
+  if (!fileDrift && !subscriberApply && !opts.force && !exitSidecarReconcile && !backboneReconcile) {
     if (embeddedCdnSecretsGenerated) {
       const encEarly = await encryptRelaySecrets(opts.masterKey, secrets);
       opts.db
@@ -651,7 +667,7 @@ async function applyRelayPairInner(
         installNftables: activeCdn.quotaGuardEnabled,
       }
     : undefined;
-  const xrayTieredBackbone = usesXrayTieredBackbone(config);
+  const xrayTieredBackbone = xrayTieredBackbonePre;
   const phaseOpts = {
     config: configForRender,
     secrets,
@@ -1067,8 +1083,57 @@ done
       runtimeStampByUnit = { ...runtimeStampByUnit, ...filtered.runtimeStampByUnit };
     }
   }
+  if (!sidecarOnlyReconcile && !fileDrift && backboneReconcile && renderCtx) {
+    const entryBackboneUnits = backboneUnitsForRuntimeReconciliation(
+      "entry",
+      renderCtx,
+      configForRender,
+      xrayTieredBackbone,
+    );
+    if (entryBackboneUnits.length > 0) {
+      const filtered = await filterRestartUnitsByRemoteRuntimeStamp({
+        sshExec: opts.sshExec,
+        target: entryTarget,
+        side: "entry",
+        renderCtx,
+        config: configForRender,
+        secrets,
+        units: entryBackboneUnits,
+        pathKeys: allPathKeys,
+        changedPaths: new Set(),
+      });
+      entryRestartUnitsOverride = filtered.units;
+      runtimeStampByUnit = { ...runtimeStampByUnit, ...filtered.runtimeStampByUnit };
+    }
+    const exitBackboneUnits = backboneUnitsForRuntimeReconciliation(
+      "exit",
+      renderCtx,
+      configForRender,
+      xrayTieredBackbone,
+    );
+    if (exitBackboneUnits.length > 0) {
+      const filtered = await filterRestartUnitsByRemoteRuntimeStamp({
+        sshExec: opts.sshExec,
+        target: exitTarget,
+        side: "exit",
+        renderCtx,
+        config: configForRender,
+        secrets,
+        units: exitBackboneUnits,
+        pathKeys: allPathKeys,
+        changedPaths: new Set(),
+      });
+      exitRestartUnitsOverride = filtered.units;
+      runtimeStampByUnit = { ...runtimeStampByUnit, ...filtered.runtimeStampByUnit };
+    }
+  }
 
-  if (!sidecarOnlyReconcile && entryChangedSet.size > 0) {
+  const entryPhaseWork =
+    entryChangedSet.size > 0 || (entryRestartUnitsOverride != null && entryRestartUnitsOverride.length > 0);
+  const exitPhaseWork =
+    exitChangedSet.size > 0 || (exitRestartUnitsOverride != null && exitRestartUnitsOverride.length > 0);
+
+  if (!sidecarOnlyReconcile && entryPhaseWork) {
     await runPhases(
       opts.sshExec,
       entryTarget,
@@ -1086,7 +1151,7 @@ done
       applyErrorRedaction(),
     );
   }
-  if (!sidecarOnlyReconcile && exitChangedSet.size > 0) {
+  if (!sidecarOnlyReconcile && exitPhaseWork) {
     const exitPhases = buildExitRelayApplyPhases({
       backupStamp: stamp,
       backupPaths: exitBackupPaths,

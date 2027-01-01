@@ -16,9 +16,11 @@ import {
   managedExitSidecarSlots,
   planExitSidecarUnitReloads,
   runtimeInputPathsForExitSidecarUnit,
+  runtimeInputPathsForRelayBackboneUnit,
   systemdUnitFromUnitFilePath,
   unitRuntimeStampPath,
 } from "./relayUnitRuntimeApply";
+import { backboneLayout } from "./relayBackboneLayout";
 import {
   entryRestartUnitsForChangedPaths,
   exitRestartUnitsForChangedPaths,
@@ -233,5 +235,18 @@ describe("relayUnitRuntimeApply", () => {
     const script = buildRelayRollbackScript("t", "entry", config, secrets, { changedPaths: changed });
     expect(script).toContain("vpn-relay.service");
     expect(script).toContain("systemctl restart");
+  });
+
+  test("exit backbone fingerprint includes udp-tls cert and key", () => {
+    const { ctx } = isolatedCtx();
+    const layout = backboneLayout(ctx);
+    const cert = `${layout.exitEtc}/udp-tls.crt`;
+    const key = `${layout.exitEtc}/udp-tls.key`;
+    const paths = runtimeInputPathsForRelayBackboneUnit("exit", layout.xrayExitUnit, ctx, [cert, key]);
+    expect(paths).toContain(cert);
+    expect(paths).toContain(key);
+    const udpPaths = runtimeInputPathsForRelayBackboneUnit("exit", layout.backboneUdpExitUnit, ctx, [cert, key]);
+    expect(udpPaths).toContain(cert);
+    expect(udpPaths).toContain(key);
   });
 });

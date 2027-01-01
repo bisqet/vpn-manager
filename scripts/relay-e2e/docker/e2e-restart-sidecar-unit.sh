@@ -99,6 +99,16 @@ case "$unit" in
   test-selfsteal-caddy.service)
     restart_caddy_cfg /opt/vpn-manager/test-selfsteal/Caddyfile
     ;;
+  vpn-relay-p*-entry.service|vpn-relay.service)
+  vpn-fast-p*-entry.service)
+    /docker/e2e-relay-activate.sh entry
+    ;;
+  vpn-relay-p*-exit.service|vpn-fast-p*-exit.service)
+    /docker/e2e-relay-activate.sh exit
+    ;;
+  vpn-backbone-watch-p*.service|vpn-backbone-watch.service)
+    /docker/e2e-relay-activate.sh exit
+    ;;
   *)
     echo "e2e restart: unknown unit $unit" >&2
     exit 1

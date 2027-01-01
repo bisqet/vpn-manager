@@ -38,6 +38,9 @@ is_active_unit() {
     vpn-relay-p*-exit.service|vpn-fast-p*-entry.service|vpn-fast-p*-exit.service)
       return 0
       ;;
+    vpn-backbone-watch-p*.service|vpn-backbone-watch.service)
+      return 0
+      ;;
     *) return 1 ;;
   esac
 }

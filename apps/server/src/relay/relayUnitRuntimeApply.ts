@@ -16,6 +16,7 @@ import { shouldRenderExitXraySidecar, shouldRenderVisionSidecar } from "./relayS
 import { readRemoteSha256HexByPath } from "./relayRoutingExitApply";
 import { backboneLayout } from "./relayBackboneLayout";
 import { RELAY_ETC_DIR } from "./defaults";
+import { tieredIsolatedSkipsRuexit } from "./isolatedRelay";
 
 const SYSTEMD_DIR = "/etc/systemd/system";
 
@@ -292,11 +293,13 @@ export function runtimeInputPathsForRelayBackboneUnit(
     }
   } else {
     const sd = renderCtx.exit.systemd;
+    const udpTlsCert = `${layout.exitEtc}/udp-tls.crt`;
+    const udpTlsKey = `${layout.exitEtc}/udp-tls.key`;
     if (unit === layout.backboneUnit || unit === sd.backboneXrayExit) {
-      paths.push(layout.xrayExitConfigPath, layout.udpExitPath, "/usr/local/bin/xray");
+      paths.push(layout.xrayExitConfigPath, layout.udpExitPath, "/usr/local/bin/xray", udpTlsCert, udpTlsKey);
     }
     if (unit === layout.backboneUdpExitUnit) {
-      paths.push(layout.udpExitPath, "/usr/local/bin/xray");
+      paths.push(layout.udpExitPath, "/usr/local/bin/xray", udpTlsCert, udpTlsKey);
     }
     if (unit === sd.backboneWatch) {
       paths.push("/usr/local/sbin/vpn-backbone-watch.sh");
@@ -586,6 +589,64 @@ export async function exitSidecarRuntimeNeedsReconciliation(opts: {
   if (opts.force) return true;
   const plans = await planExitSidecarUnitReloadsFromRemote(opts);
   return plans.length > 0;
+}
+
+export function backboneUnitsForRuntimeReconciliation(
+  side: "entry" | "exit",
+  renderCtx: RelayRenderContext,
+  config: RelayPairConfig,
+  xrayTieredBackbone: boolean,
+): string[] {
+  const layout = backboneLayout(renderCtx);
+  const entrySd = renderCtx.entry.systemd;
+  const exitSd = renderCtx.exit.systemd;
+  if (xrayTieredBackbone) {
+    if (side === "entry") {
+      return [layout.backboneUnit, layout.backboneUdpBridgeUnit, layout.backboneWatchdogUnit];
+    }
+    const units = [layout.xrayExitUnit, layout.backboneUdpExitUnit];
+    if (tieredIsolatedSkipsRuexit(config)) return units;
+    return [...units, exitSd.exitRuexitFw];
+  }
+  if (side === "entry") return [entrySd.entryRelay];
+  return [exitSd.exitRelay, exitSd.backboneWatch];
+}
+
+export async function backboneRuntimeNeedsReconciliation(opts: {
+  sshExec: SshExecFn;
+  entryTarget: ProfileSshTarget;
+  exitTarget: ProfileSshTarget;
+  renderCtx: RelayRenderContext;
+  config: RelayPairConfig;
+  secrets: RelayPairSecrets;
+  pathKeys: Iterable<string>;
+  xrayTieredBackbone: boolean;
+  force?: boolean;
+}): Promise<boolean> {
+  if (opts.force) return true;
+  const pathKeys = opts.pathKeys;
+  for (const side of ["entry", "exit"] as const) {
+    const units = backboneUnitsForRuntimeReconciliation(
+      side,
+      opts.renderCtx,
+      opts.config,
+      opts.xrayTieredBackbone,
+    );
+    if (units.length === 0) continue;
+    const filtered = await filterRestartUnitsByRemoteRuntimeStamp({
+      sshExec: opts.sshExec,
+      target: side === "entry" ? opts.entryTarget : opts.exitTarget,
+      side,
+      renderCtx: opts.renderCtx,
+      config: opts.config,
+      secrets: opts.secrets,
+      units,
+      pathKeys,
+      changedPaths: new Set(),
+    });
+    if (filtered.units.length > 0) return true;
+  }
+  return false;
 }
 
 function exitSidecarSlotForUnit(
