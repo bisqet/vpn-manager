@@ -91,7 +91,6 @@ function xrayProbeConfig(
         : secrets.panelRealityByTag!["relay-xhttp-reality"]!;
     const tag = `probe-${row.purpose}-${row.listenPort}`;
     inboundTags.push(tag);
-    const network = row.purpose === "selfsteal" ? "xhttp" : "xhttp";
     inbounds.push({
       tag,
       listen: "127.0.0.1",
@@ -102,14 +101,7 @@ function xrayProbeConfig(
         decryption: "none",
       },
       streamSettings: {
-        network,
-        xhttpSettings:
-          network === "xhttp"
-            ? {
-                path: row.purpose === "selfsteal" ? "/api/v2/sync" : "/assets/chunk",
-                mode: row.purpose === "selfsteal" ? "stream-one" : "auto",
-              }
-            : undefined,
+        network: "tcp",
         security: "reality",
         realitySettings: {
           dest: `${legacy}:443`,
@@ -184,7 +176,7 @@ export async function renderSni443ProbeBackendShell(input: {
     '    if ss -ltn | grep -qE ":${_port}[[:space:]]"; then _ok=1; break; fi',
     "    sleep 0.2",
     "  done",
-    '  if [ "$_ok" != "1" ]; then echo "probe backend not listening on $_port" >&2; exit 1; fi',
+    '  if [ "$_ok" != "1" ]; then echo "probe backend not listening on $_port" >&2; tail -40 /tmp/sni443-probe-xray.log 2>/dev/null; tail -40 /tmp/sni443-probe-singbox.log 2>/dev/null; exit 1; fi',
     "done",
   );
   return lines.join("\n");
