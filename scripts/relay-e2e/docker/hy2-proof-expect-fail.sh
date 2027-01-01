@@ -1,14 +1,21 @@
 #!/usr/bin/env sh
 set -eu
 SERVER="${HY2_SERVER:?}"
-TOKEN="${HY2_TOKEN:?}"
 OBFS="${HY2_OBFS:?}"
+if [ -n "${HY2_AUTH:-}" ]; then
+  AUTH="${HY2_AUTH}"
+elif [ -n "${HY2_TOKEN:-}" ]; then
+  AUTH="${HY2_TOKEN}:${HY2_TOKEN}"
+else
+  echo "HY2_AUTH or HY2_TOKEN required" >&2
+  exit 2
+fi
 SOCKS_PORT="${HY2_SOCKS_PORT:-11083}"
 
 cat > /tmp/hy2-client.yaml <<EOF
 logLevel: info
 server: ${SERVER}
-auth: ${TOKEN}:${TOKEN}
+auth: ${AUTH}
 obfs:
   type: salamander
   salamander:

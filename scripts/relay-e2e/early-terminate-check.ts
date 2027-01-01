@@ -21,6 +21,23 @@ function assertIncludes(hay: string, needle: string, label: string) {
   }
 }
 
+function parseHy2Userpass(yaml: string): { user: string; pass: string } {
+  const lines = yaml.split("\n");
+  let inBlock = false;
+  for (const line of lines) {
+    if (/^userpass:\s*$/.test(line)) {
+      inBlock = true;
+      continue;
+    }
+    if (inBlock && /^\S/.test(line)) break;
+    if (inBlock) {
+      const m = line.match(/^\s+([^:]+):\s*(.+?)\s*$/);
+      if (m) return { user: m[1]!, pass: m[2]! };
+    }
+  }
+  throw new Error("early_terminate: could not parse entry hy2 userpass");
+}
+
 function deriveBackboneStateDir(entryEtc: string): string {
   const base = entryEtc.split("/").pop() ?? "";
   const isolated = base.match(/^bb-(.+)-entry$/);
@@ -30,16 +47,16 @@ function deriveBackboneStateDir(entryEtc: string): string {
   return "/var/lib/vpn-backbone";
 }
 
-function hy2ProofClient(opts: { server: string; token: string; obfs: string }) {
+function hy2ProofClient(opts: { server: string; hy2User: string; hy2Pass: string; obfs: string }) {
+  const auth = `${opts.hy2User}:${opts.hy2Pass}`.replace(/'/g, "'\\''");
   sh(
-    `${docker} exec ${exitC} env HY2_REQUIRE_LOCAL_SERVER=0 HY2_SERVER='${opts.server}' HY2_TOKEN='${opts.token}' HY2_OBFS='${opts.obfs}' bash /docker/hy2-proof-client.sh`,
+    `${docker} exec ${exitC} env HY2_REQUIRE_LOCAL_SERVER=0 HY2_SERVER='${opts.server}' HY2_AUTH='${auth}' HY2_OBFS='${opts.obfs}' bash /docker/hy2-proof-client.sh`,
   );
 }
 
 console.log("early-terminate-check: verifying early_terminate artifacts");
 
-const harness = JSON.parse(readFileSync(HARNESS_STATE, "utf8")) as { token: string };
-const token = harness.token;
+readFileSync(HARNESS_STATE, "utf8");
 
 const statePath = sh(
   `${docker} exec ${entry} bash -c 'find /opt/vpn-manager/sidecars -path "*/entry/state.json" 2>/dev/null | head -1'`,
@@ -66,6 +83,7 @@ if (!obfsMatch) {
   throw new Error("early_terminate: could not parse entry hy2 obfs password");
 }
 const hy2Obfs = obfsMatch[1]!;
+const hy2Creds = parseHy2Userpass(hy2Yaml);
 
 const hy2Listeners = sh(`${docker} exec ${entry} ss -lunpH 2>/dev/null || true`);
 assertIncludes(hy2Listeners, `:${hy2Port}`, `entry hy2 UDP listen :${hy2Port}`);
@@ -127,7 +145,7 @@ for (const tier of tierWanted) {
     sh(
       `${docker} exec ${entry} env RELAY_E2E_DOCKER=1 bash /docker/early-terminate-force-tier.sh '${tier}' '${entryEtc}' '${stateDir}'`,
     );
-    hy2ProofClient({ server: hy2Server, token, obfs: hy2Obfs });
+    hy2ProofClient({ server: hy2Server, hy2User: hy2Creds.user, hy2Pass: hy2Creds.pass, obfs: hy2Obfs });
     tierResults.push({ tier, ok: true });
     console.log(`early-terminate-check: tier ${tier} chain proof ok`);
   } catch (e) {
@@ -155,7 +173,7 @@ if (process.env.RELAY_E2E_LOCAL_XRAY === "1") {
   sh(`${docker} exec ${entry} bash -c 'pkill -f "xray run -c /etc/vpn-relay/bb-" || true'`);
   try {
     sh(
-      `${docker} exec ${exitC} env HY2_SERVER='${hy2Server}' HY2_TOKEN='${token}' HY2_OBFS='${hy2Obfs}' bash /docker/hy2-proof-expect-fail.sh`,
+      `${docker} exec ${exitC} env HY2_SERVER='${hy2Server}' HY2_AUTH='${`${hy2Creds.user}:${hy2Creds.pass}`.replace(/'/g, "'\\''")}' HY2_OBFS='${hy2Obfs}' bash /docker/hy2-proof-expect-fail.sh`,
     );
     console.log("early-terminate-check: all-tiers-down fail-closed ok");
   } finally {
@@ -169,7 +187,7 @@ if (process.env.RELAY_E2E_LOCAL_XRAY === "1") {
     sh(`${docker} exec ${entry} systemctl stop '${backboneUnit}'`);
     try {
       sh(
-        `${docker} exec ${exitC} env HY2_SERVER='${hy2Server}' HY2_TOKEN='${token}' HY2_OBFS='${hy2Obfs}' bash /docker/hy2-proof-expect-fail.sh`,
+        `${docker} exec ${exitC} env HY2_SERVER='${hy2Server}' HY2_AUTH='${`${hy2Creds.user}:${hy2Creds.pass}`.replace(/'/g, "'\\''")}' HY2_OBFS='${hy2Obfs}' bash /docker/hy2-proof-expect-fail.sh`,
       );
       console.log("early-terminate-check: all-tiers-down fail-closed ok");
     } finally {
