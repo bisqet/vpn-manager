@@ -100,23 +100,84 @@ export function mergeLegacyReuseBackboneTls(
   const checkedAt = new Date().toISOString();
   return {
     ...config,
-    backboneTls: { domain, available: true, checkedAt },
-    sidecarTls: {
-      ...config.sidecarTls,
-      verified: true,
+    backboneTls: {
       domain,
+      available: true,
+      checkedAt,
       certPath: parsed.certPath,
       keyPath: parsed.keyPath,
     },
   };
 }
 
-export async function fetchLegacyTier2NginxOnExit(opts: {
+const MAX_NGINX_INCLUDE_DEPTH = 5;
+
+function nginxIncludePaths(content: string): string[] {
+  const paths: string[] = [];
+  for (const m of content.matchAll(/^\s*include\s+([^;]+);/gm)) {
+    const raw = stripQuotes(m[1]!.trim());
+    if (!raw.includes("*") && !raw.includes("?")) {
+      paths.push(raw);
+    }
+  }
+  return paths;
+}
+
+/** Resolve simple `include /path` directives (read-only, bounded depth). */
+export function expandNginxIncludesForParse(
+  entryPath: string,
+  content: string,
+  readFile: (absPath: string) => string | null,
+  depth = 0,
+  chain: string[] = [],
+): string {
+  if (depth > MAX_NGINX_INCLUDE_DEPTH) {
+    throw new Error(`legacy tier2 nginx include depth exceeded at ${entryPath}`);
+  }
+  const included: string[] = [];
+  for (const inc of nginxIncludePaths(content)) {
+    const body = readFile(inc);
+    if (body == null) {
+      throw new Error(`legacy tier2 nginx include not found: ${inc} (from ${entryPath})`);
+    }
+    included.push(
+      expandNginxIncludesForParse(inc, body, readFile, depth + 1, [...chain, entryPath]),
+    );
+  }
+  if (included.length === 0) return content;
+  return `${content}\n${included.join("\n")}`;
+}
+
+export function parseLegacyTier2NginxFromResolvedRoots(
+  roots: { path: string; content: string }[],
+  readFile: (absPath: string) => string | null,
+): { parsed: ParsedLegacyTier2Vhost; resolvedFrom: string } {
+  const checked: string[] = [];
+  for (const root of roots) {
+    checked.push(root.path);
+    let text: string;
+    try {
+      text = expandNginxIncludesForParse(root.path, root.content, readFile);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      throw new Error(`${msg} (while parsing ${root.path})`);
+    }
+    const parsed = parseLegacyTier2NginxForReuse(text);
+    if (parsed) return { parsed, resolvedFrom: root.path };
+  }
+  throw new Error(
+    `legacy tier2 nginx: no :${TIER2_XHTTP_TLS_PORT} listener with :${TIER2_XHTTP_INTERNAL_PORT} backend (checked: ${checked.join(", ")})`,
+  );
+}
+
+type ExitSshConn = {
   db: Database;
   masterKey: Uint8Array;
   exitProfileId: number;
   sshExec: SshExecFn;
-}): Promise<string> {
+};
+
+async function exitSshContext(opts: ExitSshConn) {
   const p = opts.db
     .query<
       {
@@ -138,23 +199,41 @@ export async function fetchLegacyTier2NginxOnExit(opts: {
     { host: p.host, port: p.ssh_port, user: p.ssh_user, credential: cred },
     { timeoutMs: 120_000 },
   );
-  const conn = {
-    host: p.host,
-    port: p.ssh_port,
-    user: p.ssh_user,
-    credential: cred,
-  };
-  const paths = [...LEGACY_CONVERSION_TIER2_NGINX_CONF_PATHS];
-  try {
-    const files = await fetchRemoteFiles(opts.sshExec, conn, paths, 120_000, { sshTarget: target });
-    for (const path of paths) {
-      const body = files[path]?.trim();
-      if (body) return body;
+  const conn = { host: p.host, port: p.ssh_port, user: p.ssh_user, credential: cred };
+  return { conn, target };
+}
+
+function missingNginxIncludes(fileMap: Record<string, string>): string[] {
+  const readFile = (absPath: string): string | null => fileMap[absPath]?.trim() ?? null;
+  const pending = Object.values(fileMap).filter((b) => b?.trim());
+  const seenInc = new Set<string>();
+  const missing = new Set<string>();
+  while (pending.length > 0) {
+    const content = pending.pop()!;
+    for (const inc of nginxIncludePaths(content)) {
+      if (seenInc.has(inc)) continue;
+      seenInc.add(inc);
+      const body = readFile(inc);
+      if (body) pending.push(body);
+      else missing.add(inc);
     }
-  } catch {
-    // fall through to shell probe
   }
-  const script = `#!/bin/bash
+  return [...missing];
+}
+
+async function resolveLegacyTier2VhostOnExit(
+  opts: ExitSshConn,
+): Promise<{ parsed: ParsedLegacyTier2Vhost; resolvedFrom: string }> {
+  const paths = [...LEGACY_CONVERSION_TIER2_NGINX_CONF_PATHS];
+  const { conn, target } = await exitSshContext(opts);
+  const fileMap: Record<string, string> = {};
+  try {
+    Object.assign(fileMap, await fetchRemoteFiles(opts.sshExec, conn, paths, 120_000, { sshTarget: target }));
+  } catch {
+    // shell probe below
+  }
+  if (!paths.some((path) => fileMap[path]?.trim())) {
+    const script = `#!/bin/bash
 set -euo pipefail
 for f in ${paths.map((p) => `'${p.replace(/'/g, "'\\''")}'`).join(" ")}; do
   if [ -f "$f" ]; then cat "$f"; exit 0; fi
@@ -162,11 +241,27 @@ done
 echo "legacy tier2 nginx vhost not found" >&2
 exit 1
 `;
-  const res = await execSshWithMgmtTunnelFallback(opts.sshExec, target, { remoteScript: script, timeoutMs: 120_000 });
-  if (res.code !== 0 || !res.stdout?.trim()) {
-    throw new Error("legacy tier2 nginx vhost not found on exit host");
+    const res = await execSshWithMgmtTunnelFallback(opts.sshExec, target, { remoteScript: script, timeoutMs: 120_000 });
+    if (res.code !== 0 || !res.stdout?.trim()) {
+      throw new Error(`legacy tier2 nginx vhost not found on exit host (checked: ${paths.join(", ")})`);
+    }
+    fileMap[paths[0]!] = res.stdout;
   }
-  return res.stdout;
+  const readFile = (absPath: string): string | null => fileMap[absPath]?.trim() ?? null;
+  const roots = paths.filter((path) => readFile(path)).map((path) => ({ path, content: readFile(path)! }));
+  for (let round = 0; round < MAX_NGINX_INCLUDE_DEPTH; round++) {
+    const missing = missingNginxIncludes(fileMap);
+    if (missing.length === 0) break;
+    Object.assign(fileMap, await fetchRemoteFiles(opts.sshExec, conn, missing, 120_000, { sshTarget: target }));
+  }
+  return parseLegacyTier2NginxFromResolvedRoots(roots, readFile);
+}
+
+export async function parseLegacyTier2VhostOnExitForDryRun(
+  opts: ExitSshConn,
+): Promise<{ parsed: ParsedLegacyTier2Vhost; resolvedFrom: string; domain: string }> {
+  const { parsed, resolvedFrom } = await resolveLegacyTier2VhostOnExit(opts);
+  return { parsed, resolvedFrom, domain: parsed.serverName };
 }
 
 export async function deriveLegacyReuseBackboneTlsOnExit(opts: {
@@ -176,15 +271,6 @@ export async function deriveLegacyReuseBackboneTlsOnExit(opts: {
   config: RelayPairConfig;
   sshExec: SshExecFn;
 }): Promise<RelayPairConfig> {
-  const nginx = await fetchLegacyTier2NginxOnExit({
-    db: opts.db,
-    masterKey: opts.masterKey,
-    exitProfileId: opts.exitProfileId,
-    sshExec: opts.sshExec,
-  });
-  const parsed = parseLegacyTier2NginxForReuse(nginx);
-  if (!parsed) {
-    throw new Error("could not parse legacy tier2 nginx vhost (expected :2083 and :12083 backend)");
-  }
+  const { parsed } = await resolveLegacyTier2VhostOnExit(opts);
   return mergeLegacyReuseBackboneTls(opts.config, parsed);
 }

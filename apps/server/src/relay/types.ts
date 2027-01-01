@@ -217,6 +217,9 @@ export const relayPairConfigSchema = z.object({
       domain: z.string().min(1),
       available: z.boolean(),
       checkedAt: z.string().min(1),
+      /** Legacy tier2 vhost cert paths (conversion reuse only; does not change sidecarTls / client SNIs). */
+      certPath: z.string().min(1).optional(),
+      keyPath: z.string().min(1).optional(),
     })
     .optional(),
   /** Leaf SHA-256 (hex) of isolated sidecar TLS cert for Xray pinnedPeerCertSha256. */

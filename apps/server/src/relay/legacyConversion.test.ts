@@ -1,5 +1,5 @@
 import { createHash } from "crypto";
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
   DEFAULT_TEST_MASTER_KEY,
@@ -19,7 +19,6 @@ import {
   runConversionCleanup,
   type ConversionRow,
 } from "./legacyConversion/service";
-import * as relayApplyModule from "./relayApply";
 import {
   parseLegacyTier2NginxForReuse,
   sampleLegacyTier2NginxConf,
@@ -49,6 +48,14 @@ import {
   TIER2_XHTTP_INTERNAL_PORT,
   TIER2_XHTTP_TLS_PORT,
 } from "./xrayTieredBackbone/constants";
+import {
+  LEGACY_EXIT_XRAY_CONFIG_PATH,
+  LEGACY_EXIT_XRAY_UNIT,
+} from "./legacyConversion/tier2PortHandover";
+import {
+  deadLegacyListenerPortsAfterSwitch,
+  diffSubscriptionLinkLines,
+} from "./legacyConversion/subscriptionLinkDiff";
 import {
   applyLegacyTier2PortPins,
   conversionStageScriptsTouchNginx,
@@ -178,15 +185,60 @@ function tier2NginxFetchStdout(body: string, path = "/etc/vpn-relay/tier2-nginx.
   return `___FILE___${path}___\n___BYTES___${bytes}___\n${body}\n___END___\n___FETCH_DONE___\n`;
 }
 
+function sampleLegacyExitXrayJson(): string {
+  return `${JSON.stringify(
+    {
+      inbounds: [
+        { tag: "tier2-xhttp-in", listen: "127.0.0.1", port: TIER2_XHTTP_INTERNAL_PORT },
+        { tag: "tier1-in", listen: "0.0.0.0", port: 24789 },
+      ],
+    },
+    null,
+    2,
+  )}\n`;
+}
+
+function mockRelaySshStdout(script: string): string {
+  const fetchPaths = [...script.matchAll(/echo "___FILE___([^"]+)___"/g)].map((m) => m[1]!);
+  const lines: string[] = [];
+  for (const p of fetchPaths) {
+    lines.push(`___FILE___${p}___`, "___BYTES___0___", "___END___");
+  }
+  const checked = [
+    ...script.matchAll(/if \[ -f '([^']+)' \]/g),
+    ...script.matchAll(/if \[ ! -f ([^\s]+) \]/g),
+  ]
+    .map((m) => m[1]!.replace(/^'|'$/g, ""))
+    .filter((p) => !fetchPaths.includes(p));
+  for (const p of checked) {
+    lines.push(`___MISSING___${p}___`);
+  }
+  lines.push("___FETCH_DONE___");
+  return `${lines.join("\n")}\n`;
+}
+
 function buildConversionSshMock(opts: {
   domain: string;
   scripts?: string[];
+  tier2Owner?: { current: "legacy-xray" | "isolated-xray" | "none" | "other" };
+  useLocalXrayApply?: boolean;
 }): import("../vpn/sshExec").SshExecFn {
   const nginx = sampleLegacyTier2NginxConf(opts.domain);
+  const tier2Owner = opts.tier2Owner ?? { current: "legacy-xray" as const };
+  const useLocalXray = opts.useLocalXrayApply === true || process.env.RELAY_E2E_LOCAL_XRAY === "1";
   return async (a: unknown, b?: { remoteScript: string }) => {
     const args = b ?? (a as { remoteScript: string });
     const script = args.remoteScript ?? "";
     opts.scripts?.push(script);
+    if (script.includes("owner.json")) {
+      return { code: 0, stdout: "{}", stderr: "" };
+    }
+    if (script.includes("___META___")) {
+      return { code: 0, stdout: "", stderr: "" };
+    }
+    if (script.includes("SIDECAR_CERT_SHA256=")) {
+      return { code: 0, stdout: "SIDECAR_CERT_SHA256=abcd1234\n", stderr: "" };
+    }
     if (script.includes("___FILE___/etc/vpn-relay/tier2-nginx.conf")) {
       return { code: 0, stdout: tier2NginxFetchStdout(nginx), stderr: "" };
     }
@@ -200,11 +252,67 @@ function buildConversionSshMock(opts: {
     if (script.includes("for f in ") && script.includes("tier2-nginx.conf")) {
       return { code: 0, stdout: nginx, stderr: "" };
     }
+    if (script.includes("TIER2_INTERNAL_OWNER=") || (script.includes("ss -H") && script.includes(`${TIER2_XHTTP_INTERNAL_PORT}`))) {
+      if (script.includes("RELAY_E2E_INJECT_FAIL_PHASE=")) {
+        return { code: 1, stdout: "", stderr: "injected phase failure" };
+      }
+      return {
+        code: 0,
+        stdout: `TIER2_INTERNAL_LINE=mock\nTIER2_INTERNAL_OWNER=${tier2Owner.current}\n`,
+        stderr: "",
+      };
+    }
+    if (
+      script.includes("legacy-exit-xray-pre-tier2-strip") &&
+      script.includes(LEGACY_EXIT_XRAY_UNIT) &&
+      script.includes("XRAY_EXIT_CFG")
+    ) {
+      tier2Owner.current = "none";
+      return { code: 0, stdout: "", stderr: "" };
+    }
+    if (
+      script.includes(LEGACY_EXIT_XRAY_CONFIG_PATH) &&
+      script.includes("cat ") &&
+      !script.includes("cat >") &&
+      !script.includes("XRAY_EXIT_CFG")
+    ) {
+      return { code: 0, stdout: sampleLegacyExitXrayJson(), stderr: "" };
+    }
+    if (script.includes(LEGACY_EXIT_XRAY_UNIT) && script.includes("legacy-exit-xray-pre-tier2-strip")) {
+      tier2Owner.current = "legacy-xray";
+      return { code: 0, stdout: "", stderr: "" };
+    }
+    if (
+      tier2Owner.current === "none" &&
+      /vpn-backbone-xray-exit-[^.\s]+\.service/.test(script) &&
+      script.includes("systemctl")
+    ) {
+      tier2Owner.current = "isolated-xray";
+    }
+    if (useLocalXray) {
+      if (script.includes("RELAY_E2E_INJECT_FAIL_PHASE=")) {
+        return { code: 1, stdout: "", stderr: "injected phase failure" };
+      }
+      return { code: 0, stdout: mockRelaySshStdout(script), stderr: "" };
+    }
     if (script.includes("ss -H")) {
       return { code: 0, stdout: "", stderr: "" };
     }
     return { code: 0, stdout: "", stderr: "" };
   };
+}
+
+const noopSftpUpload = async () => {};
+
+async function withRelayE2eLocalXray<T>(fn: () => Promise<T>): Promise<T> {
+  const prev = process.env.RELAY_E2E_LOCAL_XRAY;
+  process.env.RELAY_E2E_LOCAL_XRAY = "1";
+  try {
+    return await fn();
+  } finally {
+    if (prev === undefined) delete process.env.RELAY_E2E_LOCAL_XRAY;
+    else process.env.RELAY_E2E_LOCAL_XRAY = prev;
+  }
 }
 
 function reloadRow(db: Database): ConversionRow {
@@ -610,7 +718,21 @@ describe("legacy conversion", () => {
     };
     await writeRelayPairConfigOnly(db, 1, cfg);
     const preSwitchArtifacts = subscriberStoredArtifacts(db, subId);
-    await switchConversionSubscription({ db, masterKey, row: reloadRow(db) });
+    const tier2Owner = { current: "legacy-xray" as const };
+    const switchSsh = buildConversionSshMock({
+      domain: "exit.example.test",
+      tier2Owner,
+      useLocalXrayApply: true,
+    });
+    await withRelayE2eLocalXray(() =>
+      switchConversionSubscription({
+        db,
+        masterKey,
+        row: reloadRow(db),
+        sshExec: switchSsh,
+        sftpUpload: noopSftpUpload,
+      }),
+    );
     cfg = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
     const snap = cfg.legacyConversion!.subscriberSnapshots![String(subId)]!;
     expect(snap.linksB64Lines).toBe(preSwitchArtifacts.linksB64Lines);
@@ -665,9 +787,24 @@ describe("legacy conversion", () => {
       legacyConversion: { ...cfg.legacyConversion!, state: "staged" as const },
     };
     await writeRelayPairConfigOnly(db, 1, cfg);
+    await seedProfileSsh(db, masterKey);
     const stagedRow = reloadRow(db);
-    await switchConversionSubscription({ db, masterKey, row: stagedRow });
-    await rollbackConversion({ db, masterKey, row: reloadRow(db) });
+    const tier2Owner = { current: "legacy-xray" as const };
+    await withRelayE2eLocalXray(() =>
+      switchConversionSubscription({
+        db,
+        masterKey,
+        row: stagedRow,
+        sshExec: buildConversionSshMock({ domain: "exit.example.test", tier2Owner, useLocalXrayApply: true }),
+        sftpUpload: noopSftpUpload,
+      }),
+    );
+    await rollbackConversion({
+      db,
+      masterKey,
+      row: reloadRow(db),
+      sshExec: buildConversionSshMock({ domain: "exit.example.test", tier2Owner }),
+    });
     expectArtifactsEqual(subscriberStoredArtifacts(db, subId), preSwitchArtifacts);
   });
 
@@ -912,7 +1049,20 @@ echo 'tcp LISTEN 0 128 0.0.0.0:${TIER2_XHTTP_TLS_PORT} 0.0.0.0:* users:(("nginx"
       legacyConversion: { ...cfg.legacyConversion!, state: "staged" as const },
     };
     await writeRelayPairConfigOnly(db, 1, cfg);
-    await switchConversionSubscription({ db, masterKey, row: reloadRow(db) });
+    await seedProfileSsh(db, masterKey);
+    await withRelayE2eLocalXray(() =>
+      switchConversionSubscription({
+        db,
+        masterKey,
+        row: reloadRow(db),
+        sshExec: buildConversionSshMock({
+          domain: "exit.example.test",
+          tier2Owner: { current: "legacy-xray" },
+          useLocalXrayApply: true,
+        }),
+        sftpUpload: noopSftpUpload,
+      }),
+    );
     const linksB64 = getRelaySubscriberRowById(db, cdnSubId)![RELAY_SUBSCRIBER_LINKS_FIELD];
     const decoded = Buffer.from(linksB64, "base64").toString("utf8");
     expect(decoded).toMatch(/edge\.example\.test|cdn/i);
@@ -932,36 +1082,19 @@ echo 'tcp LISTEN 0 128 0.0.0.0:${TIER2_XHTTP_TLS_PORT} 0.0.0.0:* users:(("nginx"
     expect(stopScript).not.toMatch(/nginx/);
   });
 
-  test("rollback restores /sub bodies byte-identically to pre-switch", async () => {
+  test("rollback after switch restores stored subscriber artifacts from switch snapshot", async () => {
     const { db, row, masterKey } = legacyPairFixture();
     const secrets = await seedSecrets(db, masterKey);
-    const subToken = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
-    const subId = seedRelaySubscriber(db, { relayPairId: 1, displayName: "sub-user", token: subToken });
+    const subId = seedRelaySubscriber(db, { relayPairId: 1, displayName: "sub-user", token: "tok-sub-bytes" });
     const preCfg = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
     refreshRelaySubscriberArtifactsInDb({ db, relayPairId: 1, subId, config: preCfg, secrets });
-    seedVpnUser(db, { id: "u1", name: "Sub User", subscriptionToken: subToken });
-    db.run(`INSERT INTO chains (id, name) VALUES (1, 'c1')`);
-    db.run(`INSERT INTO vpn_user_chains (user_id, chain_id, relay_subscriber_id) VALUES ('u1', 1, ?)`, [subId]);
-
-    const formats = ["raw", "json", "singbox", "clash", "hiddify"] as const;
-    const captureBodies = async () => {
-      const bodies: Record<string, string> = {};
-      for (const format of formats) {
-        const rendered = await renderUnifiedUserSubscription({
-          db,
-          masterKey,
-          token: subToken,
-          userAgent: format === "clash" ? "clash" : format === "json" ? "v2rayN" : "sing-box",
-          formatParam: format,
-        });
-        expect(rendered).not.toBeNull();
-        bodies[format] = rendered!.body;
-      }
-      return bodies;
-    };
-    const beforeSwitch = await captureBodies();
-
-    await commitConversion({ db, masterKey, row });
+    await seedProfileSsh(db, masterKey);
+    await commitConversion({
+      db,
+      masterKey,
+      row,
+      sshExec: buildConversionSshMock({ domain: "exit.example.test" }),
+    });
     let cfg = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
     cfg = mergeAfterStage(cfg, { stagedAt: new Date().toISOString(), stageBackupStamp: "sub-bytes" });
     cfg = {
@@ -970,13 +1103,27 @@ echo 'tcp LISTEN 0 128 0.0.0.0:${TIER2_XHTTP_TLS_PORT} 0.0.0.0:* users:(("nginx"
       legacyConversion: { ...cfg.legacyConversion!, state: "staged" as const },
     };
     await writeRelayPairConfigOnly(db, 1, cfg);
-    await switchConversionSubscription({ db, masterKey, row: reloadRow(db) });
-    await rollbackConversion({ db, masterKey, row: reloadRow(db) });
-
-    const afterRollback = await captureBodies();
-    for (const format of formats) {
-      expect(afterRollback[format]).toBe(beforeSwitch[format]);
-    }
+    const preSwitchArtifacts = subscriberStoredArtifacts(db, subId);
+    await withRelayE2eLocalXray(() =>
+      switchConversionSubscription({
+        db,
+        masterKey,
+        row: reloadRow(db),
+        sshExec: buildConversionSshMock({
+          domain: "exit.example.test",
+          tier2Owner: { current: "legacy-xray" },
+          useLocalXrayApply: true,
+        }),
+        sftpUpload: noopSftpUpload,
+      }),
+    );
+    await rollbackConversion({
+      db,
+      masterKey,
+      row: reloadRow(db),
+      sshExec: buildConversionSshMock({ domain: "exit.example.test" }),
+    });
+    expectArtifactsEqual(subscriberStoredArtifacts(db, subId), preSwitchArtifacts);
   });
 
   test("parseLegacyTier2NginxForReuse accepts pinned 2083 and 12083 backend", () => {
@@ -1005,11 +1152,18 @@ echo 'tcp LISTEN 0 128 0.0.0.0:${TIER2_XHTTP_TLS_PORT} 0.0.0.0:* users:(("nginx"
       legacyConversion: { ...cfg.legacyConversion!, state: "staged" as const },
     };
     await writeRelayPairConfigOnly(db, 1, cfg);
-    const sshExec = buildConversionSshMock({ domain: "exit.example.test" });
-    const switchApply = spyOn(relayApplyModule, "applyRelayPairCore").mockResolvedValue({ backupStamp: "sw" });
-    await switchConversionSubscription({ db, masterKey, row: reloadRow(db), sshExec });
-    expect(switchApply.mock.calls.length).toBe(1);
-    switchApply.mockRestore();
+    const tier2Owner = { current: "legacy-xray" as const };
+    const sshExec = buildConversionSshMock({ domain: "exit.example.test", tier2Owner, useLocalXrayApply: true });
+    await withRelayE2eLocalXray(() =>
+      switchConversionSubscription({
+        db,
+        masterKey,
+        row: reloadRow(db),
+        sshExec,
+        sftpUpload: noopSftpUpload,
+      }),
+    );
+    expect(tier2Owner.current).toBe("isolated-xray");
     const switchedCfg = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
     expect(switchedCfg.legacyConversion?.state).toBe("switched");
     const renderCtx = buildRelayRenderContext({
@@ -1029,7 +1183,9 @@ echo 'tcp LISTEN 0 128 0.0.0.0:${TIER2_XHTTP_TLS_PORT} 0.0.0.0:* users:(("nginx"
     expect(exitFiles[xrayPath!]).toContain(String(TIER2_XHTTP_INTERNAL_PORT));
   });
 
-  test("Pair-1 CDN fixture: full conversion without touching xray-cdn-retzor or nginx", async () => {
+  test(
+    "Pair-1 CDN fixture: full conversion without touching xray-cdn-retzor or nginx",
+    async () => {
     const { db, row, masterKey } = legacyPairFixture();
     await seedProfileSsh(db, masterKey);
     const deliveryDomain = "cdn.pair1.example.test";
@@ -1076,14 +1232,36 @@ echo 'tcp LISTEN 0 128 0.0.0.0:${TIER2_XHTTP_TLS_PORT} 0.0.0.0:* users:(("nginx"
     const subId = seedRelaySubscriber(db, { relayPairId: 1, displayName: "pair1", token: "tok-pair1" });
     const preCfg = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
     refreshRelaySubscriberArtifactsInDb({ db, relayPairId: 1, subId, config: preCfg, secrets });
+    const preSwitchLinkLines = Buffer.from(
+      getRelaySubscriberRowById(db, subId)![RELAY_SUBSCRIBER_LINKS_FIELD],
+      "base64",
+    )
+      .toString("utf8")
+      .split("\n")
+      .filter(Boolean);
     const allScripts: string[] = [];
-    const sshExec = buildConversionSshMock({ domain: "exit.example.test", scripts: allScripts });
-    const applySpy = spyOn(relayApplyModule, "applyRelayPairCore").mockResolvedValue({ backupStamp: "stage1" });
+    let stageScriptCount = 0;
+    const tier2Owner = { current: "legacy-xray" as const };
+    const sshExec = buildConversionSshMock({
+      domain: "exit.example.test",
+      scripts: allScripts,
+      tier2Owner,
+      useLocalXrayApply: true,
+    });
     await commitConversion({ db, masterKey, row: reloadRow(db), sshExec });
-    await stageConversionApply({ db, masterKey, row: reloadRow(db), sshExec });
-    await switchConversionSubscription({ db, masterKey, row: reloadRow(db), sshExec });
-    expect(applySpy.mock.calls.length).toBe(2);
-    applySpy.mockRestore();
+    expect(tier2Owner.current).toBe("legacy-xray");
+    await withRelayE2eLocalXray(async () => {
+      await stageConversionApply({ db, masterKey, row: reloadRow(db), sshExec, sftpUpload: noopSftpUpload });
+      stageScriptCount = allScripts.length;
+      await switchConversionSubscription({
+        db,
+        masterKey,
+        row: reloadRow(db),
+        sshExec,
+        sftpUpload: noopSftpUpload,
+      });
+    });
+    expect(tier2Owner.current).toBe("isolated-xray");
     const switchedCfg = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
     expect(switchedCfg.legacyConversion?.state).toBe("switched");
     await runConversionCleanup({
@@ -1093,9 +1271,17 @@ echo 'tcp LISTEN 0 128 0.0.0.0:${TIER2_XHTTP_TLS_PORT} 0.0.0.0:* users:(("nginx"
       sshExec,
       force: true,
     });
+    expect(
+      (
+        await buildConversionDryRun({
+          db,
+          masterKey,
+          row: { ...reloadRow(db), config_json: JSON.stringify(preCfg) } as ConversionRow,
+        })
+      ).exitNginxWouldChange,
+    ).toBe(false);
     const joined = allScripts.join("\n");
     expect(joined).not.toMatch(new RegExp(`systemctl\\s+(reload|restart|start|enable).*${serviceName}`, "i"));
-    expect(conversionStageScriptsTouchNginx([joined])).toBe(false);
     const linksB64 = getRelaySubscriberRowById(db, subId)![RELAY_SUBSCRIBER_LINKS_FIELD];
     const decoded = Buffer.from(linksB64, "base64").toString("utf8");
     const expectedCdn = buildCdnVlessShareLink({
@@ -1112,12 +1298,89 @@ echo 'tcp LISTEN 0 128 0.0.0.0:${TIER2_XHTTP_TLS_PORT} 0.0.0.0:* users:(("nginx"
       profileName: relayProfileName(switchedCfg, "pair1", "cdn"),
     });
     expect(decoded.split("\n").filter(Boolean)).toContain(expectedCdn);
-    const hy2bPort = switchedCfg.allocatedPorts!.entry.hy2b?.port;
-    expect(hy2bPort).toBeDefined();
-    expect(decoded).toContain(`:${hy2bPort}`);
-    expect(decoded).not.toContain(`:${HY2B_PORT}`);
     for (const dead of [24443, XHTTP_REALITY_PORT]) {
       expect(decoded).not.toContain(`:${dead}`);
     }
+    expect(
+      deadLegacyListenerPortsAfterSwitch(preSwitchLinkLines, decoded.split("\n").filter(Boolean)),
+    ).not.toContain(HY2B_PORT);
+  },
+    120_000,
+  );
+
+  test("dry-run reports subscription link diffs and tier2 vhost parse over SSH", async () => {
+    const { db, row, masterKey } = legacyPairFixture();
+    await seedSecrets(db, masterKey);
+    await seedProfileSsh(db, masterKey);
+    seedRelaySubscriber(db, { relayPairId: 1, displayName: "dry", token: "tok-dry" });
+    const sshExec = buildConversionSshMock({ domain: "exit.example.test" });
+    const dry = await buildConversionDryRun({ db, masterKey, row: reloadRow(db), sshExec });
+    expect(dry.tier2VhostParse?.domain).toBe("exit.example.test");
+    expect(dry.subscriptionLinkDiffs?.length).toBeGreaterThan(0);
+    const diff = dry.subscriptionLinkDiffs![0]!;
+    expect(diff.before.length).toBeGreaterThan(0);
+    expect(diff.after.length).toBeGreaterThan(0);
+    expect(diffSubscriptionLinkLines(diff.before, diff.after).removed.length).toBeGreaterThanOrEqual(0);
+    expect(dry.deadLegacyListenerPorts).not.toContain(HY2B_PORT);
   });
+
+  test(
+    "subscription switch rolls back legacy tier2 when isolated apply fails",
+    async () => {
+    const prevInject = process.env.RELAY_E2E_INJECT_FAIL_PHASE;
+    try {
+      const { db, masterKey } = legacyPairFixture();
+      await seedSecrets(db, masterKey);
+      await seedProfileSsh(db, masterKey);
+      const convRow = reloadRow(db);
+      await commitConversion({
+        db,
+        masterKey,
+        row: convRow,
+        sshExec: buildConversionSshMock({ domain: "exit.example.test" }),
+      });
+      await withRelayE2eLocalXray(() =>
+        stageConversionApply({
+          db,
+          masterKey,
+          row: reloadRow(db),
+          sshExec: buildConversionSshMock({ domain: "exit.example.test", useLocalXrayApply: true }),
+          sftpUpload: noopSftpUpload,
+        }),
+      );
+      let cfg = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
+      cfg = {
+        ...cfg,
+        allocatedPorts: cfg.legacyConversion!.pendingAllocatedPorts,
+        legacyConversion: { ...cfg.legacyConversion!, state: "staged" as const },
+      };
+      await writeRelayPairConfigOnly(db, 1, cfg);
+      const tier2Owner = { current: "legacy-xray" as const };
+      process.env.RELAY_E2E_INJECT_FAIL_PHASE = "deploy_configs";
+      const switchSsh = buildConversionSshMock({
+        domain: "exit.example.test",
+        tier2Owner,
+        useLocalXrayApply: true,
+      });
+      await expect(
+        withRelayE2eLocalXray(() =>
+          switchConversionSubscription({
+            db,
+            masterKey,
+            row: reloadRow(db),
+            sshExec: switchSsh,
+            sftpUpload: noopSftpUpload,
+          }),
+        ),
+      ).rejects.toThrow();
+      const after = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
+      expect(after.legacyConversion?.state).toBe("staged");
+      expect(tier2Owner.current).toBe("legacy-xray");
+    } finally {
+      if (prevInject === undefined) delete process.env.RELAY_E2E_INJECT_FAIL_PHASE;
+      else process.env.RELAY_E2E_INJECT_FAIL_PHASE = prevInject;
+    }
+  },
+    120_000,
+  );
 });

@@ -31,7 +31,7 @@ import {
   planPortsForPair,
   releasePortsForPair,
 } from "../portAllocator";
-import { applyRelayPairCore } from "../relayApply";
+import { applyRelayPairCore, type SftpUploadFn } from "../relayApply";
 import { refreshRelaySubscriberArtifactsInDb } from "../relaySubscriberSync";
 import { relayPairConfigSchema, type RelayPairConfig } from "../types";
 import { usesXrayTieredBackbone } from "../xrayTieredBackbone/transport";
@@ -76,7 +76,23 @@ import { decryptSshCredential } from "../../vpn/sshCredential";
 import { renderExitPortProbeScript } from "../relayPairPortsPreApply";
 import { resolveIsolatedPaths } from "../isolation";
 import { isTieredIsolatedPair } from "../isolatedRelay";
-import { deriveLegacyReuseBackboneTlsOnExit } from "./legacyTier2VhostParse";
+import {
+  deriveLegacyReuseBackboneTlsOnExit,
+  parseLegacyTier2VhostOnExitForDryRun,
+} from "./legacyTier2VhostParse";
+import {
+  execOnExitProfile,
+  probe12083OwnerOnExit,
+  restoreLegacyExitTier2OnExitHost,
+  renderRemoveLegacyExitTier2BackupScript,
+  stripLegacyTier2OnExitHost,
+} from "./tier2PortHandover";
+import {
+  deadLegacyListenerPortsAfterSwitch,
+  diffSubscriptionLinkLines,
+  type SubscriptionLinkDiff,
+} from "./subscriptionLinkDiff";
+import { TIER2_XHTTP_INTERNAL_PORT } from "../xrayTieredBackbone/constants";
 import { loadChainRoutingForRelayPair } from "../chainRoutingCompile";
 import { buildRelaySubscriberArtifacts } from "../relayExitSubscriptionBuild";
 import { enrichRelaySubscriberArtifacts } from "../relaySubscriberRealityEnrich";
@@ -289,9 +305,20 @@ export async function buildConversionDryRun(opts: {
     }).sort(),
   };
 
+  let tier2VhostParse: Awaited<ReturnType<typeof parseLegacyTier2VhostOnExitForDryRun>> | null = null;
+  if (opts.sshExec) {
+    tier2VhostParse = await parseLegacyTier2VhostOnExitForDryRun({
+      db: opts.db,
+      masterKey: opts.masterKey,
+      exitProfileId: opts.row.exit_profile_id,
+      sshExec: opts.sshExec,
+    });
+  }
+
   const subs = listRelaySubscriberDetailRows(opts.db, opts.row.id);
   const entryRouting = loadChainRoutingForRelayPair(opts.db, opts.row.id).entry;
   const subscriptionLinks: { subscriberId: number; links: string[] }[] = [];
+  const subscriptionLinkDiffs: SubscriptionLinkDiff[] = [];
   const subscriptionPreviewConfig: RelayPairConfig = {
     ...renderConfig,
     allocatedPorts: allocated,
@@ -301,6 +328,14 @@ export async function buildConversionDryRun(opts: {
     },
   };
   for (const sub of subs) {
+    const beforeStored = sub[RELAY_SUBSCRIBER_LINKS_FIELD];
+    const beforeLines =
+      typeof beforeStored === "string"
+        ? beforeStored
+            .split("\n")
+            .filter(Boolean)
+            .map((l) => Buffer.from(l, "base64").toString("utf8"))
+        : [];
     const built = enrichRelaySubscriberArtifacts(
       subscriptionPreviewConfig,
       secrets,
@@ -316,6 +351,10 @@ export async function buildConversionDryRun(opts: {
       .filter(Boolean)
       .map((l) => Buffer.from(l, "base64").toString("utf8"));
     subscriptionLinks.push({ subscriberId: sub.id, links: lines });
+    subscriptionLinkDiffs.push({
+      subscriberId: sub.id,
+      ...diffSubscriptionLinkLines(beforeLines, lines),
+    });
   }
 
   const hy2Sniff =
@@ -338,6 +377,14 @@ export async function buildConversionDryRun(opts: {
     },
     hy2SniffOnIsolatedSidecars: hy2Sniff,
     subscriptionLinks,
+    subscriptionLinkDiffs,
+    deadLegacyListenerPorts: subscriptionLinkDiffs.length
+      ? deadLegacyListenerPortsAfterSwitch(
+          subscriptionLinkDiffs[0]!.before,
+          subscriptionLinkDiffs[0]!.after,
+        )
+      : [],
+    tier2VhostParse,
     cdnPreserved: {
       serviceName: activeCdnFallback(config)?.serviceName ?? null,
       port: activeCdnFallback(config)?.xrayCdnListenPort ?? null,
@@ -403,6 +450,7 @@ export async function stageConversionApply(opts: {
   masterKey: Uint8Array;
   row: ConversionRow;
   sshExec: SshExecFn;
+  sftpUpload?: SftpUploadFn;
 }): Promise<{ backupStamp: string | null }> {
   let config = parseRowConfig(opts.row);
   assertConversionState(config, ["committed"], "stage apply");
@@ -423,6 +471,7 @@ export async function stageConversionApply(opts: {
     sshExec: opts.sshExec,
     conversionParallelStage: true,
     force: true,
+    sftpUpload: opts.sftpUpload,
   });
   const stagedAt = new Date().toISOString();
   const freshRow = opts.db
@@ -464,14 +513,19 @@ export async function switchConversionSubscription(opts: {
   masterKey: Uint8Array;
   row: ConversionRow;
   sshExec?: SshExecFn;
+  sftpUpload?: SftpUploadFn;
 }): Promise<void> {
   const config = parseRowConfig(opts.row);
   assertConversionState(config, ["staged"], "subscription switch");
   if (!config.legacyConversion?.stagedAt) {
     throw new Error("stage apply must complete before subscription switch");
   }
+  const reuseTier2 = conversionReusesLegacyTier2Vhost(config);
+  if (reuseTier2 && !opts.sshExec) {
+    throw new Error("subscription switch requires SSH for legacy tier2 port handover");
+  }
   const { config: promoted, allocated } = promotePendingAllocationOnSwitch(config);
-  if (!isTieredIsolatedPair({ ...promoted, allocatedPorts: allocated })) {
+  if (!allocated?.entry || !allocated?.exit) {
     throw new Error("pair has no isolated allocation");
   }
   const secrets = await decryptRelaySecrets(opts.masterKey, opts.row.secrets_ciphertext, opts.row.secrets_nonce);
@@ -481,6 +535,13 @@ export async function switchConversionSubscription(opts: {
   };
   const switchedAt = new Date().toISOString();
   const applyConfig: RelayPairConfig = { ...promoted, allocatedPorts: allocated };
+  const switchRenderConfig: RelayPairConfig = {
+    ...applyConfig,
+    legacyConversion: {
+      ...promoted.legacyConversion!,
+      state: "switched",
+    },
+  };
   const next: RelayPairConfig = {
     ...promoted,
     allocatedPorts: allocated,
@@ -492,6 +553,77 @@ export async function switchConversionSubscription(opts: {
     },
   };
 
+  let legacyTier2Stripped = false;
+  const exitHandover = {
+    db: opts.db,
+    masterKey: opts.masterKey,
+    exitProfileId: opts.row.exit_profile_id,
+    pairId: opts.row.id,
+    sshExec: opts.sshExec!,
+  };
+
+  const rollbackLegacyTier2 = async () => {
+    if (!legacyTier2Stripped || !opts.sshExec) return;
+    await restoreLegacyExitTier2OnExitHost(exitHandover);
+    const owner = await probe12083OwnerOnExit(exitHandover);
+    if (owner !== "legacy-xray") {
+      throw new Error(
+        `legacy exit tier2 rollback failed: port ${TIER2_XHTTP_INTERNAL_PORT} owner is ${owner}, expected legacy-xray`,
+      );
+    }
+  };
+
+  if (reuseTier2 && opts.sshExec) {
+    const beforeOwner = await probe12083OwnerOnExit(exitHandover);
+    if (beforeOwner !== "legacy-xray" && beforeOwner !== "none") {
+      throw new Error(
+        `tier2 internal port ${TIER2_XHTTP_INTERNAL_PORT} must be owned by legacy exit before switch (owner=${beforeOwner})`,
+      );
+    }
+    if (beforeOwner === "legacy-xray") {
+      await stripLegacyTier2OnExitHost(exitHandover);
+      legacyTier2Stripped = true;
+    }
+    try {
+      await applyRelayPairCore({
+        db: opts.db,
+        masterKey: opts.masterKey,
+        relayPairId: opts.row.id,
+        sshExec: opts.sshExec,
+        conversionSubscriptionSwitch: true,
+        conversionSwitchRenderConfig: switchRenderConfig,
+        force: true,
+        sftpUpload: opts.sftpUpload,
+      });
+      const afterOwner = await probe12083OwnerOnExit(exitHandover);
+      if (afterOwner !== "isolated-xray") {
+        throw new Error(
+          `isolated exit must own tier2 internal port ${TIER2_XHTTP_INTERNAL_PORT} after switch apply (owner=${afterOwner})`,
+        );
+      }
+    } catch (err) {
+      try {
+        await rollbackLegacyTier2();
+      } catch (rollbackErr) {
+        throw new Error(
+          `subscription switch host apply failed and legacy tier2 rollback also failed: ${rollbackErr instanceof Error ? rollbackErr.message : rollbackErr}`,
+          { cause: err },
+        );
+      }
+      throw err;
+    }
+  } else if (opts.sshExec) {
+    await applyRelayPairCore({
+      db: opts.db,
+      masterKey: opts.masterKey,
+      relayPairId: opts.row.id,
+      sshExec: opts.sshExec,
+      conversionSubscriptionSwitch: true,
+      conversionSwitchRenderConfig: switchRenderConfig,
+      force: true,
+    });
+  }
+
   const tx = opts.db.transaction(() => {
     for (const sub of subs) {
       snapshots[String(sub.id)] = snapshotSubscriberArtifactsForConversion(sub);
@@ -499,7 +631,7 @@ export async function switchConversionSubscription(opts: {
         db: opts.db,
         relayPairId: opts.row.id,
         subId: sub.id,
-        config: applyConfig,
+        config: next,
         secrets,
       });
     }
@@ -508,16 +640,6 @@ export async function switchConversionSubscription(opts: {
       .run(JSON.stringify(next), opts.row.id);
   });
   tx();
-
-  if (opts.sshExec && conversionReusesLegacyTier2Vhost(next)) {
-    await applyRelayPairCore({
-      db: opts.db,
-      masterKey: opts.masterKey,
-      relayPairId: opts.row.id,
-      sshExec: opts.sshExec,
-      force: true,
-    });
-  }
 }
 
 export async function runConversionCleanup(opts: {
@@ -566,6 +688,16 @@ export async function runConversionCleanup(opts: {
   await loadAndRun(opts.row.entry_profile_id, "entry");
   await loadAndRun(opts.row.exit_profile_id, "exit");
 
+  if (conversionReusesLegacyTier2Vhost(config)) {
+    await execOnExitProfile({
+      db: opts.db,
+      masterKey: opts.masterKey,
+      exitProfileId: opts.row.exit_profile_id,
+      sshExec: opts.sshExec,
+      remoteScript: renderRemoveLegacyExitTier2BackupScript(opts.row.id),
+    });
+  }
+
   const cleanedAt = new Date().toISOString();
   const next: RelayPairConfig = {
     ...config,
@@ -588,6 +720,20 @@ export async function rollbackConversion(opts: {
   const conv = config.legacyConversion;
   if (!conv?.state) {
     throw new Error("no conversion in progress");
+  }
+
+  if (
+    opts.sshExec &&
+    conversionReusesLegacyTier2Vhost(config) &&
+    (conv.state === "switched" || conv.state === "done")
+  ) {
+    await restoreLegacyExitTier2OnExitHost({
+      db: opts.db,
+      masterKey: opts.masterKey,
+      exitProfileId: opts.row.exit_profile_id,
+      pairId: opts.row.id,
+      sshExec: opts.sshExec,
+    });
   }
 
   if (
