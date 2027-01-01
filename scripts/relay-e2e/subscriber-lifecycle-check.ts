@@ -192,6 +192,10 @@ async function main() {
   if (tokenPresent.code !== 0) {
     throw new Error("added subscriber token missing from exit hy2 config after apply");
   }
+  const directOk = await hy2ProofOnce(addToken, obfs, "127.0.0.1:443");
+  if (!directOk) {
+    throw new Error("added subscriber hy2 proof failed on exit :443 (config/reload)");
+  }
   if (!(await hy2ProofViaEntry(addToken, obfs))) {
     const diag = await dockerExec("tail -40 /tmp/hy2-client.log 2>/dev/null; tail -30 /tmp/hy2.log 2>/dev/null");
     throw new Error(`hy2 proof failed for added subscriber: ${diag.stdout || diag.stderr}`);

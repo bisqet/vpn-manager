@@ -1339,6 +1339,28 @@ ${restoreExitSidecarStampsShell}`),
           });
     throw new Error(finalizeRelayApplyErrorMessage(message, applyErrorRedaction()));
   }
+    if (subscriberApply && dockerE2e) {
+      const entryRefresh = await execSshWithMgmtTunnelFallback(opts.sshExec, entryTarget, {
+        remoteScript: wrapPhaseScriptWithErrTrap(`set -euo pipefail
+if [ -f /docker/e2e-mode ]; then
+  /docker/e2e-relay-activate.sh entry
+fi`),
+        timeoutMs: 120_000,
+      });
+      if (entryRefresh.code !== 0) {
+        throw new Error(
+          formatRelayApplyPhaseError({
+            side: "entry",
+            profileLabel: entryProfileLabel,
+            phaseTitle: "Refresh entry relay after subscriber sidecar reload",
+            stdout: entryRefresh.stdout,
+            stderr: entryRefresh.stderr,
+            exitCode: entryRefresh.code,
+            redaction: applyErrorRedaction(),
+          }),
+        );
+      }
+    }
   }
 
   if (

@@ -375,7 +375,8 @@ export async function applyPairExitSidecarReload(opts: {
 
   const legacyHy2Uploaded = filesToUpload.some((f) => f.remotePath === legacyHy2Path);
   const dockerBackfill =
-    opts.dockerE2e && !legacyHy2Uploaded && withListen.length === 0
+    opts.dockerE2e &&
+    (dockerLegacySubscriberHy2Restart || (!legacyHy2Uploaded && withListen.length === 0))
       ? `
 if [ -f /docker/e2e-mode ]; then
   /docker/e2e-relay-activate.sh exit
