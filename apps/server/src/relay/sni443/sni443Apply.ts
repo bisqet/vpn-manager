@@ -1,6 +1,7 @@
 import {
   SNI443_HTTPS_MANIFEST,
   SNI443_HTTPS_REALIP_MANIFEST,
+  SNI443_LOG_PATH,
   SNI443_NGINX_INCLUDE_MARKER,
   SNI443_STREAM_CONF,
   SNI443_STREAM_DIR,
@@ -10,36 +11,89 @@ function q(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
-const HTTPS_RESTORE_PY = `import pathlib
+const HTTPS_MIGRATE_RESTORE_PY = `import glob
+import pathlib
 import re
 import sys
 
 backend = int(sys.argv[1])
-manifest = pathlib.Path(sys.argv[2])
-listen_443 = re.compile(r"^(\\s*)listen\\s+(\\[::\\]:)?443\\s+ssl([^;]*);(.*)$")
-listen_loop = re.compile(
-    rf"^(\\s*)listen\\s+(\\[::1\\]|127\\.0\\.0\\.1):{backend}\\s+ssl([^;]*);(.*)$"
-)
+mode = sys.argv[2]
+manifest_path = pathlib.Path(sys.argv[3])
+realip_manifest = pathlib.Path(sys.argv[4])
+LISTEN_443 = re.compile(r"^(\\s*)listen\\s+(\\[::\\]:)?443\\s+ssl(.*);(.*)$")
 
-for raw in manifest.read_text().splitlines():
-    if not raw.strip():
-        continue
-    file, orig = raw.split("\\t", 1)
-    orig = orig.strip()
-    path = pathlib.Path(file)
-    if not path.is_file():
-        continue
-    m = listen_443.match(orig)
+def loopback_line(orig_line: str) -> str | None:
+    m = LISTEN_443.match(orig_line.strip())
     if not m:
-        continue
+        return None
     indent, v6, rest, tail = m.group(1), m.group(2), m.group(3), m.group(4)
     host = "[::1]" if v6 else "127.0.0.1"
-    proxy = " proxy_protocol" if "proxy_protocol" not in rest else ""
-    loop = f"{indent}listen {host}:{backend} ssl{rest}{proxy};{tail}"
-    text = path.read_text()
-    if loop not in text:
-        continue
-    path.write_text(text.replace(loop, orig, 1))
+    rest = rest or ""
+    if "proxy_protocol" not in rest:
+        rest = f"{rest} proxy_protocol"
+    return f"{indent}listen {host}:{backend} ssl{rest};{tail}"
+
+if mode == "migrate":
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    if not manifest_path.exists():
+        manifest_path.write_text("")
+    realip_manifest.parent.mkdir(parents=True, exist_ok=True)
+    if not realip_manifest.exists():
+        realip_manifest.write_text("")
+    for pattern in ("/etc/nginx/conf.d/*.conf", "/etc/nginx/sites-enabled/*"):
+        for f in glob.glob(pattern):
+            path = pathlib.Path(f)
+            if not path.is_file():
+                continue
+            lines = path.read_text().splitlines()
+            changed = False
+            out = []
+            for line in lines:
+                m = LISTEN_443.match(line)
+                if not m:
+                    out.append(line)
+                    continue
+                if f"127.0.0.1:{backend}" in line or f"[::1]:{backend}" in line:
+                    out.append(line)
+                    continue
+                orig = line.strip()
+                migrated = loopback_line(line)
+                if not migrated:
+                    out.append(line)
+                    continue
+                with manifest_path.open("a") as mf:
+                    mf.write(f"{path}\\t{orig}\\n")
+                out.append(migrated)
+                changed = True
+            if not changed:
+                continue
+            body = "\\n".join(out)
+            if "real_ip_header" not in body and "set_real_ip_from" not in body:
+                body = (
+                    "set_real_ip_from 127.0.0.1;\\n"
+                    "set_real_ip_from ::1;\\n"
+                    "real_ip_header proxy_protocol;\\n" + body
+                )
+                with realip_manifest.open("a") as rf:
+                    rf.write(f"{path}\\n")
+            path.write_text(body + ("\\n" if body and not body.endswith("\\n") else ""))
+elif mode == "restore":
+    if not manifest_path.is_file():
+        sys.exit(0)
+    for raw in manifest_path.read_text().splitlines():
+        if not raw.strip():
+            continue
+        file, orig = raw.split("\\t", 1)
+        orig = orig.strip()
+        path = pathlib.Path(file)
+        if not path.is_file():
+            continue
+        migrated = loopback_line(orig)
+        if not migrated:
+            continue
+        text = path.read_text()
+        if migrated in text:
+            path.write_text(text.replace(migrated, orig, 1))
 `;
 
 export function renderSni443HostApplyScript(input: {
@@ -49,12 +103,15 @@ export function renderSni443HostApplyScript(input: {
   disableFront: boolean;
   websiteSnisForVerify: string[];
   allocatedSnisForVerify: string[];
+  localBackendPortsForVerify?: number[];
   stamp: string;
 }): string {
+  const localBackendPorts = input.localBackendPortsForVerify ?? [];
   const streamDir = q(SNI443_STREAM_DIR);
   const streamConf = q(SNI443_STREAM_CONF);
   const manifest = q(SNI443_HTTPS_MANIFEST);
   const realipManifest = q(SNI443_HTTPS_REALIP_MANIFEST);
+  const streamLog = q(SNI443_LOG_PATH);
   const backup = q(`/root/vpn-manager-sni443-backup-${input.stamp}.tgz`);
   const includeMarker = SNI443_NGINX_INCLUDE_MARKER;
   const includeMarkerEsc = includeMarker.replace(/\//g, "\\/");
@@ -77,26 +134,37 @@ BASELINE_WEBSITE="\${BASELINE_WEBSITE}${sni}=\${code}
             return `want=$(printf '%s' "$BASELINE_WEBSITE" | grep -E '^${sniRe}=' | head -1 | cut -d= -f2- | tr -d '\\r\\n' || true)
 got=$(curl -k -o /dev/null -s -w '%{http_code}' --max-time 8 --resolve ${sniQ}:443:127.0.0.1 "https://${sniQ}/" 2>/dev/null || echo "000")
 if [ -n "$want" ] && [ "$want" != "$got" ]; then
-  echo "verify failed: website ${sniQ} status $got expected $want" >&2
-  exit 1
+  verify_fail "verify failed: website ${sniQ} status $got expected $want"
 fi`;
           })
           .join("\n")
       : "true";
 
-  const sniChecks = input.allocatedSnisForVerify
+  const sniRouteChecks = input.allocatedSnisForVerify
     .map((sni) => {
       const sniQ = q(sni);
-      return `openssl s_client -connect 127.0.0.1:443 -servername ${sniQ} -brief </dev/null 2>/dev/null | grep -q '.' || { echo "verify failed: sni route ${sniQ}" >&2; exit 1; }`;
+      const sniLog = sni.replace(/'/g, "'\\''");
+      return `openssl s_client -connect 127.0.0.1:443 -servername ${sniQ} </dev/null 2>&1 | grep -qE 'CONNECTED|Cipher|error:' || verify_fail "verify failed: sni route ${sniQ} (openssl)"
+if [ -f ${streamLog} ]; then
+  tail -n 80 ${streamLog} 2>/dev/null | grep -q "sni=${sniLog}" || verify_fail "verify failed: stream log missing sni ${sniQ}"
+fi`;
+    })
+    .join("\n");
+
+  const localBackendChecks = localBackendPorts
+    .map((port) => {
+      return `openssl s_client -connect 127.0.0.1:${port} -tls1_2 </dev/null 2>&1 | grep -qE 'CONNECTED|Cipher|alert' || verify_fail "verify failed: local backend port ${port} TLS"`;
     })
     .join("\n");
 
   const disableBlock = input.disableFront
     ? `
+rm -f ${streamConf}
+sed -i '\\#${includeMarkerEsc}#d' /etc/nginx/nginx.conf
 if [ -f ${manifest} ]; then
-  python3 - ${input.httpsBackendPort} ${manifest} <<'VPN_MANAGER_SNI443_HTTPS_RESTORE_PY'
-${HTTPS_RESTORE_PY}
-VPN_MANAGER_SNI443_HTTPS_RESTORE_PY
+  python3 - ${input.httpsBackendPort} restore ${manifest} ${realipManifest} <<'VPN_MANAGER_SNI443_HTTPS_PY'
+${HTTPS_MIGRATE_RESTORE_PY}
+VPN_MANAGER_SNI443_HTTPS_PY
   if [ -f ${realipManifest} ]; then
     while IFS= read -r f; do
       [ -n "$f" ] || continue
@@ -105,8 +173,6 @@ VPN_MANAGER_SNI443_HTTPS_RESTORE_PY
     done < ${realipManifest}
     rm -f ${realipManifest}
   fi
-  rm -f ${streamConf}
-  sed -i '\\#${includeMarkerEsc}#d' /etc/nginx/nginx.conf
   rm -f ${manifest}
 fi
 `
@@ -115,24 +181,9 @@ fi
   const firstEnableBlock = input.firstEnable
     ? `
 if [ ! -f ${manifest} ]; then
-  : > ${realipManifest}
-  for f in /etc/nginx/conf.d/*.conf /etc/nginx/sites-enabled/*; do
-    [ -f "$f" ] || continue
-    case "$(basename "$f")" in
-      default|vpn-manager-subs.conf|vpn-subs.conf|vpn-manager-sub-domain.conf) continue ;;
-    esac
-    grep -qE 'listen[[:space:]].*443[[:space:]].*ssl' "$f" || continue
-    grep -q "127.0.0.1:${input.httpsBackendPort}" "$f" && continue
-    while IFS= read -r ln; do
-      printf '%s\\t%s\\n' "$f" "$ln" >> ${manifest}
-    done < <(grep -E 'listen[[:space:]]+((\\[::\\]:443)|443)[[:space:]].*ssl' "$f" || true)
-    sed -i 's/listen \\[::\\]:443 ssl/listen [::1]:${input.httpsBackendPort} ssl proxy_protocol/g' "$f"
-    sed -i 's/listen 443 ssl/listen 127.0.0.1:${input.httpsBackendPort} ssl proxy_protocol/g' "$f"
-    if ! grep -qE 'real_ip_header|set_real_ip_from' "$f"; then
-      sed -i '1i set_real_ip_from 127.0.0.1;\\nset_real_ip_from ::1;\\nreal_ip_header proxy_protocol;' "$f"
-      echo "$f" >> ${realipManifest}
-    fi
-  done
+  python3 - ${input.httpsBackendPort} migrate ${manifest} ${realipManifest} <<'VPN_MANAGER_SNI443_HTTPS_PY'
+${HTTPS_MIGRATE_RESTORE_PY}
+VPN_MANAGER_SNI443_HTTPS_PY
 fi
 `
     : "";
@@ -146,10 +197,23 @@ ${websiteBaselines}
       : `BASELINE_WEBSITE=""`;
 
   const postReloadVerify =
-    !input.disableFront && (input.websiteSnisForVerify.length > 0 || input.allocatedSnisForVerify.length > 0)
+    !input.disableFront &&
+    (input.websiteSnisForVerify.length > 0 ||
+      input.allocatedSnisForVerify.length > 0 ||
+      localBackendPorts.length > 0)
       ? `
 ${websitePostChecks}
-${sniChecks}
+${localBackendChecks}
+${sniRouteChecks}
+`
+      : "";
+
+  const port443Check =
+    !input.disableFront
+      ? `
+if ! ss -ltnp 2>/dev/null | grep -E '(:|\\\\])443\\\\b' | grep -qi nginx; then
+  verify_fail "port 443 not held by nginx stream after reload (ss -ltnp)"
+fi
 `
       : "";
 
@@ -169,8 +233,14 @@ restore_backup() {
     nginx -s reload 2>/dev/null || true
   fi
 }
+verify_fail() {
+  echo "$*" >&2
+  restore_backup
+  trap - ERR
+  exit 1
+}
 on_apply_err() {
-  echo "sni443 host apply failed (line \$LINENO): \${BASH_COMMAND}" >&2
+  echo "sni443 host apply failed (line $LINENO): \${BASH_COMMAND}" >&2
   restore_backup
 }
 trap on_apply_err ERR
@@ -190,11 +260,7 @@ VPN_MANAGER_SNI443_STREAM_EOF
   mv -f "$tmp" "$STREAM_CONF"
 fi
 if ! nginx -t 2> /tmp/vpn-manager-sni443-nginx-t.err; then
-  restore_backup
-  trap - ERR
-  cat /tmp/vpn-manager-sni443-nginx-t.err >&2 || true
-  echo "nginx -t failed during sni443 reconcile" >&2
-  exit 1
+  verify_fail "$(cat /tmp/vpn-manager-sni443-nginx-t.err 2>/dev/null || echo nginx -t failed during sni443 reconcile)"
 fi
 ${baselineBlock}
 if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet nginx 2>/dev/null; then
@@ -203,8 +269,9 @@ else
   nginx -s reload
 fi
 if [ "${input.disableFront ? "1" : "0"}" = "0" ]; then
-  nginx -T 2>/dev/null | grep -q stream || { echo "stream module not loaded" >&2; exit 1; }
+  nginx -T 2>/dev/null | grep -q stream || verify_fail "stream module not loaded after reload"
 fi
+${port443Check}
 ${postReloadVerify}
 trap - ERR
 rm -f "$BACKUP_TAR"

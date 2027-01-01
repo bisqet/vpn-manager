@@ -12,6 +12,7 @@ export type HostSniAllocationRow = {
 export function listHostSniAllocations(
   db: Database,
   entryProfileId: number,
+  opts?: { forceActiveInFrontPairIds?: ReadonlySet<number> },
 ): { pairId: number; purpose: string; sni: string; includeInFront: boolean }[] {
   const rows = db
     .query<
@@ -25,13 +26,18 @@ export function listHostSniAllocations(
        ORDER BY h.relay_pair_id, h.purpose`,
     )
     .all(entryProfileId);
-  return rows.map((r) => ({
-    pairId: r.relay_pair_id,
-    purpose: r.purpose,
-    sni: r.sni,
-    includeInFront:
-      r.apply_status === "applied" && (r.stopped_at == null || r.stopped_at === ""),
-  }));
+  const force = opts?.forceActiveInFrontPairIds;
+  return rows.map((r) => {
+    const stopped = r.stopped_at != null && r.stopped_at !== "";
+    const statusOk = r.apply_status === "applied" || r.apply_status === "applying";
+    const forced = force?.has(r.relay_pair_id) === true;
+    return {
+      pairId: r.relay_pair_id,
+      purpose: r.purpose,
+      sni: r.sni,
+      includeInFront: forced || (statusOk && !stopped),
+    };
+  });
 }
 
 export function getPairSniAllocations(

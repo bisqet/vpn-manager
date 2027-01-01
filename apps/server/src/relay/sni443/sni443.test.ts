@@ -11,12 +11,15 @@ import { enrichRelaySubscriberArtifacts } from "../relaySubscriberRealityEnrich"
 import { generateRelayPairSecrets } from "../keys";
 import { buildRelaySubscriberArtifacts } from "../relayExitSubscriptionBuild";
 import { ensureSni443Allocations } from "./sniAllocator";
+import { listHostSniAllocations } from "./hostSni443Db";
 import { SNI443_POOL_PROTOCOL_ORDER } from "./constants";
 import {
+  buildStreamFrontRoutesFromHost,
   renderStreamFrontConf,
   validateStreamFrontMapKeys,
   websiteSnisExcludingRoutes,
 } from "./renderStreamFront";
+import { buildRelayRenderContext } from "../relayRenderContext";
 import { rewriteNginxHttpsListensToBackend, restoreNginxHttpsListensFromManifest } from "./httpsListenMove";
 import { cloneVlessLinkToPort443 } from "./subscriptionLinks";
 import { relayPairConfigSchema } from "../types";
@@ -77,6 +80,43 @@ describe("sni443 allocator", () => {
   });
 });
 
+describe("hostSni443Db front membership", () => {
+  test("includes applying and force-active pairs in stream front", async () => {
+    const db = openTestDatabase();
+    const sshEnc = await encryptVpnPassword(testMasterKey(), "pw");
+    const entry = db
+      .query<{ id: number }, [Uint8Array, Uint8Array]>(
+        `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+         VALUES ('e', '203.0.113.3', 22, 'root', ?, ?) RETURNING id`,
+      )
+      .get(sshEnc.ciphertext, sshEnc.nonce)!.id;
+    const exitA = db
+      .query<{ id: number }, [Uint8Array, Uint8Array]>(
+        `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+         VALUES ('xa', '203.0.113.4', 22, 'root', ?, ?) RETURNING id`,
+      )
+      .get(sshEnc.ciphertext, sshEnc.nonce)!.id;
+    const exitB = db
+      .query<{ id: number }, [Uint8Array, Uint8Array]>(
+        `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+         VALUES ('xb', '203.0.113.5', 22, 'root', ?, ?) RETURNING id`,
+      )
+      .get(sshEnc.ciphertext, sshEnc.nonce)!.id;
+    db.query(
+      `INSERT INTO relay_pairs (id, name, entry_profile_id, exit_profile_id, config_json, apply_status, stopped_at, secrets_ciphertext, secrets_nonce)
+       VALUES (10, 'a', ?, ?, '{}', 'applying', NULL, x'00', x'00'),
+              (11, 'b', ?, ?, '{}', 'applied', datetime('now'), x'00', x'00')`,
+    ).run(entry, exitA, entry, exitB);
+    db.query(
+      `INSERT INTO host_sni_allocations (vpn_profile_id, relay_pair_id, purpose, sni)
+       VALUES (?, 10, 'vision', 'www.samsung.com'), (?, 11, 'vision', 'www.example.test')`,
+    ).run(entry, entry);
+    const rows = listHostSniAllocations(db, entry, { forceActiveInFrontPairIds: new Set([11]) });
+    expect(rows.find((r) => r.pairId === 10)?.includeInFront).toBe(true);
+    expect(rows.find((r) => r.pairId === 11)?.includeInFront).toBe(true);
+  });
+});
+
 describe("renderStreamFront", () => {
   test("route SNIs are excluded from website https_local map", () => {
     const tlsSite = "203-0-113-20.sslip.io";
@@ -103,6 +143,42 @@ describe("renderStreamFront", () => {
         routes: [],
       }),
     ).toThrow(/duplicate/);
+  });
+
+  test("selfsteal route when exit tlsName equals allocated selfsteal SNI passes nginx -t", () => {
+    const nginx = spawnSync("nginx", ["-v"], { encoding: "utf8" });
+    if (nginx.error || nginx.status !== 0) return;
+    const tlsSite = "exit-selfsteal.example.test";
+    const conf = renderStreamFrontConf({
+      websiteSnis: ["sub.example.test"],
+      routes: [
+        {
+          pairId: 1,
+          purpose: "selfsteal",
+          sni: tlsSite,
+          entryPort: 40002,
+          upstreamName: "p1_selfsteal",
+        },
+      ],
+    });
+    expect(conf).toContain(`${tlsSite}                 p1_selfsteal`);
+    const dir = mkdtempSync(join(tmpdir(), "sni443-selfsteal-"));
+    try {
+      writeFileSync(join(dir, "stream.conf"), conf);
+      const streamModuleCandidates = [
+        "/usr/lib/nginx/modules/ngx_stream_module.so",
+        "/usr/lib64/nginx/modules/ngx_stream_module.so",
+      ];
+      const loadModule = streamModuleCandidates.find((p) => existsSync(p));
+      const loadLine = loadModule ? `load_module ${loadModule};\n` : "";
+      const main = `${loadLine}events {}\nhttp { server { listen 127.0.0.1:1; return 444; } }\ninclude ${join(dir, "stream.conf")};\n`;
+      writeFileSync(join(dir, "nginx.conf"), main);
+      const test = spawnSync("nginx", ["-t", "-c", join(dir, "nginx.conf")], { encoding: "utf8" });
+      if (test.status !== 0 && !loadModule) return;
+      expect(test.status).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("rendered stream.conf passes nginx -t when nginx is available", () => {
@@ -138,6 +214,43 @@ describe("renderStreamFront", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("buildStreamFrontRoutesFromHost uses current allocated entry ports", () => {
+    const config = relayPairConfigSchema.parse({
+      ...withDefaultRelayConfig({
+        name: "p",
+        entryAddresses: { ipv4: "203.0.113.1" },
+        exitAddresses: { ipv4: "203.0.113.2", tlsName: "exit.test" },
+      }),
+      relayE2eDockerMode: true,
+      sni443: { enabled: true },
+      allocatedPorts: {
+        backboneLinkKey: "k",
+        shareBackbone: false,
+        entry: {
+          vision: { port: 48_888, protocol: "tcp", bindScope: "public", purpose: "vision" },
+        },
+        exit: {},
+      },
+    });
+    const ctx = buildRelayRenderContext({
+      pairId: 5,
+      entryProfileId: 1,
+      exitProfileId: 2,
+      config,
+    });
+    const routes = buildStreamFrontRoutesFromHost([
+      {
+        pairId: 5,
+        config,
+        allocations: { vision: "www.samsung.com" },
+        includeInFront: true,
+        ctx,
+      },
+    ]);
+    expect(routes).toHaveLength(1);
+    expect(routes[0]?.entryPort).toBe(48_888);
   });
 
   test("default sni maps to https_local and vpn backends skip proxy_protocol", () => {
@@ -212,6 +325,112 @@ describe("subscriptions byte-identical when sni443 off", () => {
     const linkBody = Buffer.from(enriched.linksB64Lines, "base64").toString("utf8");
     expect(linkBody).not.toContain(":443?");
     expect(cloneVlessLinkToPort443("vless://u@h:9443?q=1#Name")).toContain(":443?");
+  });
+});
+
+describe("allocator dest probe", () => {
+  test("refuses pool pick when every candidate fails probe", async () => {
+    const db = openTestDatabase();
+    const sshEnc = await encryptVpnPassword(testMasterKey(), "pw");
+    const entry = db
+      .query<{ id: number }, [Uint8Array, Uint8Array]>(
+        `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+         VALUES ('e', '203.0.113.5', 22, 'root', ?, ?) RETURNING id`,
+      )
+      .get(sshEnc.ciphertext, sshEnc.nonce)!.id;
+    const base = withDefaultRelayConfig({
+      name: "lab",
+      entryAddresses: { ipv4: "203.0.113.10" },
+      exitAddresses: { ipv4: "203.0.113.20", tlsName: "exit.probe.test" },
+    });
+    const config = relayPairConfigSchema.parse({
+      ...base,
+      relayE2eDockerMode: true,
+      allocatedPorts: {
+        backboneLinkKey: "k",
+        shareBackbone: false,
+        entry: { vision: { port: 1, protocol: "tcp", bindScope: "public", purpose: "vision" } },
+        exit: {},
+      },
+      sni443: { enabled: true, protocols: ["vision"] },
+    });
+    await expect(
+      ensureSni443Allocations(db, {
+        pairId: 99,
+        entryProfileId: entry,
+        config,
+        pool: ["probe-a.test", "probe-b.test"],
+        reservedWebsiteNames: new Set(),
+        probeDestReachable: async () => false,
+      }),
+    ).rejects.toThrow(/dest probe/);
+  });
+});
+
+describe("render with sni443 front off", () => {
+  test("pair-2 and legacy configs match renders without sni443 key", async () => {
+    const { buildRelayRenderContext } = await import("../relayRenderContext");
+    const { renderEntryRelayFiles, renderExitRelayFiles } = await import("../renderRelayBundle");
+    const db = openTestDatabase();
+    const sshEnc = await encryptVpnPassword(testMasterKey(), "pw");
+    const entry = db
+      .query<{ id: number }, [Uint8Array, Uint8Array]>(
+        `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+         VALUES ('e', '198.51.100.100', 22, 'root', ?, ?) RETURNING id`,
+      )
+      .get(sshEnc.ciphertext, sshEnc.nonce)!.id;
+    const exit = db
+      .query<{ id: number }, [Uint8Array, Uint8Array]>(
+        `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce)
+         VALUES ('x', '198.51.100.102', 22, 'root', ?, ?) RETURNING id`,
+      )
+      .get(sshEnc.ciphertext, sshEnc.nonce)!.id;
+    db.query(
+      `INSERT INTO relay_pairs (id, name, entry_profile_id, exit_profile_id, config_json, apply_status, secrets_ciphertext, secrets_nonce)
+       VALUES (2, 'pair-2', ?, ?, '{}', 'draft', x'00', x'00')`,
+    ).run(entry, exit);
+    const alloc2 = allocatePortsForPair(db, {
+      pairId: 2,
+      entryProfileId: entry,
+      exitProfileId: exit,
+      shareBackbone: true,
+    });
+    const pair2 = withDefaultRelayConfig({
+      name: "pair-2",
+      entryAddresses: { ipv4: "198.51.100.100" },
+      exitAddresses: { ipv4: "198.51.100.102" },
+      allocatedPorts: alloc2,
+      shareBackbone: true,
+    });
+    const legacy = withDefaultRelayConfig({
+      name: "legacy-pair",
+      entryAddresses: { ipv4: "198.51.100.50" },
+      exitAddresses: { ipv4: "203.0.113.60" },
+    });
+    const secrets = await generateRelayPairSecrets();
+    const renderPair = (config: typeof pair2, pairId: number, exitId: number) => {
+      const ctx = config.allocatedPorts
+        ? buildRelayRenderContext({
+            pairId,
+            entryProfileId: entry,
+            exitProfileId: exitId,
+            config,
+          })
+        : undefined;
+      const meta = { pairId, entryProfileId: entry, exitProfileId: exitId };
+      return {
+        ...renderEntryRelayFiles(config, secrets, undefined, undefined, ctx, meta).files,
+        ...renderExitRelayFiles(config, secrets, undefined, ctx, meta).files,
+      };
+    };
+    const off = (config: typeof pair2) =>
+      renderPair({ ...config, sni443: { enabled: false } }, 2, exit);
+    const bare = (config: typeof pair2) => {
+      const { sni443: _removed, ...rest } = config as typeof pair2 & { sni443?: unknown };
+      return renderPair(rest as typeof pair2, 2, exit);
+    };
+    expect(off(pair2)).toEqual(bare(pair2));
+    expect(off(legacy)).toEqual(bare(legacy));
   });
 });
 

@@ -156,9 +156,11 @@ export async function ensureSni443Allocations(
     }
     const free = filterFreeSnis(candidates);
     const probe = args.probeDestReachable;
-  const tryList = free.length > 0 ? free : filterFreeSnis([...pool]);
+    const tryList = free.length > 0 ? free : filterFreeSnis([...pool]);
     if (tryList.length === 0) {
-      return pickRandomPoolSni(filterFreeSnis([...pool]));
+      throw new Error(
+        `sni443: no pool SNI available for ${purpose} on this entry host (exhausted or conflicts with website names)`,
+      );
     }
     for (const sni of tryList) {
       if (!probe) {
@@ -172,10 +174,7 @@ export async function ensureSni443Allocations(
       }
       warnings.push(`${purpose}: dest probe failed for ${sni}; trying next pool entry`);
     }
-    const fallback = pickRandomPoolSni(filterFreeSnis([...pool]));
-    warnings.push(`${purpose}: no pool SNI passed dest probe; allocated ${fallback} without probe confirmation`);
-    usedOnHost.add(fallback);
-    return fallback;
+    throw new Error(`sni443: no pool SNI passed dest probe for ${purpose} on this entry host`);
   };
 
   if (protocols.includes("selfsteal")) {

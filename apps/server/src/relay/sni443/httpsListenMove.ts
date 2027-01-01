@@ -21,30 +21,23 @@ export function parseHttpsMoveManifest(raw: string): HttpsListenManifestEntry[] 
 
 export const LISTEN_LINE_RE = /^(\s*)listen\s+(\[::\]:)?443\s+ssl([^;]*);(.*)$/;
 
-export function loopbackListenLineFromOriginal(
-  originalTrimmed: string,
+export function loopbackListenLine(
+  originalLine: string,
   backendPort: number,
   withProxyProtocol = true,
 ): string | null {
-  const m = LISTEN_LINE_RE.exec(originalTrimmed.trim());
+  const m = LISTEN_LINE_RE.exec(originalLine.trim());
   if (!m) return null;
   const indent = m[1] ?? "";
   const v6 = Boolean(m[2]);
   const rest = m[3] ?? "";
   const tail = m[4] ?? "";
-  return loopbackListen(indent, v6, backendPort, rest, withProxyProtocol) + tail;
-}
-
-function loopbackListen(
-  indent: string,
-  v6: boolean,
-  backendPort: number,
-  rest: string,
-  withProxyProtocol: boolean,
-): string {
   const host = v6 ? "[::1]" : "127.0.0.1";
-  const proxy = withProxyProtocol ? " proxy_protocol" : "";
-  return `${indent}listen ${host}:${backendPort} ssl${rest}${proxy};`;
+  let sslRest = rest;
+  if (withProxyProtocol && !sslRest.includes("proxy_protocol")) {
+    sslRest = `${sslRest} proxy_protocol`;
+  }
+  return `${indent}listen ${host}:${backendPort} ssl${sslRest};${tail}`;
 }
 
 /** Rewrite public :443 http listens to loopback backend (idempotent when already on backendPort). */
@@ -75,7 +68,10 @@ export function rewriteNginxHttpsListensToBackend(
     }
     manifest.push({ file: "", original: line.trim() });
     changed = true;
-    out.push(loopbackListen(indent, v6, backendPort, rest, withProxyProtocol) + tail);
+    const migrated =
+      loopbackListenLine(line, backendPort, withProxyProtocol) ??
+      `${indent}listen ${v6 ? "[::1]" : "127.0.0.1"}:${backendPort} ssl${rest}${withProxyProtocol ? " proxy_protocol" : ""};${tail}`;
+    out.push(migrated);
   }
 
   let body = out.join("\n");
@@ -93,14 +89,17 @@ export function restoreNginxHttpsListensFromManifest(
 ): string {
   let content = fileContent;
   for (const entry of entriesForFile) {
-    const m = LISTEN_LINE_RE.exec(entry.original);
-    if (!m) continue;
-    const indent = m[1] ?? "";
-    const v6 = Boolean(m[2]);
-    const rest = m[3] ?? "";
-    const loopback = loopbackListen(indent, v6, backendPort, rest, true);
+    const orig =
+      entry.original.trim().endsWith(";") ? entry.original.trim() : `${entry.original.trim()};`;
+    const loopback = loopbackListenLine(orig, backendPort, true);
+    if (!loopback) continue;
     if (content.includes(loopback)) {
-      content = content.replace(loopback, entry.original);
+      content = content.replace(loopback, orig);
+      continue;
+    }
+    const withoutProxy = loopbackListenLine(orig, backendPort, false);
+    if (withoutProxy && content.includes(withoutProxy)) {
+      content = content.replace(withoutProxy, orig);
     }
   }
   return content;

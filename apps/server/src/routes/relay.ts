@@ -491,6 +491,22 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
         db.query(
           `UPDATE relay_pairs SET apply_status = ?, last_apply_error = NULL, last_apply_at = datetime('now'), updated_at = datetime('now') WHERE id = ?`,
         ).run("applied", id);
+        const appliedRow = db
+          .query<{ config_json: string; entry_profile_id: number }, [number]>(
+            "SELECT config_json, entry_profile_id FROM relay_pairs WHERE id = ?",
+          )
+          .get(id)!;
+        const appliedCfg = relayPairConfigSchema.parse(JSON.parse(appliedRow.config_json));
+        if (!sni443Degraded && appliedCfg.sni443?.enabled && opts.sshExec && opts.masterKey) {
+          await reconcileEntryHostSni443Front({
+            db,
+            masterKey: opts.masterKey,
+            entryProfileId: appliedRow.entry_profile_id,
+            sshExec: opts.sshExec,
+            stamp: `post-apply-${id}-${Date.now()}`,
+            forceActiveInFrontPairIds: [id],
+          });
+        }
       }
       const updated = db.query<RelayPairRow, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(id)!;
       return c.json({ relayPair: toDto(updated), backupStamp, noop: noop === true });

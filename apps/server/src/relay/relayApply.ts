@@ -1071,6 +1071,7 @@ done
       entryProfileId: row.entry_profile_id,
       sshExec: opts.sshExec!,
       stamp,
+      forceActiveInFrontPairIds: [opts.relayPairId],
     });
     if (!sniFront.ok) {
       sni443Degraded = sniFront.error;

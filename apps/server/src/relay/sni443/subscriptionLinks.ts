@@ -4,8 +4,7 @@ const FRAG_RE = /#([^#]*)$/;
 export function cloneVlessLinkToPort443(link: string): string {
   const m = /^vless:\/\/([^@]+)@([^:]+):(\d+)\?([^#]*)(#.*)?$/i.exec(link);
   if (!m) return link;
-  const [, user, host, , query, fragPart] = m;
-  const frag = fragPart ?? "";
+  const [, user, host, , query] = m;
   const fragMatch = FRAG_RE.exec(link);
   const nameRaw = fragMatch?.[1] ?? "";
   const decoded = decodeURIComponent(nameRaw);

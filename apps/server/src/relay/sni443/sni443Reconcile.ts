@@ -62,12 +62,61 @@ export async function ensureSni443ForPairApply(
             sni,
           })
       : undefined;
+  const reservedWebsiteNames = new Set<string>();
+  if (args.sshExec && args.masterKey) {
+    const profile = args.db
+      .query<
+        {
+          host: string;
+          ssh_port: number;
+          ssh_user: string;
+          ssh_password_ciphertext: Uint8Array;
+          ssh_password_nonce: Uint8Array;
+        },
+        [number]
+      >(
+        `SELECT host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce
+         FROM vpn_profiles WHERE id = ?`,
+      )
+      .get(args.entryProfileId);
+    if (profile?.ssh_password_ciphertext && profile.ssh_password_nonce) {
+      try {
+        const endpoint = await resolveProfileSshEndpoint(args.db, args.entryProfileId, {
+          host: profile.host,
+          port: profile.ssh_port,
+        });
+        const credential = await decryptSshCredential(
+          args.masterKey,
+          profile.ssh_password_ciphertext,
+          profile.ssh_password_nonce,
+        );
+        const target = buildProfileSshTarget(endpoint, {
+          host: profile.host,
+          port: profile.ssh_port,
+          user: profile.ssh_user,
+          credential,
+        });
+        const probe = await execSshWithMgmtTunnelFallback(args.sshExec, target, {
+          remoteScript: "nginx -T 2>/dev/null || true",
+          timeoutMs: 60_000,
+        });
+        for (const n of collectWebsiteServerNamesFromNginxT(probe.stdout)) {
+          reservedWebsiteNames.add(n);
+        }
+      } catch {
+        //
+      }
+    }
+  }
+  mergeReservedWebsiteNames(reservedWebsiteNames);
+
   const { allocated, warnings } = await ensureSni443Allocations(db, {
     pairId: args.pairId,
     entryProfileId: args.entryProfileId,
     config,
     stable: true,
     probeDestReachable,
+    reservedWebsiteNames,
   });
   config = syncConfigAllocatedFromDb(db, args.pairId, {
     ...config,
@@ -85,6 +134,8 @@ export async function reconcileEntryHostSni443Front(opts: {
   stamp: string;
   /** When disabling the last pair, pass true to tear down the front. */
   forceDisable?: boolean;
+  /** Pair ids to include in the stream front even when stopped_at is set (e.g. start/apply in flight). */
+  forceActiveInFrontPairIds?: number[];
 }): Promise<Sni443ReconcileResult> {
   return withHostSni443MutationLock(opts.entryProfileId, async () => {
     const enabledPairs = countEnabledSni443PairsOnEntry(opts.db, opts.entryProfileId);
@@ -116,7 +167,12 @@ export async function reconcileEntryHostSni443Front(opts: {
       return { ok: false, error: "entry profile SSH not configured", degraded: true };
     }
 
-    const rows = listHostSniAllocations(opts.db, opts.entryProfileId);
+    const forceIds = opts.forceActiveInFrontPairIds?.length
+      ? new Set(opts.forceActiveInFrontPairIds)
+      : undefined;
+    const rows = listHostSniAllocations(opts.db, opts.entryProfileId, {
+      forceActiveInFrontPairIds: forceIds,
+    });
     const websiteSnis = new Set<string>();
     const allocationsByPair = new Map<number, Record<string, string>>();
     const includeByPair = new Map<number, boolean>();
@@ -200,6 +256,8 @@ export async function reconcileEntryHostSni443Front(opts: {
         })
       : "";
 
+    const localBackendPortsForVerify = shouldEnable ? [backendPort] : [];
+
     const script = renderSni443HostApplyScript({
       streamConf,
       httpsBackendPort: backendPort,
@@ -207,6 +265,7 @@ export async function reconcileEntryHostSni443Front(opts: {
       disableFront: !shouldEnable,
       websiteSnisForVerify: websiteForFront.slice(0, 3),
       allocatedSnisForVerify: routes.map((r) => r.sni),
+      localBackendPortsForVerify,
       stamp: opts.stamp,
     });
 
