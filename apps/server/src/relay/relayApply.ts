@@ -652,9 +652,15 @@ async function applyRelayPairInner(
       force: opts.force,
     });
   }
+  const blockNoopForExitSidecarStamp = renderCtx ? exitSidecarReconcile : false;
   const sidecarOnlyReconcile =
-    !fileDrift && !subscriberApply && !opts.force && exitSidecarReconcile && !backboneReconcile;
-  if (!fileDrift && !subscriberApply && !opts.force && !exitSidecarReconcile && !backboneReconcile) {
+    Boolean(renderCtx) &&
+    !fileDrift &&
+    !subscriberApply &&
+    !opts.force &&
+    exitSidecarReconcile &&
+    !backboneReconcile;
+  if (!fileDrift && !subscriberApply && !opts.force && !blockNoopForExitSidecarStamp && !backboneReconcile) {
     if (embeddedCdnSecretsGenerated) {
       const encEarly = await encryptRelaySecrets(opts.masterKey, secrets);
       opts.db
