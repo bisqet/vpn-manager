@@ -165,9 +165,11 @@ fi`;
     })
     .join("\n");
 
+  const backendTlsSni =
+    input.websiteSnisForVerify[0] != null ? q(input.websiteSnisForVerify[0]) : "localhost";
   const localBackendChecks = localBackendPorts
     .map((port) => {
-      return `openssl s_client -connect 127.0.0.1:${port} -tls1_2 </dev/null 2>&1 | grep -qE 'CONNECTED|Cipher|alert' || verify_fail "verify failed: local backend port ${port} TLS"`;
+      return `openssl s_client -connect 127.0.0.1:${port} -servername ${backendTlsSni} -tls1_2 </dev/null 2>&1 | grep -qE 'CONNECTED|Cipher|alert' || verify_fail "verify failed: local backend port ${port} TLS"`;
     })
     .join("\n");
 
