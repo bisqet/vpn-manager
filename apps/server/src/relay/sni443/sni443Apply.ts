@@ -170,18 +170,8 @@ on_apply_err() {
   restore_backup
 }
 trap on_apply_err ERR
-stream_mod=""
-for p in /usr/lib/nginx/modules/ngx_stream_module.so /usr/lib64/nginx/modules/ngx_stream_module.so; do
-  if [ -f "$p" ]; then stream_mod="$p"; break; fi
-done
-if [ -z "$stream_mod" ]; then
+if ! grep -rq ngx_stream_module /etc/nginx/modules-enabled /etc/nginx/nginx.conf 2>/dev/null; then
   DEBIAN_FRONTEND=noninteractive apt-get install -y libnginx-mod-stream
-  for p in /usr/lib/nginx/modules/ngx_stream_module.so /usr/lib64/nginx/modules/ngx_stream_module.so; do
-    if [ -f "$p" ]; then stream_mod="$p"; break; fi
-  done
-fi
-if [ -n "$stream_mod" ] && ! grep -rq stream /etc/nginx/modules-enabled 2>/dev/null && ! grep -Fq "$stream_mod" /etc/nginx/nginx.conf 2>/dev/null; then
-  sed -i "1iload_module $stream_mod;" /etc/nginx/nginx.conf
 fi
 if ! grep -q ${q(includeMarker)} /etc/nginx/nginx.conf; then
   echo "include ${includeMarker};" >> /etc/nginx/nginx.conf
