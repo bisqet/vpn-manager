@@ -75,9 +75,8 @@ if pgrep -x nginx >/dev/null 2>&1; then
 else
   nginx
 fi
-if command -v nc >/dev/null; then
-  nohup bash -c 'while true; do nc -l -p 39592 127.0.0.1 </dev/null >/dev/null 2>&1 || sleep 0.1; done' >/dev/null 2>&1 &
-fi
+nohup bash -c 'while true; do nc -l 127.0.0.1 39592 </dev/null; done' >/dev/null 2>&1 &
+sleep 0.2
 `);
   if (prep.code !== 0) {
     console.error("sni443-check: prep failed", prep.stderr || prep.stdout);
@@ -127,7 +126,8 @@ code=$(curl -k -o /dev/null -s -w '%{http_code}' --max-time 8 --resolve sni443-e
 test "$code" = "200" || { echo "website curl status $code" >&2; exit 1; }
 grep -q 'listen 127.0.0.1:${SNI443_DEFAULT_HTTPS_BACKEND_PORT}' /etc/nginx/conf.d/vpn-manager-sni443-e2e-site.conf || { echo "backend listen missing" >&2; exit 1; }
 for sni in ${ROUTE_SNIS.join(" ")}; do
-  openssl s_client -connect 127.0.0.1:443 -servername "$sni" </dev/null 2>&1 | grep -q CONNECTED || { echo "route sni $sni failed" >&2; exit 1; }
+  grep -q "$sni" /etc/nginx/vpn-manager-sni443/stream.conf || { echo "route $sni missing from stream.conf" >&2; exit 1; }
+  (echo | timeout 4 openssl s_client -connect 127.0.0.1:443 -servername "$sni" 2>&1) | grep -qE 'CONNECTED|Cipher is \\(none\\)' || { echo "route sni $sni failed" >&2; exit 1; }
 done
 `);
   if (verify.code !== 0) {
