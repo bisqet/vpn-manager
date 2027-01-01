@@ -114,6 +114,11 @@ if [ "$ROLE" = exit ]; then
       -out /opt/vpn-manager/test-tuic/tuic.crt \
       -days 1 -subj "/CN=relay-tuic" 2>/dev/null
   fi
+  pkill -x rathole 2>/dev/null || true
+  for _ in $(seq 1 20); do
+    pgrep -x rathole >/dev/null || break
+    sleep 0.25
+  done
   start_bg rathole rathole -c "${RELAY_ETC}/rathole-client.toml"
   if [ -f "${RELAY_ETC}/fast.json" ]; then
     start_bg sing-box-wg sing-box run -c "${RELAY_ETC}/fast.json"
@@ -164,6 +169,24 @@ if [ "$ROLE" = exit ]; then
         fi
       fi
     done
+    if [ -f /opt/vpn-manager/test-hy2/config.yaml ]; then
+      if [ -x /docker/e2e-restart-sidecar-unit.sh ]; then
+        /docker/e2e-restart-sidecar-unit.sh test-hy2.service 2>/dev/null || true
+        /docker/e2e-restart-sidecar-unit.sh test-hy2-b.service 2>/dev/null || true
+      elif ! ss -ulnp 2>/dev/null | grep -qE ':443\s'; then
+        hysteria server -c /opt/vpn-manager/test-hy2/config.yaml >>/tmp/hy2.log 2>&1 &
+      fi
+      for _ in $(seq 1 30); do
+        ss -ulnp 2>/dev/null | grep -qE ':443\s' && break
+        sleep 1
+      done
+    fi
+    if [ -f /opt/vpn-manager/test-tuic/config.json ]; then
+      start_bg tuic sh -c 'sing-box run -c /opt/vpn-manager/test-tuic/config.json >>/tmp/tuic-server.log 2>&1'
+    fi
+    record_unit_active_ts test-hy2.service
+    record_unit_active_ts test-hy2-b.service
+    record_unit_active_ts test-tuic.service
   fi
   if [ "${isolated_hy2}" = 0 ]; then
     start_bg tuic sh -c 'sing-box run -c /opt/vpn-manager/test-tuic/config.json >>/tmp/tuic-server.log 2>&1'
@@ -172,6 +195,11 @@ if [ "$ROLE" = exit ]; then
     record_unit_active_ts test-tuic.service
   fi
   if [ -f /usr/local/etc/xray/e2e-config.json ]; then
+    pkill -x xray 2>/dev/null || true
+    for _ in $(seq 1 40); do
+      pgrep -x xray >/dev/null || break
+      sleep 0.25
+    done
     start_bg xray xray run -c /usr/local/etc/xray/e2e-config.json
     for _ in $(seq 1 45); do
       pgrep -x xray >/dev/null && ss -tlnp 2>/dev/null | grep -qE ':42801\s' && break
