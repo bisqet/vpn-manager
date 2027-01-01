@@ -337,20 +337,70 @@ export async function buildRelayDesiredState(opts: {
     }
   }
 
-  const rendered = await buildRelayRenderedDesiredFiles({
-    db: opts.db,
-    relayPairId: opts.relayPairId,
-    config: opts.config,
-    secrets,
-    onHostFiles: exitActual,
-  });
-  let entryDesired = rendered.entryDesired;
-  let exitDesired = rendered.exitDesired;
-  secrets = rendered.secrets;
+  const sidecarSubs = subsRows.map((s) => ({ token: s.token, disabled: s.disabled === 1 }));
+  let entryDesired = {
+    ...renderEntryRelayFiles(
+      opts.config,
+      secrets,
+      undefined,
+      sidecarSubs,
+      renderCtx,
+      pairIds,
+      effectiveBackboneMode,
+    ).files,
+  };
+  let exitDesired = {
+    ...renderExitRelayFiles(
+      opts.config,
+      secrets,
+      { skipVisionSidecar: isolatedPair ? false : exitHasWorkingPanel },
+      renderCtx,
+      pairIds,
+      effectiveBackboneMode,
+    ).files,
+  };
   if (e2eXrayJson) exitDesired[e2eXrayPath] = e2eXrayJson;
 
-  if (!isolatedPair && !skipExitSubsPipeline) {
-    const missingOnHost = Object.keys(exitDesired).filter((p) => exitActual[p] === undefined);
+  if (isolatedPair) {
+    if (subsRows.length > 0) {
+      await buildExitSubsSftpFiles({
+        db: opts.db,
+        relayPairId: opts.relayPairId,
+        config: opts.config,
+        secrets,
+        renderCtx,
+      });
+    }
+    const chainRouting = loadChainRoutingForRelayPair(opts.db, opts.relayPairId);
+    const sidecarFiles = renderExitSidecarAuthFiles({
+      config: opts.config,
+      secrets,
+      subscribers: sidecarSubs,
+      skipVisionSidecar: false,
+      ctx: renderCtx,
+      entryRouting: chainRouting.entry,
+      exitRouting: chainRouting.exit,
+    });
+    exitDesired = { ...exitDesired, ...sidecarFiles };
+    appendCdnFallbackExitFiles(exitDesired, opts.config, secrets, sidecarSubs);
+    for (const p of Object.keys(exitDesired)) {
+      if (p.startsWith("/root/vpn-subs/users/")) delete exitDesired[p];
+    }
+  } else if (!skipExitSubsPipeline) {
+    const exitDeploy = await buildProvisionSubscriberExitFiles({
+      db: opts.db,
+      relayPairId: opts.relayPairId,
+      config: opts.config,
+      secrets,
+      onHostFiles: exitActual,
+      skipVisionSidecar: exitHasWorkingPanel,
+      entryProfileId: pairIds.entryProfileId,
+      exitProfileId: pairIds.exitProfileId,
+      renderCtx,
+    });
+    secrets = exitDeploy.secrets;
+    exitDesired = { ...exitDesired, ...exitDeploy.files };
+    const missingOnHost = Object.keys(exitDeploy.files).filter((p) => exitActual[p] === undefined);
     if (missingOnHost.length > 0) {
       Object.assign(
         exitActual,
@@ -359,9 +409,7 @@ export async function buildRelayDesiredState(opts: {
         }),
       );
     }
-  }
-
-  if (opts.subscriberApply && !isolatedPair) {
+  } else if (opts.subscriberApply && !isolatedPair) {
     const sidecarPaths = (opts.config.adoption?.sidecarAdoptions ?? [])
       .map((a) => a.hostConfigPath)
       .filter((p): p is string => Boolean(p?.trim()));
@@ -386,7 +434,7 @@ export async function buildRelayDesiredState(opts: {
     secrets = adopted.secrets;
     Object.assign(entryDesired, adopted.entry);
     Object.assign(exitDesired, adopted.exit);
-  } else if (!isolatedPair) {
+  } else {
     for (const p of Object.keys(exitDesired)) {
       if (p.startsWith("/root/vpn-subs/users/")) delete exitDesired[p];
     }
