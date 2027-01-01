@@ -1,4 +1,7 @@
 import { createHash } from "crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
@@ -6,6 +9,7 @@ import {
   prepareProtectedDb,
   seedRelaySubscriber,
 } from "../testHelpers/protectedSeed";
+import { attachFieldCodec } from "../db/fieldCodec";
 import { encryptVpnPassword } from "../crypto/vpnSecret";
 import { withDefaultRelayConfig } from "./defaults";
 import { generateRelayPairSecrets } from "./keys";
@@ -1529,9 +1533,28 @@ echo 'tcp LISTEN 0 128 0.0.0.0:${TIER2_XHTTP_TLS_PORT} 0.0.0.0:* users:(("nginx"
 
   test("dry-run reports subscription link diffs and tier2 vhost parse over SSH", async () => {
     const { db, row, masterKey } = legacyPairFixture();
-    await seedSecrets(db, masterKey);
+    const secrets = await seedSecrets(db, masterKey);
     await seedProfileSsh(db, masterKey);
-    seedRelaySubscriber(db, { relayPairId: 1, displayName: "dry", token: "tok-dry" });
+    const baseline = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
+    const entryRouting = loadChainRoutingForRelayPair(db, row.id).entry;
+    const legacyStored = enrichRelaySubscriberArtifacts(
+      baseline,
+      secrets,
+      { displayName: "dry", token: "tok-dry" },
+      buildRelaySubscriberArtifacts(baseline, secrets, {
+        displayName: "dry",
+        token: "tok-dry",
+        entryRouting,
+      }),
+    );
+    seedRelaySubscriber(db, {
+      relayPairId: 1,
+      displayName: "dry",
+      token: "tok-dry",
+      linksB64Lines: legacyStored.linksB64Lines,
+      xrayJson: JSON.stringify(legacyStored.xray, null, 2),
+      singboxJson: JSON.stringify(legacyStored.singbox, null, 2),
+    });
     const sshExec = buildConversionSshMock({ domain: "exit.example.test" });
     const dry = await buildConversionDryRun({ db, masterKey, row: reloadRow(db), sshExec });
     expect(dry.tier2VhostParse?.domain).toBe("exit.example.test");
@@ -1877,4 +1900,95 @@ echo 'tcp LISTEN 0 128 0.0.0.0:${TIER2_XHTTP_TLS_PORT} 0.0.0.0:* users:(("nginx"
   },
     120_000,
   );
+
+  function buildLargeSsProbeStdout(byteTarget = 70 * 1024): string {
+    const lines: string[] = [];
+    let i = 0;
+    while (Buffer.byteLength(`${lines.join("\n")}\n`, "utf8") < byteTarget) {
+      const port = 30_000 + (i % 20_000);
+      lines.push(
+        `udp   UNCONN 0 0 *:${port} *:* users:(("sing-box",pid=99,fd=${i}))`,
+      );
+      i += 1;
+    }
+    return `${lines.join("\n")}\n`;
+  }
+
+  test("dry-run succeeds on read-only sqlite file without mutating file bytes", async () => {
+    const masterKey = DEFAULT_TEST_MASTER_KEY;
+    const dir = mkdtempSync(join(tmpdir(), "conv-ro-"));
+    const dbPath = join(dir, "panel.sqlite");
+    try {
+      const wdb = new Database(dbPath);
+      prepareProtectedDb(wdb);
+      wdb.run(
+        `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce, panel_hostname)
+         VALUES ('entry-e2e', '203.0.113.10', 22, 'root', X'', X'', '203.0.113.10')`,
+      );
+      wdb.run(
+        `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce, panel_hostname)
+         VALUES ('exit-e2e', '203.0.113.11', 22, 'root', X'', X'', '203.0.113.11')`,
+      );
+      const entryId = wdb
+        .query<{ id: number }, []>("SELECT id FROM vpn_profiles WHERE label = 'entry-e2e'")
+        .get()!.id;
+      const exitId = wdb.query<{ id: number }, []>("SELECT id FROM vpn_profiles WHERE label = 'exit-e2e'").get()!
+        .id;
+      const config = withDefaultRelayConfig({
+        name: "legacy-conv",
+        entryAddresses: { ipv4: "203.0.113.10" },
+        exitAddresses: { ipv4: "203.0.113.11", tlsName: "exit.example.test" },
+        cdnFallback: { enabled: false },
+      });
+      const secrets = await generateRelayPairSecrets();
+      const enc = await encryptRelaySecrets(masterKey, secrets);
+      wdb.run(
+        `INSERT INTO relay_pairs (id, name, entry_profile_id, exit_profile_id, config_json, secrets_ciphertext, secrets_nonce, last_apply_at)
+         VALUES (1, 'legacy-conv', ?, ?, ?, ?, ?, '2020-01-01T00:00:00Z')`,
+        [entryId, exitId, JSON.stringify(config), enc.ciphertext, enc.nonce],
+      );
+      seedRelaySubscriber(wdb, { relayPairId: 1, displayName: "ro-dry", token: "tok-ro" });
+      const row = wdb
+        .query<ConversionRow, [number]>(
+          `SELECT id, entry_profile_id, exit_profile_id, config_json, secrets_ciphertext, secrets_nonce, last_apply_at
+           FROM relay_pairs WHERE id = 1`,
+        )
+        .get(1)!;
+      wdb.close();
+      const before = readFileSync(dbPath);
+      const ro = new Database(dbPath, { readonly: true });
+      attachFieldCodec(ro, masterKey);
+      const preview = await buildConversionDryRun({ db: ro, masterKey, row });
+      expect(preview.allocatedPorts.entry.hy2?.port).toBeGreaterThan(0);
+      ro.close();
+      const after = readFileSync(dbPath);
+      expect(Buffer.compare(before, after)).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("dry-run tolerates >64 KiB ss probe stdout", async () => {
+    const { db, row, masterKey } = legacyPairFixture();
+    await seedSecrets(db, masterKey);
+    await seedProfileSsh(db, masterKey);
+    const big = buildLargeSsProbeStdout();
+    expect(Buffer.byteLength(big, "utf8")).toBeGreaterThan(64 * 1024);
+    const baseSsh = buildConversionSshMock({ domain: "exit.example.test" });
+    const sshExec: import("../vpn/sshExec").SshExecFn = async (a, b) => {
+      const args = b ?? (a as { remoteScript: string });
+      const script = args.remoteScript ?? "";
+      if (script.includes("ss -H")) {
+        return { code: 0, stdout: big, stderr: "" };
+      }
+      return baseSsh(a, b);
+    };
+    const preview = await buildConversionDryRun({
+      db,
+      masterKey,
+      row: reloadRow(db),
+      sshExec,
+    });
+    expect(preview.busyPorts.entry.length).toBeGreaterThan(0);
+  });
 });

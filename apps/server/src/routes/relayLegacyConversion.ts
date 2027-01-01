@@ -1,3 +1,4 @@
+import type { Context } from "hono";
 import type { Database } from "bun:sqlite";
 import { Hono } from "hono";
 import { isPrimaryPanel } from "../panel/controlPlaneDb";
@@ -43,6 +44,17 @@ function assertPrimary(db: Database): void {
   }
 }
 
+/** Map panel fence errors; otherwise return JSON `{ error }` with a valid HTTP status. */
+export function mapLegacyConversionRouteError(c: Context, e: unknown): Response {
+  const fenced = mapPanelFenceError(c, e);
+  if (fenced) return fenced;
+  const msg = e instanceof Error ? e.message : String(e);
+  console.error("[legacy-conversion]", msg);
+  const clientErr =
+    /invalid|not a legacy|already|not found|no conversion|blocked|requires primary|ssh_not/i.test(msg);
+  return c.json({ error: msg }, clientErr ? 400 : 500);
+}
+
 export function legacyConversionRoutes(db: Database, opts: Options): Hono {
   const app = new Hono();
 
@@ -77,7 +89,7 @@ export function legacyConversionRoutes(db: Database, opts: Options): Hono {
       );
       return c.json({ committed: true, conversion: conversionStatus(config) });
     } catch (e) {
-      return mapPanelFenceError(c, e);
+      return mapLegacyConversionRouteError(c, e);
     }
   });
 
@@ -94,7 +106,7 @@ export function legacyConversionRoutes(db: Database, opts: Options): Hono {
       );
       return c.json({ staged: true, ...result });
     } catch (e) {
-      return mapPanelFenceError(c, e);
+      return mapLegacyConversionRouteError(c, e);
     }
   });
 
@@ -111,7 +123,7 @@ export function legacyConversionRoutes(db: Database, opts: Options): Hono {
       );
       return c.json({ switched: true });
     } catch (e) {
-      return mapPanelFenceError(c, e);
+      return mapLegacyConversionRouteError(c, e);
     }
   });
 
@@ -129,7 +141,7 @@ export function legacyConversionRoutes(db: Database, opts: Options): Hono {
       );
       return c.json({ cleaned: true });
     } catch (e) {
-      return mapPanelFenceError(c, e);
+      return mapLegacyConversionRouteError(c, e);
     }
   });
 
@@ -145,7 +157,7 @@ export function legacyConversionRoutes(db: Database, opts: Options): Hono {
       );
       return c.json({ rolledBack: true });
     } catch (e) {
-      return mapPanelFenceError(c, e);
+      return mapLegacyConversionRouteError(c, e);
     }
   });
 

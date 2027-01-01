@@ -201,6 +201,8 @@ export async function buildExitSubsSftpFiles(input: {
   secrets: RelayPairSecrets;
   onHostFiles?: Record<string, string>;
   renderCtx?: RelayRenderContext;
+  /** When false, render files only — do not write relay_subscribers artifact columns. Default true. */
+  persistSubscriberArtifacts?: boolean;
 }): Promise<Record<string, string>> {
   const rows: SubRow[] = listRelaySubscriberDetailRows(input.db, input.relayPairId).map((row) => ({
     display_name: row.display_name,
@@ -343,7 +345,10 @@ export async function buildExitSubsSftpFiles(input: {
       if (needsXray) xrayText = JSON.stringify(built.xray, null, 2);
       if (needsSingbox) singText = JSON.stringify(built.singbox, null, 2);
       if ((!clashText || legacyClash) && built.clash) clashText = JSON.stringify(built.clash, null, 2);
-      if (legacyLinks || legacyClash || needsXray || needsSingbox) {
+      if (
+        input.persistSubscriberArtifacts !== false &&
+        (legacyLinks || legacyClash || needsXray || needsSingbox)
+      ) {
         updateRelaySubscriberArtifactsByPairAndToken(input.db, input.relayPairId, row.token, {
           linksB64Lines: rebuiltLinksB64 ?? row.linksB64 ?? built.linksB64Lines,
           xrayJson: xrayText || "{}",

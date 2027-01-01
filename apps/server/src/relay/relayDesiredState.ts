@@ -46,6 +46,8 @@ export async function buildRelayRenderedDesiredFiles(opts: {
   config: RelayPairConfig;
   secrets: RelayPairSecrets;
   onHostFiles?: Record<string, string>;
+  /** When false, skip persisting rebuilt subscriber artifacts to SQLite (preview/dry-run). Default true. */
+  persistSubscriberArtifacts?: boolean;
 }): Promise<RelayRenderedDesiredBundle> {
   const dockerE2e = process.env.RELAY_E2E_LOCAL_XRAY === "1";
   const isolatedPair = isIsolatedRelayPair(opts.config);
@@ -146,6 +148,7 @@ export async function buildRelayRenderedDesiredFiles(opts: {
         config: opts.config,
         secrets,
         renderCtx,
+        persistSubscriberArtifacts: opts.persistSubscriberArtifacts,
       });
     }
     const chainRouting = loadChainRoutingForRelayPair(opts.db, opts.relayPairId);
