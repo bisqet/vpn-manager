@@ -16,15 +16,10 @@ import {
 import { buildRelayRollbackScript } from "../../apps/server/src/relay/relayRollback";
 import { decryptRelaySecrets, encryptRelaySecrets } from "../../apps/server/src/relay/relaySecretsCrypto";
 import { exitSidecarConfigPath } from "../../apps/server/src/relay/relaySidecarAuth";
-import {
-  backboneUnitsForRuntimeReconciliation,
-  exitSidecarSystemdUnit,
-  managedExitSidecarSlots,
-} from "../../apps/server/src/relay/relayUnitRuntimeApply";
+import { exitSidecarSystemdUnit, managedExitSidecarSlots } from "../../apps/server/src/relay/relayUnitRuntimeApply";
 import type { RelayPairConfig } from "../../apps/server/src/relay/types";
 import { allocatePortsForPair } from "../../apps/server/src/relay/portAllocator";
 import { relayPairConfigSchema } from "../../apps/server/src/relay/types";
-import { usesXrayTieredBackbone } from "../../apps/server/src/relay/xrayTieredBackbone/transport";
 import { decryptSshCredential } from "../../apps/server/src/vpn/sshCredential";
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
 import { E2E_DOCKER_SSH_CREDENTIAL, E2E_EXIT_DOCKER_SSH } from "./e2eSsh";
@@ -122,12 +117,9 @@ function managedUnits(
   config: RelayPairConfig,
   secrets: Awaited<ReturnType<typeof decryptRelaySecrets>>,
 ) {
-  const xrayTiered = usesXrayTieredBackbone(config);
-  const entry = backboneUnitsForRuntimeReconciliation("entry", ctx, config, xrayTiered);
-  const exitBackbone = backboneUnitsForRuntimeReconciliation("exit", ctx, config, xrayTiered);
   const slots = managedExitSidecarSlots(config, secrets);
   const sidecars = slots.map((s) => exitSidecarSystemdUnit(ctx, s));
-  return { entry, exit: [...exitBackbone, ...sidecars] };
+  return { entry: [] as string[], exit: sidecars };
 }
 
 async function loadConn(db: ReturnType<typeof openE2eDatabase>, env: ReturnType<typeof loadEnv>, profileId: number): Promise<SshConn> {
