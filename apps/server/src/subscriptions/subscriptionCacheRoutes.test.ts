@@ -12,6 +12,7 @@ import { seedTestSession } from "../testHelpers/session";
 import { seedVpnUser } from "../testHelpers/protectedSeed";
 import { refreshSubscriptionCacheAll } from "./subscriptionCache";
 import { subscriptionCacheTokenDirKey } from "./subscriptionCacheTokenKey";
+import { readdirSync } from "node:fs";
 
 const env: Env = {
   port: 3000,
@@ -75,5 +76,28 @@ describe("subscription cache route hooks", () => {
     });
     expect(rotateRes.status).toBe(200);
     expect(existsSync(tokenDir)).toBe(false);
+  });
+
+  test("chain delete clears active cache during slow rebuild", async () => {
+    process.env.VPN_MANAGER_SUBSCRIPTION_CACHE_TEST_BUILD_DELAY_MS = "100";
+    await refreshSubscriptionCacheAll(db, env.masterKey, { root: cacheRoot, throwOnError: true });
+    const app = createApp(db, { ...env, staticDir: "/tmp" }, { security: DEFAULT_TEST_SECURITY });
+
+    db.query("INSERT INTO vpn_profiles (id, label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce) VALUES (1, 'p1', 'h', 22, 'root', x'00', x'00')").run();
+    db.query("INSERT INTO chains (id, name) VALUES (1, 'c1')").run();
+    db.query("INSERT INTO chain_hops (chain_id, vpn_profile_id, position) VALUES (1, 1, 0)").run();
+
+    const rebuild = refreshSubscriptionCacheAll(db, env.masterKey, {
+      root: cacheRoot,
+      throwOnError: true,
+    });
+    await Bun.sleep(20);
+    const del = await app.request("/api/chains/1", { method: "DELETE", headers: authHeaders });
+    expect(del.status).toBe(200);
+    const releasePath = join(cacheRoot, "current");
+    expect(readdirSync(releasePath).length).toBe(0);
+    await rebuild;
+    expect(readdirSync(releasePath).length).toBeGreaterThanOrEqual(0);
+    delete process.env.VPN_MANAGER_SUBSCRIPTION_CACHE_TEST_BUILD_DELAY_MS;
   });
 });

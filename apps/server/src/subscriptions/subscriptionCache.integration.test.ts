@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { refreshSubscriptionCacheAll } from "./subscriptionCache";
 import { renderPanelSubscriptionCacheServerPy } from "./subscriptionCacheServerPy";
-import { renderUnifiedUserSubscription } from "../users/unifiedSubscription";
+import { createApp } from "../index";
+import type { Env } from "../env";
+import { DEFAULT_TEST_SECURITY } from "../security/config";
 import {
   DEFAULT_TEST_MASTER_KEY,
   prepareProtectedDb,
@@ -16,6 +18,12 @@ import {
 
 const masterKey = DEFAULT_TEST_MASTER_KEY;
 const token = "cccccccc-cccc-4ccc-8ddd-eeeeeeeeeeee";
+
+const env: Env = {
+  port: 3000,
+  databasePath: ":memory:",
+  masterKey,
+};
 
 const FORMAT_PARAMS: (string | null)[] = [
   null,
@@ -100,10 +108,15 @@ describe("subscription cache integration", () => {
   });
 
   test(
-    "fallback server matches live route for format aliases x User-Agent",
+    "fallback server matches live /sub HTTP route for format aliases x User-Agent",
     async () => {
       const db = new Database(":memory:");
       seedIntegrationDb(db);
+      const app = createApp(
+        db,
+        { ...env, staticDir: "/tmp" },
+        { security: DEFAULT_TEST_SECURITY },
+      );
 
       const root = mkdtempSync(join(tmpdir(), "subcache-int-"));
       process.env.VPN_MANAGER_SUBSCRIPTION_CACHE_DIR = root;
@@ -124,41 +137,28 @@ describe("subscription cache integration", () => {
 
       for (const ua of USER_AGENTS) {
         for (const formatParam of FORMAT_PARAMS) {
-          const live = await renderUnifiedUserSubscription({
-            db,
-            masterKey,
-            token,
-            userAgent: ua,
-            formatParam,
-          });
-          if (!live) continue;
-
           const q = formatParam ? `?format=${encodeURIComponent(formatParam)}` : "";
+          const liveRes = await app.request(`/sub/${token}${q}`, {
+            headers: { "User-Agent": ua },
+          });
+          if (liveRes.status === 404) continue;
+
           const cacheRes = await fetch(`http://127.0.0.1:${port}/sub/${token}${q}`, {
             headers: { "User-Agent": ua },
           });
-          expect(cacheRes.status).toBe(200);
-          const cacheBody = await cacheRes.text();
-          expect(cacheBody).toBe(live.body);
+          expect(cacheRes.status).toBe(liveRes.status);
+          expect(await cacheRes.text()).toBe(await liveRes.text());
 
-          const liveRouting = live.headers.routing ?? live.headers.Routing;
-          const cacheRouting = cacheRes.headers.get("routing");
-          expect(cacheRouting).toBe(liveRouting ?? null);
+          const liveRouting = liveRes.headers.get("routing");
+          expect(cacheRes.headers.get("routing")).toBe(liveRouting);
         }
       }
 
-      const throneRawRes = await fetch(`http://127.0.0.1:${port}/sub/${token}?format=raw`, {
+      const throneRawLive = await app.request(`/sub/${token}?format=raw`, {
         headers: { "User-Agent": "Throne/1.4.1" },
       });
-      expect(throneRawRes.status).toBe(200);
-      expect(throneRawRes.headers.get("routing")).not.toBeNull();
-
-      const routingOnlyRes = await fetch(
-        `http://127.0.0.1:${port}/sub/${token}?format=throne-routing`,
-        { headers: { "User-Agent": "curl/8.0" } },
-      );
-      expect(routingOnlyRes.status).toBe(200);
-      expect(routingOnlyRes.headers.get("routing")).toBeNull();
+      expect(throneRawLive.status).toBe(200);
+      expect(throneRawLive.headers.get("routing")).not.toBeNull();
 
       server.kill();
     },

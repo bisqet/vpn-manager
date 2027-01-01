@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { PanelFencedError } from "../panel/ownerFence";
-import { enqueueSubscriptionCacheInvalidation } from "../subscriptions/subscriptionCacheInvalidate";
+import { afterSubscriptionCacheMutation } from "../subscriptions/subscriptionCacheInvalidate";
 import { isPrimaryPanel } from "../panel/controlPlaneDb";
 import { assertCanMutateProfile } from "../panel/panelRemoteFence";
 import { decryptSshCredential } from "../vpn/sshCredential";
@@ -1226,7 +1226,7 @@ fi
     });
   }
 
-  void enqueueSubscriptionCacheInvalidation(opts.db, opts.masterKey);
+  void afterSubscriptionCacheMutation(opts.db, opts.masterKey);
 
   return { backupStamp: stamp };
   } catch (phaseErr) {

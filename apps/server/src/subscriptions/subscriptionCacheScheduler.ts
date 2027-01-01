@@ -1,16 +1,16 @@
 import type { Database } from "bun:sqlite";
 import {
-  enqueueSubscriptionCacheInvalidation,
+  afterSubscriptionCacheMutation,
   type SubscriptionCacheInvalidateOptions,
 } from "./subscriptionCacheInvalidate";
 
-/** @deprecated Use enqueueSubscriptionCacheInvalidation from subscriptionCacheInvalidate */
+/** @deprecated Use afterSubscriptionCacheMutation from subscriptionCacheInvalidate */
 export function scheduleSubscriptionCacheFullRefresh(
   db: Database,
   masterKey: Uint8Array,
   opts?: SubscriptionCacheInvalidateOptions & { debounceMs?: number },
 ): void {
-  void enqueueSubscriptionCacheInvalidation(db, masterKey, opts);
+  void afterSubscriptionCacheMutation(db, masterKey, undefined, opts);
 }
 
 export { resetSubscriptionCacheInvalidationForTests as resetSubscriptionCacheSchedulerForTests } from "./subscriptionCacheInvalidate";

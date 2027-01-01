@@ -138,7 +138,6 @@ if [ "$integrity" != "ok" ]; then
   exit 1
 fi
 
-${renderStandbySubscriptionCacheResetShell()}
 if systemctl is-active vpn-manager.service >/dev/null 2>&1 || systemctl is-enabled vpn-manager.service >/dev/null 2>&1; then
   systemctl stop vpn-manager.service 2>/dev/null || systemctl stop vpn-manager.service || true
 fi
@@ -152,6 +151,8 @@ fi
 mv -f "$INCOMING" "$DB"
 chmod 600 "$DB"
 rm -f "$INCOMING" || true
+
+${renderStandbySubscriptionCacheResetShell()}
 
 systemctl daemon-reload 2>/dev/null || true
 systemctl enable vpn-manager.service 2>/dev/null || true

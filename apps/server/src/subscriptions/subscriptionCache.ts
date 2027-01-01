@@ -27,6 +27,10 @@ import {
 import { buildLiveSubscriptionResponseHeaders } from "./subscriptionCacheHeaders";
 import { logSubscriptionCacheError } from "./subscriptionCacheLog";
 import { subscriptionCacheTokenDirKey } from "./subscriptionCacheTokenKey";
+import {
+  bumpSubscriptionCacheGeneration,
+  readSubscriptionCacheGeneration,
+} from "./subscriptionCacheGeneration";
 
 export const DEFAULT_SUBSCRIPTION_CACHE_ROOT = "/var/lib/vpn-manager-subcache";
 export const DEFAULT_SUBSCRIPTION_CACHE_PORT = 3010;
@@ -56,6 +60,8 @@ export function subscriptionCacheServiceGroupFromEnv(): string {
   );
 }
 
+let cachedSubcacheGroupGid: number | null | undefined;
+
 function resolveSubcacheGroupGid(groupName: string): number | null {
   try {
     const proc = Bun.spawnSync(["getent", "group", groupName], { stdout: "pipe", stderr: "ignore" });
@@ -66,6 +72,26 @@ function resolveSubcacheGroupGid(groupName: string): number | null {
     return Number.isFinite(gid) ? gid : null;
   } catch {
     return null;
+  }
+}
+
+function subcacheGroupGid(): number | null {
+  if (cachedSubcacheGroupGid !== undefined) return cachedSubcacheGroupGid;
+  cachedSubcacheGroupGid = resolveSubcacheGroupGid(subscriptionCacheServiceGroupFromEnv());
+  return cachedSubcacheGroupGid;
+}
+
+export function resetCachedSubcacheGroupGidForTests(): void {
+  cachedSubcacheGroupGid = undefined;
+}
+
+function applySecureOwnership(path: string, isDir: boolean): void {
+  const gid = subcacheGroupGid();
+  if (gid == null) return;
+  try {
+    chownSync(path, process.getuid?.() ?? 0, gid);
+  } catch (err) {
+    logSubscriptionCacheError(isDir ? "chown-dir" : "chown-file", err);
   }
 }
 
@@ -116,27 +142,13 @@ export type SubscriptionCacheTokenArtifacts = {
 function secureDir(path: string): void {
   mkdirSync(path, { recursive: true, mode: 0o750 });
   chmodSync(path, 0o750);
-  const gid = resolveSubcacheGroupGid(subscriptionCacheServiceGroupFromEnv());
-  if (gid != null) {
-    try {
-      chownSync(path, process.getuid?.() ?? 0, gid);
-    } catch {
-      /* group missing in test env */
-    }
-  }
+  applySecureOwnership(path, true);
 }
 
 function secureFile(path: string, content: string): void {
   writeFileSync(path, content, { mode: 0o640 });
   chmodSync(path, 0o640);
-  const gid = resolveSubcacheGroupGid(subscriptionCacheServiceGroupFromEnv());
-  if (gid != null) {
-    try {
-      chownSync(path, process.getuid?.() ?? 0, gid);
-    } catch {
-      /* ignore */
-    }
-  }
+  applySecureOwnership(path, false);
 }
 
 function nextMonotonicReleaseId(root: string): string {
@@ -234,6 +246,13 @@ async function addVariantArtifacts(input: {
   };
 }
 
+async function subscriptionCacheBuildDelayMs(): Promise<void> {
+  const raw = process.env.VPN_MANAGER_SUBSCRIPTION_CACHE_TEST_BUILD_DELAY_MS?.trim();
+  if (!raw) return;
+  const ms = Number(raw);
+  if (Number.isFinite(ms) && ms > 0) await Bun.sleep(ms);
+}
+
 export async function buildFullSubscriptionCacheArtifacts(
   db: Database,
   masterKey: Uint8Array,
@@ -241,6 +260,7 @@ export async function buildFullSubscriptionCacheArtifacts(
   const tokens = listEnabledSubscriptionTokenStrings(db);
   const out: SubscriptionCacheTokenArtifacts[] = [];
   for (const subToken of tokens) {
+    await subscriptionCacheBuildDelayMs();
     const artifacts = await buildSubscriptionCacheTokenArtifacts(db, masterKey, subToken);
     if (artifacts) out.push(artifacts);
   }
@@ -258,9 +278,11 @@ export function writeSubscriptionCacheRelease(
     const tokenDir = join(releaseDir, entry.tokenDirKey);
     secureDir(tokenDir);
     secureFile(join(tokenDir, "meta.json"), JSON.stringify(entry.meta));
+    const variantsRoot = join(tokenDir, "variants");
+    secureDir(variantsRoot);
     const index: Record<string, { bodyFile: string; headersFile: string }> = {};
     for (const [variantKey, variant] of Object.entries(entry.variants)) {
-      const variantDir = join(tokenDir, "variants", variantKey);
+      const variantDir = join(variantsRoot, variantKey);
       secureDir(variantDir);
       const bodyPath = join(variantDir, variant.bodyFilename);
       secureFile(bodyPath, variant.body);
@@ -321,21 +343,49 @@ export function pruneOldCacheReleases(root = subscriptionCacheRootFromEnv(), kee
   }
 }
 
+function activeReleasePath(root: string): string | null {
+  const current = subscriptionCacheCurrentLink(root);
+  try {
+    return readlinkSync(current);
+  } catch {
+    return null;
+  }
+}
+
 /** Remove revoked/rotated tokens from the active cache release immediately (synchronous). */
 export function removeSubscriptionCacheTokens(tokens: string[], root = subscriptionCacheRootFromEnv()): void {
   if (tokens.length === 0) return;
-  const current = subscriptionCacheCurrentLink(root);
-  let releasePath: string;
-  try {
-    releasePath = readlinkSync(current);
-  } catch {
-    return;
-  }
+  const releasePath = activeReleasePath(root);
+  if (!releasePath) return;
   for (const token of tokens) {
     const dir = join(releasePath, subscriptionCacheTokenDirKey(token));
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+/** Drop every token directory from the active published release (topology / routing mutations). */
+export function clearActiveSubscriptionCacheRelease(root = subscriptionCacheRootFromEnv()): void {
+  const releasePath = activeReleasePath(root);
+  if (!releasePath) return;
+  let entries: string[] = [];
+  try {
+    entries = readdirSync(releasePath, { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => join(releasePath, d.name));
+  } catch {
+    return;
+  }
+  for (const dir of entries) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export {
+  bumpSubscriptionCacheGeneration,
+  readSubscriptionCacheGeneration,
+} from "./subscriptionCacheGeneration";
+
+const MAX_GENERATION_REBUILD_ATTEMPTS = 32;
 
 export async function refreshSubscriptionCacheAll(
   db: Database,
@@ -345,24 +395,36 @@ export async function refreshSubscriptionCacheAll(
   if (!subscriptionCacheWritesEnabled()) return;
   const root = opts?.root ?? subscriptionCacheRootFromEnv();
   try {
-    const artifacts = await buildFullSubscriptionCacheArtifacts(db, masterKey);
-    const staging = join(root, ".staging");
-    writeSubscriptionCacheRelease(staging, artifacts);
-    const published = publishSubscriptionCacheRelease(staging, root);
-    return { tokenCount: artifacts.length, releaseId: published.split("/").pop() ?? "" };
+    for (let attempt = 0; attempt < MAX_GENERATION_REBUILD_ATTEMPTS; attempt += 1) {
+      const generationAtStart = readSubscriptionCacheGeneration(root);
+      const artifacts = await buildFullSubscriptionCacheArtifacts(db, masterKey);
+      if (readSubscriptionCacheGeneration(root) !== generationAtStart) {
+        continue;
+      }
+      const staging = join(root, ".staging");
+      writeSubscriptionCacheRelease(staging, artifacts);
+      if (readSubscriptionCacheGeneration(root) !== generationAtStart) {
+        rmSync(staging, { recursive: true, force: true });
+        continue;
+      }
+      const published = publishSubscriptionCacheRelease(staging, root);
+      return { tokenCount: artifacts.length, releaseId: published.split("/").pop() ?? "" };
+    }
+    logSubscriptionCacheError("refresh", new Error("subscription cache rebuild exceeded generation retry limit"));
   } catch (err) {
     logSubscriptionCacheError("refresh", err);
     if (opts?.throwOnError) throw err;
   }
 }
 
-export function renderStandbySubscriptionCacheResetShell(
-  root = DEFAULT_SUBSCRIPTION_CACHE_ROOT,
-): string {
-  const esc = root.replace(/'/g, "'\\''");
-  return `if [ -d '${esc}' ]; then
-  rm -rf '${esc}/releases' '${esc}/state' '${esc}/.staging' 2>/dev/null || true
-  rm -f '${esc}/current' 2>/dev/null || true
+/** Run on standby after DB swap: only when cache writes are enabled via env on the host. */
+export function renderStandbySubscriptionCacheResetShell(): string {
+  return `if [ "\${VPN_MANAGER_SUBSCRIPTION_CACHE:-}" = "1" ]; then
+  SUBCACHE_ROOT="\${VPN_MANAGER_SUBSCRIPTION_CACHE_DIR:-${DEFAULT_SUBSCRIPTION_CACHE_ROOT}}"
+  if [ -d "$SUBCACHE_ROOT" ]; then
+    rm -rf "$SUBCACHE_ROOT/releases" "$SUBCACHE_ROOT/state" "$SUBCACHE_ROOT/.staging"
+    rm -f "$SUBCACHE_ROOT/current"
+  fi
 fi
 `;
 }

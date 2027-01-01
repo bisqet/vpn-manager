@@ -44,7 +44,7 @@ import { startPanelFenceScheduler } from "./panel/panelFenceScheduler";
 import { startSubscriptionCertMaintenanceScheduler } from "./panel/subscriptionCertMaintenance";
 import { prunePreSwapDbBackups } from "./panel/panelDbSwap";
 import { startStandbySyncScheduler } from "./panel/standbySync";
-import { enqueueSubscriptionCacheInvalidation } from "./subscriptions/subscriptionCacheInvalidate";
+import { afterSubscriptionCacheMutation } from "./subscriptions/subscriptionCacheInvalidate";
 import { buildSshExecUsingSpawn } from "./vpn/sshExec";
 import type { SshExecFn } from "./vpn/sshExec";
 import {
@@ -261,7 +261,7 @@ function getServerState() {
   );
   serverState = { app, env };
   if (!skipStartupWritesEnabled() && !readonly) {
-    void enqueueSubscriptionCacheInvalidation(db, env.masterKey, { allowStandby: true });
+    void afterSubscriptionCacheMutation(db, env.masterKey, undefined, { allowStandby: true });
   }
   if (process.env.VPN_MANAGER_MONITORING_DISABLED !== "1" && !skipStartupWritesEnabled() && !readonly) {
     void startStabilityMonitor({ db, env: { databasePath: env.databasePath, masterKey: env.masterKey } });

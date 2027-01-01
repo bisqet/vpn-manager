@@ -25,7 +25,7 @@ import { withDefaultRelayConfig } from "../relay/defaults";
 import { ensureVisionRealityMaterial, generateRelayPairSecrets } from "../relay/keys";
 import { relayPairConfigSchema } from "../relay/types";
 import { releasePortsForPair } from "../relay/portAllocator";
-import { enqueueSubscriptionCacheInvalidation } from "../subscriptions/subscriptionCacheInvalidate";
+import { afterSubscriptionCacheMutation } from "../subscriptions/subscriptionCacheInvalidate";
 import {
   buildEmbeddedCdnTeardownPlan,
   renderManagedCdnTeardownShellForExit,
@@ -924,7 +924,7 @@ export function chainsRoutes(
 
     if (!cleanupServers) {
       db.query("DELETE FROM chains WHERE id = ?").run(id);
-      void enqueueSubscriptionCacheInvalidation(db, env.masterKey);
+      void afterSubscriptionCacheMutation(db, env.masterKey, { clearActiveRelease: true });
       return c.json({ ok: true });
     }
 
@@ -1125,7 +1125,7 @@ export function chainsRoutes(
     const result = pairRow
       ? await withRelayPairMutationLock(pairRow.id, runCleanup)
       : await runCleanup();
-    void enqueueSubscriptionCacheInvalidation(db, env.masterKey);
+    void afterSubscriptionCacheMutation(db, env.masterKey, { clearActiveRelease: true });
     return c.json(result);
   });
 

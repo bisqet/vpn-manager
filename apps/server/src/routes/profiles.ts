@@ -19,7 +19,7 @@ import {
   runHostTeardown,
 } from "../relay/relayTeardown";
 import { getAppSettings } from "../db/appSettings";
-import { enqueueSubscriptionCacheInvalidation } from "../subscriptions/subscriptionCacheInvalidate";
+import { afterSubscriptionCacheMutation } from "../subscriptions/subscriptionCacheInvalidate";
 import type { Env } from "../env";
 import { vpnProfileCreate, vpnProfileUpdate } from "../types";
 import { createProfileSshWebSocketHandlers } from "../vpn/profileSshBridge";
@@ -702,13 +702,13 @@ export function profilesRoutes(db: Database, env: ProfilesEnv, options: Profiles
         db.exec("ROLLBACK");
         throw e;
       }
-      void enqueueSubscriptionCacheInvalidation(db, env.masterKey);
+      void afterSubscriptionCacheMutation(db, env.masterKey, { clearActiveRelease: true });
       return c.json({ ok: true });
     }
 
     try {
       db.query("DELETE FROM vpn_profiles WHERE id = ?").run(id);
-      void enqueueSubscriptionCacheInvalidation(db, env.masterKey);
+      void afterSubscriptionCacheMutation(db, env.masterKey, { clearActiveRelease: true });
       return c.json({ ok: true });
     } catch (error) {
       if (error instanceof Error && error.message.includes("FOREIGN KEY constraint failed")) {

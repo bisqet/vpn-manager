@@ -123,6 +123,9 @@ describe("subscriptionCache", () => {
     expect((statSync(tokenDir).mode & 0o777).toString(8)).toBe("750");
     const headersPath = join(tokenDir, "variants", "b64", "headers.json");
     expect((statSync(headersPath).mode & 0o777).toString(8)).toBe("640");
+    const variantsRoot = join(tokenDir, "variants");
+    expect(existsSync(variantsRoot)).toBe(true);
+    expect((statSync(variantsRoot).mode & 0o777).toString(8)).toBe("750");
     const headers = JSON.parse(readFileSync(headersPath, "utf8")) as Record<string, string>;
     expect(headers["Vary"]).toBe("User-Agent");
   });
