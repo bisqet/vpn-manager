@@ -734,7 +734,7 @@ async function applyRelayPairInner(
       pathKeys: runtimePathKeys,
       changedPaths: exitChangedSet,
     });
-    if (!fileDrift) {
+    if (sidecarPlan.adopt.length > 0) {
       await writeAdoptedUnitRuntimeStampsOnHost(opts.sshExec, exitTarget, sidecarPlan.adopt);
     }
     exitSidecarReconcile = sidecarPlan.restart.length > 0;
@@ -782,7 +782,7 @@ async function applyRelayPairInner(
         changedPaths,
         force: opts.force,
       });
-      if (!fileDrift) {
+      if (filtered.adopted.length > 0) {
         await writeAdoptedUnitRuntimeStampsOnHost(
           opts.sshExec,
           side === "entry" ? entryTarget : exitTarget,
@@ -1250,7 +1250,7 @@ done
       runtimeStampByUnit = { ...runtimeStampByUnit, ...filtered.runtimeStampByUnit };
     }
   }
-  if (!sidecarOnlyReconcile && !fileDrift && backboneReconcile && renderCtx) {
+  if (!sidecarOnlyReconcile && backboneReconcile && renderCtx) {
     const entryBackboneUnits = backboneUnitsForRuntimeReconciliation(
       "entry",
       renderCtx,
