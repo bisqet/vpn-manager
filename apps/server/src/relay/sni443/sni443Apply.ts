@@ -68,7 +68,7 @@ if mode == "migrate":
             if not changed:
                 continue
             body = "\\n".join(out)
-            if "real_ip_header" not in body and "set_real_ip_from" not in body:
+            if "real_ip_header" not in body:
                 body = (
                     "set_real_ip_from 127.0.0.1;\\n"
                     "set_real_ip_from ::1;\\n"
