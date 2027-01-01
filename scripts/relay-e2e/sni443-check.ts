@@ -140,7 +140,7 @@ ss -ltnp 2>/dev/null | grep 443 || true
 
   const verify = dockerExec(`set -euo pipefail
 nginx -T 2>/dev/null | grep -q 'map \\$ssl_preread_server_name' || { echo "missing stream map" >&2; exit 1; }
-ss -ltnp 2>/dev/null | grep -E '(:|\\])443\\b' | grep -qi nginx || { echo "port 443 not nginx" >&2; exit 1; }
+ss -ltnp 2>/dev/null | grep -E ':443[[:space:]]' | grep -qi nginx || { echo "port 443 not nginx" >&2; exit 1; }
 grep -q 'vpn-manager-subs.conf' /etc/nginx/vpn-manager-sni443/https-move.manifest 2>/dev/null || { echo "subs vhost not migrated" >&2; exit 1; }
 code_subs=$(curl -k -o /dev/null -s -w '%{http_code}' --max-time 8 --resolve ${SUBS_SNI}:443:127.0.0.1 "https://${SUBS_SNI}/" || echo "000")
 test "$code_subs" = "200" || { echo "subs curl status $code_subs" >&2; exit 1; }
