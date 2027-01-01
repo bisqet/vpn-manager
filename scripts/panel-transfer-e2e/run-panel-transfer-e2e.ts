@@ -547,6 +547,58 @@ async function bootstrapMgmtBridgeOnTarget(
   }
 }
 
+async function requireCdnWsMgmtTunnel(
+  client: PanelApiClient,
+  profileId: number,
+): Promise<void> {
+  const mgmt = await client.postMgmtTunnel(profileId, {
+    mode: "cdn-ws",
+    cdnDomain: "cdn.example.test",
+    panelHost: SOURCE.panelHost,
+  });
+  if (mgmt.status !== 200) {
+    fail(`cdn-ws mgmt tunnel POST: HTTP ${mgmt.status} ${mgmt.text.slice(0, 400)}`);
+  }
+  const tunnel = (mgmt.json as { tunnel?: { mode?: string } } | null)?.tunnel;
+  if (tunnel?.mode !== "cdn-ws") {
+    fail(`cdn-ws mgmt tunnel expected cdn-ws, got ${tunnel?.mode}`);
+  }
+  const nginxConfigured = (mgmt.json as { nginxConfigured?: boolean })?.nginxConfigured;
+  if (nginxConfigured !== true) {
+    const nginxError = (mgmt.json as { nginxError?: string })?.nginxError;
+    fail(`cdn-ws tunnel nginx apply failed: ${nginxError ?? mgmt.text.slice(0, 400)}`);
+  }
+  log("cdn-ws mgmt tunnel POST OK (nginx snippet applied on source)");
+}
+
+async function assertNginxIncludeDirsClean(
+  docker: string,
+  service: string,
+  label: string,
+): Promise<void> {
+  const res = await composeExec(
+    docker,
+    service,
+    `set -euo pipefail
+shopt -s nullglob
+bad=0
+for f in /etc/nginx/sites-enabled/*.bak* /etc/nginx/sites-enabled/*.vpn-manager*.bak* /etc/nginx/conf.d/*.bak* /etc/nginx/conf.d/*.vpn-manager*.bak*; do
+  echo "unexpected backup artifact: $f" >&2
+  bad=1
+done
+nginx -t 2>&1
+if [ "$bad" != 0 ]; then exit 1; fi
+echo NGINX_INCLUDE_CLEAN=1`,
+    60_000,
+  );
+  if (res.exitCode !== 0 || !res.stdout.includes("NGINX_INCLUDE_CLEAN=1")) {
+    fail(
+      `${label}: nginx include dirs must have no vpn-manager backup artifacts and nginx -t must pass: ${(res.stderr || res.stdout).slice(0, 800)}`,
+    );
+  }
+  log(`${label}: nginx -t OK, no backup files in include dirs`);
+}
+
 async function requireMgmtTunnelForRepoint(
   client: PanelApiClient,
   profileId: number,
@@ -642,6 +694,8 @@ async function runSuite(docker: string, runIndex: number) {
       fail(`create transfer profile: ${transferProfile.text}`);
     }
     const transferProfileId = Number((transferProfile.json as { id?: number })?.id);
+
+    await requireCdnWsMgmtTunnel(source, transferProfileId);
 
     const mgmtTunnel = await requireMgmtTunnelForRepoint(source, standbyProfileId);
     let tunnelLocalPort = mgmtTunnel.localPort;
@@ -819,6 +873,12 @@ async function runSuite(docker: string, runIndex: number) {
     }
     log("transfer target primary login + two fence checks + ssh copy steps OK");
 
+    await assertNginxIncludeDirsClean(
+      docker,
+      "transfer-target",
+      "transfer target after execute",
+    );
+
     await assertRole(source, "standby", "source after transfer");
     await assertStandbyFence(source, "source after transfer");
 
@@ -850,6 +910,14 @@ async function runSuite(docker: string, runIndex: number) {
     if (promoteRepoint?.ok === false) {
       fail(`promote repoint.ok=false: ${JSON.stringify(promoteRepoint)}`);
     }
+    const repointWarnings = (promoteRepoint as { warnings?: string[] } | undefined)?.warnings ?? [];
+    const nginxWarning = repointWarnings.find((w) =>
+      w.includes("CDN management-tunnel nginx apply failed"),
+    );
+    if (nginxWarning) {
+      fail(`promote repoint must not warn on cdn nginx: ${nginxWarning}`);
+    }
+    await assertNginxIncludeDirsClean(docker, "source-panel", "source after promote");
     await assertRole(source, "primary", "after promote");
     await assertMgmtBridgeReadyForTunnel(docker, SOURCE.panelHost);
     await waitForBridgeRealityEstablished(docker, 90_000);

@@ -16,6 +16,7 @@ import {
   renderWriteRepointAckScript,
 } from "../vpn/mgmtTunnelConfig";
 import { resolvePanelCdnPathForOps } from "../vpn/mgmtTunnelCdnPath";
+import { formatMgmtNginxPromotionWarning } from "../nginx/vpnManagerNginx";
 import { applyMgmtTunnelCdnNginx } from "../vpn/mgmtTunnelNginxApply";
 import {
   applyMgmtTunnelPortal,
@@ -349,7 +350,7 @@ export async function repointMgmtTunnels(opts: {
       localExec: cdnLocalExec,
     });
     if (!nginxRes.nginxConfigured) {
-      const msg = nginxRes.nginxError ?? "mgmt nginx snippet apply had issues";
+      const msg = formatMgmtNginxPromotionWarning(nginxRes);
       warnings.push(msg);
       repointStep("cdn_nginx", "warning", msg, stepT);
     } else {

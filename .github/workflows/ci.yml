@@ -16,6 +16,8 @@ jobs:
         run: bun install
       - name: Install Xray for backbone config validation tests
         run: bun run download-xray
+      - name: Install nginx for nginx apply integration tests
+        run: sudo apt-get update -y && sudo apt-get install -y nginx openssl
       - name: Server unit tests
         run: bun test apps/server
       - name: Legacy relay operator tools tests
