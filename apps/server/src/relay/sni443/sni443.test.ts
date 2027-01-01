@@ -154,10 +154,12 @@ describe("renderStreamFront", () => {
       ],
     });
     expect(conf).toContain("default                         https_local");
-    expect(conf).toContain("map $sni443_backend $sni443_send_proxy");
+    expect(conf).toContain("upstream https_local");
+    expect(conf).toContain("proxy_protocol on");
     expect(conf).toContain("proxy_timeout 1h");
     expect(conf).toContain("server 127.0.0.1:39592");
-    expect(conf).not.toContain("proxy_protocol $sni443_send_proxy on");
+    expect(conf).toContain("proxy_protocol off");
+    expect(conf).not.toContain("proxy_protocol $sni443_send_proxy");
   });
 });
 

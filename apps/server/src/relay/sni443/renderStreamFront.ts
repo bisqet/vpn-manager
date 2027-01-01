@@ -107,9 +107,15 @@ export function renderStreamFrontConf(input: RenderStreamFrontInput): string {
     .join("\n");
 
   const upstreamBlocks = [
-    `    upstream https_local { server 127.0.0.1:${backendPort}; }`,
+    `    upstream https_local {
+        server 127.0.0.1:${backendPort};
+        proxy_protocol on;
+    }`,
     ...input.routes.map(
-      (r) => `    upstream ${r.upstreamName} { server 127.0.0.1:${r.entryPort}; }`,
+      (r) => `    upstream ${r.upstreamName} {
+        server 127.0.0.1:${r.entryPort};
+        proxy_protocol off;
+    }`,
     ),
   ].join("\n");
 
@@ -128,11 +134,6 @@ ${mapLines}
 
 ${upstreamBlocks}
 
-    map $sni443_backend $sni443_send_proxy {
-        https_local on;
-        default off;
-    }
-
     server {
         listen 443;
         listen [::]:443;
@@ -141,7 +142,6 @@ ${upstreamBlocks}
         proxy_connect_timeout 5s;
         proxy_timeout 1h;
         proxy_socket_keepalive on;
-        proxy_protocol $sni443_send_proxy;
     }
 }
 `;
