@@ -21,6 +21,7 @@ import {
   exitSidecarSystemdUnit,
   managedExitSidecarSlots,
   planExitSidecarUnitReloadsFromRemote,
+  unitRuntimeStampPath,
   type ManagedExitSidecarSlot,
 } from "./relayUnitRuntimeApply";
 import {
@@ -345,6 +346,26 @@ export async function applyPairExitSidecarReload(opts: {
     };
   });
 
+  if (dockerLegacySubscriberHy2Restart) {
+    const legacyUnit = exitSidecarSystemdUnit(undefined, "hy2");
+    if (!withListen.some((t) => t.unit === legacyUnit)) {
+      const legacyContent =
+        uploadFiles.find((f) => f.remotePath === legacyHy2Path)?.content ??
+        rendered[exitSidecarConfigPath(undefined, "hy2", "yaml")] ??
+        material[legacyHy2Path] ??
+        "";
+      const configSha256 = sha256Hex(legacyContent);
+      withListen.push({
+        unit: legacyUnit,
+        configPath: legacyHy2Path,
+        configSha256,
+        unitStampPath: unitRuntimeStampPath(undefined, legacyUnit),
+        unitFingerprint: configSha256,
+        listen: undefined,
+      });
+    }
+  }
+
   const reloadScriptContent = renderSequentialSidecarReloadScript(withListen);
   await sftpUpload(
     opts.exitConn,
@@ -353,11 +374,6 @@ export async function applyPairExitSidecarReload(opts: {
   );
 
   const legacyHy2Uploaded = filesToUpload.some((f) => f.remotePath === legacyHy2Path);
-  const dockerLegacyHy2Restart =
-    opts.dockerE2e && (legacyHy2Uploaded || dockerLegacySubscriberHy2Restart)
-      ? `
-/docker/e2e-restart-sidecar-unit.sh test-hy2.service`
-      : "";
   const dockerBackfill =
     opts.dockerE2e && !legacyHy2Uploaded && withListen.length === 0
       ? `
@@ -369,7 +385,7 @@ fi`
   const reloadRemoteScript = wrapPhaseScriptWithErrTrap(`set -euo pipefail
 if [ -x ${reloadScriptPath} ]; then
   ${reloadScriptPath}
-fi${dockerLegacyHy2Restart}${subsBlock}${dockerBackfill}
+fi${subsBlock}${dockerBackfill}
 `);
   if (
     withListen.length > 0 ||

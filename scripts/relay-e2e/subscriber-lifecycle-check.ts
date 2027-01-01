@@ -14,6 +14,7 @@ import { openE2eDatabase } from "./e2eDb";
 const ROOT = join(import.meta.dir, "../..");
 const statePath = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
 const EXIT = "relay-e2e-exit-1";
+const ENTRY = "relay-e2e-entry-1";
 
 function loadServerDotenv() {
   const envPath = join(ROOT, "apps/server/.env");
@@ -29,8 +30,8 @@ function loadServerDotenv() {
   }
 }
 
-async function dockerExec(script: string) {
-  const proc = Bun.spawn(["docker", "exec", EXIT, "bash", "-lc", script], {
+async function dockerExecOn(container: string, script: string) {
+  const proc = Bun.spawn(["docker", "exec", container, "bash", "-lc", script], {
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -38,6 +39,10 @@ async function dockerExec(script: string) {
   const stdout = await new Response(proc.stdout).text();
   const stderr = await new Response(proc.stderr).text();
   return { code, stdout, stderr };
+}
+
+async function dockerExec(script: string) {
+  return dockerExecOn(EXIT, script);
 }
 
 async function hy2ConfigPathForPair(pairId: number): Promise<string> {
@@ -61,10 +66,18 @@ async function waitForLegacyHy2Ready(pairId: number): Promise<void> {
     const active = await dockerExec(`systemctl is-active '${unit}'`);
     const listen = await dockerExec("ss -ulnp | grep -qE ':443\\s'");
     const rathole = await dockerExec("pgrep -x rathole >/dev/null");
-    if (active.stdout.trim() === "active" && listen.code === 0 && rathole.code === 0) return;
+    const entryHy2 = await dockerExecOn(ENTRY, "ss -ulnp | grep -qE ':25443\\s'");
+    if (
+      active.stdout.trim() === "active" &&
+      listen.code === 0 &&
+      rathole.code === 0 &&
+      entryHy2.code === 0
+    ) {
+      return;
+    }
     await new Promise((r) => setTimeout(r, 1000));
   }
-  throw new Error(`legacy hy2 not ready after apply (${unit})`);
+  throw new Error(`legacy hy2 path not ready after apply (${unit})`);
 }
 
 async function readHy2ActiveEnterTimestamp(pairId: number): Promise<string> {

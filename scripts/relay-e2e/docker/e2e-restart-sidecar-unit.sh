@@ -10,9 +10,15 @@ restart_hy2_cfg() {
   local cfg="$1"
   kill_ "hysteria server -c ${cfg%/*}"
   kill_ "$cfg"
+  sleep 0.5
+  pkill -9 -f "$cfg" 2>/dev/null || true
+  for _try in $(seq 1 25); do
+    pgrep -f "$cfg" >/dev/null || break
+    sleep 0.2
+  done
   if [ ! -f "$cfg" ]; then return 0; fi
   hysteria server -c "$cfg" >>/tmp/hy2.log 2>&1 &
-  for _try in $(seq 1 15); do
+  for _try in $(seq 1 30); do
     pgrep -f "$cfg" >/dev/null && break
     sleep 0.2
   done
