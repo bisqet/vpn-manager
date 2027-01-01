@@ -63,7 +63,7 @@ async function main() {
     body: JSON.stringify({
       terminationMode: "early_terminate",
       defaultAction: "use_chain",
-      rules: [{ matchKind: "domain", matchValue: "early-term-probe.test", action: "direct" }],
+      rules: [{ matchKind: "domain", matchValue: ".early-term-probe.test", action: "direct" }],
     }),
   });
   const patchText = await patch.text();

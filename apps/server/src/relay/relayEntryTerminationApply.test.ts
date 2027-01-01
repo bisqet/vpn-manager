@@ -43,7 +43,7 @@ function seedEarlyPair(db: Database, mode: "exit_only" | "early_terminate") {
   if (mode === "early_terminate") {
     db.query(
       "INSERT INTO rules (routing_profile_id, position, match_kind, match_value, action) VALUES (?, 0, 'domain', ?, 'direct')",
-    ).run(rp0, "early-term-probe.test");
+    ).run(rp0, ".early-term-probe.test");
   }
   return { chainId };
 }
