@@ -159,13 +159,13 @@ async function main() {
     return { res, json, text };
   }
 
-  const exitBoot = await dockerExec("/docker/e2e-relay-activate.sh exit");
-  if (exitBoot.code !== 0) {
-    throw new Error(`exit relay activate before lifecycle failed: ${exitBoot.stderr || exitBoot.stdout}`);
-  }
   const entryBoot = await dockerExecOn(ENTRY, "/docker/e2e-relay-activate.sh entry");
   if (entryBoot.code !== 0) {
     throw new Error(`entry relay activate before lifecycle failed: ${entryBoot.stderr || entryBoot.stdout}`);
+  }
+  const exitBoot = await dockerExec("/docker/e2e-relay-activate.sh exit");
+  if (exitBoot.code !== 0) {
+    throw new Error(`exit relay activate before lifecycle failed: ${exitBoot.stderr || exitBoot.stdout}`);
   }
   for (let i = 0; i < 60; i++) {
     const port = await dockerExecOn(ENTRY, "ss -ulnp | grep -qE ':25443\\s'");
