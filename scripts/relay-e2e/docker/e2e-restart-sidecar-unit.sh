@@ -9,7 +9,13 @@ kill_() { pkill -f "$1" 2>/dev/null || true; }
 restart_hy2_cfg() {
   local cfg="$1"
   kill_ "hysteria server -c ${cfg%/*}"
+  kill_ "$cfg"
+  if [ ! -f "$cfg" ]; then return 0; fi
   hysteria server -c "$cfg" >>/tmp/hy2.log 2>&1 &
+  for _try in $(seq 1 15); do
+    pgrep -f "$cfg" >/dev/null && break
+    sleep 0.2
+  done
 }
 
 ensure_tuic_tls_in_dir() {

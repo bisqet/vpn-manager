@@ -184,16 +184,6 @@ async function runZeroDowntimeSidecarSuite(opts: {
     stampBaseline = afterNoop;
   }
 
-  const exitRollbackStamp = opts.db
-    .query<{ stamp: string }, [number]>(
-      `SELECT stamp FROM relay_backups WHERE relay_pair_id = ? AND side = 'exit' ORDER BY rowid DESC LIMIT 1`,
-    )
-    .get(opts.pairId)?.stamp;
-  if (!exitRollbackStamp) {
-    console.error(`sidecar-reload-check: ${opts.label} missing exit rollback stamp`);
-    process.exit(1);
-  }
-
   await sshExec(
     opts.base,
     opts.exitConn,
@@ -219,6 +209,16 @@ printf '\\n# e2e-hy2-drift\\n' >> ${shellQuote(hy2Path)}
   }
   if (tuicAfterApply !== tuicBeforeApply) {
     console.error(`sidecar-reload-check: ${opts.label} tuic restarted when only hy2 input changed`);
+    process.exit(1);
+  }
+
+  const exitRollbackStamp = opts.db
+    .query<{ stamp: string }, [number]>(
+      `SELECT stamp FROM relay_backups WHERE relay_pair_id = ? AND side = 'exit' ORDER BY rowid DESC LIMIT 1`,
+    )
+    .get(opts.pairId)?.stamp;
+  if (!exitRollbackStamp) {
+    console.error(`sidecar-reload-check: ${opts.label} missing exit rollback stamp after hy2 apply`);
     process.exit(1);
   }
 
