@@ -21,6 +21,15 @@ function assertIncludes(hay: string, needle: string, label: string) {
   }
 }
 
+function deriveBackboneStateDir(entryEtc: string): string {
+  const base = entryEtc.split("/").pop() ?? "";
+  const isolated = base.match(/^bb-(.+)-entry$/);
+  if (isolated) {
+    return `/var/lib/vpn-backbone/${isolated[1]}-entry`;
+  }
+  return "/var/lib/vpn-backbone";
+}
+
 function hy2ProofClient(opts: { server: string; token: string; obfs: string }) {
   sh(
     `${docker} exec ${exitC} env HY2_REQUIRE_LOCAL_SERVER=0 HY2_SERVER='${opts.server}' HY2_TOKEN='${opts.token}' HY2_OBFS='${opts.obfs}' bash /docker/hy2-proof-client.sh`,
@@ -79,18 +88,9 @@ const entryEtc = sh(
 if (!entryEtc || entryEtc === ".") {
   throw new Error("early_terminate: backbone ladder not found on entry");
 }
-const stateDir = sh(
-  `${docker} exec ${entry} bash -lc ${JSON.stringify(
-    `base=$(basename '${entryEtc}'); if [[ "$base" =~ ^bb-(.+)-entry$ ]]; then echo "/var/lib/vpn-backbone/\${BASH_REMATCH[1]}-entry"; elif [ -d /var/lib/vpn-backbone ]; then find /var/lib/vpn-backbone -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -1; else echo /var/lib/vpn-backbone; fi`,
-  )}`,
-);
-if (!stateDir || stateDir === ".") {
-  throw new Error("early_terminate: backbone state dir not found on entry");
-}
+const stateDir = deriveBackboneStateDir(entryEtc);
 sh(
-  `${docker} exec ${entry} bash -lc ${JSON.stringify(
-    `mkdir -p '${stateDir}' && if [ ! -f '${stateDir}/state.json' ]; then printf '%s\\n' '{"active_tier":"tier5-reverse"}' > '${stateDir}/state.json'; fi`,
-  )}`,
+  `${docker} exec -e STATE_DIR=${stateDir} ${entry} bash -c 'mkdir -p "$STATE_DIR" && if [ ! -f "$STATE_DIR/state.json" ]; then printf "%s\\n" '"'"'{"active_tier":"tier5-reverse"}'"'"' > "$STATE_DIR/state.json"; fi'`,
 );
 
 const ladderRaw = sh(`${docker} exec ${entry} cat ${entryEtc}/backbone-ladder.json`);
