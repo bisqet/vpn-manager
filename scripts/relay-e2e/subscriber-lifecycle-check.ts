@@ -4,11 +4,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { loadEnv } from "../../apps/server/src/env";
 import { pairNamespace } from "../../apps/server/src/relay/isolation";
-import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
-import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
-import { openE2eDatabase } from "./e2eDb";
 
 const ROOT = join(import.meta.dir, "../..");
 const statePath = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
@@ -148,18 +144,6 @@ async function main() {
     body: JSON.stringify({ displayName: "Lifecycle-Add", token: addToken }),
   });
   if (!add.res.ok) throw new Error(`add subscriber: ${add.text}`);
-
-  const env = loadEnv();
-  const dbPath = join(ROOT, "scripts/relay-e2e/.tmp/e2e-api.db");
-  const db = openE2eDatabase(dbPath, env.masterKey);
-  const sshExec = buildSshExecUsingSpawn();
-  await applyRelayPair({
-    db,
-    masterKey: env.masterKey,
-    relayPairId: state.pairId,
-    sshExec,
-  });
-  db.close();
 
   await restartHy2ForPair(state.pairId);
   const tokenPresent = await dockerExec(`grep -qF '${addToken}' /opt/vpn-manager/test-hy2/config.yaml`);

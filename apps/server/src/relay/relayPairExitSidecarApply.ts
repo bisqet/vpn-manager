@@ -248,6 +248,21 @@ export async function applyPairExitSidecarReload(opts: {
   const material = { ...opts.material, ...rendered };
   const configPaths = sidecarConfigPaths(opts.renderCtx, includeVision, includeExitXray);
   const uploadFiles = buildExitSidecarConfigUploadFiles(configPaths, rendered);
+  if (opts.dockerE2e) {
+    const isolatedHy2 = exitSidecarConfigPath(opts.renderCtx, "hy2", "yaml");
+    const raw = rendered[isolatedHy2] ?? material[isolatedHy2];
+    if (raw) {
+      const hy2Dir = exitSidecarDir(opts.renderCtx, "hy2");
+      const legacyHy2 = raw
+        .replace(/^listen: .*/m, "listen: :443")
+        .replaceAll(`${hy2Dir}/`, "/opt/vpn-manager/test-hy2/");
+      uploadFiles.push({
+        remotePath: "/opt/vpn-manager/test-hy2/config.yaml",
+        content: legacyHy2,
+        mode: 0o644,
+      });
+    }
+  }
   const allUnits = allSidecarUnitNames(opts.renderCtx, includeVision, includeExitXray);
 
   const pathKeys = Object.keys(material);
@@ -314,6 +329,12 @@ export async function applyPairExitSidecarReload(opts: {
     opts.sshExec,
   );
 
+  const dockerLegacyHy2Restart =
+    opts.dockerE2e &&
+    withListen.some((t) => t.unit === opts.renderCtx.exit.systemd.sidecarHy2)
+      ? `
+/docker/e2e-restart-sidecar-unit.sh test-hy2.service`
+      : "";
   const dockerBackfill = opts.dockerE2e
     ? `
 if [ -f /docker/e2e-mode ]; then
@@ -323,7 +344,7 @@ fi`
   const reloadRemoteScript = wrapPhaseScriptWithErrTrap(`set -euo pipefail
 if [ -x ${reloadScriptPath} ]; then
   ${reloadScriptPath}
-fi${buildExitSubs}${dockerBackfill}
+fi${buildExitSubs}${dockerLegacyHy2Restart}${dockerBackfill}
 `);
 
   if (withListen.length > 0 || opts.runSubsBuild) {
