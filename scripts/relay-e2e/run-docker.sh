@@ -90,6 +90,8 @@ bun scripts/relay-e2e/seventh-pass-check.ts
 bun scripts/relay-e2e/apply-noop-check.ts
 DOCKER="$D" bash scripts/relay-e2e/docker/e2e-test.sh
 bun scripts/relay-e2e/multi-chain-teardown-check.ts
+$D exec relay-e2e-entry-1 bash -lc '/docker/e2e-relay-activate.sh entry'
+$D exec relay-e2e-exit-1 bash -lc '/docker/e2e-relay-activate.sh exit'
 DOCKER="$D" bash scripts/relay-e2e/docker/e2e-proof.sh
 bun scripts/relay-e2e/subscriber-lifecycle-check.ts
 bun scripts/relay-e2e/adopted-subscriber-lifecycle-check.ts
