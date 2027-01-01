@@ -30,6 +30,7 @@ import {
   assertSni443EnableAllowed,
 } from "./sniAllocator";
 import { collectWebsiteServerNamesFromNginxT, mergeReservedWebsiteNames } from "./websiteNames";
+import { isReservedSni443MapKey } from "./sni443PurposeSnis";
 
 export type Sni443ReconcileResult =
   | { ok: true }
@@ -216,7 +217,7 @@ export async function reconcileEntryHostSni443Front(opts: {
       });
     }
 
-    const routes = buildStreamFrontRoutesFromHost(routeInputs);
+    const routes = buildStreamFrontRoutesFromHost(routeInputs, opts.db);
 
     const endpoint = await resolveProfileSshEndpoint(opts.db, opts.entryProfileId, {
       host: profile.host,
@@ -241,7 +242,9 @@ export async function reconcileEntryHostSni443Front(opts: {
         timeoutMs: 60_000,
       });
       nginxT = probe.stdout;
-      for (const n of collectWebsiteServerNamesFromNginxT(nginxT)) websiteSnis.add(n);
+      for (const n of collectWebsiteServerNamesFromNginxT(nginxT)) {
+        if (!isReservedSni443MapKey(n)) websiteSnis.add(n);
+      }
     } catch {
       // best-effort reserved list
     }

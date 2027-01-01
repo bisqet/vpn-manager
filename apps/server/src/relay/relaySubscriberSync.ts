@@ -90,6 +90,7 @@ export function refreshRelaySubscriberArtifactsInDb(opts: {
       amneziawgConfig: sub[RELAY_SUBSCRIBER_AMNEZIA_FIELD] ?? undefined,
       entryRouting,
     }),
+    { db: opts.db, pairId: opts.relayPairId },
   );
   updateRelaySubscriberArtifacts(opts.db, opts.subId, {
     linksB64Lines: built.linksB64Lines,

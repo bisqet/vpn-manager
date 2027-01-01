@@ -15,12 +15,20 @@ import { clientEntryPort, XHTTP_H3_PORT } from "./relayProfilePorts";
 import { buildUserSubscriptionBundle, encodeSubTxtBody } from "./subscriptionBuild";
 import { applyCdnFallbackToSubscriberArtifacts } from "./cdnFallback/subscription";
 import { activeCdnFallback } from "./cdnFallback/schema";
-import { DEFAULT_TCP_REALITY_SNI, DEFAULT_XHTTP_REALITY_SNI } from "./relaySidecarAuth";
+import {
+  DEFAULT_TCP_REALITY_SNI,
+  DEFAULT_VISION_REALITY_SNI,
+  DEFAULT_XHTTP_REALITY_SNI,
+} from "./relaySidecarAuth";
 import {
   cloneVlessLinkToPort443,
   duplicateSingboxOutboundFor443,
   duplicateXrayOutboundFor443,
 } from "./sni443/subscriptionLinks";
+import {
+  resolveSni443PurposeSnis,
+  type Sni443SniResolveOpts,
+} from "./sni443/sni443PurposeSnis";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { includeRelayProfileKind } from "./chainEnabledRelayProfiles";
 import {
@@ -124,6 +132,7 @@ export function enrichRelaySubscriberArtifacts(
   secrets: RelayPairSecrets,
   input: { displayName: string; token: string; profileKindFilter?: ReadonlySet<RelayProfileKind> },
   built: RelaySubscriberArtifacts,
+  sni443Resolve?: Sni443SniResolveOpts,
 ): RelaySubscriberArtifacts {
   const filter = input.profileKindFilter;
   const host = config.entryAddresses.ipv4;
@@ -137,13 +146,10 @@ export function enrichRelaySubscriberArtifacts(
   const panelXhttp = materials["relay-xhttp"] ?? materials["relay-yahoo_slitok"];
   const uuid = normalizeVlessUuid(input.token);
   const sni443On = config.sni443?.enabled === true;
-  const sniAlloc = config.sni443?.allocated;
-  const visionSni =
-    sni443On && sniAlloc?.vision ? sniAlloc.vision : "yahoo.com";
-  const xhttpRealitySni =
-    sni443On && sniAlloc?.xreality ? sniAlloc.xreality : DEFAULT_XHTTP_REALITY_SNI;
-  const tcpRealitySni =
-    sni443On && sniAlloc?.yahoo ? sniAlloc.yahoo : DEFAULT_TCP_REALITY_SNI;
+  const purposeSnis = sni443On ? resolveSni443PurposeSnis(config, sni443Resolve) : null;
+  const visionSni = purposeSnis?.vision ?? DEFAULT_VISION_REALITY_SNI;
+  const xhttpRealitySni = purposeSnis?.xreality ?? DEFAULT_XHTTP_REALITY_SNI;
+  const tcpRealitySni = purposeSnis?.yahoo ?? DEFAULT_TCP_REALITY_SNI;
 
   const obfs = secrets.hy2ObfsPassword?.trim();
   if (!obfs) {
@@ -157,7 +163,9 @@ export function enrichRelaySubscriberArtifacts(
   const hy2Auth = `${encodeURIComponent(input.token)}:${encodeURIComponent(input.token)}`;
   const vlessenc = secrets.exitXrayVlessencEncryption?.trim() || undefined;
   const exitXrayEnabled = !config.adoption && process.env.RELAY_E2E_LOCAL_XRAY !== "1" && config.relayE2eDockerMode !== true;
-  const selfstealSni = sidecarTls.verified ? sidecarTls.hy2Sni : (config.exitAddresses.tlsName ?? "relay.example");
+  const selfstealSni =
+    purposeSnis?.selfsteal ??
+    (sidecarTls.verified ? sidecarTls.hy2Sni : (config.exitAddresses.tlsName ?? "relay.example"));
   const hy2Port = clientEntryPort(config, "hy2", HY2_PORT);
   const hy2bPort = clientEntryPort(config, "hy2b", HY2B_PORT);
   const tuicPort = clientEntryPort(config, "tuic", TUIC_PORT);

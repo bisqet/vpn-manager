@@ -792,6 +792,7 @@ ${port443Check}
 ${postReloadVerify}
 trap - ERR
 echo "sni443-nginx-lifecycle: reloads=\${SNI443_NGINX_RELOAD_COUNT} restarts=\${SNI443_NGINX_RESTART_COUNT} via=\${SNI443_RELOAD_VIA:-}" >&2
+rm -f "$BACKUP_TAR"
 _sni443_prune_old_backups
 `;
 }

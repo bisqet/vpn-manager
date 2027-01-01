@@ -2,6 +2,11 @@ import {
   buildVlessRealityInboundBody,
   type VlessRealityInboundInput,
 } from "../xui/buildVlessRealityInboundBody";
+import {
+  DEFAULT_TCP_REALITY_SNI,
+  DEFAULT_VISION_REALITY_SNI,
+  DEFAULT_XHTTP_REALITY_SNI,
+} from "./relaySidecarAuth";
 
 const VISION_FLOW = "xtls-rprx-vision";
 const YAHOO_HOST = "yahoo.com";
@@ -109,6 +114,8 @@ export function buildRelayPanelInboundBody(input: {
   tlsName: string;
   material: PanelRealityMaterial;
   clients: PanelInboundClient[];
+  /** When sni443 is enabled, Reality serverNames/dest for this inbound. */
+  realitySniHost?: string;
 }): Record<string, unknown> {
   const clients = input.clients.length > 0 ? input.clients : [];
   const baseClient: PanelInboundClient = {
@@ -125,11 +132,16 @@ export function buildRelayPanelInboundBody(input: {
   let network: "tcp" | "xhttp" = "tcp";
   switch (input.kind) {
     case "vision-reality-tcp":
+      destHost = DEFAULT_VISION_REALITY_SNI;
+      sniHost = DEFAULT_VISION_REALITY_SNI;
+      break;
     case "xreality-reality-tcp":
+      destHost = DEFAULT_XHTTP_REALITY_SNI;
+      sniHost = DEFAULT_XHTTP_REALITY_SNI;
       break;
     case "yahoo-reality-tcp":
-      destHost = YAHOO_HOST;
-      sniHost = YAHOO_HOST;
+      destHost = DEFAULT_TCP_REALITY_SNI;
+      sniHost = DEFAULT_TCP_REALITY_SNI;
       break;
     case "yahoo-reality-h3":
       // Xray v25+ removed legacy `network: h3` (HTTP/3 transport); XHTTP covers H2/H3.
@@ -151,6 +163,12 @@ export function buildRelayPanelInboundBody(input: {
       const _exhaustive: never = input.kind;
       throw new Error(`unknown inbound kind: ${_exhaustive}`);
     }
+  }
+
+  const override = input.realitySniHost?.trim();
+  if (override && input.kind !== "xhttp-tls") {
+    destHost = override;
+    sniHost = override;
   }
 
   return {

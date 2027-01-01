@@ -1,10 +1,16 @@
 const FRAG_RE = /#([^#]*)$/;
 
 /** Clone a VLESS share link to public port 443 with ` 443` suffix on the profile name. */
-export function cloneVlessLinkToPort443(link: string): string {
+export function cloneVlessLinkToPort443(link: string, opts?: { sni?: string }): string {
   const m = /^vless:\/\/([^@]+)@([^:]+):(\d+)\?([^#]*)(#.*)?$/i.exec(link);
   if (!m) return link;
-  const [, user, host, , query] = m;
+  const [, user, host, , queryRaw] = m;
+  let query = queryRaw;
+  if (opts?.sni) {
+    const params = new URLSearchParams(query);
+    params.set("sni", opts.sni);
+    query = params.toString();
+  }
   const fragMatch = FRAG_RE.exec(link);
   const nameRaw = fragMatch?.[1] ?? "";
   const decoded = decodeURIComponent(nameRaw);

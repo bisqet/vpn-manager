@@ -228,6 +228,11 @@ for sni in ${SUBS_SNI} ${SITE_SNI} ${PANEL_SNI}; do
   test "$code" = "200" || { echo "unexpected status $code for $sni" >&2; exit 1; }
 done
 grep -q '${ROUTE_SNI}' /etc/nginx/vpn-manager-sni443/stream.conf
+_log_off=$(wc -c < /var/log/nginx/vpn-manager-sni443.log 2>/dev/null | tr -d ' ' || echo 0)
+_sni443_tls_out=$(timeout 5 openssl s_client -servername '${ROUTE_SNI}' -connect 127.0.0.1:443 </dev/null 2>&1) || true
+echo "$_sni443_tls_out" | grep -qE 'CONNECTED|Cipher is|SSL-Session'
+sleep 2
+tail -c +$((_log_off + 1)) /var/log/nginx/vpn-manager-sni443.log 2>/dev/null | grep -q "sni=${ROUTE_SNI}.*backend=${ROUTE_UPSTREAM}"
 `);
   if (postEnable.code !== 0) {
     console.error("sni443-check: post-enable layout check failed", postEnable.stderr || postEnable.stdout);

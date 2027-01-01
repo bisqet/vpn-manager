@@ -337,6 +337,7 @@ export async function buildExitSubsSftpFiles(input: {
           amneziawgConfig: awg ?? undefined,
           entryRouting: chainRouting.entry,
         }),
+        { db: input.db, pairId: input.relayPairId },
       );
       if (!links || legacyLinks) {
         links = decodeLinksB64(built.linksB64Lines);

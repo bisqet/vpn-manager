@@ -1239,6 +1239,9 @@ fi
         config,
         secrets,
         subscribers: subs,
+        renderCtx: renderCtx ?? undefined,
+        db: opts.db,
+        pairId: opts.relayPairId,
       });
       secrets = panel.secrets;
     }
@@ -1275,6 +1278,9 @@ fi
         config,
         secrets,
         subscribers: subs,
+        renderCtx: renderCtx ?? undefined,
+        db: opts.db,
+        pairId: opts.relayPairId,
       });
       secrets = panel.secrets;
     }
