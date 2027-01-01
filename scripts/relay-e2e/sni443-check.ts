@@ -30,7 +30,7 @@ if (!dockerfile.includes("libnginx-mod-stream")) {
 const D = process.env.DOCKER;
 const ENTRY = "relay-e2e-entry-1";
 
-const ROUTE_SNI = "www.samsung.com";
+const ROUTE_SNI = "vision-route.sni443-e2e.test";
 const ROUTE_UPSTREAM = "p99_vision";
 /** Must not collide with relay pair-1 vision bind on 9443 in the entry container. */
 const ROUTE_PORT = 49_592;

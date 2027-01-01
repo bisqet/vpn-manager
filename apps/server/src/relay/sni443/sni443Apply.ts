@@ -289,7 +289,7 @@ for _sni443_route_try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
         if echo "$_sni443_line" | grep -qE 'status=502|status=000'; then
           continue
         fi
-        if echo "$_sni443_line" | grep -Eq 'bytes=0/|bytes=0(;|$)'; then
+        if echo "$_sni443_line" | grep -qE 'bytes=0/0($|[[:space:]])'; then
           continue
         fi
         ${okVar}=1
@@ -301,7 +301,8 @@ for _sni443_route_try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
 done
 sleep 1
 if [ "$${okVar}" != "1" ]; then
-  verify_fail "verify failed: stream log missing route ${q(r.sni)} backend=${r.upstreamName}"
+  _sni443_log_tail=$(tail -n 12 ${streamLog} 2>/dev/null || true)
+  verify_fail "verify failed: stream log missing route ${q(r.sni)} backend=${r.upstreamName} (log tail: \${_sni443_log_tail})"
 fi`;
   });
   return `${sniDecl}
