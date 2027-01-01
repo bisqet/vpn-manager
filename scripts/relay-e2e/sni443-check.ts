@@ -82,30 +82,33 @@ echo $! > /tmp/sni443-e2e-${tag}.pid
     ...probeStreamRoutes.map((r) => r.entryPort),
     ...probeHighPortBackends.map((h) => h.listenPort),
   ];
-  chunks.push(`
-for _port in ${waitPorts.join(" ")}; do
-  _ok=0
-  for _try in 1 2 3 4 5 6 7 8 9 10; do
-    if ss -ltn | grep -qE ":\\${_port}[[:space:]]"; then _ok=1; break; fi
-    sleep 0.2
-  done
-  if [ "$_ok" != "1" ]; then echo "probe backend not listening on $_port" >&2; exit 1; fi
-done
-`);
+  chunks.push(
+    [
+      `for _port in ${waitPorts.join(" ")}; do`,
+      "  _ok=0",
+      "  for _try in 1 2 3 4 5 6 7 8 9 10; do",
+      '    if ss -ltn | grep -qE ":${_port}[[:space:]]"; then _ok=1; break; fi',
+      "    sleep 0.2",
+      "  done",
+      '  if [ "$_ok" != "1" ]; then echo "probe backend not listening on $_port" >&2; exit 1; fi',
+      "done",
+    ].join("\n"),
+  );
   return chunks.join("\n");
 }
 
 function renderProbePostEnableChecks(): string {
   const streamChecks = probeStreamRoutes
     .map(
-      (r) => `
-grep -q ${shellSingleQuote(r.sni)} /etc/nginx/vpn-manager-sni443/stream.conf
-_sni443_tls_out=$(timeout 5 openssl s_client -servername ${shellSingleQuote(r.sni)} -connect 127.0.0.1:443 </dev/null 2>&1) || true
-echo "$_sni443_tls_out" | grep -qE 'CONNECTED|Cipher is|SSL-Session'
-sleep 1
-tail -c +\$((_log_off + 1)) /var/log/nginx/vpn-manager-sni443.log 2>/dev/null | grep -q ${shellSingleQuote(`sni=${r.sni}.*backend=${r.upstreamName}`)}
-_log_off=$(wc -c < /var/log/nginx/vpn-manager-sni443.log 2>/dev/null | tr -d ' ' || echo 0)
-`,
+      (r) => [
+        `grep -q ${shellSingleQuote(r.sni)} /etc/nginx/vpn-manager-sni443/stream.conf`,
+        `_sni443_tls_out=$(timeout 5 openssl s_client -servername ${shellSingleQuote(r.sni)} -connect 127.0.0.1:443 </dev/null 2>&1) || true`,
+        `echo "$_sni443_tls_out" | grep -qE 'CONNECTED|Cipher is|SSL-Session'`,
+        "sleep 1",
+        'tail -c +$((_log_off + 1)) /var/log/nginx/vpn-manager-sni443.log 2>/dev/null | grep -q ' +
+          shellSingleQuote(`sni=${r.sni}.*backend=${r.upstreamName}`),
+        '_log_off=$(wc -c < /var/log/nginx/vpn-manager-sni443.log 2>/dev/null | tr -d \' \' || echo 0)',
+      ].join("\n"),
     )
     .join("");
   const highChecks = probeHighPortBackends
