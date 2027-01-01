@@ -146,7 +146,7 @@ ${upstreamBlocks}
         proxy_pass $sni443_backend;
         proxy_connect_timeout 5s;
         proxy_timeout 1h;
-        proxy_socket_keepalive on;
+        proxy_socket_keepalive off;
         proxy_protocol off;
     }
 }

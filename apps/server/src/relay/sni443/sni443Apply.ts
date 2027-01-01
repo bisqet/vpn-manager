@@ -306,20 +306,28 @@ function routeLogChecks(routes: Sni443RouteVerify[], streamLog: string): string 
     const upstreamPat = r.upstreamName.replace(/'/g, "'\\''");
     return `${offVar}=$(wc -c < ${streamLog} 2>/dev/null | tr -d ' ' || echo 0)
 ${tlsVar}=0
-if timeout 5 openssl s_client -servername "\${${v}}" -connect 127.0.0.1:443 </dev/null 2>&1 | grep -qE 'CONNECTED|Cipher is|SSL-Session'; then
-  ${tlsVar}=1
-fi
+for _sni443_tls_try in 1 2 3; do
+  if timeout 5 openssl s_client -servername "\${${v}}" -connect 127.0.0.1:443 </dev/null 2>&1 | grep -qE 'CONNECTED|Cipher is|SSL-Session'; then
+    ${tlsVar}=1
+    break
+  fi
+  sleep 0.3
+done
 if [ "$${tlsVar}" != "1" ]; then
   verify_fail "verify failed: TLS handshake for route \${${v}} via stream :443 failed"
 fi
+timeout 3 openssl s_client -servername "\${${v}}" -connect 127.0.0.1:443 -quiet </dev/null >/dev/null 2>&1 || true
 sleep 2
 ${okVar}=0
 for _sni443_route_try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
   while IFS= read -r _sni443_line; do
     case "$_sni443_line" in
       *"sni=${sniPat}"*"backend=${upstreamPat}"*)
-        if echo "$_sni443_line" | grep -qE 'status=502|status=000'; then
+        if echo "$_sni443_line" | grep -qE 'status=000'; then
           continue
+        fi
+        if echo "$_sni443_line" | grep -qE 'status=502'; then
+          verify_fail "verify failed: stream route ${q(r.sni)} upstream error (502): $_sni443_line"
         fi
         _bytes_sent=$(echo "$_sni443_line" | sed -n 's/.*bytes=\\([0-9][0-9]*\\)\\/.*/\\1/p')
         if [ -z "$_bytes_sent" ] || [ "$_bytes_sent" -eq 0 ] 2>/dev/null; then
