@@ -199,6 +199,17 @@ describe("relayUnitRuntimeApply", () => {
     expect(canBootstrapUnitRuntimeStamp(paths, digestByPath)).toBe(true);
   });
 
+  test("canBootstrapUnitRuntimeStamp allows docker e2e sidecar without unit file on disk", async () => {
+    const { ctx, config } = isolatedCtx();
+    const secrets = await generateRelayPairSecrets();
+    const hy2Cfg = exitSidecarConfigPath(ctx, "hy2", "yaml");
+    const paths = runtimeInputPathsForExitSidecarUnit("hy2", ctx, config, secrets, [hy2Cfg]);
+    const digestByPath: Record<string, string | null> = {
+      [hy2Cfg]: sha256Hex("hy2"),
+    };
+    expect(canBootstrapUnitRuntimeStamp(paths, digestByPath)).toBe(true);
+  });
+
   test("protected CDN units are excluded from managed runtime stamp filtering", () => {
     for (const u of ["xray-cdn-retzor.service", "nginx.service", "cdn-quota-guard.service"]) {
       expect(RELAY_PROTECTED_SYSTEMD_UNITS.has(u)).toBe(true);

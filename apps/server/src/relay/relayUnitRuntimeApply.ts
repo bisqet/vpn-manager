@@ -30,15 +30,18 @@ export function runtimePathsPresentOnHost(
   return paths.filter((p) => digestByPath[p] != null);
 }
 
-/** Bootstrap adoption only needs the unit file on disk; optional inputs may be absent on tiered isolated entry. */
+/** Bootstrap adoption needs deploy evidence on disk (unit file and/or sidecar config paths). */
 export function canBootstrapUnitRuntimeStamp(
   paths: readonly string[],
   digestByPath: Record<string, string | null>,
 ): boolean {
+  const present = runtimePathsPresentOnHost(paths, digestByPath);
+  if (present.length === 0) return false;
   const unitFile = paths.find(
     (p) => p.startsWith(`${SYSTEMD_DIR}/`) && (p.endsWith(".service") || p.endsWith(".timer")),
   );
-  return unitFile != null && digestByPath[unitFile] != null;
+  if (unitFile != null && digestByPath[unitFile] != null) return true;
+  return present.some((p) => !p.startsWith(`${SYSTEMD_DIR}/`));
 }
 
 /** de-144 / Pair-1 CDN: never restart via relay apply phase orchestration. */
