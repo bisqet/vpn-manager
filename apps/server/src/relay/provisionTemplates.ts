@@ -17,8 +17,6 @@ import {
 import { legacyDirectRealitySni } from "./sni443/resolveSni";
 import { singboxSni443AlternateRenderInput } from "./sni443/sni443ListenPorts";
 import {
-  DEFAULT_TCP_REALITY_SNI,
-  DEFAULT_VISION_REALITY_SNI,
   EXIT_XRAY_CONFIG_PATH,
   exitSidecarConfigPath,
   exitSidecarDir,

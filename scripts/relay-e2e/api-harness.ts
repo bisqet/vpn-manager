@@ -97,7 +97,13 @@ async function main() {
 
   const entryId = await mkProfile("e2e-entry", ENTRY_SSH_HOST, ENTRY_SSH_PORT);
   const exitId = await mkProfile("e2e-exit", EXIT_SSH_HOST, EXIT_SSH_PORT);
-  const config = e2eRelayConfig();
+  const config = (() => {
+    let c = e2eRelayConfig();
+    if (process.env.RELAY_E2E_SNI443 === "1") {
+      c = { ...c, sni443: { enabled: true } };
+    }
+    return c;
+  })();
   const pairRes = await api("/relay-pairs", {
     method: "POST",
     headers: { "content-type": "application/json" },

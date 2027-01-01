@@ -28,7 +28,7 @@ import {
 } from "./sni443ListenPorts";
 import { syncConfigAllocatedFromDb } from "./sniAllocator";
 import { renderVlessVisionSingboxConfig } from "../relaySidecarAuth";
-import { PROFILE_LABELS, relayProfileName, type RelayProfileKind } from "../relayProfileNames";
+import { PROFILE_LABELS, type RelayProfileKind } from "../relayProfileNames";
 import type { Sni443TcpProtocol } from "./constants";
 
 function decodeLinks(b64: string): string[] {
@@ -155,6 +155,7 @@ describe("sni443 :443 subscriber SNIs", () => {
       configOnWithPorts = ensureSni443SingboxListenPorts(db, {
         pairId,
         entryProfileId,
+        exitProfileId,
         config: configOnWithPorts,
         allocatedSnis: snis,
       });

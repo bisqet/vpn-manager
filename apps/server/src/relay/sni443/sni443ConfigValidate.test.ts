@@ -1,8 +1,15 @@
 import { describe, expect, test } from "bun:test";
+import { execSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  assertRelayTestBinaryPresent,
+  relayTestRepoRoot,
+  resolveSingboxTestBin,
+  resolveXrayTestBin,
+} from "../../testHelpers/relayTestBinaries";
 import { encryptVpnPassword } from "../../crypto/vpnSecret";
 import { openTestDatabase, testMasterKey } from "../../db/testDatabase";
 import { withDefaultRelayConfig } from "../defaults";
@@ -18,32 +25,56 @@ import { legacyDirectRealitySni, unionRealityServerNames } from "./resolveSni";
 import { allocatedRealitySniOptional } from "./resolveSni";
 import { singboxSni443AlternateRenderInput } from "./sni443ListenPorts";
 
-const SINGBOX_BIN = process.env.SINGBOX_BIN ?? "/usr/local/bin/sing-box";
-const HAS_SINGBOX = existsSync(SINGBOX_BIN);
-const XRAY_BIN = process.env.XRAY_BIN ?? join(import.meta.dir, "../../../../tools/xray/xray");
-const HAS_XRAY = existsSync(XRAY_BIN);
+const SINGBOX_BIN = resolveSingboxTestBin();
+const XRAY_BIN = resolveXrayTestBin();
+
+function substituteSelfSignedCerts(jsonText: string, certPath: string, keyPath: string): string {
+  execSync(
+    `openssl req -x509 -newkey rsa:2048 -nodes -keyout '${keyPath}' -out '${certPath}' -days 1 -subj '/CN=test'`,
+    { stdio: "pipe" },
+  );
+  return jsonText
+    .replace(/"certificateFile":\s*"[^"]+"/g, `"certificateFile": "${certPath}"`)
+    .replace(/"keyFile":\s*"[^"]+"/g, `"keyFile": "${keyPath}"`)
+    .replace(/"certPath":\s*"[^"]+"/g, `"certPath": "${certPath}"`)
+    .replace(/"keyPath":\s*"[^"]+"/g, `"keyPath": "${keyPath}"`);
+}
 
 function singboxCheck(json: string): void {
-  if (!HAS_SINGBOX) return;
+  assertRelayTestBinaryPresent("sing-box", SINGBOX_BIN);
+  if (!existsSync(SINGBOX_BIN)) return;
   const dir = mkdtempSync(join(tmpdir(), "sni443-singbox-check-"));
   const path = join(dir, "config.json");
   writeFileSync(path, json);
   const res = spawnSync(SINGBOX_BIN, ["check", "-c", path], { encoding: "utf8" });
   try {
     expect(res.status).toBe(0);
+    console.log("sni443-config-validate: sing-box check executed");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 }
 
 function xrayRunTest(json: string): void {
-  if (!HAS_XRAY) return;
+  assertRelayTestBinaryPresent("xray", XRAY_BIN);
+  if (!existsSync(XRAY_BIN)) return;
   const dir = mkdtempSync(join(tmpdir(), "sni443-xray-check-"));
+  const cert = join(dir, "cert.pem");
+  const key = join(dir, "key.pem");
   const path = join(dir, "config.json");
-  writeFileSync(path, json);
-  const res = spawnSync(XRAY_BIN, ["run", "-test", "-c", path], { encoding: "utf8" });
+  writeFileSync(path, substituteSelfSignedCerts(json, cert, key));
+  const xrayAssets = join(relayTestRepoRoot(), "tools", "xray");
+  const res = spawnSync(XRAY_BIN, ["run", "-test", "-c", path], {
+    encoding: "utf8",
+    cwd: dir,
+    env: { ...process.env, XRAY_LOCATION_ASSETS: xrayAssets },
+  });
   try {
     expect(res.status).toBe(0);
+    if (res.status !== 0) {
+      expect(res.stderr || res.stdout).toBe("");
+    }
+    console.log("sni443-config-validate: xray run -test executed");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -109,6 +140,7 @@ describe("sni443 rendered configs validate", () => {
     config = ensureSni443SingboxListenPorts(db, {
       pairId,
       entryProfileId,
+      exitProfileId,
       config,
       allocatedSnis,
     });

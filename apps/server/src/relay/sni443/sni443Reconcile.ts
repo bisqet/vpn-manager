@@ -133,6 +133,7 @@ export async function ensureSni443ForPairApply(
   config = ensureSni443SingboxListenPorts(db, {
     pairId: args.pairId,
     entryProfileId: args.entryProfileId,
+    exitProfileId: args.exitProfileId,
     config,
     allocatedSnis: allocated,
   });

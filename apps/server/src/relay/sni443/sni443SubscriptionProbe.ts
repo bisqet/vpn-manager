@@ -2,7 +2,7 @@ import { ensureVisionRealityMaterial, generateRelayPairSecrets } from "../keys";
 import { withDefaultRelayConfig } from "../defaults";
 import { buildRelaySubscriberArtifacts } from "../relayExitSubscriptionBuild";
 import { enrichRelaySubscriberArtifacts } from "../relaySubscriberRealityEnrich";
-import { relayPairConfigSchema, type RelayPairConfig } from "../types";
+import { relayPairConfigSchema } from "../types";
 import {
   resolveSni443PurposeSnis,
   sni443PurposeForSubscriberProfile,

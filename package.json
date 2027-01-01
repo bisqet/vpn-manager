@@ -12,6 +12,7 @@
     "test:web": "bun --cwd apps/web test",
     "vless-test": "bun scripts/vless-test.ts",
     "download-xray": "bun scripts/download-xray.ts",
+    "download-sing-box": "bun scripts/download-sing-box.ts",
     "panel-transfer-e2e": "bun scripts/panel-transfer-e2e/run-panel-transfer-e2e.ts"
   },
   "workspaces": ["apps/*"],

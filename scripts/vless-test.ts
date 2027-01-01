@@ -181,7 +181,7 @@ async function reserveLocalPort(): Promise<number> {
   });
 }
 
-function buildXrayConfig(input: { socksPort: number; v: ParsedVlessReality }): Record<string, unknown> {
+export function buildXrayConfig(input: { socksPort: number; v: ParsedVlessReality }): Record<string, unknown> {
   const user: Record<string, unknown> = {
     id: input.v.uuid,
     encryption: "none",

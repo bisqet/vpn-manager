@@ -7,9 +7,11 @@
  *
  * Not run on install — invoke explicitly: `bun run download-xray`
  */
+import { createHash } from "node:crypto";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { unzipSync } from "fflate";
+import { RELAY_XRAY_SHA256_BY_ARCH } from "../apps/server/src/relay/relayXrayBinary";
 
 export const DEFAULT_XRAY_DOWNLOAD_VERSION = "26.11.9";
 
@@ -67,6 +69,19 @@ async function main() {
   }
 
   const zipBytes = new Uint8Array(await zipRes.arrayBuffer());
+  const archKey =
+    process.platform === "linux" && (process.arch === "x64" || process.arch === "amd64")
+      ? "64"
+      : process.platform === "linux" && process.arch === "arm64"
+        ? "arm64-v8a"
+        : null;
+  if (archKey) {
+    const expected = RELAY_XRAY_SHA256_BY_ARCH[archKey];
+    const sha = createHash("sha256").update(zipBytes).digest("hex");
+    if (sha !== expected) {
+      throw new Error(`Xray zip SHA-256 mismatch for ${archKey} (got ${sha}, expected ${expected})`);
+    }
+  }
   let files: Record<string, Uint8Array>;
   try {
     files = unzipSync(zipBytes);

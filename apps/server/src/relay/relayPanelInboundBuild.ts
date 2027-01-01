@@ -2,12 +2,6 @@ import {
   buildVlessRealityInboundBody,
   type VlessRealityInboundInput,
 } from "../xui/buildVlessRealityInboundBody";
-import {
-  DEFAULT_TCP_REALITY_SNI,
-  DEFAULT_VISION_REALITY_SNI,
-  DEFAULT_XHTTP_REALITY_SNI,
-} from "./relaySidecarAuth";
-
 const VISION_FLOW = "xtls-rprx-vision";
 const YAHOO_HOST = "yahoo.com";
 
@@ -60,6 +54,7 @@ function realityStream(input: {
   destHost: string;
   network: "tcp" | "xhttp";
   serverNames: string[];
+  sniHost: string;
 }): string {
   const target = `${input.destHost}:443`;
   const stream: Record<string, unknown> = {
@@ -209,7 +204,7 @@ export function buildRelayPanelInboundBody(input: {
             externalProxy: [],
             xhttpSettings: { path: "/", host: sniHost, mode: "auto" },
           })
-        : realityStream({ material: input.material, destHost, network, serverNames }),
+        : realityStream({ material: input.material, destHost, network, serverNames, sniHost }),
     sniffing: SNIFFING,
   };
 }
