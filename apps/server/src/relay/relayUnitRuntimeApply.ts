@@ -478,9 +478,14 @@ export function renderEnsureUnitFilesOnHostShell(files: Record<string, string>):
     if (!path.startsWith(`${SYSTEMD_DIR}/`) || !path.endsWith(".service")) continue;
     const dir = path.replace(/\/[^/]+$/, "");
     const b64 = Buffer.from(content, "utf8").toString("base64");
+    const pathQ = shellQuotePath(path);
+    const dirQ = shellQuotePath(dir);
+    const b64Q = shellQuotePath(b64);
     writes.push(
-      `mkdir -p ${shellQuotePath(dir)}
-printf '%s' ${shellQuotePath(b64)} | base64 -d > ${shellQuotePath(path)}`,
+      `if [ ! -f ${pathQ} ] || ! printf '%s' ${b64Q} | base64 -d | cmp -s - ${pathQ}; then
+  mkdir -p ${dirQ}
+  printf '%s' ${b64Q} | base64 -d > ${pathQ}
+fi`,
     );
   }
   if (writes.length === 0) return "";

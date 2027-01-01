@@ -727,14 +727,30 @@ async function applyRelayPairInner(
   const unitRuntimeDecisions: UnitRuntimeStampDecision[] = [];
   if (renderCtx) {
     if (dockerE2e) {
-      const entryUnitShell = renderEnsureUnitFilesOnHostShell(entryDesired);
+      const entryUnitsToEnsure = Object.fromEntries(
+        Object.entries(entryDesired).filter(
+          ([p, content]) =>
+            p.startsWith("/etc/systemd/system/") &&
+            p.endsWith(".service") &&
+            entryActual[p] !== content,
+        ),
+      );
+      const entryUnitShell = renderEnsureUnitFilesOnHostShell(entryUnitsToEnsure);
       if (entryUnitShell) {
         await execSshWithMgmtTunnelFallback(opts.sshExec, entryTarget, {
           remoteScript: entryUnitShell,
           timeoutMs: 120_000,
         });
       }
-      const exitUnitShell = renderEnsureUnitFilesOnHostShell(exitDesired);
+      const exitUnitsToEnsure = Object.fromEntries(
+        Object.entries(exitDesired).filter(
+          ([p, content]) =>
+            p.startsWith("/etc/systemd/system/") &&
+            p.endsWith(".service") &&
+            exitActual[p] !== content,
+        ),
+      );
+      const exitUnitShell = renderEnsureUnitFilesOnHostShell(exitUnitsToEnsure);
       if (exitUnitShell) {
         await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
           remoteScript: exitUnitShell,

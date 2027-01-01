@@ -23,6 +23,7 @@ import {
   runtimeInputPathsForRelayBackboneUnit,
   canBootstrapUnitRuntimeStamp,
   systemdUnitFromUnitFilePath,
+  renderEnsureUnitFilesOnHostShell,
   renderRuntimeStampWriteShellForUnits,
   unitRuntimeStampPath,
 } from "./relayUnitRuntimeApply";
@@ -173,6 +174,14 @@ describe("relayUnitRuntimeApply", () => {
     );
     expect(paths).toContain(WATCHDOG_SCRIPT_PATH);
     expect(paths).not.toContain("/usr/local/sbin/vpn-backbone-watchdog.sh");
+  });
+
+  test("renderEnsureUnitFilesOnHostShell skips writes when content matches", () => {
+    const shell = renderEnsureUnitFilesOnHostShell({
+      "/etc/systemd/system/test-hy2-p2.service": "[Unit]\nDescription=x\n",
+    });
+    expect(shell).toContain("cmp -s");
+    expect(shell).not.toContain("> '/etc/systemd/system/test-hy2-p2.service'");
   });
 
   test("renderRuntimeStampWriteShellForUnits writes stamps for restarted units", () => {
