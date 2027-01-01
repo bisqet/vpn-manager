@@ -260,6 +260,12 @@ describe("relayUnitRuntimeApply", () => {
     );
     const script = buildRelayRollbackScript("bk", "exit", config, secrets, { changedPaths: changed });
     expect(script).toContain("test-hy2.service");
+    const dockerScript = buildRelayRollbackScript("bk", "exit", config, secrets, {
+      changedPaths: changed,
+      dockerE2e: true,
+    });
+    expect(dockerScript).toContain("test-hy2.service");
+    expect(dockerScript).not.toContain("e2e-relay-activate.sh");
   });
 
   test("rollback includes unit when entry unit file changed", () => {

@@ -238,6 +238,8 @@ printf '\\n# e2e-hy2-drift\\n' >> ${shellQuote(hy2Path)}
     process.exit(1);
   }
 
+  await new Promise((r) => setTimeout(r, 1100));
+
   const rollbackScript = buildRelayRollbackScript(exitRollbackStamp, "exit", config, secrets, {
     renderCtx: config.allocatedPorts ? ctx : undefined,
     dockerE2e: true,
