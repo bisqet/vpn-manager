@@ -120,7 +120,6 @@ export function renderStreamFrontConf(input: RenderStreamFrontInput): string {
 stream {
     log_format sni443 '$remote_addr [$time_local] sni=$ssl_preread_server_name '
                       'backend=$sni443_backend status=$status bytes=$bytes_sent/$bytes_received';
-    access_log ${SNI443_LOG_PATH} sni443;
 
     map $ssl_preread_server_name $sni443_backend {
         hostnames;
@@ -142,6 +141,7 @@ ${upstreamBlocks}
     server {
         listen 443;
         listen [::]:443;
+        access_log ${SNI443_LOG_PATH} sni443;
         ssl_preread on;
         proxy_pass $sni443_backend;
         proxy_connect_timeout 5s;

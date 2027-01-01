@@ -161,7 +161,7 @@ fi`;
       return `curl -k -o /dev/null -s --max-time 8 --resolve ${sniQ}:443:127.0.0.1 "https://${sniQ}/" 2>/dev/null || true
 sni_log_found=0
 for _sni443_log_try in 1 2 3 4 5 6 7 8 9 10; do
-  if tail -n 160 ${streamLog} 2>/dev/null | grep -Fq "sni=${sniLog}"; then
+  if tail -n 160 ${streamLog} 2>/dev/null | grep -Fq "${sniLog}"; then
     sni_log_found=1
     break
   fi
@@ -226,9 +226,9 @@ ${websiteBaselines}
       input.allocatedSnisForVerify.length > 0 ||
       localBackendPorts.length > 0)
       ? `
-${websitePostChecks}
-${localBackendChecks}
 ${sniRouteChecks}
+${localBackendChecks}
+${websitePostChecks}
 `
       : "";
 

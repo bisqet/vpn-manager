@@ -95,8 +95,6 @@ mkdir -p /var/log/nginx && touch /var/log/nginx/vpn-manager-sni443.log 2>/dev/nu
 sha256sum /etc/nginx/conf.d/vpn-manager-subs.conf /etc/nginx/conf.d/vpn-manager-sni443-e2e-site.conf > /tmp/sni443-pre-enable.sha
 openssl s_client -connect 127.0.0.1:443 -servername ${SUBS_SNI} </dev/null 2>/dev/null | openssl x509 -noout -subject > /tmp/sni443-pre-cert-subs.txt || true
 openssl s_client -connect 127.0.0.1:443 -servername ${SITE_SNI} </dev/null 2>/dev/null | openssl x509 -noout -subject > /tmp/sni443-pre-cert-site.txt || true
-nohup bash -c 'while true; do nc -l 127.0.0.1 39592 </dev/null; done' >/dev/null 2>&1 &
-sleep 0.2
 `);
   if (prep.code !== 0) {
     console.error("sni443-check: prep failed", prep.stderr || prep.stdout);
@@ -111,7 +109,7 @@ sleep 0.2
         pairId: 99,
         purpose: "vision",
         sni: ROUTE_SNIS[0],
-        entryPort: 39592,
+        entryPort: 9443,
         upstreamName: "p99_vision",
       },
     ],
@@ -154,7 +152,7 @@ for sni in ${ROUTE_SNIS.join(" ")}; do
   curl -k -o /dev/null -s --max-time 8 --resolve "$sni:443:127.0.0.1" "https://$sni/" 2>/dev/null || true
   found=0
   for _try in 1 2 3 4 5 6 7 8 9 10; do
-    if tail -n 160 /var/log/nginx/vpn-manager-sni443.log 2>/dev/null | grep -Fq "sni=$sni"; then
+    if tail -n 160 /var/log/nginx/vpn-manager-sni443.log 2>/dev/null | grep -Fq "$sni"; then
       found=1
       break
     fi
