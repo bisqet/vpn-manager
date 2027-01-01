@@ -624,7 +624,7 @@ async function applyRelayPairInner(
   const runtimePathKeys = [...new Set([...Object.keys(entryDesired), ...Object.keys(exitDesired)])];
   let exitSidecarReconcile = false;
   let backboneReconcile = false;
-  if (renderCtx || dockerE2e) {
+  if (renderCtx || (dockerE2e && fileDrift)) {
     exitSidecarReconcile = await exitSidecarRuntimeNeedsReconciliation({
       sshExec: opts.sshExec,
       exitTarget,
