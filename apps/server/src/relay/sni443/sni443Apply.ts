@@ -495,7 +495,7 @@ _sni443_nginx_reload() {
     fi
   fi
   case "\${SNI443_RELOAD_VIA}" in
-    systemctl\ reload\ nginx) ;;
+    "systemctl reload nginx") ;;
     *)
       _mp=$(_sni443_nginx_master_pid 2>/dev/null || true)
       if [ -n "$_mp" ] && kill -0 "$_mp" 2>/dev/null; then
