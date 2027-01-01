@@ -61,8 +61,8 @@ openssl req -x509 -nodes -newkey rsa:2048 \\
   -subj '/CN=sni443-e2e.test' 2>/dev/null
 cat > /etc/nginx/conf.d/vpn-manager-sni443-e2e-site.conf <<'EOF'
 server {
-  listen 443 ssl http2;
-  listen [::]:443 ssl http2;
+  listen 443 ssl;
+  listen [::]:443 ssl;
   server_name sni443-e2e.test;
   ssl_certificate /tmp/sni443-e2e-tls/cert.pem;
   ssl_certificate_key /tmp/sni443-e2e-tls/key.pem;
@@ -122,12 +122,12 @@ ls -la /etc/nginx/vpn-manager-sni443 2>/dev/null || true
   }
 
   const verify = dockerExec(`set -euo pipefail
-nginx -T 2>/dev/null | grep -q 'map \\$ssl_preread_server_name'
+nginx -T 2>/dev/null | grep -q 'map \\$ssl_preread_server_name' || { echo "missing stream map" >&2; exit 1; }
 code=$(curl -k -o /dev/null -s -w '%{http_code}' --max-time 8 --resolve sni443-e2e.test:443:127.0.0.1 https://sni443-e2e.test/ || echo "000")
-test "$code" = "200"
-grep -q 'listen 127.0.0.1:${SNI443_DEFAULT_HTTPS_BACKEND_PORT}' /etc/nginx/conf.d/vpn-manager-sni443-e2e-site.conf
+test "$code" = "200" || { echo "website curl status $code" >&2; exit 1; }
+grep -q 'listen 127.0.0.1:${SNI443_DEFAULT_HTTPS_BACKEND_PORT}' /etc/nginx/conf.d/vpn-manager-sni443-e2e-site.conf || { echo "backend listen missing" >&2; exit 1; }
 for sni in ${ROUTE_SNIS.join(" ")}; do
-  openssl s_client -connect 127.0.0.1:443 -servername "$sni" </dev/null 2>&1 | grep -q CONNECTED || exit 1
+  openssl s_client -connect 127.0.0.1:443 -servername "$sni" </dev/null 2>&1 | grep -q CONNECTED || { echo "route sni $sni failed" >&2; exit 1; }
 done
 `);
   if (verify.code !== 0) {
@@ -163,8 +163,8 @@ nginx -t
   }
 
   const restored = dockerExec(`set -euo pipefail
-grep -q 'listen 443 ssl http2' /etc/nginx/conf.d/vpn-manager-sni443-e2e-site.conf
-grep -q 'listen \\[::\\]:443 ssl http2' /etc/nginx/conf.d/vpn-manager-sni443-e2e-site.conf
+grep -q 'listen 443 ssl' /etc/nginx/conf.d/vpn-manager-sni443-e2e-site.conf
+grep -q 'listen \\[::\\]:443 ssl' /etc/nginx/conf.d/vpn-manager-sni443-e2e-site.conf
 ! grep -q '127.0.0.1:${SNI443_DEFAULT_HTTPS_BACKEND_PORT}' /etc/nginx/conf.d/vpn-manager-sni443-e2e-site.conf || exit 1
 `);
   if (restored.code !== 0) {
