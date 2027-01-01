@@ -1281,6 +1281,7 @@ ${buildEntrySubsSyncPostExitShell(renderCtx)}`,
         sftpUpload,
         material: exitDesired,
         changedPaths: exitChangedSet,
+        subscriberApply: Boolean(subscriberApply),
       });
     } else {
       const reloadScript = "/usr/local/sbin/vpn-relay-reload-sidecars.sh";

@@ -233,6 +233,8 @@ export async function applyPairExitSidecarReload(opts: {
   sftpUpload?: SftpUploadFn;
   material: Record<string, string>;
   changedPaths?: Set<string>;
+  /** Subscriber-only apply: sidecar auth changed but unit-runtime stamp plans may still skip hy2. */
+  subscriberApply?: boolean;
 }): Promise<PairExitSidecarApplyResult> {
   const sftpUpload = opts.sftpUpload ?? defaultSftpUpload;
   const reloadScriptPath = opts.renderCtx
@@ -344,8 +346,10 @@ export async function applyPairExitSidecarReload(opts: {
   const legacyHy2Uploaded = filesToUpload.some(
     (f) => f.remotePath === "/opt/vpn-manager/test-hy2/config.yaml",
   );
+  const dockerLegacySubscriberHy2Restart =
+    opts.dockerE2e && opts.subscriberApply === true && !opts.renderCtx;
   const dockerLegacyHy2Restart =
-    opts.dockerE2e && legacyHy2Uploaded
+    opts.dockerE2e && (legacyHy2Uploaded || dockerLegacySubscriberHy2Restart)
       ? `
 /docker/e2e-restart-sidecar-unit.sh test-hy2.service`
       : "";
@@ -362,7 +366,12 @@ if [ -x ${reloadScriptPath} ]; then
   ${reloadScriptPath}
 fi${subsBlock}${dockerLegacyHy2Restart}${dockerBackfill}
 `);
-  if (withListen.length > 0 || opts.runSubsBuild || legacyHy2Uploaded) {
+  if (
+    withListen.length > 0 ||
+    opts.runSubsBuild ||
+    legacyHy2Uploaded ||
+    dockerLegacySubscriberHy2Restart
+  ) {
     const reload = await execSshWithMgmtTunnelFallback(opts.sshExec, opts.exitTarget, {
       remoteScript: reloadRemoteScript,
       timeoutMs: 120_000,
