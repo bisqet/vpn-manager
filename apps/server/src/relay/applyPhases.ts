@@ -1,8 +1,9 @@
 import { RELAY_ETC_DIR } from "./defaults";
 import { buildRelayApplyHealthGateScript } from "./healthProbe";
 import type { RelayRenderContext } from "./relayRenderContext";
-import { pairFwScriptPath } from "./relayRenderContext";
+import { backboneStateDir, pairFwScriptPath } from "./relayRenderContext";
 import { backboneLayout } from "./relayBackboneLayout";
+import { conversionReusesLegacyTier2Vhost } from "./legacyConversion/tier2Reuse";
 import { isTieredIsolatedPair } from "./isolatedRelay";
 import {
   buildBackupScript,
@@ -65,6 +66,8 @@ export type RelayApplyPhaseOpts = {
   backupPaths: string[];
   config?: import("./types").RelayPairConfig;
   secrets?: import("./types").RelayPairSecrets;
+  /** Conversion stage apply: do not stop unrelated legacy units during backup. */
+  conversionParallelStage?: boolean;
   skipSidecarInstall?: boolean;
   skipExitSubsPipeline?: boolean;
   dockerE2e?: boolean;
@@ -334,7 +337,7 @@ export function buildEntryRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayAppl
   const pinnedXray = tieredIsolated && !opts.dockerE2e;
   const backupUnits = entryRelayUnitNamesForContext(opts.renderCtx);
   const orphanAfterBackup =
-    opts.renderCtx && !opts.dockerE2e
+    opts.renderCtx && !opts.dockerE2e && !opts.conversionParallelStage
       ? buildOrphanUnitCleanupShell(backupUnits, { geoRefreshEntryTimer: true })
       : "";
   const phases: RelayApplyPhase[] = [
@@ -449,6 +452,7 @@ ${buildRestartUnitsShell(entryRestartUnits, {
         daemonReload: false,
         preRestartShell: watchdogPreflight || undefined,
         runtimeStampByUnit: opts.runtimeStampByUnit,
+        backboneFailoverGraceStateDir: opts.renderCtx ? backboneStateDir(opts.renderCtx) : undefined,
       })}`,
     });
     if (!opts.dockerE2e) {
@@ -485,7 +489,9 @@ export function buildExitRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayApply
       ? exitRelayUnitNamesForContext(opts.renderCtx, opts.config)
       : exitRelayUnitNamesForContext(opts.renderCtx);
   const orphanAfterBackup =
-    opts.renderCtx && !opts.dockerE2e ? buildOrphanUnitCleanupShell(backupUnits) : "";
+    opts.renderCtx && !opts.dockerE2e && !opts.conversionParallelStage
+      ? buildOrphanUnitCleanupShell(backupUnits)
+      : "";
   const phases: RelayApplyPhase[] = [
     {
       id: "backup",
@@ -689,7 +695,10 @@ fi
       });
     }
   }
-  if (hasChanged(opts, (p) => p.includes("nginx") && p.endsWith(".conf"))) {
+  if (
+    hasChanged(opts, (p) => p.includes("nginx") && p.endsWith(".conf")) &&
+    !(opts.config && conversionReusesLegacyTier2Vhost(opts.config))
+  ) {
     const desired = opts.desiredPaths;
     const staleNginxDeletes =
       desired != null

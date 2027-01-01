@@ -5,6 +5,7 @@ import {
 } from "../isolatedRelayFirewall";
 import { backboneLayout } from "../relayBackboneLayout";
 import type { RelayRenderContext } from "../relayRenderContext";
+import { conversionReusesLegacyTier2Vhost, conversionTier2LadderEnabled } from "../legacyConversion/tier2Reuse";
 import type { RelayPairConfig } from "../types";
 import type { EffectiveBackboneNetworkMode } from "../../vpn/networkEnvironment";
 import { buildBackboneLadderForMode } from "./ladder";
@@ -43,7 +44,10 @@ export function shouldSkipIsolatedBackboneTlsProvision(opts: {
   config: RelayPairConfig;
   force?: boolean;
   subscriberApply?: boolean;
+  conversionParallelStage?: boolean;
 }): boolean {
+  if (opts.conversionParallelStage) return true;
+  if (conversionReusesLegacyTier2Vhost(opts.config)) return true;
   if (opts.force) return false;
   if (isBackboneTlsCertificateRequired(opts.config)) return false;
   const bt = opts.config.backboneTls;
@@ -80,9 +84,10 @@ export function backboneTlsLadderOpts(config: RelayPairConfig): {
   const bt = config.backboneTls;
   const available =
     Boolean(plan) && Boolean(bt?.available) && bt?.domain === plan?.domain;
+  const tier2Gate = conversionTier2LadderEnabled(config);
   return {
-    tier2Enabled: available,
-    freeTlsTiersEnabled: available,
+    tier2Enabled: available && tier2Gate,
+    freeTlsTiersEnabled: available && tier2Gate,
   };
 }
 
@@ -115,6 +120,13 @@ export function renderIsolatedBackboneTlsProvisionScript(
   ctx: RelayRenderContext,
   opts: { effectiveBackboneMode: EffectiveBackboneNetworkMode },
 ): string {
+  if (conversionReusesLegacyTier2Vhost(config)) {
+    return `#!/bin/bash
+set -euo pipefail
+# legacy conversion: tier2 TLS served by existing nginx vhost — no ACME/nginx changes
+echo BACKBONE_TLS=available
+`;
+  }
   const layout = backboneLayout(ctx);
   const domain = validateBackboneTlsDomain(plan.domain);
   const mustHave = isBackboneTlsCertificateRequired(config) ? "1" : "0";

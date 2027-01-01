@@ -18,6 +18,8 @@ import { relayPairConfigSchema, type RelayPairConfig } from "../relay/types";
 import { assertCanMutateProfile } from "./panelRemoteFence";
 import { getPanelControlPlane, isPrimaryPanel, listStandbyMirrors } from "./controlPlaneDb";
 import { parseSubscriptionNginxHostname } from "./panelNginx";
+import { getHostSni443Front } from "../relay/sni443/hostSni443Db";
+import { reconcileEntryHostSni443Front } from "../relay/sni443/sni443Reconcile";
 import { resolveProfileSshConnection } from "./profileSshConn";
 import { readLocalLetsEncryptPems } from "./panelTlsCopy";
 import { execSshWithMgmtTunnelFallback } from "../vpn/mgmtTunnelTransport";
@@ -682,6 +684,15 @@ async function syncCertToTarget(
       remoteScript: renderStandbyPostCertReloadScript(),
       timeoutMs: 60_000,
     });
+    if (getHostSni443Front(deps.db, target.profileId)?.enabled) {
+      await reconcileEntryHostSni443Front({
+        db: deps.db,
+        masterKey: deps.masterKey,
+        entryProfileId: target.profileId,
+        sshExec: deps.sshExec,
+        stamp: `sub-cert-${target.profileId}-${Date.now()}`,
+      });
+    }
   }
 }
 

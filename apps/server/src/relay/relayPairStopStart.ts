@@ -10,6 +10,8 @@ import { decryptRelaySecrets } from "./relaySecretsCrypto";
 import { effectiveCdnSecrets } from "../cdnEndpoints/effective";
 import { relayPairConfigSchema, type RelayPairConfig } from "./types";
 import { applyRelayPairCore } from "./relayApply";
+import { getHostSni443Front } from "./sni443/hostSni443Db";
+import { reconcileEntryHostSni443Front } from "./sni443/sni443Reconcile";
 import {
   stopPreconditionReason,
   countLegacyHostSharingPeers,
@@ -376,6 +378,20 @@ export async function stopRelayPair(opts: {
 
     snapshot = { ...snapshot, complete: true };
     persistStoppedSnapshot(opts.db, row.id, snapshot);
+
+    if (config.sni443?.enabled || getHostSni443Front(opts.db, row.entry_profile_id)?.enabled) {
+      const stamp = `stop-${row.id}-${Date.now()}`;
+      const sniFront = await reconcileEntryHostSni443Front({
+        db: opts.db,
+        masterKey: opts.masterKey,
+        entryProfileId: row.entry_profile_id,
+        sshExec: opts.sshExec,
+        stamp,
+      });
+      if (!sniFront.ok) {
+        warnings.push(`sni443 front reconcile after stop: ${sniFront.error}`);
+      }
+    }
 
     return {
       warnings,

@@ -25,13 +25,14 @@ export function planCdnEndpointNginxApply(
   nginxConfName: string,
   cf: CdnFallbackEndpoint,
   secrets: RelayPairSecrets,
+  sni443Front?: { enabled: boolean; backendPort: number },
 ): CdnNginxApplyPlan {
   const snippetPath = nginxSnippetPathForEndpoint(endpointId);
   const confDPath = `/etc/nginx/conf.d/${nginxConfName}`;
   return {
     snippetPath,
     confDPath,
-    snippetContent: renderCdnNginxOrigin(cf, secrets),
+    snippetContent: renderCdnNginxOrigin(cf, secrets, sni443Front),
     confDContent: renderCdnEndpointConfDInclude(snippetPath),
   };
 }

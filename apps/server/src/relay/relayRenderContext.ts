@@ -37,6 +37,8 @@ export type RelayRenderContext = {
   allocatedPorts: PairAllocatedPorts;
   entry: IsolatedPaths;
   exit: IsolatedPaths;
+  /** Allocated public :443 SNI per TCP protocol when {@link RelayPairConfig.sni443} is enabled. */
+  sni443ByPurpose?: Partial<Record<"vision" | "yahoo" | "xreality" | "selfsteal", string>>;
 };
 
 function portRef(

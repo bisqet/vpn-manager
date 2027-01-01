@@ -43,7 +43,10 @@ import {
   exitRestartUnitsForChangedPaths,
   filterChangedFiles,
   relayBackupPathsForSide,
+  renderBackboneFailoverGraceBumpShell,
+  unitRestartShouldBumpBackboneFailoverGrace,
 } from "./relayApplyPaths";
+import { backboneStateDir } from "./relayRenderContext";
 import {
   backboneRuntimeNeedsReconciliation,
   backboneUnitsForRuntimeReconciliation,
@@ -72,6 +75,8 @@ import { assertRelayApplyHealthOrThrow } from "./healthProbe";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { compensatePanelMutations, type PanelMutationLedgerEntry } from "../xui/panelClientCompensate";
+import { withIsolatedAllocationForApply } from "./legacyConversion/conversionConfig";
+import { conversionBlocksStandardApply } from "./legacyConversion/helpers";
 import { isTieredIsolatedPair, isolatedSkipsPerPairSubsPipeline, pairStaysLegacyOnApply } from "./isolatedRelay";
 import {
   parseIsolatedBackboneTlsStdout,
@@ -87,6 +92,11 @@ import { loadChainRoutingForRelayPair } from "./chainRoutingCompile";
 import { applyPairExitSidecarReload } from "./relayPairExitSidecarApply";
 import { ensureRelayPairPortsOnApply } from "./relayPairPortsPreApply";
 import {
+  ensureSni443ForPairApply,
+  reconcileEntryHostSni443Front,
+} from "./sni443/sni443Reconcile";
+import { loadSni443IntoRenderContext } from "./sni443/resolveSni";
+import {
   needsSidecarCertPin,
   parseSidecarCertPinStdout,
   renderSidecarCertPinScript,
@@ -98,7 +108,7 @@ import {
   wrapPhaseScriptWithErrTrap,
 } from "./relayApplyErrors";
 
-type SftpUploadFn = ReturnType<typeof buildSftpUploadFn>;
+export type SftpUploadFn = ReturnType<typeof buildSftpUploadFn>;
 
 const e2eXrayConfigPath = "/usr/local/etc/xray/e2e-config.json";
 
@@ -119,6 +129,17 @@ function toSftpFiles(
       owner: remote?.owner,
     };
   });
+}
+
+/** When both sides need deploy/restart, exit runs before entry so exit backbone is live before entry tier5-reverse recycles. */
+export function pairApplyRelayHostPhaseOrder(
+  exitPhaseWork: boolean,
+  entryPhaseWork: boolean,
+): Array<"exit" | "entry"> {
+  const order: Array<"exit" | "entry"> = [];
+  if (exitPhaseWork) order.push("exit");
+  if (entryPhaseWork) order.push("entry");
+  return order;
 }
 
 async function runPhases(
@@ -181,8 +202,12 @@ export async function applyRelayPairCore(opts: {
   subscriberApply?: { mutation?: RelaySubscriberMutation };
   force?: boolean;
   allowStopped?: boolean;
+  conversionParallelStage?: boolean;
+  /** Subscription switch: re-apply isolated stack while DB remains staged (host-first handover). */
+  conversionSubscriptionSwitch?: boolean;
+  conversionSwitchRenderConfig?: RelayPairConfig;
   sftpUpload?: SftpUploadFn;
-}): Promise<{ backupStamp: string | null; noop?: boolean }> {
+}): Promise<{ backupStamp: string | null; noop?: boolean; sni443Degraded?: string }> {
   const backboneTlsTracker: BackboneTlsApplyTracker = { persisted: false };
   try {
     return await applyRelayPairInner(opts, backboneTlsTracker);
@@ -212,7 +237,7 @@ export async function applyRelayPair(opts: {
   subscriberApply?: { mutation?: RelaySubscriberMutation };
   force?: boolean;
   sftpUpload?: SftpUploadFn;
-}): Promise<{ backupStamp: string | null; noop?: boolean }> {
+}): Promise<{ backupStamp: string | null; noop?: boolean; sni443Degraded?: string }> {
   return withRelayPairMutationLock(opts.relayPairId, () => applyRelayPairCore(opts));
 }
 
@@ -225,10 +250,13 @@ async function applyRelayPairInner(
     subscriberApply?: { mutation?: RelaySubscriberMutation };
     force?: boolean;
     allowStopped?: boolean;
+    conversionParallelStage?: boolean;
+    conversionSubscriptionSwitch?: boolean;
+    conversionSwitchRenderConfig?: RelayPairConfig;
     sftpUpload?: SftpUploadFn;
   },
   backboneTlsTracker: BackboneTlsApplyTracker,
-): Promise<{ backupStamp: string | null; noop?: boolean }> {
+): Promise<{ backupStamp: string | null; noop?: boolean; sni443Degraded?: string }> {
   const sftpUpload = opts.sftpUpload ?? defaultSftpUpload;
   const row = opts.db
     .query<
@@ -264,6 +292,19 @@ async function applyRelayPairInner(
   }
 
   const storedConfig = relayPairConfigSchema.parse(JSON.parse(row.config_json) as RelayPairConfig);
+  if (conversionBlocksStandardApply(storedConfig) && !opts.conversionParallelStage && !opts.conversionSubscriptionSwitch) {
+    throw new Error(
+      "relay pair has an in-progress legacy conversion; use POST /api/relay-pairs/:id/convert-to-isolated/stage instead of /apply",
+    );
+  }
+  if (opts.conversionSubscriptionSwitch) {
+    if (storedConfig.legacyConversion?.state !== "staged") {
+      throw new Error("subscription switch host apply requires conversion state staged");
+    }
+    if (!storedConfig.legacyConversion?.reuseLegacyTier2Vhost) {
+      throw new Error("subscription switch host apply requires reuseLegacyTier2Vhost");
+    }
+  }
   let secrets = effectiveCdnSecrets(
     opts.db,
     storedConfig,
@@ -315,7 +356,12 @@ async function applyRelayPairInner(
     }
   }
 
-  const config = relayPairConfigSchema.parse(withEffectiveCdnConfig(opts.db, persistedConfig));
+  let config = withIsolatedAllocationForApply(
+    relayPairConfigSchema.parse(withEffectiveCdnConfig(opts.db, persistedConfig)),
+  );
+  if (opts.conversionSubscriptionSwitch && opts.conversionSwitchRenderConfig) {
+    config = relayPairConfigSchema.parse(opts.conversionSwitchRenderConfig);
+  }
   secrets = effectiveCdnSecrets(opts.db, config, secrets);
 
   const loadProfile = (id: number) =>
@@ -406,15 +452,41 @@ async function applyRelayPairInner(
   const previousBackboneTls = persistedConfig.backboneTls;
   backboneTlsTracker.previousBackboneTls = previousBackboneTls;
   backboneTlsTracker.persistedConfig = persistedConfig;
-  let configForRender = config;
-  const renderCtxEarly = config.allocatedPorts
+  const sni443Prep = await ensureSni443ForPairApply(opts.db, {
+    pairId: opts.relayPairId,
+    entryProfileId: row.entry_profile_id,
+    exitProfileId: row.exit_profile_id,
+    config,
+    masterKey: opts.masterKey,
+    sshExec: opts.sshExec,
+  });
+  if (sni443Prep.config !== config) {
+    opts.db
+      .query(`UPDATE relay_pairs SET config_json = ?, updated_at = datetime('now') WHERE id = ?`)
+      .run(JSON.stringify(sni443Prep.config), opts.relayPairId);
+  }
+  if (sni443Prep.warnings.length > 0) {
+    console.info(
+      `relay pair ${opts.relayPairId} sni443: ${sni443Prep.warnings.join("; ")}`,
+    );
+  }
+  let configForRender = sni443Prep.config;
+  let renderCtxEarly = configForRender.allocatedPorts
     ? buildRelayRenderContext({
         pairId: opts.relayPairId,
         entryProfileId: row.entry_profile_id,
         exitProfileId: row.exit_profile_id,
-        config,
+        config: configForRender,
       })
     : undefined;
+  if (renderCtxEarly && configForRender.sni443?.enabled) {
+    renderCtxEarly = loadSni443IntoRenderContext(
+      opts.db,
+      opts.relayPairId,
+      configForRender,
+      renderCtxEarly,
+    );
+  }
   if (
     renderCtxEarly &&
     isTieredIsolatedPair(config) &&
@@ -422,6 +494,8 @@ async function applyRelayPairInner(
       config,
       force: opts.force,
       subscriberApply: Boolean(subscriberApply),
+      conversionParallelStage:
+        opts.conversionParallelStage === true || opts.conversionSubscriptionSwitch === true,
     })
   ) {
     const tier2Plan = resolveTier2TlsPlan(config, renderCtxEarly);
@@ -570,7 +644,7 @@ async function applyRelayPairInner(
   const cdnNginxTouched = cdnNginxMerge.touchedPaths;
   const cdnNginxRemoved = cdnNginxMerge.removedPaths;
   const backboneActive = desiredState.backboneActive;
-  const renderCtx = configForRender.allocatedPorts
+  let renderCtx = configForRender.allocatedPorts
     ? buildRelayRenderContext({
         pairId: opts.relayPairId,
         entryProfileId: row.entry_profile_id,
@@ -578,6 +652,14 @@ async function applyRelayPairInner(
         config: configForRender,
       })
     : undefined;
+  if (renderCtx && configForRender.sni443?.enabled) {
+    renderCtx = loadSni443IntoRenderContext(
+      opts.db,
+      opts.relayPairId,
+      configForRender,
+      renderCtx,
+    );
+  }
   const pairIds = {
     pairId: opts.relayPairId,
     entryProfileId: row.entry_profile_id,
@@ -682,10 +764,13 @@ async function applyRelayPairInner(
       }
     : undefined;
   const xrayTieredBackbone = xrayTieredBackbonePre;
+  const conversionStageStyle =
+    opts.conversionParallelStage === true || opts.conversionSubscriptionSwitch === true;
   const phaseOpts = {
     config: configForRender,
     secrets,
     renderCtx,
+    conversionParallelStage: conversionStageStyle,
     skipSidecarInstall: config.adoption?.skipSidecarInstallScript === true,
     skipExitSubsPipeline,
     dockerE2e,
@@ -844,6 +929,7 @@ done
                 backboneActive,
                 xrayTieredBackbone,
                 renderCtx,
+                conversionParallelStage: conversionStageStyle,
               }),
             },
           ],
@@ -868,6 +954,7 @@ done
                 backboneActive,
                 xrayTieredBackbone,
                 renderCtx,
+                conversionParallelStage: conversionStageStyle,
               }),
             },
           ],
@@ -1147,49 +1234,103 @@ done
   const exitPhaseWork =
     exitChangedSet.size > 0 || (exitRestartUnitsOverride != null && exitRestartUnitsOverride.length > 0);
 
-  if (!sidecarOnlyReconcile && entryPhaseWork) {
-    await runPhases(
-      opts.sshExec,
-      entryTarget,
-      buildEntryRelayApplyPhases({
+  let sni443Degraded: string | undefined;
+  const frontRow = opts.db
+    .query<{ enabled: number }, [number]>(
+      "SELECT enabled FROM host_sni443_front WHERE vpn_profile_id = ?",
+    )
+    .get(row.entry_profile_id);
+  const needsSni443Reconcile =
+    Boolean(opts.sshExec) &&
+    (configForRender.sni443?.enabled === true || frontRow?.enabled === 1);
+
+  const hostPhaseOrder = pairApplyRelayHostPhaseOrder(
+    !sidecarOnlyReconcile && exitPhaseWork,
+    !sidecarOnlyReconcile && entryPhaseWork,
+  );
+  for (const hostSide of hostPhaseOrder) {
+    if (hostSide === "exit" && exitPhaseWork) {
+      const exitPhases = buildExitRelayApplyPhases({
         backupStamp: stamp,
-        backupPaths: entryBackupPaths,
-        changedPaths: entryChangedSet,
+        backupPaths: exitBackupPaths,
+        changedPaths: exitChangedSet,
+        deletedPaths: exitDeletedPaths,
         ...phaseOpts,
-        desiredPaths: new Set(Object.keys(entryDesired)),
-        entryRestartUnits: entryRestartUnitsOverride,
+        desiredPaths: new Set(Object.keys(exitDesired)),
+        exitRestartUnits: exitRestartUnitsOverride,
         runtimeStampByUnit,
-      }).filter((p) => p.id !== "backup"),
-      "entry",
-      entryProfileLabel,
-      applyErrorRedaction(),
-    );
-  }
-  if (!sidecarOnlyReconcile && exitPhaseWork) {
-    const exitPhases = buildExitRelayApplyPhases({
-      backupStamp: stamp,
-      backupPaths: exitBackupPaths,
-      changedPaths: exitChangedSet,
-      deletedPaths: exitDeletedPaths,
-      ...phaseOpts,
-      desiredPaths: new Set(Object.keys(exitDesired)),
-      exitRestartUnits: exitRestartUnitsOverride,
-      runtimeStampByUnit,
-    }).filter((p) => p.id !== "backup");
-    if (dockerE2e) {
-      await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
-        remoteScript: "pkill -x rathole 2>/dev/null || true",
-        timeoutMs: 30_000,
-      });
+      }).filter((p) => p.id !== "backup");
+      if (dockerE2e) {
+        await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
+          remoteScript: "pkill -x rathole 2>/dev/null || true",
+          timeoutMs: 30_000,
+        });
+      }
+      await runPhases(
+        opts.sshExec,
+        exitTarget,
+        exitPhases.filter((p) => !(dockerE2e && !forceExitDeploy && p.id === "deploy_configs")),
+        "exit",
+        exitProfileLabel,
+        applyErrorRedaction(),
+      );
+      if (
+        xrayTieredBackbone &&
+        renderCtx &&
+        exitRestartUnitsOverride?.some(unitRestartShouldBumpBackboneFailoverGrace)
+      ) {
+        const graceScript = renderBackboneFailoverGraceBumpShell(backboneStateDir(renderCtx));
+        await execSshWithMgmtTunnelFallback(opts.sshExec, entryTarget, {
+          remoteScript: graceScript,
+          timeoutMs: 30_000,
+        });
+      }
     }
-    await runPhases(
-      opts.sshExec,
-      exitTarget,
-      exitPhases.filter((p) => !(dockerE2e && !forceExitDeploy && p.id === "deploy_configs")),
-      "exit",
-      exitProfileLabel,
-      applyErrorRedaction(),
-    );
+    if (hostSide === "entry" && entryPhaseWork) {
+      if (needsSni443Reconcile) {
+        const sniFront = await reconcileEntryHostSni443Front({
+          db: opts.db,
+          masterKey: opts.masterKey,
+          entryProfileId: row.entry_profile_id,
+          sshExec: opts.sshExec!,
+          stamp,
+          forceActiveInFrontPairIds: [opts.relayPairId],
+        });
+        if (!sniFront.ok) {
+          sni443Degraded = sniFront.error;
+        }
+      }
+      await runPhases(
+        opts.sshExec,
+        entryTarget,
+        buildEntryRelayApplyPhases({
+          backupStamp: stamp,
+          backupPaths: entryBackupPaths,
+          changedPaths: entryChangedSet,
+          ...phaseOpts,
+          desiredPaths: new Set(Object.keys(entryDesired)),
+          entryRestartUnits: entryRestartUnitsOverride,
+          runtimeStampByUnit,
+        }).filter((p) => p.id !== "backup"),
+        "entry",
+        entryProfileLabel,
+        applyErrorRedaction(),
+      );
+    }
+  }
+
+  if (needsSni443Reconcile && sni443Degraded === undefined && !entryPhaseWork) {
+    const sniFront = await reconcileEntryHostSni443Front({
+      db: opts.db,
+      masterKey: opts.masterKey,
+      entryProfileId: row.entry_profile_id,
+      sshExec: opts.sshExec!,
+      stamp,
+      forceActiveInFrontPairIds: [opts.relayPairId],
+    });
+    if (!sniFront.ok) {
+      sni443Degraded = sniFront.error;
+    }
   }
 
   if (
@@ -1538,7 +1679,7 @@ ss -ulnp 2>/dev/null | grep -qE ':25443\\s'
 
   void afterSubscriptionCacheMutation(opts.db, opts.masterKey);
 
-  return { backupStamp: stamp };
+  return { backupStamp: stamp, sni443Degraded };
   } catch (phaseErr) {
     await runRollback(phaseErr);
   }

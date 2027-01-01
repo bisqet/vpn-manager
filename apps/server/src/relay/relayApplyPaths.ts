@@ -22,10 +22,12 @@ import {
   sidecarReloadScriptPath,
   subsSyncScriptPath,
   tier2CertScriptPath,
+  backboneStateDir,
   type RelayRenderContext,
   type RelayRenderPairIds,
 } from "./relayRenderContext";
 import { activeCdnFallback } from "./cdnFallback/schema";
+import { conversionReusesLegacyTier2Vhost } from "./legacyConversion/tier2Reuse";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { shellSystemctlWithJournal } from "./relayApplyErrors";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
@@ -308,7 +310,8 @@ export function relayBackupPathsForSide(
   }
   if (side === "exit" && ctx && usesXrayTieredBackbone(config)) {
     const layout = backboneLayout(ctx);
-    return [...new Set([...paths, layout.tier2NginxConfPath])].sort();
+    const tier2Nginx = conversionReusesLegacyTier2Vhost(config) ? [] : [layout.tier2NginxConfPath];
+    return [...new Set([...paths, ...tier2Nginx])].sort();
   }
   return paths;
 }
@@ -569,6 +572,28 @@ done`;
 
 /** Stop legacy sing-box `ss-fast-exit` before Xray `ru-hub` binds the same localhost port on tiered exits. */
 /** Ensure ladder/stability modules exist and drop stale CPython bytecode before watchdog restart. */
+export const BACKBONE_FAILOVER_GRACE_UNTIL_BASENAME = "failover-grace-until";
+
+/** Bump entry-backbone watchdog grace so tier5-reverse probes can recover after coordinated restarts. */
+export function renderBackboneFailoverGraceBumpShell(stateDir = "/var/lib/vpn-backbone"): string {
+  const dir = shellQuote(stateDir);
+  const file = shellQuote(`${stateDir.replace(/\/$/, "")}/${BACKBONE_FAILOVER_GRACE_UNTIL_BASENAME}`);
+  return `mkdir -p ${dir}
+grace_until=$(( $(date +%s) + \${WATCHDOG_TIER5_GRACE_S:-20} ))
+printf '%s\\n' "$grace_until" > ${file}
+`;
+}
+
+export function unitRestartShouldBumpBackboneFailoverGrace(unit: string): boolean {
+  if (unit.includes("watchdog") || unit.includes("watch.service")) return false;
+  return (
+    unit.includes("backbone") ||
+    unit.includes("xray-exit") ||
+    unit.includes("xray_exit") ||
+    (unit.includes("udp") && unit.includes("exit"))
+  );
+}
+
 export function buildEntryBackboneWatchdogPreflightShell(renderCtx?: RelayRenderContext): string {
   const ac = relayApplyPathContext(renderCtx);
   return `rm -rf '/usr/local/lib/vpn-backbone/__pycache__'
@@ -588,6 +613,7 @@ export function buildRestartUnitsShell(
     skipMissingUnits?: boolean;
     preRestartShell?: string;
     runtimeStampByUnit?: Record<string, { stampPath: string; fingerprint: string }>;
+    backboneFailoverGraceStateDir?: string;
   },
 ): string {
   if (units.length === 0) return "";
@@ -607,8 +633,12 @@ fi`
       ? `mkdir -p '${stamp.stampPath.replace(/\/[^/]+$/, "").replace(/'/g, "'\\''")}'
 printf '%s\\n' '${stamp.fingerprint.replace(/'/g, "'\\''")}' > '${stamp.stampPath.replace(/'/g, "'\\''")}'`
       : "";
+    const graceBump =
+      opts?.backboneFailoverGraceStateDir && unitRestartShouldBumpBackboneFailoverGrace(u)
+        ? renderBackboneFailoverGraceBumpShell(opts.backboneFailoverGraceStateDir)
+        : "";
     return `${restartCmd}
-${waitActive}${stampWrite ? `\n${stampWrite}` : ""}`;
+${waitActive}${stampWrite ? `\n${stampWrite}` : ""}${graceBump ? `\n${graceBump}` : ""}`;
   };
   const restart = unique.map(restartOne).join("\n");
   return `${reload}${pre}${restart}`;

@@ -66,6 +66,7 @@ for _ in $(seq 1 60); do
   sleep 1
 done
 sleep 15
+bun scripts/relay-e2e/sni443-check.ts
 bun scripts/relay-e2e/seventh-pass-docker-check.ts
 bun scripts/relay-e2e/api-harness.ts --keep-server &
 HARNESS_PID=$!

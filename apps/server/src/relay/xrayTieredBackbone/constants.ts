@@ -60,6 +60,8 @@ export const WATCHDOG_RECOVERY_INTERVAL_SEC = 20 * 60;
 export const WATCHDOG_CDN_RECOVERY_INTERVAL_SEC = 180;
 export const WATCHDOG_PROBE_TIMEOUT_SEC = 6;
 export const WATCHDOG_RETRY_DELAY_SEC = 1;
+/** Grace after watchdog or backbone start before tier5-reverse probe failures count toward failover. */
+export const WATCHDOG_TIER5_GRACE_SEC = 20;
 
 /** Used by scoring helpers only; healthy direct tiers are not preempted by rank. */
 export const BACKBONE_STABILITY_SWITCH_MARGIN = 0.12;

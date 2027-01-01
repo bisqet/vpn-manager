@@ -81,6 +81,9 @@ describe("xray tiered backbone regression (post PR #82)", () => {
     expect(py).toContain("WATCHDOG_HTTPS_PROBE_URL");
     expect(py).toContain("TIER_REQUIRES_HTTPS_PROBE");
     expect(py).toContain("probe_active_path");
+    expect(py).toContain("WATCHDOG_TIER5_GRACE_S");
+    expect(py).toContain("in_tier5_failover_grace");
+    expect(py).toContain("bump_failover_grace");
   });
 
   test("exit tier5-reverse-tunnel: direct before local-* outbounds; catch-all to direct", async () => {

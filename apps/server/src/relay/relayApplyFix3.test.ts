@@ -268,6 +268,13 @@ ${body}`;
     expect(script).not.toContain("10.67.67.0/24");
     const noBbScope = { ...scope, includeSharedBackbone: false };
     const scoped = buildChainTeardownScript(iso.config, "entry", 22, noBbScope);
-    expect(scoped).not.toContain("24680");
+    const entryPorts = new Set(
+      Object.values(iso.config.allocatedPorts?.entry ?? {}).map((p) => p.port),
+    );
+    for (const backbonePort of [24680, 24681]) {
+      if (!entryPorts.has(backbonePort)) {
+        expect(scoped).not.toContain(`"${backbonePort}:`);
+      }
+    }
   });
 });

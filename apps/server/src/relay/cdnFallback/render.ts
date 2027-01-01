@@ -12,6 +12,7 @@ import { cdnProbeScriptPath, cdnQuotaGuardScriptPath, cdnQuotaGuardUnitBase } fr
 import { cdnStopMarkerPath } from "../relayPairStopShared";
 import { isTieredIsolatedPair } from "../isolatedRelay";
 import { relayXrayBinFor } from "../relayXrayBinary";
+import { renderFrontAwareHttpsListenLines } from "../sni443/panelListen";
 
 export const CDN_NGINX_CONF_PATH = "/etc/nginx/conf.d/vpn-manager-cdn-origin.conf";
 export const XRAY_CDN_CONFIG_PATH = "/etc/vpn-relay/xray-cdn.json";
@@ -248,6 +249,7 @@ export function renderCdnNginxOriginForRoutes(
   domain: string,
   token: string,
   routes: CdnNginxRoute[],
+  sni443Front?: { enabled: boolean; backendPort: number },
 ): string {
   const suffix = nginxVarSuffix(domain);
   const edgeVar = `edge_ok_${suffix}`;
@@ -277,8 +279,12 @@ ${httpBlocks}
 }
 
 server {
-  listen 443 ssl http2;
-  listen [::]:443 ssl http2;
+  ${sni443Front?.enabled
+    ? renderFrontAwareHttpsListenLines({
+        frontEnabled: true,
+        backendPort: sni443Front.backendPort,
+      })
+    : "listen 443 ssl http2;\n  listen [::]:443 ssl http2;"}
   server_name ${domain};
   access_log off;
   server_tokens off;
@@ -298,17 +304,26 @@ ${httpsLocations}
 `;
 }
 
-export function renderCdnNginxOrigin(cf: CdnFallbackEndpoint, secrets: RelayPairSecrets): string {
+export function renderCdnNginxOrigin(
+  cf: CdnFallbackEndpoint,
+  secrets: RelayPairSecrets,
+  sni443Front?: { enabled: boolean; backendPort: number },
+): string {
   const domain = cf.deliveryDomain!;
   const token = secrets.cdnEdgeTokenHex ?? "";
   const upstream = `http://${cf.xrayCdnListenHost}:${cf.xrayCdnListenPort}`;
-  return renderCdnNginxOriginForRoutes(domain, token, [
+  return renderCdnNginxOriginForRoutes(
+    domain,
+    token,
+    [
     {
       path: cf.xhttpPath,
       upstream,
       originLockdown: cf.originLockdown,
     },
-  ]);
+    ],
+    sni443Front,
+  );
 }
 
 function renderXrayCdnService(configPath = XRAY_CDN_CONFIG_PATH, xrayBin = "/usr/local/bin/xray"): string {

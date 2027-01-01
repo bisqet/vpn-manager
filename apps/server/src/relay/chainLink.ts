@@ -11,6 +11,7 @@ import { clientEntryPort } from "./relayProfilePorts";
 import { relayPairConfigSchema, type RelayApplyStatus, type RelayHealthSnapshot } from "./types";
 import { resolvePairEffectiveBackboneMode } from "./resolvePairBackboneMode";
 import { relayPairStopIncomplete } from "./relayPairStopTypes";
+import { getHostSni443Front, getPairSniAllocations } from "./sni443/hostSni443Db";
 
 export type ChainRelaySummary = {
   relayPairId: number;
@@ -47,6 +48,13 @@ export type ChainRelaySummary = {
     entry: Record<string, number>;
     exit: Record<string, number>;
   } | null;
+  /** Active legacy→isolated conversion state machine on this pair. */
+  legacyConversionActive: boolean;
+  sni443?: {
+    enabled: boolean;
+    allocated: Record<string, string>;
+    entryFrontEnabled: boolean;
+  };
 };
 
 const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
@@ -266,5 +274,18 @@ export function buildChainRelaySummary(
     effectiveBackboneMode: resolvePairEffectiveBackboneMode(db, entryProfileId, exitProfileId, config),
     pairNamespace: bbNs ?? pairNs,
     allocatedPorts,
+    legacyConversionActive: Boolean(config.legacyConversion),
+    ...(config.sni443?.enabled || getHostSni443Front(db, entryProfileId)?.enabled
+      ? {
+          sni443: {
+            enabled: Boolean(config.sni443?.enabled),
+            allocated: {
+              ...getPairSniAllocations(db, row.id),
+              ...(config.sni443?.allocated ?? {}),
+            },
+            entryFrontEnabled: Boolean(getHostSni443Front(db, entryProfileId)?.enabled),
+          },
+        }
+      : {}),
   };
 }

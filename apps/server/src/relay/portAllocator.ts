@@ -478,7 +478,13 @@ function backfillMissingPortsForPair(db: Database, input: AllocatePortsForPairIn
         relayPairId = input.pairId;
       }
 
-      const port = allocatePortForPurpose(spec, vpnProfileId, protectedPorts, usedKeys);
+      const port = allocatePortForPurpose(
+        spec,
+        vpnProfileId,
+        protectedPorts,
+        usedKeys,
+        externallyBusyForSpec(spec, input),
+      );
       usedKeys.add(`${spec.protocol}:${port}`);
 
       insert.run(
@@ -506,7 +512,17 @@ export type AllocatePortsForPairInput = {
   yahooSlitokEnabled?: boolean;
   cdnFallbackEnabled?: boolean;
   effectiveBackboneMode?: EffectiveBackboneNetworkMode;
+  /** Extra busy port keys (`tcp:443`) per side — legacy listeners during conversion allocation. */
+  externallyBusy?: { entry?: Set<string>; exit?: Set<string> };
 };
+
+function externallyBusyForSpec(
+  spec: PortPurposeSpec,
+  input: AllocatePortsForPairInput,
+): Set<string> | undefined {
+  const sideBusy = spec.side === "entry" ? input.externallyBusy?.entry : input.externallyBusy?.exit;
+  return sideBusy && sideBusy.size > 0 ? sideBusy : undefined;
+}
 
 export function allocatePortsForPair(db: Database, input: AllocatePortsForPairInput): PairAllocatedPorts {
   const shareBackbone = input.shareBackbone ?? true;
@@ -582,7 +598,13 @@ export function allocatePortsForPair(db: Database, input: AllocatePortsForPairIn
         relayPairId = input.pairId;
       }
 
-      const port = allocatePortForPurpose(spec, vpnProfileId, protectedPorts, usedKeys);
+      const port = allocatePortForPurpose(
+        spec,
+        vpnProfileId,
+        protectedPorts,
+        usedKeys,
+        externallyBusyForSpec(spec, input),
+      );
       usedKeys.add(`${spec.protocol}:${port}`);
 
       insert.run(
@@ -601,6 +623,53 @@ export function allocatePortsForPair(db: Database, input: AllocatePortsForPairIn
 
   const all = collectAllRowsForPair(db, input.pairId, bbKey, bbNs, shareBackbone);
   return rowsToAllocatedPorts(input.pairId, input.entryProfileId, input.exitProfileId, shareBackbone, all);
+}
+
+/** Dry-run port plan without persisting rows (for conversion preview). */
+export function planPortsForPair(db: Database, input: AllocatePortsForPairInput): PairAllocatedPorts {
+  const shareBackbone = input.shareBackbone ?? true;
+
+  const optionalPurposes = new Set<string>();
+  if (!input.yahooEnabled) optionalPurposes.add("yahoo");
+  if (!input.yahooSlitokEnabled) optionalPurposes.add("yahoo_slitok");
+  if (!input.cdnFallbackEnabled) optionalPurposes.add("cdnFallback");
+
+  const backboneMode = input.effectiveBackboneMode ?? "censored";
+  const allowedBackbone = backbonePurposesForMode(backboneMode);
+  const specs = [
+    ...CLIENT_PORT_SPECS.filter((s) => !s.optional || !optionalPurposes.has(s.purpose)),
+    ...BACKBONE_PORT_SPECS.filter((s) => allowedBackbone.has(s.purpose)),
+    ...statsPortSpecs(),
+  ];
+
+  const planned: AllocationRow[] = [];
+  const entryUsed = loadUsedPortKeys(db, input.entryProfileId);
+  const exitUsed = loadUsedPortKeys(db, input.exitProfileId);
+  for (const k of input.externallyBusy?.entry ?? []) entryUsed.add(k);
+  for (const k of input.externallyBusy?.exit ?? []) exitUsed.add(k);
+
+  for (const spec of specs) {
+    const vpnProfileId = spec.side === "entry" ? input.entryProfileId : input.exitProfileId;
+    const protectedPorts = getProtectedPortsForProfile(db, vpnProfileId);
+    const usedKeys = spec.side === "entry" ? entryUsed : exitUsed;
+    const port = allocatePortForPurpose(
+      spec,
+      vpnProfileId,
+      protectedPorts,
+      usedKeys,
+      externallyBusyForSpec(spec, input),
+    );
+    usedKeys.add(`${spec.protocol}:${port}`);
+    planned.push({
+      port,
+      protocol: spec.protocol,
+      bind_scope: spec.bindScope,
+      purpose: spec.purpose,
+      side: spec.side,
+    });
+  }
+
+  return rowsToAllocatedPorts(input.pairId, input.entryProfileId, input.exitProfileId, shareBackbone, planned);
 }
 
 function allocationRowIsRotatablePublic(
