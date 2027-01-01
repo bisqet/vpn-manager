@@ -117,6 +117,9 @@ if [ ! -f ${manifest} ]; then
   : > ${realipManifest}
   for f in /etc/nginx/conf.d/*.conf /etc/nginx/sites-enabled/*; do
     [ -f "$f" ] || continue
+    case "$(basename "$f")" in
+      vpn-manager-subs.conf|vpn-subs.conf|vpn-manager-sub-domain.conf) continue ;;
+    esac
     grep -qE 'listen[[:space:]].*443[[:space:]].*ssl' "$f" || continue
     grep -q "127.0.0.1:${input.httpsBackendPort}" "$f" && continue
     while IFS= read -r ln; do
