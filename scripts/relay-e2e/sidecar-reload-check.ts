@@ -10,7 +10,10 @@ import { join } from "node:path";
 import { openE2eDatabase } from "./e2eDb";
 import { loadEnv } from "../../apps/server/src/env";
 import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
-import { resolveRelayRenderContext } from "../../apps/server/src/relay/relayRenderContext";
+import {
+  buildRelayRenderContext,
+  resolveRelayRenderContext,
+} from "../../apps/server/src/relay/relayRenderContext";
 import { buildRelayRollbackScript } from "../../apps/server/src/relay/relayRollback";
 import { decryptRelaySecrets } from "../../apps/server/src/relay/relaySecretsCrypto";
 import { exitSidecarConfigPath } from "../../apps/server/src/relay/relaySidecarAuth";
@@ -155,11 +158,13 @@ async function main() {
 
   const config = JSON.parse(row.config_json) as RelayPairConfig;
   const secrets = await decryptRelaySecrets(env.masterKey, row.secrets_ciphertext, row.secrets_nonce);
-  const ctx = resolveRelayRenderContext(config, undefined, {
+  const pairIds = {
     pairId,
     entryProfileId: row.entry_profile_id,
     exitProfileId: row.exit_profile_id,
-  });
+  };
+  const ctx = resolveRelayRenderContext(config, undefined, pairIds);
+  const pathCtx = config.allocatedPorts ? buildRelayRenderContext({ ...pairIds, config }) : undefined;
   const { entry: entryUnits, exit: exitUnits } = managedUnits(ctx, config, secrets);
 
   const loadConn = async (profileId: number): Promise<SshConn> => {
@@ -188,7 +193,7 @@ async function main() {
 
   const hy2Unit = exitSidecarSystemdUnit(ctx, "hy2");
   const tuicUnit = exitSidecarSystemdUnit(ctx, "tuic");
-  const hy2Path = exitSidecarConfigPath(ctx, "hy2", "yaml");
+  const hy2Path = exitSidecarConfigPath(pathCtx, "hy2", "yaml");
 
   const baseline = await readAllUnitTimestamps(base, entryConn, exitConn, entryUnits, exitUnits);
 
@@ -234,7 +239,7 @@ printf '\\n# e2e-hy2-drift\\n' >> ${shellQuote(hy2Path)}
   }
 
   const rollbackScript = buildRelayRollbackScript(exitRollbackStamp, "exit", config, secrets, {
-    renderCtx: ctx,
+    renderCtx: config.allocatedPorts ? ctx : undefined,
     dockerE2e: true,
     changedPaths: new Set([hy2Path]),
   });
