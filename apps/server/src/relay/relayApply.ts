@@ -703,7 +703,11 @@ async function applyRelayPairInner(
   const exitDeletedPaths = new Set(cdnNginxRemoved);
 
   const exitActiveDrift = exitActiveStackDriftPaths(exitDesired, exitActual, backboneActive);
-  for (const p of exitActiveDrift) exitChangedSet.add(p);
+  // Docker e2e activates rathole-client.toml via e2e-relay-activate; drift here only
+  // pollutes exitChangedSet without an upload and blocks isolated-pair noop applies.
+  if (!dockerE2e) {
+    for (const p of exitActiveDrift) exitChangedSet.add(p);
+  }
   if (renderCtx && isTieredIsolatedPair(configForRender)) {
     const layout = backboneLayout(renderCtx);
     if (
