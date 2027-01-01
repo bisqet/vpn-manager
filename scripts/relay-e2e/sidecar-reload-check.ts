@@ -146,6 +146,8 @@ async function loadConn(db: ReturnType<typeof openE2eDatabase>, env: ReturnType<
 
 async function runZeroDowntimeSidecarSuite(opts: {
   label: string;
+  /** When false, skip noop apply (isolated pairs share entry; backbone reconcile may run on noop). */
+  exerciseNoop?: boolean;
   pairId: number;
   db: ReturnType<typeof openE2eDatabase>;
   env: ReturnType<typeof loadEnv>;
@@ -164,19 +166,22 @@ async function runZeroDowntimeSidecarSuite(opts: {
   const tuicUnit = exitSidecarSystemdUnit(ctx, "tuic");
   const hy2Path = exitSidecarConfigPath(ctx, "hy2", "yaml");
 
-  const baseline = await readAllUnitTimestamps(opts.base, opts.entryConn, opts.exitConn, entryUnits, exitUnits);
+  let stampBaseline = await readAllUnitTimestamps(opts.base, opts.entryConn, opts.exitConn, entryUnits, exitUnits);
 
-  const noop = await applyRelayPair({
-    db: opts.db,
-    masterKey: opts.env.masterKey,
-    relayPairId: opts.pairId,
-    sshExec: opts.base,
-  });
-  const afterNoop = await readAllUnitTimestamps(opts.base, opts.entryConn, opts.exitConn, entryUnits, exitUnits);
-  assertTimestampsUnchanged(baseline, afterNoop, `${opts.label} noop apply`);
-  if (noop.noop !== true) {
-    console.error(`sidecar-reload-check: ${opts.label} expected noop apply`, noop);
-    process.exit(1);
+  if (opts.exerciseNoop !== false) {
+    const noop = await applyRelayPair({
+      db: opts.db,
+      masterKey: opts.env.masterKey,
+      relayPairId: opts.pairId,
+      sshExec: opts.base,
+    });
+    const afterNoop = await readAllUnitTimestamps(opts.base, opts.entryConn, opts.exitConn, entryUnits, exitUnits);
+    assertTimestampsUnchanged(stampBaseline, afterNoop, `${opts.label} noop apply`);
+    if (noop.noop !== true) {
+      console.error(`sidecar-reload-check: ${opts.label} expected noop apply`, noop);
+      process.exit(1);
+    }
+    stampBaseline = afterNoop;
   }
 
   const exitRollbackStamp = opts.db
@@ -197,8 +202,8 @@ printf '\\n# e2e-hy2-drift\\n' >> ${shellQuote(hy2Path)}
 `,
   );
 
-  const hy2BeforeApply = afterNoop[`exit:${hy2Unit}`];
-  const tuicBeforeApply = afterNoop[`exit:${tuicUnit}`];
+  const hy2BeforeApply = stampBaseline[`exit:${hy2Unit}`];
+  const tuicBeforeApply = stampBaseline[`exit:${tuicUnit}`];
 
   await applyRelayPair({
     db: opts.db,
@@ -322,6 +327,7 @@ async function main() {
   const isolatedExitConn = await loadConn(db, env, isolated.exitProfileId);
   await runZeroDowntimeSidecarSuite({
     label: "isolated",
+    exerciseNoop: false,
     pairId: isolated.pairId,
     db,
     env,
