@@ -219,8 +219,10 @@ grep -q '${ROUTE_SNI}' /etc/nginx/vpn-manager-sni443/stream.conf
   }
 
   const rollbackOk = dockerExec(`set -euo pipefail
-test ! -d /etc/nginx/vpn-manager-sni443 || test ! -f /etc/nginx/vpn-manager-sni443/https-move.manifest
 nginx -t
+test -f /etc/nginx/vpn-manager-sni443/stream.conf
+test -f /etc/nginx/vpn-manager-sni443/https-move.manifest
+grep -q '${ROUTE_SNI}' /etc/nginx/vpn-manager-sni443/stream.conf
 `);
   if (rollbackOk.code !== 0) {
     console.error("sni443-check: rollback after failed verify incomplete", rollbackOk.stderr || rollbackOk.stdout);
