@@ -356,15 +356,14 @@ if [ -f /docker/e2e-mode ]; then
   /docker/e2e-relay-activate.sh exit
 fi`
       : "";
+  const runSubsAfterReload =
+    opts.runSubsBuild && (!opts.dockerE2e || withListen.length > 0 || legacyHy2Uploaded);
   const subsBlock = runSubsAfterReload ? buildExitSubs : "";
   const reloadRemoteScript = wrapPhaseScriptWithErrTrap(`set -euo pipefail
 if [ -x ${reloadScriptPath} ]; then
   ${reloadScriptPath}
 fi${subsBlock}${dockerLegacyHy2Restart}${dockerBackfill}
 `);
-
-  const runSubsAfterReload =
-    opts.runSubsBuild && (!opts.dockerE2e || withListen.length > 0 || legacyHy2Uploaded);
   if (withListen.length > 0 || runSubsAfterReload || legacyHy2Uploaded) {
     const reload = await execSshWithMgmtTunnelFallback(opts.sshExec, opts.exitTarget, {
       remoteScript: reloadRemoteScript,
