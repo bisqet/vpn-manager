@@ -98,9 +98,10 @@ export function isExitSidecarMainConfigPath(
 export type ManagedExitSidecarSlot = "hy2" | "hy2b" | "tuic" | "vision" | "xrayExit";
 
 export function exitSidecarSystemdUnit(
-  renderCtx: RelayRenderContext,
+  renderCtx: RelayRenderContext | undefined,
   slot: ManagedExitSidecarSlot | "selfsteal",
 ): string {
+  if (!renderCtx) return legacyExitSidecarUnitForSlot(slot);
   const sd = renderCtx.exit.systemd;
   switch (slot) {
     case "hy2":
