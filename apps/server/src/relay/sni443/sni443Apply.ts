@@ -403,6 +403,7 @@ rm -f ${logrotateConf}
 
   const migrateBlock = !input.disableFront
     ? `
+SNI443_DID_MIGRATE=0
 if python3 - ${input.httpsBackendPort} needs_migrate ${manifest} ${realipManifest} ${shaManifest} <<'VPN_MANAGER_SNI443_HTTPS_PY'
 ${HTTPS_MIGRATE_RESTORE_PY}
 VPN_MANAGER_SNI443_HTTPS_PY
@@ -410,6 +411,7 @@ then
   python3 - ${input.httpsBackendPort} migrate ${manifest} ${realipManifest} ${shaManifest} <<'VPN_MANAGER_SNI443_HTTPS_PY'
 ${HTTPS_MIGRATE_RESTORE_PY}
 VPN_MANAGER_SNI443_HTTPS_PY
+  SNI443_DID_MIGRATE=1
 fi
 _rem_pub_443=$(grep -rE 'listen[[:space:]]+(\[::\]:)?443[[:space:]]+ssl' /etc/nginx/conf.d /etc/nginx/sites-enabled 2>/dev/null | grep -vE '127\\.0\\.0\\.1:|\\[::1\\]:' || true)
 if [ -n "$_rem_pub_443" ]; then
@@ -695,6 +697,10 @@ if [ "\${SNI443_STREAM_MODULE_INSTALLED:-0}" = "1" ]; then
 elif [ "${input.disableFront ? "1" : "0"}" = "0" ] && ! pgrep -x nginx >/dev/null 2>&1; then
   _sni443_nginx_restart
 else
+  _sni443_nginx_reload
+fi
+if [ "\${SNI443_DID_MIGRATE:-0}" = "1" ]; then
+  sleep 1
   _sni443_nginx_reload
 fi
 _sni443_assert_nginx_cycle_ok
