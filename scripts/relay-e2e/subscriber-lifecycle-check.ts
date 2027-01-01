@@ -117,17 +117,16 @@ async function main() {
     await new Promise((r) => setTimeout(r, 1000));
   }
 
-  const hy2ProofViaEntry = async (token: string) => {
-    if (skipHy2Proof) return true;
-    return hy2ProofViaEntryWithTarget(hy2Target, token);
-  };
+  const hy2ProofViaEntry = (token: string) => hy2ProofViaEntryWithTarget(hy2Target, token);
 
-  const originalOk = await hy2ProofViaEntry(state.token);
-  if (!originalOk) {
-    const log = await dockerExec("tail -40 /tmp/hy2-client.log 2>/dev/null || true");
-    throw new Error(
-      `original subscriber hy2 proof failed before lifecycle (server=${hy2Target.server} early=${hy2Target.earlyTerminate})\n${log.stdout}`,
-    );
+  if (!skipHy2Proof) {
+    const originalOk = await hy2ProofViaEntry(state.token);
+    if (!originalOk) {
+      const log = await dockerExec("tail -40 /tmp/hy2-client.log 2>/dev/null || true");
+      throw new Error(
+        `original subscriber hy2 proof failed before lifecycle (server=${hy2Target.server} early=${hy2Target.earlyTerminate})\n${log.stdout}`,
+      );
+    }
   }
 
   const addToken = "33333333-3333-4333-8333-333333333333";
@@ -138,8 +137,10 @@ async function main() {
   });
   if (!add.res.ok) throw new Error(`add subscriber: ${add.text}`);
 
-  if (!(await hy2ProofViaEntry(addToken))) throw new Error("hy2 proof failed for added subscriber");
-  if (!(await hy2ProofViaEntry(state.token))) throw new Error("original subscriber lost access after add");
+  if (!skipHy2Proof) {
+    if (!(await hy2ProofViaEntry(addToken))) throw new Error("hy2 proof failed for added subscriber");
+    if (!(await hy2ProofViaEntry(state.token))) throw new Error("original subscriber lost access after add");
+  }
 
   const subRow = await api(`/relay-pairs/${state.pairId}/subscribers`);
   if (!subRow.res.ok) throw new Error(`list subscribers: ${subRow.text}`);
