@@ -1798,14 +1798,33 @@ ss -ulnp 2>/dev/null | grep -qE ':25443\\s'
     redaction: applyErrorRedaction(),
   });
 
-  const hadRestartWork = unitRuntimeDecisions.some((d) => d.action === "restart");
+  const onlyBenignUnitRuntime =
+    unitRuntimeDecisions.length === 0 ||
+    unitRuntimeDecisions.every((d) => d.action === "unchanged" || d.action === "adopt");
   const hadMaterialFileWork =
     Object.keys(entryChanged).length > 0 ||
     Object.keys(exitChanged).length > 0 ||
     cdnNginxRemovalDrift ||
     exitStackOrchestrationDrift;
-  if (!subscriberApply && !opts.force && !hadMaterialFileWork && !hadRestartWork) {
+  if (
+    !subscriberApply &&
+    !opts.force &&
+    onlyBenignUnitRuntime &&
+    !hadMaterialFileWork
+  ) {
     return { backupStamp: null, noop: true, unitRuntime: unitRuntimeDecisions, sni443Degraded };
+  }
+  if (dockerE2e && !subscriberApply && !opts.force && onlyBenignUnitRuntime && hadMaterialFileWork) {
+    console.error(
+      "relay-apply-docker-settle-drift",
+      JSON.stringify({
+        relayPairId: opts.relayPairId,
+        entryChanged: Object.keys(entryChanged),
+        exitChanged: Object.keys(exitChanged),
+        cdnNginxRemovalDrift,
+        exitStackOrchestrationDrift,
+      }),
+    );
   }
 
   recordRelayBackupRows(opts.db, opts.relayPairId, stamp, {
