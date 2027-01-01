@@ -32,7 +32,8 @@ const ENTRY = "relay-e2e-entry-1";
 
 const ROUTE_SNI = "www.samsung.com";
 const ROUTE_UPSTREAM = "p99_vision";
-const ROUTE_PORT = 9443;
+/** Must not collide with relay pair-1 vision bind on 9443 in the entry container. */
+const ROUTE_PORT = 49_592;
 const SUBS_SNI = "subs.sni443-e2e.test";
 const PANEL_SNI = "panel.sni443-e2e.test";
 const SITE_SNI = "sni443-e2e.test";
