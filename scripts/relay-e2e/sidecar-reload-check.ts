@@ -21,7 +21,7 @@ import type { RelayPairConfig } from "../../apps/server/src/relay/types";
 import { allocatePortsForPair } from "../../apps/server/src/relay/portAllocator";
 import { relayPairConfigSchema } from "../../apps/server/src/relay/types";
 import { decryptSshCredential } from "../../apps/server/src/vpn/sshCredential";
-import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
+import { buildSshExecUsingSpawn, type SshExecFn } from "../../apps/server/src/vpn/sshExec";
 import { E2E_DOCKER_SSH_CREDENTIAL, E2E_EXIT_DOCKER_SSH } from "./e2eSsh";
 import { e2eRelayConfig } from "./render-fixtures";
 
@@ -320,7 +320,8 @@ async function main() {
   const { pairId: legacyPairId } = JSON.parse(readFileSync(ARTIFACT, "utf8")) as { pairId: number };
   const env = loadEnv();
   const db = openE2eDatabase(dbPath, env.masterKey);
-  const base = buildSshExecUsingSpawn();
+  const rawSsh = buildSshExecUsingSpawn();
+  const base: SshExecFn = (args) => rawSsh({ ...args, stdoutLimit: args.stdoutLimit ?? 0 });
 
   const isolated = await createAndApplyIsolatedPair(db, env, base, legacyPairId);
   const isolatedEntryConn = await loadConn(db, env, isolated.entryProfileId);
