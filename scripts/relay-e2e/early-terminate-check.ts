@@ -168,12 +168,14 @@ console.log(`early-terminate-check: use_chain proved for tiers: ${proved.join(",
 console.log("early-terminate-check: all tiers down must fail closed");
 if (process.env.RELAY_E2E_LOCAL_XRAY === "1") {
   const hadBackbone = sh(
-    `${docker} exec ${entry} bash -c 'pgrep -af "xray run -c /etc/vpn-relay/bb-" 2>/dev/null | head -1 || true'`,
+    `${docker} exec ${entry} sh -c 'pgrep -af "bb-[0-9]+-[0-9]+-entry/backbone.json" 2>/dev/null | head -1 || true'`,
   );
   if (!hadBackbone.trim()) {
     throw new Error("early_terminate: no entry tiered backbone xray for fail-closed test");
   }
-  sh(`${docker} exec ${entry} bash -c 'pkill -f "xray run -c /etc/vpn-relay/bb-" 2>/dev/null; true'`);
+  sh(
+    `${docker} exec ${entry} sh -c 'pids=$(pgrep -f "bb-[0-9]+-[0-9]+-entry/backbone.json" 2>/dev/null || true); if [ -n "$pids" ]; then kill $pids 2>/dev/null || true; fi'`,
+  );
   try {
     sh(
       `${docker} exec ${exitC} env HY2_SERVER='${hy2Server}' HY2_AUTH='${`${hy2Creds.user}:${hy2Creds.pass}`.replace(/'/g, "'\\''")}' HY2_OBFS='${hy2Obfs}' bash /docker/hy2-proof-expect-fail.sh`,
