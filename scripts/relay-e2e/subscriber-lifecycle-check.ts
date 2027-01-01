@@ -4,14 +4,18 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
+import {
+  EXIT_CONTAINER,
+  hy2ProofViaEntryWithTarget,
+  resolveEntryHy2E2eTarget,
+  waitForEntryHy2Udp,
+} from "./entryHy2E2e";
 
 const ROOT = join(import.meta.dir, "../..");
 const statePath = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
-const EXIT = "relay-e2e-exit-1";
 
 async function dockerExec(script: string) {
-  const proc = Bun.spawn(["docker", "exec", EXIT, "bash", "-lc", script], {
+  const proc = Bun.spawn(["docker", "exec", EXIT_CONTAINER, "bash", "-lc", script], {
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -19,28 +23,6 @@ async function dockerExec(script: string) {
   const stdout = await new Response(proc.stdout).text();
   const stderr = await new Response(proc.stderr).text();
   return { code, stdout, stderr };
-}
-
-async function hy2Obfs(): Promise<string> {
-  const { stdout } = await dockerExec(
-    `awk '/^obfs:/{o=1} o&&/password:/{print $2; exit}' /opt/vpn-manager/test-hy2/config.yaml`,
-  );
-  return stdout.trim();
-}
-
-async function hy2ProofOnce(token: string, obfs: string, server: string): Promise<boolean> {
-  const { code } = await dockerExec(
-    `HY2_SERVER='${server}' HY2_TOKEN='${token}' HY2_OBFS='${obfs}' bash /docker/hy2-proof-client.sh`,
-  );
-  return code === 0;
-}
-
-async function hy2ProofViaEntry(token: string, obfs: string): Promise<boolean> {
-  for (let attempt = 0; attempt < 45; attempt++) {
-    if (await hy2ProofOnce(token, obfs, "172.30.0.10:25443")) return true;
-    await new Promise((r) => setTimeout(r, 1000));
-  }
-  return false;
 }
 
 async function main() {
@@ -66,21 +48,18 @@ async function main() {
     return { res, json, text };
   }
 
+  const hy2Target = await resolveEntryHy2E2eTarget();
   await dockerExec("/docker/e2e-relay-activate.sh exit");
-  for (let i = 0; i < 60; i++) {
-    const port = await dockerExec("bash -lc 'ss -ulnp | grep -qE \":25443\\\\s\"'");
-    if (port.code === 0) break;
-    await new Promise((r) => setTimeout(r, 1000));
-  }
+  await waitForEntryHy2Udp(hy2Target);
   for (let i = 0; i < 30; i++) {
     const m = await dockerExec("curl -fsS --max-time 2 http://127.0.0.1:18881/ | head -c 20");
     if (m.code === 0 && m.stdout.includes("EXIT")) break;
     await new Promise((r) => setTimeout(r, 1000));
   }
-  const obfs = await hy2Obfs();
-  if (!obfs) throw new Error("missing hy2 obfs on exit");
 
-  const originalOk = await hy2ProofViaEntry(state.token, obfs);
+  const hy2ProofViaEntry = (token: string) => hy2ProofViaEntryWithTarget(hy2Target, token);
+
+  const originalOk = await hy2ProofViaEntry(state.token);
   if (!originalOk) throw new Error("original subscriber hy2 proof failed before lifecycle");
 
   const addToken = "33333333-3333-4333-8333-333333333333";
@@ -91,8 +70,8 @@ async function main() {
   });
   if (!add.res.ok) throw new Error(`add subscriber: ${add.text}`);
 
-  if (!(await hy2ProofViaEntry(addToken, obfs))) throw new Error("hy2 proof failed for added subscriber");
-  if (!(await hy2ProofViaEntry(state.token, obfs))) throw new Error("original subscriber lost access after add");
+  if (!(await hy2ProofViaEntry(addToken))) throw new Error("hy2 proof failed for added subscriber");
+  if (!(await hy2ProofViaEntry(state.token))) throw new Error("original subscriber lost access after add");
 
   const subRow = await api(`/relay-pairs/${state.pairId}/subscribers`);
   if (!subRow.res.ok) throw new Error(`list subscribers: ${subRow.text}`);
@@ -106,15 +85,15 @@ async function main() {
   if (!rotate.res.ok) throw new Error(`rotate: ${rotate.text}`);
   const newToken = (rotate.json as { token: string }).token;
 
-  if (await hy2ProofViaEntry(addToken, obfs)) throw new Error("old token still works after rotate");
-  if (!(await hy2ProofViaEntry(newToken, obfs))) throw new Error("rotated token hy2 proof failed");
-  if (!(await hy2ProofViaEntry(state.token, obfs))) throw new Error("original subscriber lost access after rotate");
+  if (await hy2ProofViaEntry(addToken)) throw new Error("old token still works after rotate");
+  if (!(await hy2ProofViaEntry(newToken))) throw new Error("rotated token hy2 proof failed");
+  if (!(await hy2ProofViaEntry(state.token))) throw new Error("original subscriber lost access after rotate");
 
   const del = await api(`/relay-pairs/${state.pairId}/subscribers/${added.id}`, { method: "DELETE" });
   if (!del.res.ok) throw new Error(`delete: ${del.text}`);
 
-  if (await hy2ProofViaEntry(newToken, obfs)) throw new Error("deleted subscriber token still works");
-  if (!(await hy2ProofViaEntry(state.token, obfs))) throw new Error("original subscriber lost access after delete");
+  if (await hy2ProofViaEntry(newToken)) throw new Error("deleted subscriber token still works");
+  if (!(await hy2ProofViaEntry(state.token))) throw new Error("original subscriber lost access after delete");
 
   console.log("subscriber-lifecycle-check OK");
 }

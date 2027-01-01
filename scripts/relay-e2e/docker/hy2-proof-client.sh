@@ -16,7 +16,9 @@ fi
 MARKER_URL="${HY2_MARKER_URL:-http://172.30.0.20:18881/}"
 SOCKS_PORT="${HY2_SOCKS_PORT:-11082}"
 
-pgrep -f 'hysteria server' >/dev/null
+if [ "${HY2_REQUIRE_LOCAL_SERVER:-1}" != "0" ]; then
+  pgrep -f 'hysteria server' >/dev/null
+fi
 
 cat > /tmp/hy2-client.yaml <<EOF
 logLevel: info
