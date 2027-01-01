@@ -5,6 +5,7 @@ import {
   renderDiscoverNginxVhostFilesShell,
   renderVpnManagerNginxTransactionalApplyScript,
   serverBlockListensOnHttpsPort,
+  shellQuote,
   type NginxApplyOutcome,
 } from "../nginx/vpnManagerNginx";
 
@@ -60,6 +61,28 @@ export function upsertMarkedBlock(
   return `${source.trimEnd()}\n${block}\n`;
 }
 
+/** Replace a marked block regardless of indentation on the marker lines. */
+export function upsertMarkedBlockAnyIndent(
+  source: string,
+  beginMarker: string,
+  endMarker: string,
+  inner: string,
+): string {
+  const pattern = new RegExp(
+    `^[ \\t]*${escapeRegExp(beginMarker)}[ \\t]*\\n[\\s\\S]*?^[ \\t]*${escapeRegExp(endMarker)}[ \\t]*$`,
+    "gm",
+  );
+  const indentMatch = source.match(
+    new RegExp(`^([ \\t]*)${escapeRegExp(beginMarker)}[ \\t]*$`, "m"),
+  );
+  const indent = indentMatch?.[1] ?? "    ";
+  const block = `${indent}${beginMarker}\n${inner.trimEnd()}\n${indent}${endMarker}`;
+  if (pattern.test(source)) {
+    return source.replace(pattern, block);
+  }
+  return `${source.trimEnd()}\n${block}\n`;
+}
+
 export function findServerBlockRanges(content: string): Array<{ start: number; end: number }> {
   const ranges: Array<{ start: number; end: number }> = [];
   let i = 0;
@@ -93,10 +116,13 @@ export function serverBlockListensOn443(block: string): boolean {
 
 export function upsertMgmtTunnelIncludeInVhost(vhostContent: string): string {
   const includeInner = buildMgmtTunnelNginxIncludeLines();
-  const markedBegin = `    ${MGMT_TUNNEL_NGINX_BEGIN}`;
-  const markedEnd = `    ${MGMT_TUNNEL_NGINX_END}`;
   if (vhostContent.includes(MGMT_TUNNEL_NGINX_BEGIN)) {
-    return upsertMarkedBlock(vhostContent, markedBegin, markedEnd, includeInner);
+    return upsertMarkedBlockAnyIndent(
+      vhostContent,
+      MGMT_TUNNEL_NGINX_BEGIN,
+      MGMT_TUNNEL_NGINX_END,
+      includeInner,
+    );
   }
 
   const ranges = findServerBlockRanges(vhostContent);
@@ -197,14 +223,14 @@ export async function applyMgmtTunnelCdnNginx(opts: {
     const paths = discovery.paths;
     const files: Array<{ path: string; content: string }> = [];
     for (const path of paths) {
-      const cat = await exec(`cat ${path.replace(/'/g, `'\\''`)}`);
+      const cat = await exec(`cat ${shellQuote(path)}`);
       if (cat.code !== 0) continue;
       files.push({ path, content: cat.stdout });
     }
 
     const patches = planMgmtTunnelNginxVhostPatches(files);
     const markedAlready = files.some((f) => f.content.includes(MGMT_TUNNEL_NGINX_BEGIN));
-    const snippetRes = await exec(`cat ${MGMT_TUNNEL_NGINX_SNIPPET_PATH.replace(/'/g, `'\\''`)} 2>/dev/null || true`);
+    const snippetRes = await exec(`cat ${shellQuote(MGMT_TUNNEL_NGINX_SNIPPET_PATH)} 2>/dev/null || true`);
     const snippetAlready =
       snippetRes.stdout === snippetFileContent ||
       snippetRes.stdout.trimEnd() === snippetFileContent.trimEnd();

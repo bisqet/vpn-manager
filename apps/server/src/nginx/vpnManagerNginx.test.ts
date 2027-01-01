@@ -45,6 +45,7 @@ describe("vpnManagerNginx discovery skip names", () => {
     expect(shouldSkipNginxDiscoveryBasename("panel.conf.bak")).toBe(true);
     expect(shouldSkipNginxDiscoveryBasename("panel.conf")).toBe(false);
     expect(shouldSkipNginxDiscoveryBasename("unrelated.bak.manual")).toBe(true);
+    expect(shouldSkipNginxDiscoveryBasename("scratch.tmp")).toBe(true);
   });
 });
 

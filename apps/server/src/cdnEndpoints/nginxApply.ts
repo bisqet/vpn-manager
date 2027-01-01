@@ -2,7 +2,6 @@ import { renderCdnNginxOrigin } from "../relay/cdnFallback/render";
 import type { CdnFallbackEndpoint } from "../relay/cdnFallback/schema";
 import type { RelayPairSecrets } from "../relay/types";
 import {
-  parseNginxApplyScriptOutcome,
   renderVpnManagerNginxTransactionalApplyScript,
   type NginxApplyOutcome,
 } from "../nginx/vpnManagerNginx";

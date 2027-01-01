@@ -9,6 +9,7 @@ import {
   planMgmtTunnelNginxVhostPatches,
   renderMgmtTunnelNginxApplyScript,
   upsertMarkedBlock,
+  upsertMarkedBlockAnyIndent,
   upsertMgmtTunnelIncludeInVhost,
 } from "./mgmtTunnelNginxApply";
 import { defaultLocalExec } from "./mgmtTunnelPortalApply";
@@ -113,6 +114,23 @@ describe("mgmtTunnelNginxApply", () => {
     expect(script).not.toMatch(/cp\s+.*vpn-manager-mgmt-nginx\.bak/);
     expect(script).toContain("/var/backups/vpn-manager/nginx");
     expect(script).toContain("flock");
+  });
+
+  it("upserts marked blocks with mismatched indentation without duplicating", () => {
+    const source = `server {
+  listen 443 ssl;
+  # BEGIN VPN_MANAGER_MGMT_TUNNEL
+    include /etc/nginx/snippets/vpn-manager-mgmt-tunnel.conf;
+  # END VPN_MANAGER_MGMT_TUNNEL
+}`;
+    const next = upsertMarkedBlockAnyIndent(
+      source,
+      "# BEGIN VPN_MANAGER_MGMT_TUNNEL",
+      "# END VPN_MANAGER_MGMT_TUNNEL",
+      "    include /etc/nginx/snippets/vpn-manager-mgmt-tunnel.conf;",
+    );
+    expect((next.match(/BEGIN VPN_MANAGER_MGMT_TUNNEL/g) ?? []).length).toBe(1);
+    expect(next).toContain("include /etc/nginx/snippets/vpn-manager-mgmt-tunnel.conf;");
   });
 
   it("does not treat commented 443 listen as HTTPS server block", () => {

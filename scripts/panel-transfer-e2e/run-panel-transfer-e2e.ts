@@ -917,6 +917,11 @@ async function runSuite(docker: string, runIndex: number) {
     if (nginxWarning) {
       fail(`promote repoint must not warn on cdn nginx: ${nginxWarning}`);
     }
+    const promoteSteps = (promoteJob.steps ?? []) as Array<{ step: string; status: string }>;
+    const cdnNginxStep = promoteSteps.find((s) => s.step === "cdn_nginx");
+    if (!cdnNginxStep || (cdnNginxStep.status !== "ok" && cdnNginxStep.status !== "skipped")) {
+      fail(`promote repoint must record cdn_nginx ok (got ${JSON.stringify(cdnNginxStep)})`);
+    }
     await assertNginxIncludeDirsClean(docker, "source-panel", "source after promote");
     await assertRole(source, "primary", "after promote");
     await assertMgmtBridgeReadyForTunnel(docker, SOURCE.panelHost);

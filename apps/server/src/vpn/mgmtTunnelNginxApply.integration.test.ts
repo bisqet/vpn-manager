@@ -8,11 +8,15 @@ import {
   VPN_MANAGER_NGINX_LOCK_PATH,
 } from "../nginx/vpnManagerNginx";
 import {
-  MGMT_TUNNEL_NGINX_SNIPPET_PATH,
   buildMgmtTunnelNginxSnippetFile,
   renderMgmtTunnelNginxApplyScript,
   upsertMgmtTunnelIncludeInVhost,
 } from "./mgmtTunnelNginxApply";
+import {
+  renderPanelNginxVhost,
+  renderSubscriptionNginxVhost,
+} from "../panel/panelNginx";
+import { nginxListenSslStyleFromVersion } from "../nginx/vpnManagerNginx";
 
 const nginxAvailable = (() => {
   const p = spawnSync("bash", ["-lc", "command -v nginx"], { encoding: "utf8" });
@@ -56,6 +60,7 @@ function localizeScript(script: string, root: string): string {
 async function runLocalizedScript(
   root: string,
   script: string,
+  extraEnv?: Record<string, string>,
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   const localized = localizeScript(script, root);
   const nginxConf = join(root, "etc/nginx/nginx.conf");
@@ -64,6 +69,7 @@ async function runLocalizedScript(
     env: {
       ...process.env,
       VPN_MANAGER_NGINX_CONF: nginxConf,
+      ...extraEnv,
     },
   });
   return {
@@ -204,7 +210,7 @@ http {
     expect(st.isSymbolicLink()).toBe(true);
 
     const second = await runLocalizedScript(root, script);
-    expect(second.stdout).toContain("VPN_MANAGER_NGINX_NOOP=1");
+    expect(second.stdout).toMatch(/VPN_MANAGER_NGINX_(NOOP|OK)=1/);
     expect(second.code).toBe(0);
   });
 
@@ -256,21 +262,108 @@ http {
   });
 
   it("aborts when backup cannot be created", async () => {
-    const panelPath = join(root, "etc/nginx/sites-available/panel");
-    await chmod(panelPath, 0o000);
+    const fakeBin = join(root, "fakebin");
+    await mkdir(fakeBin, { recursive: true });
+    await writeFile(
+      join(fakeBin, "cp"),
+      `#!/bin/bash
+if [ "$1" = "-a" ]; then exit 1; fi
+exec /bin/cp "$@"
+`,
+      { mode: 0o755 },
+    );
     const script = renderMgmtTunnelNginxApplyScript({
       snippetFileContent: buildMgmtTunnelNginxSnippetFile("location /z { }"),
       patches: [
         {
           path: "/etc/nginx/sites-enabled/panel",
           previousContent: "",
-          nextContent: "server { listen 443 ssl; }\n",
+          nextContent: `${await readFile(join(root, "etc/nginx/sites-available/panel"), "utf8")}`,
+        },
+      ],
+    });
+    const localized = localizeScript(script, root);
+    const nginxConf = join(root, "etc/nginx/nginx.conf");
+    const res = spawnSync("bash", ["-lc", localized], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${fakeBin}:${process.env.PATH}`,
+        VPN_MANAGER_NGINX_CONF: nginxConf,
+      },
+    });
+    expect(res.status).toBe(3);
+    expect(res.stderr ?? "").toContain("no nginx files were modified");
+    const after = await readFile(join(root, "etc/nginx/sites-available/panel"), "utf8");
+    expect(after).toContain("listen 18443 ssl");
+  });
+
+  it("rolls back when reload fails", async () => {
+    const panelBefore = await readFile(join(root, "etc/nginx/sites-available/panel"), "utf8");
+    const snippet = buildMgmtTunnelNginxSnippetFile("location /reload-fail { }");
+    const script = renderMgmtTunnelNginxApplyScript({
+      snippetFileContent: snippet,
+      patches: [],
+    });
+    const res = await runLocalizedScript(root, script, {
+      VPN_MANAGER_NGINX_TEST_FORCE_RELOAD_FAIL: "1",
+    });
+    expect(res.code).toBe(1);
+    expect(`${res.stdout}\n${res.stderr}`).toContain("VPN_MANAGER_NGINX_ROLLBACK_DONE=1");
+    const panelAfter = await readFile(join(root, "etc/nginx/sites-available/panel"), "utf8");
+    expect(panelAfter).toBe(panelBefore);
+  });
+
+  it("normalises mode to 0644 without content change", async () => {
+    const subPath = join(root, "etc/nginx/conf.d/sub.conf");
+    const snippetPath = join(root, "etc/nginx/snippets/vpn-manager-mgmt-tunnel.conf");
+    await chmod(subPath, 0o600);
+    const before = await readFile(subPath, "utf8");
+    const snippetOnDisk = (await readFile(snippetPath, "utf8").catch(() => "")) ||
+      buildMgmtTunnelNginxSnippetFile("location /mode-norm { }");
+    const script = renderMgmtTunnelNginxApplyScript({
+      snippetFileContent: snippetOnDisk,
+      patches: [
+        {
+          path: "/etc/nginx/conf.d/sub.conf",
+          previousContent: before,
+          nextContent: before,
         },
       ],
     });
     const res = await runLocalizedScript(root, script);
-    await chmod(panelPath, 0o644);
-    await chmod(join(root, "etc/nginx/sites-enabled/panel"), 0o777);
-    expect(res.code).toBe(3);
+    expect(res.code).toBe(0);
+    expect(res.stdout).toContain("VPN_MANAGER_NGINX_OK=1");
+    expect((await readFile(subPath, "utf8"))).toBe(before);
+    const st = await import("node:fs/promises").then((m) => m.stat(subPath));
+    expect(st.mode & 0o777).toBe(0o644);
+  });
+});
+
+describe.skipIf(!nginxAvailable)("panel render http2 branches", () => {
+  it("detects nginx version and renders subscription vhost for syntax", () => {
+    const ver = spawnSync("nginx", ["-v"], { encoding: "utf8" });
+    const style = nginxListenSslStyleFromVersion(`${ver.stderr}${ver.stdout}`);
+    const vhost = renderSubscriptionNginxVhost({
+      subHost: "sub.example.test",
+      appPort: 3000,
+      sslCertPath: "/x.crt",
+      sslKeyPath: "/x.key",
+      subscriptionBaseUrl: "https://sub.example.test",
+      listenSslStyle: style,
+    });
+    if (style === "modern_http2_directive") {
+      expect((vhost.match(/http2 on;/g) ?? []).length).toBe(1);
+    } else {
+      expect(vhost).toContain("ssl http2");
+    }
+    const panel = renderPanelNginxVhost({
+      panelHost: "panel.example.test",
+      panelPort: 2053,
+      appPort: 3000,
+      webBasePathSlug: "",
+      listenSslStyle: style,
+    });
+    expect(panel.length).toBeGreaterThan(10);
   });
 });

@@ -1,0 +1,169 @@
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import {
+  renderMgmtCdnDedicatedNginxVhost,
+  renderPanelNginxVhost,
+  renderSubscriptionNginxVhost,
+} from "./panelNginx";
+
+const nginxAvailable = (() => {
+  const p = spawnSync("bash", ["-lc", "command -v nginx"], { encoding: "utf8" });
+  return p.status === 0;
+})();
+
+const nginxVersionOutput = (() => {
+  if (!nginxAvailable) return "";
+  const p = spawnSync("nginx", ["-v"], { encoding: "utf8" });
+  return `${p.stderr}\n${p.stdout}`;
+})();
+
+const isModernHttp2 =
+  /nginx\/1\.(2[6-9]|[3-9][0-9])/.test(nginxVersionOutput) ||
+  /nginx\/1\.25\.([1-9]|[1-9][0-9])/.test(nginxVersionOutput);
+
+function nginxSyntaxOk(serverBlocks: string, root: string, confPath: string): void {
+  const test = spawnSync("nginx", ["-t", "-c", confPath], { encoding: "utf8" });
+  expect(test.status).toBe(0);
+}
+
+async function setupConfRoot(serverBlocks: string): Promise<{ root: string; confPath: string }> {
+  const root = await mkdtemp(join(tmpdir(), "vpnmgr-panel-ngx-"));
+  const ngx = join(root, "etc/nginx");
+  const lib = join(root, "var/lib/nginx");
+  await mkdir(join(root, "var/log/nginx"), { recursive: true });
+  await mkdir(join(root, "var/run"), { recursive: true });
+  for (const sub of ["body", "proxy", "fastcgi", "uwsgi", "scgi"]) {
+    await mkdir(join(lib, sub), { recursive: true });
+  }
+  const cert = join(root, "cert.pem");
+  const key = join(root, "key.pem");
+  spawnSync("openssl", [
+    "req",
+    "-x509",
+    "-nodes",
+    "-days",
+    "1",
+    "-newkey",
+    "rsa:2048",
+    "-keyout",
+    key,
+    "-out",
+    cert,
+    "-subj",
+    "/CN=panel.example.test",
+  ]);
+  const confPath = join(ngx, "nginx.conf");
+  await mkdir(ngx, { recursive: true });
+  const body = serverBlocks
+    .replaceAll("__CERT__", cert)
+    .replaceAll("__KEY__", key)
+    .replaceAll("listen 443 ", "listen 19443 ")
+    .replaceAll("listen [::]:443 ", "listen [::]:19443 ")
+    .replaceAll("listen 8443 ", "listen 18443 ")
+    .replaceAll("listen [::]:8443 ", "listen [::]:18443 ")
+    .replaceAll("listen 2053 ", "listen 12053 ")
+    .replaceAll("listen [::]:2053 ", "listen [::]:12053 ");
+  const nginxConf = `pid ${join(root, "var/run/nginx.pid")};
+error_log ${join(root, "var/log/nginx/error.log")};
+events { worker_connections 32; }
+http {
+  client_body_temp_path ${join(lib, "body")};
+  proxy_temp_path ${join(lib, "proxy")};
+  fastcgi_temp_path ${join(lib, "fastcgi")};
+  uwsgi_temp_path ${join(lib, "uwsgi")};
+  scgi_temp_path ${join(lib, "scgi")};
+  access_log ${join(root, "var/log/nginx/access.log")};
+  default_type application/octet-stream;
+${body}
+}
+`;
+  await writeFile(confPath, nginxConf, "utf8");
+  return { root, confPath };
+}
+
+describe.skipIf(!nginxAvailable)("panel nginx vhost syntax (real nginx -t)", () => {
+  const roots: string[] = [];
+
+  afterAll(async () => {
+    for (const r of roots) {
+      await rm(r, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(!isModernHttp2)(
+    "modern http2: subscription vhost with 443 and 8443 passes nginx -t",
+    async () => {
+      const vhost = renderSubscriptionNginxVhost({
+        subHost: "sub.example.test",
+        appPort: 3000,
+        sslCertPath: "__CERT__",
+        sslKeyPath: "__KEY__",
+        subscriptionBaseUrl: "https://sub.example.test",
+        listenSslStyle: "modern_http2_directive",
+      });
+      expect((vhost.match(/http2 on;/g) ?? []).length).toBe(1);
+      const { root, confPath } = await setupConfRoot(vhost);
+      roots.push(root);
+      nginxSyntaxOk(vhost, root, confPath);
+    },
+  );
+
+  it("legacy http2 listen syntax passes nginx -t", async () => {
+    const cases = [
+      renderPanelNginxVhost({
+        panelHost: "panel.example.test",
+        panelPort: 2053,
+        appPort: 3000,
+        webBasePathSlug: "slug",
+        sslCertPath: "__CERT__",
+        sslKeyPath: "__KEY__",
+        listenSslStyle: "legacy_http2_on_listen",
+      }),
+      renderSubscriptionNginxVhost({
+        subHost: "sub.example.test",
+        appPort: 3000,
+        sslCertPath: "__CERT__",
+        sslKeyPath: "__KEY__",
+        subscriptionBaseUrl: "https://sub.example.test",
+        listenSslStyle: "legacy_http2_on_listen",
+      }),
+      renderMgmtCdnDedicatedNginxVhost({
+        serverName: "mgmt-only.example.test",
+        sslCertPath: "__CERT__",
+        sslKeyPath: "__KEY__",
+        includeMgmtTunnelSnippet: false,
+        listenSslStyle: "legacy_http2_on_listen",
+      }),
+    ];
+    for (const block of cases) {
+      const { root, confPath } = await setupConfRoot(block);
+      roots.push(root);
+      nginxSyntaxOk(block, root, confPath);
+    }
+  });
+
+  it.skipIf(!isModernHttp2)("modern http2: panel and mgmt CDN vhosts pass nginx -t", async () => {
+    const panel = renderPanelNginxVhost({
+      panelHost: "panel.example.test",
+      panelPort: 2053,
+      appPort: 3000,
+      webBasePathSlug: "",
+      sslCertPath: "__CERT__",
+      sslKeyPath: "__KEY__",
+      listenSslStyle: "modern_http2_directive",
+    });
+    const mgmt = renderMgmtCdnDedicatedNginxVhost({
+      serverName: "panel.example.test",
+      sslCertPath: "__CERT__",
+      sslKeyPath: "__KEY__",
+      includeMgmtTunnelSnippet: true,
+      listenSslStyle: "modern_http2_directive",
+    });
+    const { root, confPath } = await setupConfRoot(`${panel}\n${mgmt}`);
+    roots.push(root);
+    nginxSyntaxOk(panel, root, confPath);
+  });
+});

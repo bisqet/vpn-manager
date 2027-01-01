@@ -54,6 +54,20 @@ describe("panelNginx", () => {
     expect(vhost).not.toContain("proxy_next_upstream");
   });
 
+  test("renderSubscriptionNginxVhost modern http2 emits a single http2 on directive", () => {
+    const vhost = renderSubscriptionNginxVhost({
+      subHost: "sub.example.test",
+      appPort: 3000,
+      sslCertPath: "/etc/letsencrypt/live/sub.example.test/fullchain.pem",
+      sslKeyPath: "/etc/letsencrypt/live/sub.example.test/privkey.pem",
+      subscriptionBaseUrl: "https://sub.example.test",
+      listenSslStyle: "modern_http2_directive",
+    });
+    expect((vhost.match(/http2 on;/g) ?? []).length).toBe(1);
+    expect(vhost).toContain("listen 443 ssl;");
+    expect(vhost).toContain("listen 8443 ssl;");
+  });
+
   test("renderSubscriptionNginxVhost with fallback adds backup upstream", () => {
     const vhost = renderSubscriptionNginxVhost({
       subHost: "sub.example.test",

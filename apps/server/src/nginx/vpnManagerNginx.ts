@@ -63,6 +63,7 @@ export function shouldSkipNginxDiscoveryBasename(basename: string): boolean {
   if (basename.endsWith(".swp")) return true;
   if (basename.includes(".dpkg-")) return true;
   if (basename.includes(".vpn-manager-")) return true;
+  if (basename.endsWith(".tmp")) return true;
   return false;
 }
 
@@ -128,8 +129,7 @@ export function renderNginxSslListenBlock(args: {
 export function renderMigrateStaleVpnManagerNginxBackupsScript(): string {
   return `
 install -d -m 700 ${shellQuote(VPN_MANAGER_NGINX_BACKUP_ROOT)}
-_MIGRATE_STALE_DIR=$(mktemp -d ${shellQuote(`${VPN_MANAGER_NGINX_BACKUP_ROOT}/stale-migrate.XXXXXX`)})
-chmod 700 "$_MIGRATE_STALE_DIR"
+_MIGRATE_STALE_DIR=""
 shopt -s nullglob
 for _inc_dir in /etc/nginx/sites-enabled /etc/nginx/conf.d; do
   [ -d "$_inc_dir" ] || continue
@@ -143,6 +143,10 @@ for _inc_dir in /etc/nginx/sites-enabled /etc/nginx/conf.d; do
       *.vpn-manager*) ;;
       *) continue ;;
     esac
+    if [ -z "$_MIGRATE_STALE_DIR" ]; then
+      _MIGRATE_STALE_DIR=$(mktemp -d ${shellQuote(`${VPN_MANAGER_NGINX_BACKUP_ROOT}/stale-migrate.XXXXXX`)})
+      chmod 700 "$_MIGRATE_STALE_DIR"
+    fi
     _dest="$_MIGRATE_STALE_DIR/\${_base}.$(date +%s).$$"
     if mv "$_stale" "$_dest" 2>/dev/null; then
       echo "vpn-manager: moved stale nginx backup out of include dir: $_stale -> $_dest" >&2
@@ -166,7 +170,7 @@ _seen_realpaths=""
 should_skip_nginx_name() {
   local n="$1"
   case "$n" in
-    *~|*.swp) return 0 ;;
+    *~|*.swp|*.tmp) return 0 ;;
   esac
   case "$n" in
     *.bak*) return 0 ;;
@@ -207,10 +211,13 @@ export function renderVpnManagerNginxTransactionalApplyScript(args: {
       const heredocTag = `VPN_MANAGER_NGINX_CMP_${i}`;
       return `_VPNMGR_PATH_${i}=${pathQ}
 _VPNMGR_BAK_OK_${i}=0
-_VPNMGR_WROTE_${i}=0
+_VPNMGR_WROTE_CONTENT_${i}=0
+_VPNMGR_MODE_TOUCH_${i}=0
+_VPNMGR_INFLIGHT_${i}=0
 _VPNMGR_TARGET_${i}=""
 _VPNMGR_HAD_${i}=0
-_VPNMGR_SKIP_${i}=0
+_VPNMGR_SKIP_FILE_${i}=0
+_VPNMGR_CONTENT_SAME_${i}=0
 _VPNMGR_NEW_${i}=$(cat <<'${heredocTag}'
 ${w.content}
 ${heredocTag}
@@ -218,19 +225,30 @@ ${heredocTag}
     })
     .join("\n");
 
-  const resolveAndMaybeSkip = writeEntries
+  const planFiles = writeEntries
     .map((w, i) => {
       const pathQ = shellQuote(w.path);
+      const modeCheck = normalize
+        ? `if vpnmgr_file_needs_mode_norm "$_VPNMGR_TARGET_${i}"; then _VPNMGR_DO_MODE_${i}=1; fi`
+        : "";
       return `_VPNMGR_TARGET_${i}=$(vpnmgr_resolve_write_target ${pathQ})
+_VPNMGR_DO_CONTENT_${i}=0
+_VPNMGR_DO_MODE_${i}=0
 if [ -f "$_VPNMGR_TARGET_${i}" ]; then
   _VPNMGR_HAD_${i}=1
   if [ "$(cat "$_VPNMGR_TARGET_${i}")" = "$_VPNMGR_NEW_${i}" ]; then
-    _VPNMGR_SKIP_${i}=1
+    _VPNMGR_CONTENT_SAME_${i}=1
+  else
+    _VPNMGR_DO_CONTENT_${i}=1
   fi
+  ${modeCheck}
 else
-  if [ -z "$_VPNMGR_NEW_${i}" ]; then
-    _VPNMGR_SKIP_${i}=1
+  if [ -n "$_VPNMGR_NEW_${i}" ]; then
+    _VPNMGR_DO_CONTENT_${i}=1
   fi
+fi
+if [ "$_VPNMGR_DO_CONTENT_${i}" = 0 ] && [ "$_VPNMGR_DO_MODE_${i}" = 0 ]; then
+  _VPNMGR_SKIP_FILE_${i}=1
 fi`;
     })
     .join("\n");
@@ -238,12 +256,13 @@ fi`;
   const backupBlocks = writeEntries
     .map((w, i) => {
       const encoded = encodeNginxBackupBasename(w.path);
-      return `if [ "$_VPNMGR_SKIP_${i}" = 1 ]; then
+      return `if [ "$_VPNMGR_SKIP_FILE_${i}" = 1 ]; then
   :
 else
   if [ -f "$_VPNMGR_TARGET_${i}" ] || [ -L "$_VPNMGR_TARGET_${i}" ]; then
     if ! cp -a "$_VPNMGR_TARGET_${i}" "$_VPNMGR_BACKUP_DIR/${encoded}"; then
-      echo "vpn-manager: backup failed for $_VPNMGR_TARGET_${i}" >&2
+      echo "vpn-manager: backup failed for $_VPNMGR_TARGET_${i}; no nginx files were modified" >&2
+      _VPNMGR_BACKUP_ABORT=1
       exit 3
     fi
   else
@@ -261,14 +280,26 @@ fi`;
         ? `chown root:root "$_VPNMGR_TARGET_${i}" 2>/dev/null || true
 chmod 0644 "$_VPNMGR_TARGET_${i}"`
         : "";
-      return `if [ "$_VPNMGR_SKIP_${i}" = 1 ]; then
-  :
-else
-  cat > "$_VPNMGR_TARGET_${i}" <<'${heredocTag}'
+      const contentWrite = `_VPNMGR_INFLIGHT_${i}=1
+_tmp_${i}=$(mktemp "$(dirname "$_VPNMGR_TARGET_${i}")/.vpnmgr-ngx.XXXXXX")
+cat > "$_tmp_${i}" <<'${heredocTag}'
 ${w.content}
 ${heredocTag}
+mv -f "$_tmp_${i}" "$_VPNMGR_TARGET_${i}"
 ${chmodLine}
-  _VPNMGR_WROTE_${i}=1
+_VPNMGR_INFLIGHT_${i}=0
+_VPNMGR_WROTE_CONTENT_${i}=1`;
+      const modeOnly = normalize
+        ? `chown root:root "$_VPNMGR_TARGET_${i}" 2>/dev/null || true
+chmod 0644 "$_VPNMGR_TARGET_${i}"
+_VPNMGR_MODE_TOUCH_${i}=1`
+        : "";
+      return `if [ "$_VPNMGR_SKIP_FILE_${i}" = 1 ]; then
+  :
+elif [ "$_VPNMGR_DO_CONTENT_${i}" = 1 ]; then
+${contentWrite}
+elif [ "$_VPNMGR_DO_MODE_${i}" = 1 ]; then
+${modeOnly}
 fi`;
     })
     .join("\n");
@@ -276,7 +307,8 @@ fi`;
   const restoreBlocks = writeEntries
     .map((w, i) => {
       const encoded = encodeNginxBackupBasename(w.path);
-      return `if [ "$_VPNMGR_BAK_OK_${i}" = 1 ] && [ "$_VPNMGR_WROTE_${i}" = 1 ]; then
+      return `if [ "$_VPNMGR_BAK_OK_${i}" = 1 ]; then
+  if [ "$_VPNMGR_WROTE_CONTENT_${i}" = 1 ] || [ "$_VPNMGR_MODE_TOUCH_${i}" = 1 ] || [ "$_VPNMGR_INFLIGHT_${i}" = 1 ]; then
   if [ -f "$_VPNMGR_BACKUP_DIR/${encoded}.missing" ]; then
     rm -f "$_VPNMGR_TARGET_${i}"
   elif [ -e "$_VPNMGR_BACKUP_DIR/${encoded}" ]; then
@@ -286,12 +318,17 @@ fi`;
       chmod --reference="$_VPNMGR_BACKUP_DIR/${encoded}" "$_VPNMGR_TARGET_${i}" 2>/dev/null || true
     fi
   fi
+  fi
 fi`;
     })
     .join("\n");
 
   const changeDetect = writeEntries
-    .map((_, i) => `[ "$_VPNMGR_SKIP_${i}" = 0 ] && _VPNMGR_ANY_CHANGE=1`)
+    .map(
+      (_, i) =>
+        `[ "$_VPNMGR_DO_CONTENT_${i}" = 1 ] && _VPNMGR_ANY_CONTENT_CHANGE=1
+[ "$_VPNMGR_DO_MODE_${i}" = 1 ] && _VPNMGR_ANY_MODE_CHANGE=1`,
+    )
     .join("\n");
 
   return `set -euo pipefail
@@ -321,7 +358,38 @@ vpnmgr_resolve_write_target() {
     printf '%s' "$p"
   fi
 }
+vpnmgr_file_needs_mode_norm() {
+  [ -f "$1" ] || return 1
+  local p o
+  p=$(stat -c '%a' "$1" 2>/dev/null || echo 0)
+  o=$(stat -c '%u:%g' "$1" 2>/dev/null || echo x)
+  [ "$p" = "644" ] && [ "$o" = "0:0" ] && return 1
+  return 0
+}
+vpnmgr_do_reload() {
+  if [ "\${VPN_MANAGER_NGINX_TEST_FORCE_RELOAD_FAIL:-}" = "1" ]; then return 1; fi
+  if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet nginx 2>/dev/null; then
+    systemctl reload nginx
+  else
+    vpnmgr_nginx_reload
+  fi
+}
+vpnmgr_prune_apply_backup_dirs() {
+  local d count=0
+  for d in $(ls -1dt ${shellQuote(`${VPN_MANAGER_NGINX_BACKUP_ROOT}/apply.*`)} 2>/dev/null); do
+    count=$((count + 1))
+    [ "$count" -le 5 ] && continue
+    rm -rf "$d"
+  done
+}
+vpnmgr_emit_rollback_status() {
+  if [ "$_VPNMGR_ROLLBACK_EMITTED" = 1 ]; then return 0; fi
+  _VPNMGR_ROLLBACK_EMITTED=1
+  echo "VPN_MANAGER_NGINX_ROLLBACK_DONE=1"
+  echo "VPN_MANAGER_NGINX_RETEST_OK=\$_VPNMGR_RETEST_OK"
+}
 
+install -d -m 755 "$(dirname ${shellQuote(VPN_MANAGER_NGINX_LOCK_PATH)})"
 exec 9>${shellQuote(VPN_MANAGER_NGINX_LOCK_PATH)}
 flock -w 120 9 || { echo "vpn-manager: nginx apply lock timeout" >&2; exit 4; }
 
@@ -329,7 +397,9 @@ ${renderMigrateStaleVpnManagerNginxBackupsScript()}
 
 _VPNMGR_SUCCESS=0
 _VPNMGR_ROLLED_BACK=0
+_VPNMGR_ROLLBACK_EMITTED=0
 _VPNMGR_RETEST_OK=0
+_VPNMGR_BACKUP_ABORT=0
 _VPNMGR_BACKUP_DIR=$(mktemp -d ${shellQuote(`${VPN_MANAGER_NGINX_BACKUP_ROOT}/apply.XXXXXX`)})
 chmod 700 "$_VPNMGR_BACKUP_DIR"
 install -d -m 755 /etc/nginx/snippets /etc/nginx/conf.d /etc/nginx/sites-enabled /etc/nginx/sites-available 2>/dev/null || true
@@ -337,28 +407,42 @@ install -d -m 755 /etc/nginx/snippets /etc/nginx/conf.d /etc/nginx/sites-enabled
 ${perFileSetup}
 
 vpnmgr_rollback() {
-  if [ "$_VPNMGR_SUCCESS" = 1 ]; then return 0; fi
+  if [ "$_VPNMGR_SUCCESS" = 1 ] || [ "$_VPNMGR_BACKUP_ABORT" = 1 ]; then return 0; fi
   if [ "$_VPNMGR_ROLLED_BACK" = 1 ]; then return 0; fi
   _VPNMGR_ROLLED_BACK=1
 ${restoreBlocks}
   vpnmgr_nginx_reload || true
   if vpnmgr_nginx_test 2>/dev/null; then _VPNMGR_RETEST_OK=1; fi
-  echo "VPN_MANAGER_NGINX_ROLLBACK_DONE=1"
-  echo "VPN_MANAGER_NGINX_RETEST_OK=\$_VPNMGR_RETEST_OK"
+  vpnmgr_emit_rollback_status
 }
 
-trap 'vpnmgr_rollback' ERR
-trap 'vpnmgr_rollback' INT TERM
+vpnmgr_on_signal() {
+  vpnmgr_rollback
+  trap - ERR INT TERM EXIT
+  exit 130
+}
 
-${resolveAndMaybeSkip}
+vpnmgr_on_exit() {
+  if [ "$_VPNMGR_SUCCESS" = 1 ]; then
+    rm -rf "$_VPNMGR_BACKUP_DIR"
+  elif [ -n "\${_VPNMGR_BACKUP_DIR:-}" ]; then
+    vpnmgr_prune_apply_backup_dirs
+  fi
+}
 
-_VPNMGR_ANY_CHANGE=0
-${changeDetect || "_VPNMGR_ANY_CHANGE=0"}
+trap 'vpnmgr_rollback; exit 1' ERR
+trap 'vpnmgr_on_signal' INT TERM
+trap 'vpnmgr_on_exit' EXIT
 
-if [ "$_VPNMGR_ANY_CHANGE" != 1 ]; then
-  trap - ERR INT TERM
+${planFiles}
+
+_VPNMGR_ANY_CONTENT_CHANGE=0
+_VPNMGR_ANY_MODE_CHANGE=0
+${changeDetect || ":"}
+
+if [ "$_VPNMGR_ANY_CONTENT_CHANGE" != 1 ] && [ "$_VPNMGR_ANY_MODE_CHANGE" != 1 ]; then
   _VPNMGR_SUCCESS=1
-  rm -rf "$_VPNMGR_BACKUP_DIR"
+  trap - ERR INT TERM EXIT
   echo "VPN_MANAGER_NGINX_NOOP=1"
   exit 0
 fi
@@ -367,41 +451,32 @@ ${backupBlocks}
 
 ${writeBlocks}
 
+if [ "$_VPNMGR_ANY_CONTENT_CHANGE" != 1 ]; then
+  _VPNMGR_SUCCESS=1
+  trap - ERR INT TERM EXIT
+  echo "VPN_MANAGER_NGINX_OK=1"
+  exit 0
+fi
+
 _NGINX_TEST_OUT=$(vpnmgr_nginx_test 2>&1) || {
   echo "$_NGINX_TEST_OUT" >&2
   vpnmgr_rollback
-  trap - ERR INT TERM
-  echo "VPN_MANAGER_NGINX_ROLLBACK_DONE=1"
-  echo "VPN_MANAGER_NGINX_RETEST_OK=\$_VPNMGR_RETEST_OK"
+  trap - ERR INT TERM EXIT
   echo "vpn-manager: nginx -t failed after apply; rolled back" >&2
   exit 1
 }
 
-if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet nginx 2>/dev/null; then
-  if ! systemctl reload nginx 2>/dev/null; then
-    echo "vpn-manager: nginx reload failed; rolling back" >&2
-    vpnmgr_rollback
-    trap - ERR INT TERM
-    vpnmgr_nginx_test 2>&1 || true
-    vpnmgr_nginx_reload || true
-    echo "VPN_MANAGER_NGINX_ROLLBACK_DONE=1"
-    echo "VPN_MANAGER_NGINX_RETEST_OK=\$_VPNMGR_RETEST_OK"
-    exit 1
-  fi
-elif ! vpnmgr_nginx_reload; then
+if ! vpnmgr_do_reload; then
   echo "vpn-manager: nginx reload failed; rolling back" >&2
   vpnmgr_rollback
-  trap - ERR INT TERM
+  trap - ERR INT TERM EXIT
   vpnmgr_nginx_test 2>&1 || true
   vpnmgr_nginx_reload || true
-  echo "VPN_MANAGER_NGINX_ROLLBACK_DONE=1"
-  echo "VPN_MANAGER_NGINX_RETEST_OK=\$_VPNMGR_RETEST_OK"
   exit 1
 fi
 
-trap - ERR INT TERM
 _VPNMGR_SUCCESS=1
-rm -rf "$_VPNMGR_BACKUP_DIR"
+trap - ERR INT TERM EXIT
 echo "VPN_MANAGER_NGINX_OK=1"
 `;
 }
@@ -416,6 +491,17 @@ export function parseNginxApplyScriptOutcome(res: {
   const retestOk = /VPN_MANAGER_NGINX_RETEST_OK=1/.test(merged);
   if (res.code === 0 && /VPN_MANAGER_NGINX_OK=1|VPN_MANAGER_NGINX_NOOP=1/.test(merged)) {
     return { nginxConfigured: true, rolledBack: false, rollbackRetestOk: true };
+  }
+  if (res.code === 3) {
+    const backupErr =
+      res.stderr.trim() ||
+      "nginx backup failed before writing; no nginx files were modified";
+    return {
+      nginxConfigured: false,
+      nginxError: backupErr,
+      rolledBack: false,
+      rollbackRetestOk: true,
+    };
   }
   const errLines = res.stderr.trim() || res.stdout.trim();
   const failedPathMatch = errLines.match(/in\s+(\S+\.conf[^\s:]*)/);
