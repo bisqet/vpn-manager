@@ -117,6 +117,9 @@ function xrayProbeConfig(
     };
     copy.listen = "127.0.0.1";
     copy.port = row.listenPort;
+    if (typeof (copy as { tag?: string }).tag === "string") {
+      (copy as { tag: string }).tag = `${(copy as { tag: string }).tag}-probe-${row.listenPort}`;
+    }
     if (copy.settings) {
       copy.settings.decryption = "none";
     }
