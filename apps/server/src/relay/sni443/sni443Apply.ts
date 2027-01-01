@@ -225,8 +225,11 @@ ${sniRouteChecks}
   const port443Check =
     !input.disableFront
       ? `
-if ! ss -ltnp 2>/dev/null | grep -E '(:|\\\\])443\\\\b' | grep -qi nginx; then
-  verify_fail "port 443 not held by nginx stream after reload (ss -ltnp)"
+if ! ss -ltnp 2>/dev/null | grep -E ':443[[:space:]]' | grep -qi nginx; then
+  verify_fail "port 443 not held by nginx after reload (ss -ltnp)"
+fi
+if ! nginx -T 2>/dev/null | grep -qE 'listen[[:space:]]+443[[:space:];]'; then
+  verify_fail "nginx stream listener on 443 missing after reload (nginx -T)"
 fi
 `
       : "";
