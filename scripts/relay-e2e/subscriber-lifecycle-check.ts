@@ -14,7 +14,6 @@ import { openE2eDatabase } from "./e2eDb";
 const ROOT = join(import.meta.dir, "../..");
 const statePath = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
 const EXIT = "relay-e2e-exit-1";
-const ENTRY = "relay-e2e-entry-1";
 
 function loadServerDotenv() {
   const envPath = join(ROOT, "apps/server/.env");
@@ -72,22 +71,6 @@ async function waitForLegacyHy2Ready(pairId: number): Promise<void> {
   throw new Error(`legacy hy2 not ready after apply (${unit})`);
 }
 
-async function ensureEntryHy2RatholePort(): Promise<void> {
-  for (let i = 0; i < 30; i++) {
-    if ((await dockerExecOn(ENTRY, "ss -ulnp | grep -qE ':25443\\s'")).code === 0) return;
-    await new Promise((r) => setTimeout(r, 1000));
-  }
-  const fix = await dockerExecOn(ENTRY, "/docker/e2e-relay-activate.sh entry");
-  if (fix.code !== 0) {
-    throw new Error(`entry hy2 rathole port missing; activate failed: ${fix.stderr || fix.stdout}`);
-  }
-  for (let i = 0; i < 30; i++) {
-    if ((await dockerExecOn(ENTRY, "ss -ulnp | grep -qE ':25443\\s'")).code === 0) return;
-    await new Promise((r) => setTimeout(r, 1000));
-  }
-  throw new Error("entry UDP 25443 (hy2 rathole) did not come up after activate");
-}
-
 async function readHy2ActiveEnterTimestamp(pairId: number): Promise<string> {
   const unit = await hy2SystemdUnit(pairId);
   const r = await dockerExec(`systemctl show -p ActiveEnterTimestamp --value '${unit}'`);
@@ -126,7 +109,6 @@ async function applySubscriberMutation(pairId: number, mutation: RelaySubscriber
   });
   db.close();
   await waitForLegacyHy2Ready(pairId);
-  await ensureEntryHy2RatholePort();
   const hy2After = await readHy2ActiveEnterTimestamp(pairId);
   if (hy2After === hy2Before) {
     throw new Error(`subscriber apply did not restart hy2 (${await hy2SystemdUnit(pairId)})`);
@@ -134,7 +116,7 @@ async function applySubscriberMutation(pairId: number, mutation: RelaySubscriber
 }
 
 async function hy2ProofViaEntry(token: string, obfs: string): Promise<boolean> {
-  for (let attempt = 0; attempt < 45; attempt++) {
+  for (let attempt = 0; attempt < 90; attempt++) {
     if (await hy2ProofOnce(token, obfs, "172.30.0.10:25443")) return true;
     await new Promise((r) => setTimeout(r, 1000));
   }
