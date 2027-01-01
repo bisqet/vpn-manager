@@ -61,10 +61,17 @@ const hy2Obfs = obfsMatch[1]!;
 const hy2Listeners = sh(`${docker} exec ${entry} ss -lunpH 2>/dev/null || true`);
 assertIncludes(hy2Listeners, `:${hy2Port}`, `entry hy2 UDP listen :${hy2Port}`);
 
-const entryUnits = sh(
-  `${docker} exec ${entry} bash -c 'systemctl list-units --type=service --all "entry-hy2*" --no-pager --no-legend 2>/dev/null || true'`,
-);
-assertIncludes(entryUnits, "entry-hy2", "entry hy2 systemd unit");
+if (process.env.RELAY_E2E_LOCAL_XRAY === "1") {
+  const hy2Proc = sh(
+    `${docker} exec ${entry} bash -c 'pgrep -af "hysteria server" 2>/dev/null | grep -F entry/hy2 || true'`,
+  );
+  assertIncludes(hy2Proc, "entry/hy2", "entry hy2 hysteria process");
+} else {
+  const entryUnits = sh(
+    `${docker} exec ${entry} bash -c 'systemctl list-units --type=service --all "entry-hy2*" --no-pager --no-legend 2>/dev/null || true'`,
+  );
+  assertIncludes(entryUnits, "entry-hy2", "entry hy2 systemd unit");
+}
 
 const entryEtc = sh(
   `${docker} exec ${entry} bash -c 'dirname "$(find /etc/vpn-relay -name backbone-ladder.json 2>/dev/null | head -1)"'`,
@@ -131,21 +138,39 @@ if (proved.length === 0) {
 console.log(`early-terminate-check: use_chain proved for tiers: ${proved.join(", ")}`);
 
 console.log("early-terminate-check: all tiers down must fail closed");
-const backboneUnit = sh(
-  `${docker} exec ${entry} bash -c 'systemctl list-units --type=service --all "vpn-backbone*" --no-pager --no-legend 2>/dev/null | awk "{print \\$1}" | grep -E "vpn-backbone-.*\\.service" | head -1'`,
-);
-if (backboneUnit) {
-  sh(`${docker} exec ${entry} systemctl stop '${backboneUnit}'`);
+if (process.env.RELAY_E2E_LOCAL_XRAY === "1") {
+  const hadBackbone = sh(
+    `${docker} exec ${entry} bash -c 'pgrep -af "xray run -c /etc/vpn-relay/bb-" 2>/dev/null | head -1 || true'`,
+  );
+  if (!hadBackbone.trim()) {
+    throw new Error("early_terminate: no entry tiered backbone xray for fail-closed test");
+  }
+  sh(`${docker} exec ${entry} bash -c 'pkill -f "xray run -c /etc/vpn-relay/bb-" || true'`);
   try {
     sh(
       `${docker} exec ${exitC} env HY2_SERVER='${hy2Server}' HY2_TOKEN='${token}' HY2_OBFS='${hy2Obfs}' bash /docker/hy2-proof-expect-fail.sh`,
     );
     console.log("early-terminate-check: all-tiers-down fail-closed ok");
   } finally {
-    sh(`${docker} exec ${entry} systemctl start '${backboneUnit}' || true`);
+    sh(`${docker} exec ${entry} bash /docker/e2e-relay-activate.sh entry`);
   }
 } else {
-  console.log("early-terminate-check: backbone unit not found; fail-closed covered by unit tests");
+  const backboneUnit = sh(
+    `${docker} exec ${entry} bash -c 'systemctl list-units --type=service --all "vpn-backbone*" --no-pager --no-legend 2>/dev/null | awk "{print \\$1}" | grep -E "vpn-backbone-.*\\.service" | head -1'`,
+  );
+  if (backboneUnit) {
+    sh(`${docker} exec ${entry} systemctl stop '${backboneUnit}'`);
+    try {
+      sh(
+        `${docker} exec ${exitC} env HY2_SERVER='${hy2Server}' HY2_TOKEN='${token}' HY2_OBFS='${hy2Obfs}' bash /docker/hy2-proof-expect-fail.sh`,
+      );
+      console.log("early-terminate-check: all-tiers-down fail-closed ok");
+    } finally {
+      sh(`${docker} exec ${entry} systemctl start '${backboneUnit}' || true`);
+    }
+  } else {
+    console.log("early-terminate-check: backbone unit not found; fail-closed covered by unit tests");
+  }
 }
 
 console.log("early-terminate-check: ok");

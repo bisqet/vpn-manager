@@ -146,10 +146,39 @@ if [ "$ROLE" = exit ]; then
       -out /opt/vpn-manager/test-tuic/tuic.crt \
       -days 1 -subj "/CN=relay-tuic" 2>/dev/null
   fi
-  /usr/local/sbin/vpn-relay-reload-sidecars.sh 2>/dev/null || true
-  start_bg rathole rathole -c "${RELAY_ETC}/rathole-client.toml"
-  if [ -f "${RELAY_ETC}/fast.json" ]; then
-    start_bg sing-box-wg sing-box run -c "${RELAY_ETC}/fast.json"
+  tiered_exit=0
+  for _bb in /etc/vpn-relay/bb-*-exit/backbone.json; do
+    [ -f "$_bb" ] && tiered_exit=1 && break
+  done
+  if [ "$tiered_exit" = "1" ]; then
+    for reload in /usr/local/sbin/vpn-relay-reload-sidecars*.sh; do
+      [ -x "$reload" ] || continue
+      "$reload" 2>/dev/null || true
+    done
+    for cfg in /etc/vpn-relay/bb-*-exit/backbone.json; do
+      [ -f "$cfg" ] || continue
+      dir=$(dirname "$cfg")
+      kill_ "xray run -c ${dir}/backbone.json"
+      if [ -f "${dir}/backbone-active-routing.json" ]; then
+        xray run -c "$cfg" -c "${dir}/backbone-active-routing.json" >>/tmp/exit-xray-backbone.log 2>&1 &
+      else
+        xray run -c "$cfg" >>/tmp/exit-xray-backbone.log 2>&1 &
+      fi
+      echo "started exit backbone xray pid=$! config=${cfg}"
+    done
+    while IFS= read -r gwcfg; do
+      [ -n "$gwcfg" ] || continue
+      [ -f "$gwcfg" ] || continue
+      kill_ "xray run -c ${gwcfg}"
+      xray run -c "$gwcfg" >>/tmp/exit-chain-gw.log 2>&1 &
+      echo "started exit chain-gw xray pid=$! config=${gwcfg}"
+    done < <(find /opt/vpn-manager/sidecars -path '*/chain-gw/config.json' 2>/dev/null || true)
+  else
+    /usr/local/sbin/vpn-relay-reload-sidecars.sh 2>/dev/null || true
+    start_bg rathole rathole -c "${RELAY_ETC}/rathole-client.toml"
+    if [ -f "${RELAY_ETC}/fast.json" ]; then
+      start_bg sing-box-wg sing-box run -c "${RELAY_ETC}/fast.json"
+    fi
   fi
   hysteria server -c /opt/vpn-manager/test-hy2/config.yaml >>/tmp/hy2.log 2>&1 &
   echo "started hy2 pid=$!"
