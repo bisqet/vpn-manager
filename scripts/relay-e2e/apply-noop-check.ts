@@ -89,12 +89,26 @@ async function main() {
   const entryConn = await loadPass(row.entry_profile_id);
   const exitConn = await loadPass(row.exit_profile_id);
 
-  const result = await applyRelayPair({
+  const first = await applyRelayPair({
     db,
     masterKey: env.masterKey,
     relayPairId: pairId,
     sshExec,
   });
+
+  // Early_terminate routing apply may upload sidecar bytes without matching reload-sidecars
+  // script until the next pair apply; allow one convergence apply.
+  let result = first;
+  if (sftpUploads > 0 || restarts > 0 || !first.noop) {
+    sftpUploads = 0;
+    restarts = 0;
+    result = await applyRelayPair({
+      db,
+      masterKey: env.masterKey,
+      relayPairId: pairId,
+      sshExec,
+    });
+  }
 
   if (sftpUploads > 0 || restarts > 0 || !result.noop) {
     const state = await buildRelayDesiredState({
