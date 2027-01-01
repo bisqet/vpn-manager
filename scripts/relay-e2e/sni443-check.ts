@@ -201,6 +201,36 @@ grep -q '${ROUTE_SNI}' /etc/nginx/vpn-manager-sni443/stream.conf
     process.exit(1);
   }
 
+  const disableCleanScript = renderSni443HostApplyScript({
+    streamConf: "",
+    httpsBackendPort: SNI443_DEFAULT_HTTPS_BACKEND_PORT,
+    disableFront: true,
+    websiteSnisForVerify: [],
+    routesForVerify: [],
+    stamp: `${stamp}-off-clean`,
+  });
+  const disableClean = dockerExec(disableCleanScript);
+  if (disableClean.code !== 0) {
+    console.error("sni443-check: byte-identical disable failed", disableClean.stderr || disableClean.stdout);
+    process.exit(1);
+  }
+
+  const restored = dockerExec(`set -euo pipefail
+diff -q /tmp/sni443-pre-enable.sha <(${shaSumScript()})
+! test -d /etc/nginx/vpn-manager-sni443
+! grep -q 'vpn-manager-sni443/stream.conf' /etc/nginx/nginx.conf 2>/dev/null
+`);
+  if (restored.code !== 0) {
+    console.error("sni443-check: byte-identical disable restore failed", restored.stderr || restored.stdout);
+    process.exit(1);
+  }
+
+  const enableAfterDisable = dockerExec(enableScript);
+  if (enableAfterDisable.code !== 0) {
+    console.error("sni443-check: re-enable after clean disable failed", enableAfterDisable.stderr || enableAfterDisable.stdout);
+    process.exit(1);
+  }
+
   const failStamp = `${stamp}-fail`;
   const failScript = renderSni443HostApplyScript({
     streamConf,
@@ -226,36 +256,6 @@ grep -q '${ROUTE_SNI}' /etc/nginx/vpn-manager-sni443/stream.conf
 `);
   if (rollbackOk.code !== 0) {
     console.error("sni443-check: rollback after failed verify incomplete", rollbackOk.stderr || rollbackOk.stdout);
-    process.exit(1);
-  }
-
-  const reEnable = dockerExec(enableScript);
-  if (reEnable.code !== 0) {
-    console.error("sni443-check: re-enable after rollback failed", reEnable.stderr || reEnable.stdout);
-    process.exit(1);
-  }
-
-  const disableCleanScript = renderSni443HostApplyScript({
-    streamConf: "",
-    httpsBackendPort: SNI443_DEFAULT_HTTPS_BACKEND_PORT,
-    disableFront: true,
-    websiteSnisForVerify: [],
-    routesForVerify: [],
-    stamp: `${stamp}-off-clean`,
-  });
-  const disableClean = dockerExec(disableCleanScript);
-  if (disableClean.code !== 0) {
-    console.error("sni443-check: byte-identical disable failed", disableClean.stderr || disableClean.stdout);
-    process.exit(1);
-  }
-
-  const restored = dockerExec(`set -euo pipefail
-diff -q /tmp/sni443-pre-enable.sha <(${shaSumScript()})
-! test -d /etc/nginx/vpn-manager-sni443
-! grep -q 'vpn-manager-sni443/stream.conf' /etc/nginx/nginx.conf 2>/dev/null
-`);
-  if (restored.code !== 0) {
-    console.error("sni443-check: byte-identical disable restore failed", restored.stderr || restored.stdout);
     process.exit(1);
   }
 
