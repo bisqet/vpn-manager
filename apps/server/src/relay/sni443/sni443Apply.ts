@@ -180,7 +180,7 @@ if [ -z "$stream_mod" ]; then
     if [ -f "$p" ]; then stream_mod="$p"; break; fi
   done
 fi
-if [ -n "$stream_mod" ] && ! grep -Fq "$stream_mod" /etc/nginx/nginx.conf 2>/dev/null; then
+if [ -n "$stream_mod" ] && ! grep -rq stream /etc/nginx/modules-enabled 2>/dev/null && ! grep -Fq "$stream_mod" /etc/nginx/nginx.conf 2>/dev/null; then
   sed -i "1iload_module $stream_mod;" /etc/nginx/nginx.conf
 fi
 if ! grep -q ${q(includeMarker)} /etc/nginx/nginx.conf; then
@@ -195,10 +195,10 @@ ${input.streamConf}
 VPN_MANAGER_SNI443_STREAM_EOF
   mv -f "$tmp" "$STREAM_CONF"
 fi
-if ! nginx -t >/dev/null 2>&1; then
+if ! nginx -t 2> /tmp/vpn-manager-sni443-nginx-t.err; then
   restore_backup
   trap - ERR
-  nginx -t 2>&1 || true
+  cat /tmp/vpn-manager-sni443-nginx-t.err >&2 || true
   echo "nginx -t failed during sni443 reconcile" >&2
   exit 1
 fi
