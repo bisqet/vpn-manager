@@ -1345,10 +1345,11 @@ ${restoreExitSidecarStampsShell}`),
 if [ ! -f /docker/e2e-mode ]; then exit 0; fi
 /docker/e2e-relay-activate.sh entry
 for _ in $(seq 1 45); do
-  ss -ulnp 2>/dev/null | grep -qE ':25443\\s' && break
+  pgrep -x rathole >/dev/null && ss -tlnp 2>/dev/null | grep -qE ':24680\\s' && break
   sleep 1
 done
-ss -ulnp 2>/dev/null | grep -qE ':25443\\s'
+pgrep -x rathole >/dev/null
+ss -tlnp 2>/dev/null | grep -qE ':24680\\s'
 `),
         timeoutMs: 120_000,
       });
@@ -1378,6 +1379,32 @@ ss -ulnp 2>/dev/null | grep -qE ':443\\s'
 `),
         timeoutMs: 120_000,
       });
+      if (exitRefresh.code === 0) {
+        const entryTunnel = await execSshWithMgmtTunnelFallback(opts.sshExec, entryTarget, {
+          remoteScript: wrapPhaseScriptWithErrTrap(`set -euo pipefail
+if [ ! -f /docker/e2e-mode ]; then exit 0; fi
+for _ in $(seq 1 45); do
+  ss -ulnp 2>/dev/null | grep -qE ':25443\\s' && exit 0
+  sleep 1
+done
+ss -ulnp 2>/dev/null | grep -qE ':25443\\s'
+`),
+          timeoutMs: 120_000,
+        });
+        if (entryTunnel.code !== 0) {
+          throw new Error(
+            formatRelayApplyPhaseError({
+              side: "entry",
+              profileLabel: entryProfileLabel,
+              phaseTitle: "Wait for entry hy2 UDP tunnel after subscriber sidecar reload",
+              stdout: entryTunnel.stdout,
+              stderr: entryTunnel.stderr,
+              exitCode: entryTunnel.code,
+              redaction: applyErrorRedaction(),
+            }),
+          );
+        }
+      }
       if (exitRefresh.code !== 0) {
         throw new Error(
           formatRelayApplyPhaseError({
