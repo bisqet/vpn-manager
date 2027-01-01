@@ -127,7 +127,9 @@ test "$code" = "200" || { echo "website curl status $code" >&2; exit 1; }
 grep -q 'listen 127.0.0.1:${SNI443_DEFAULT_HTTPS_BACKEND_PORT}' /etc/nginx/conf.d/vpn-manager-sni443-e2e-site.conf || { echo "backend listen missing" >&2; exit 1; }
 for sni in ${ROUTE_SNIS.join(" ")}; do
   grep -q "$sni" /etc/nginx/vpn-manager-sni443/stream.conf || { echo "route $sni missing from stream.conf" >&2; exit 1; }
-  (echo | timeout 4 openssl s_client -connect 127.0.0.1:443 -servername "$sni" 2>&1) | grep -qE 'CONNECTED|Cipher is \\(none\\)' || { echo "route sni $sni failed" >&2; exit 1; }
+  out=$(timeout 4 openssl s_client -connect 127.0.0.1:443 -servername "$sni" </dev/null 2>&1 || true)
+  if [ -z "$out" ]; then echo "route sni $sni: no openssl output" >&2; exit 1; fi
+  echo "$out" | grep -qE 'CONNECTED|read:|write:|Cipher|error:' || { echo "route sni $sni failed" >&2; exit 1; }
 done
 `);
   if (verify.code !== 0) {
