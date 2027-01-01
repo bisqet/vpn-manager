@@ -138,12 +138,26 @@ server {
 }
 EOF
 # TLS-only vision backend (no HTTP) — route verify must use stream log + TLS, not curl.
-openssl s_server -accept ${ROUTE_PORT} -cert /tmp/sni443-e2e-tls/route-vision-cert.pem \\
+if [ -f /tmp/sni443-e2e-vision-s_server.pid ]; then
+  kill "$(cat /tmp/sni443-e2e-vision-s_server.pid)" 2>/dev/null || true
+fi
+openssl s_server -accept 127.0.0.1:${ROUTE_PORT} -cert /tmp/sni443-e2e-tls/route-vision-cert.pem \\
   -key /tmp/sni443-e2e-tls/route-vision-key.pem -quiet -nocache -no_cache \\
   >/tmp/sni443-e2e-vision-s_server.log 2>&1 &
 echo $! > /tmp/sni443-e2e-vision-s_server.pid
-sleep 0.5
-ss -ltn | grep -q ':${ROUTE_PORT} ' || { echo 'vision s_server not listening' >&2; exit 1; }
+_sni443_s_server_ok=0
+for _try in 1 2 3 4 5 6 7 8 9 10; do
+  if ss -ltn | grep -qE ':${ROUTE_PORT}[[:space:]]'; then
+    _sni443_s_server_ok=1
+    break
+  fi
+  sleep 0.2
+done
+if [ "$_sni443_s_server_ok" != "1" ]; then
+  echo 'vision s_server not listening' >&2
+  cat /tmp/sni443-e2e-vision-s_server.log >&2 || true
+  exit 1
+fi
 nginx -t
 if pgrep -x nginx >/dev/null 2>&1; then
   nginx -s reload
