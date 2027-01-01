@@ -5,6 +5,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
+import { allocatePortsForPair } from "../../apps/server/src/relay/portAllocator";
+import { relayPairConfigSchema } from "../../apps/server/src/relay/types";
 import { loadEnv } from "../../apps/server/src/env";
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
 import { openE2eDatabase } from "./e2eDb";
@@ -55,6 +57,28 @@ async function main() {
   if (!entryHopRp) {
     console.log("enable-harness-early-terminate: no entry routing profile; skip");
     return;
+  }
+
+  const pairMeta = db
+    .query<{ config_json: string; entry_profile_id: number; exit_profile_id: number }, [number]>(
+      "SELECT config_json, entry_profile_id, exit_profile_id FROM relay_pairs WHERE id = ?",
+    )
+    .get(state.pairId);
+  if (!pairMeta) throw new Error(`harness pair ${state.pairId} missing`);
+  let pairConfig = relayPairConfigSchema.parse(JSON.parse(pairMeta.config_json));
+  if (!pairConfig.allocatedPorts) {
+    console.log("enable-harness-early-terminate: allocating isolated ports for entry terminators");
+    const allocatedPorts = allocatePortsForPair(db, {
+      pairId: state.pairId,
+      entryProfileId: pairMeta.entry_profile_id,
+      exitProfileId: pairMeta.exit_profile_id,
+      shareBackbone: pairConfig.shareBackbone !== false,
+    });
+    pairConfig = relayPairConfigSchema.parse({ ...pairConfig, allocatedPorts });
+    db.query("UPDATE relay_pairs SET config_json = ? WHERE id = ?").run(
+      JSON.stringify(pairConfig),
+      state.pairId,
+    );
   }
 
   console.log(`enable-harness-early-terminate: profile ${entryHopRp.id} on pair ${state.pairId}`);
