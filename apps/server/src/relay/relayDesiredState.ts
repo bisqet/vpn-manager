@@ -349,6 +349,18 @@ export async function buildRelayDesiredState(opts: {
   secrets = rendered.secrets;
   if (e2eXrayJson) exitDesired[e2eXrayPath] = e2eXrayJson;
 
+  if (!isolatedPair && !skipExitSubsPipeline) {
+    const missingOnHost = Object.keys(exitDesired).filter((p) => exitActual[p] === undefined);
+    if (missingOnHost.length > 0) {
+      Object.assign(
+        exitActual,
+        await fetchRemoteFiles(opts.sshExec, opts.exitConn, missingOnHost, 120_000, {
+          sshTarget: opts.exitTarget,
+        }),
+      );
+    }
+  }
+
   if (opts.subscriberApply && !isolatedPair) {
     const sidecarPaths = (opts.config.adoption?.sidecarAdoptions ?? [])
       .map((a) => a.hostConfigPath)
@@ -374,6 +386,10 @@ export async function buildRelayDesiredState(opts: {
     secrets = adopted.secrets;
     Object.assign(entryDesired, adopted.entry);
     Object.assign(exitDesired, adopted.exit);
+  } else if (!isolatedPair) {
+    for (const p of Object.keys(exitDesired)) {
+      if (p.startsWith("/root/vpn-subs/users/")) delete exitDesired[p];
+    }
   }
 
   return {

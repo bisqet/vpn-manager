@@ -354,11 +354,9 @@ describe("legacy conversion", () => {
     const allPreviewLinks = preview.subscriptionLinks.flatMap((s) => s.links);
     expect(allPreviewLinks.length).toBeGreaterThan(0);
     for (const link of allPreviewLinks) {
-      for (const lp of LEGACY_CLIENT_PORTS) {
-        expect(link).not.toContain(`:${lp}`);
-      }
       for (const port of numericPortsInShareLink(link)) {
         expect(allowedPorts.has(port)).toBe(true);
+        expect(LEGACY_CLIENT_PORTS.includes(port)).toBe(false);
       }
     }
     expect(allPreviewLinks.some((l) => l.includes(`:${preview.allocatedPorts.entry.hy2?.port}`))).toBe(true);
