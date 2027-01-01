@@ -91,6 +91,31 @@ export async function buildRelayRenderedDesiredFiles(opts: {
   );
   const subsRows = listRelaySubscribers(opts.db, opts.relayPairId);
   const sidecarSubs = subsRows.map((s) => ({ token: s.token, disabled: s.disabled === 1 }));
+  let exitSubsRemotePaths: string[] | undefined;
+  let e2eXrayJson: string | undefined;
+  if (dockerE2e) {
+    const onHost = opts.onHostFiles?.[e2eXrayPath];
+    const forceAdoptedE2eXray = process.env.RELAY_E2E_ADOPTED_FORCE_XRAY === "1";
+    const shouldProvisionE2eXray =
+      subsRows.length > 0 &&
+      (forceAdoptedE2eXray || (!skipExitSubsPipeline && !onHost?.trim()));
+    if (shouldProvisionE2eXray) {
+      const subs = subsRows.map((s) => ({
+        token: s.token,
+        displayName: s.display_name,
+        disabled: s.disabled === 1,
+      }));
+      const local = await provisionRelayExitLocalPanel({
+        config: opts.config,
+        secrets,
+        subscribers: subs,
+      });
+      secrets = local.secrets;
+      e2eXrayJson = local.xrayJson;
+    } else if (onHost !== undefined && onHost.length > 0) {
+      e2eXrayJson = onHost;
+    }
+  }
   let entryDesired = {
     ...renderEntryRelayFiles(
       opts.config,
@@ -112,32 +137,7 @@ export async function buildRelayRenderedDesiredFiles(opts: {
       effectiveBackboneMode,
     ).files,
   };
-  let exitSubsRemotePaths: string[] | undefined;
-  if (dockerE2e) {
-    const onHost = opts.onHostFiles?.[e2eXrayPath];
-    const forceAdoptedE2eXray = process.env.RELAY_E2E_ADOPTED_FORCE_XRAY === "1";
-    const shouldProvisionE2eXray =
-      subsRows.length > 0 &&
-      (forceAdoptedE2eXray || (!skipExitSubsPipeline && !onHost?.trim()));
-    let e2eXrayJson: string | undefined;
-    if (shouldProvisionE2eXray) {
-      const subs = subsRows.map((s) => ({
-        token: s.token,
-        displayName: s.display_name,
-        disabled: s.disabled === 1,
-      }));
-      const local = await provisionRelayExitLocalPanel({
-        config: opts.config,
-        secrets,
-        subscribers: subs,
-      });
-      secrets = local.secrets;
-      e2eXrayJson = local.xrayJson;
-    } else if (onHost !== undefined && onHost.length > 0) {
-      e2eXrayJson = onHost;
-    }
-    if (e2eXrayJson) exitDesired[e2eXrayPath] = e2eXrayJson;
-  }
+  if (e2eXrayJson) exitDesired[e2eXrayPath] = e2eXrayJson;
   if (isolatedPair) {
     if (subsRows.length > 0) {
       await buildExitSubsSftpFiles({
