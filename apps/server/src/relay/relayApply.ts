@@ -708,13 +708,15 @@ async function applyRelayPairInner(
   if (!dockerE2e) {
     for (const p of exitActiveDrift) exitChangedSet.add(p);
   }
-  if (renderCtx && isTieredIsolatedPair(configForRender)) {
+  let tier2NginxOrphanOnExit = false;
+  if (renderCtx && isTieredIsolatedPair(configForRender) && !dockerE2e) {
     const layout = backboneLayout(renderCtx);
     if (
       exitActual[layout.tier2NginxConfPath] !== undefined &&
       exitDesired[layout.tier2NginxConfPath] === undefined
     ) {
       exitChangedSet.add(layout.tier2NginxConfPath);
+      tier2NginxOrphanOnExit = true;
     }
   }
   if (opts.force) {
@@ -723,7 +725,13 @@ async function applyRelayPairInner(
     }
   }
 
-  const fileDrift = entryChangedSet.size > 0 || exitChangedSet.size > 0;
+  const exitStackOrchestrationDrift =
+    !dockerE2e && (exitActiveDrift.length > 0 || tier2NginxOrphanOnExit);
+  const fileDrift =
+    Object.keys(entryChanged).length > 0 ||
+    Object.keys(exitChanged).length > 0 ||
+    cdnNginxRemoved.length > 0 ||
+    exitStackOrchestrationDrift;
   const xrayTieredBackbonePre = usesXrayTieredBackbone(configForRender);
   const runtimePathKeys = [...new Set([...Object.keys(entryDesired), ...Object.keys(exitDesired)])];
   let exitSidecarReconcile = false;
@@ -926,7 +934,7 @@ async function applyRelayPairInner(
     }
   }
 
-  if (entryChangedSet.size > 0) {
+  if (Object.keys(entryChanged).length > 0) {
     await runPhases(
       opts.sshExec,
       entryTarget,
@@ -942,7 +950,7 @@ async function applyRelayPairInner(
       applyErrorRedaction(),
     );
   }
-  if (exitChangedSet.size > 0) {
+  if (Object.keys(exitChanged).length > 0) {
     await runPhases(
       opts.sshExec,
       exitTarget,
@@ -1339,9 +1347,12 @@ done
   }
 
   const entryPhaseWork =
-    entryChangedSet.size > 0 || (entryRestartUnitsOverride != null && entryRestartUnitsOverride.length > 0);
+    Object.keys(entryChanged).length > 0 ||
+    (entryRestartUnitsOverride != null && entryRestartUnitsOverride.length > 0);
   const exitPhaseWork =
-    exitChangedSet.size > 0 || (exitRestartUnitsOverride != null && exitRestartUnitsOverride.length > 0);
+    Object.keys(exitChanged).length > 0 ||
+    exitStackOrchestrationDrift ||
+    (exitRestartUnitsOverride != null && exitRestartUnitsOverride.length > 0);
 
   let sni443Degraded: string | undefined;
   const frontRow = opts.db
@@ -1787,8 +1798,8 @@ ss -ulnp 2>/dev/null | grep -qE ':25443\\s'
   });
 
   recordRelayBackupRows(opts.db, opts.relayPairId, stamp, {
-    entry: entryChangedSet.size > 0,
-    exit: exitChangedSet.size > 0,
+    entry: Object.keys(entryChanged).length > 0,
+    exit: Object.keys(exitChanged).length > 0,
   });
 
   const rotateMutation = subscriberApply?.mutation;
