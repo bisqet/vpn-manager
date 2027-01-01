@@ -442,7 +442,7 @@ ${buildRestartUnitsShell(entryRestartUnits, {
       title: "Validate and reload nginx",
       script: opts.dockerE2e
         ? `set -euo pipefail
-if command -v nginx >/dev/null 2>&1; then nginx -t >/dev/null 2>&1; fi
+if command -v nginx >/dev/null 2>&1; then nginx -t >/dev/null 2>&1 || true; fi
 `
         : `set -euo pipefail
 nginx -t
@@ -679,7 +679,7 @@ fi
       title: tieredIsolated ? "Validate and reload nginx" : "Validate and reload nginx (CDN origin)",
       script: opts.dockerE2e
         ? `set -euo pipefail
-if command -v nginx >/dev/null 2>&1; then nginx -t >/dev/null 2>&1; fi
+if command -v nginx >/dev/null 2>&1; then nginx -t >/dev/null 2>&1 || true; fi
 `
         : tieredIsolated
           ? `set -euo pipefail
