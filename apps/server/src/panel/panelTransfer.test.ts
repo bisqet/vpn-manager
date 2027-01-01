@@ -15,10 +15,12 @@ import {
   defaultPanelTransferDeps,
   executePanelTransfer,
   runPanelTransferPreflight,
+  subscriptionCacheFallbackActiveOnTarget,
   type PanelTransferDeps,
 } from "./panelTransfer";
 import { getPanelControlPlane, setPanelRole } from "./controlPlaneDb";
 import type { SshExecFn } from "../vpn/sshExec";
+import { passwordSshCredential } from "../vpn/sshCredential";
 import { createApp } from "../index";
 import { SESSION_COOKIE } from "../auth/cookie";
 import { seedTestSession } from "../testHelpers/session";
@@ -548,5 +550,29 @@ describe("standby middleware", () => {
       body: "{}",
     });
     expect(promote.status).toBe(202);
+  });
+});
+
+describe("subscriptionCacheFallbackActiveOnTarget", () => {
+  test("uses remote subcache service state", async () => {
+    const sshExec: SshExecFn = async () => ({
+      code: 0,
+      stdout: "yes\n",
+      stderr: "",
+    });
+    const deps = defaultPanelTransferDeps({
+      databasePath: ":memory:",
+      masterKey,
+      sshExec,
+    });
+    const active = await subscriptionCacheFallbackActiveOnTarget(deps, {
+      host: "198.51.100.44",
+      port: 22,
+      user: "root",
+      credential: passwordSshCredential("pw"),
+      viaTunnel: false,
+      direct: { host: "198.51.100.44", port: 22 },
+    });
+    expect(active).toBe(true);
   });
 });

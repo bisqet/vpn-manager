@@ -1,6 +1,7 @@
 import { chmodSync, readdirSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { panelPublicHealthCheckPath } from "./panelNginx";
+import { renderStandbySubscriptionCacheResetShell } from "../subscriptions/subscriptionCache";
 
 /** Filenames must match `vpn-manager.sqlite.pre-swap-<digits>` exactly (no extra suffix). */
 export const PRE_SWAP_BACKUP_BASENAME_RE = /^vpn-manager\.sqlite\.pre-swap-(\d+)$/;
@@ -150,6 +151,8 @@ fi
 mv -f "$INCOMING" "$DB"
 chmod 600 "$DB"
 rm -f "$INCOMING" || true
+
+${renderStandbySubscriptionCacheResetShell()}
 
 systemctl daemon-reload 2>/dev/null || true
 systemctl enable vpn-manager.service 2>/dev/null || true

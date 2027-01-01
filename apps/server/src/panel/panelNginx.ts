@@ -137,6 +137,10 @@ ${proxyBlock}
 export type SubscriptionNginxVhostInput = {
   subHost: string;
   appPort: number;
+  /** When true, nginx uses the subcache loopback server as backup upstream (only if installed). */
+  subscriptionCacheFallbackEnabled?: boolean;
+  /** Static subscription cache (vpn-manager-subcache) loopback port; nginx uses it as backup upstream. */
+  subscriptionCachePort?: number;
   sslCertPath: string;
   sslKeyPath: string;
   subscriptionBaseUrl: string;
@@ -159,7 +163,24 @@ export function renderSubscriptionNginxVhost(input: SubscriptionNginxVhostInput)
   const mgmtInclude = input.includeMgmtTunnelSnippet
     ? `    ${MGMT_TUNNEL_NGINX_BEGIN}\n${buildMgmtTunnelNginxIncludeLines()}\n    ${MGMT_TUNNEL_NGINX_END}\n`
     : "";
+  const cachePort = input.subscriptionCachePort ?? 3010;
+  const upstreamBlock = input.subscriptionCacheFallbackEnabled
+    ? `upstream vpn_manager_sub_backend {
+  server 127.0.0.1:${input.appPort};
+  server 127.0.0.1:${cachePort} backup;
+}
+`
+    : "";
+  const proxyTarget = input.subscriptionCacheFallbackEnabled
+    ? "http://vpn_manager_sub_backend/sub/"
+    : `http://127.0.0.1:${input.appPort}/sub/`;
+  const nextUpstream = input.subscriptionCacheFallbackEnabled
+    ? `    proxy_next_upstream error timeout http_502 http_503 http_504;
+    proxy_connect_timeout 2s;
+`
+    : "";
   return `# vpn-manager subscription (generated)
+${upstreamBlock}
 server {
 ${listenLines}
   server_name ${input.subHost};
@@ -174,8 +195,8 @@ ${listenLines}
   }
 
   location ^~ /sub/ {
-    proxy_pass http://127.0.0.1:${input.appPort}/sub/;
-${proxyCommon}
+    proxy_pass ${proxyTarget};
+${nextUpstream}${proxyCommon}
   }
 ${mgmtInclude}
 }

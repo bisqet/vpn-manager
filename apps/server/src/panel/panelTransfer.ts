@@ -62,6 +62,19 @@ import {
   getPersistedPrimaryPublicPanelUrl,
   setPrimaryPublicPanelUrl,
 } from "./panelPublicUrl";
+/** True when the target host has the read-only subcache unit running (not local primary state). */
+export async function subscriptionCacheFallbackActiveOnTarget(
+  deps: PanelTransferDeps,
+  ssh: ProfileSshTarget,
+): Promise<boolean> {
+  const script = `if [ -f /usr/local/lib/vpn-manager/subcache-server.py ]; then
+  if systemctl is-active --quiet vpn-manager-subcache.service 2>/dev/null; then echo yes; else echo no; fi
+else
+  echo no
+fi`;
+  const res = await remoteExec(deps.sshExec, ssh, script, 30_000);
+  return res.stdout.trim() === "yes";
+}
 import {
   MGMT_CDN_DEDICATED_VHOST_PATH,
   MGMT_TUNNEL_NGINX_SNIPPET_PATH,
@@ -1015,9 +1028,11 @@ export async function configurePanelNginxOnTarget(
       subSelfSigned = subTlsKv.SSL_SELF_SIGNED === "1";
     }
     const subVhostPath = SUBSCRIPTION_NGINX_VHOST_PATH;
+    const subcacheFallbackOnTarget = await subscriptionCacheFallbackActiveOnTarget(deps, ssh);
     const subVhost = renderSubscriptionNginxVhost({
       subHost,
       appPort: input.appPort,
+      subscriptionCacheFallbackEnabled: subcacheFallbackOnTarget,
       sslCertPath: subTlsKv.SSL_CERT ?? "",
       sslKeyPath: subTlsKv.SSL_KEY ?? "",
       subscriptionBaseUrl: subUrl,

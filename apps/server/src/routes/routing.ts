@@ -15,6 +15,7 @@ import {
 import { assertValidCidr } from "../rules/cidr";
 import { assertValidDomainRule, normalizeDomainSuffix } from "../rules/domain";
 import type { SshExecFn } from "../vpn/sshExec";
+import { afterSubscriptionCacheMutation } from "../subscriptions/subscriptionCacheInvalidate";
 
 type DefaultAction = "use_chain" | "direct" | "block";
 type TerminationMode = "exit_only" | "early_terminate";
@@ -397,6 +398,7 @@ export function routingRoutes(
 
     const scope = assessRoutingExitApplyScope({ db, chainId: profile.chainId });
     if (scope.kind === "subscriptions_only") {
+      if (masterKey) void afterSubscriptionCacheMutation(db, masterKey);
       return c.json({
         ok: true,
         appliedTo: "subscriptions_only",
@@ -418,6 +420,7 @@ export function routingRoutes(
     if (sync) {
       try {
         const result = await runApply();
+        void afterSubscriptionCacheMutation(db, masterKey);
         return c.json(result);
       } catch (error) {
         return c.json(
@@ -431,6 +434,7 @@ export function routingRoutes(
     void (async () => {
       try {
         const result = await runApply();
+        void afterSubscriptionCacheMutation(db, masterKey);
         finishRoutingApplyJob(jobId, result);
       } catch (error) {
         failRoutingApplyJob(

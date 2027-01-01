@@ -25,6 +25,11 @@ import {
   reconcileUserLimits,
   userLimitBlockReason,
 } from "../users/userLimitEnforcement";
+import {
+  afterSubscriptionCacheMutation,
+  syncSubscriptionCacheMutation,
+} from "../subscriptions/subscriptionCacheInvalidate";
+import { subscriptionCacheWritesEnabled } from "../subscriptions/subscriptionCache";
 
 export type UsersRoutesOptions = {
   masterKey: Uint8Array;
@@ -355,6 +360,7 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
     }
 
     const user = loadUserDto(db, c, id, slug)!;
+    void afterSubscriptionCacheMutation(db, opts.masterKey);
     return c.json({ user, syncResults }, 201);
   });
 
@@ -445,6 +451,9 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
           nextEnabled ? 1 : 0,
           id,
         );
+        if (!nextEnabled) {
+          syncSubscriptionCacheMutation({ revokeTokens: [existing.subscription_token] });
+        }
         const enabledSync = await updateUserEnabledOnChains({
           db,
           masterKey: opts.masterKey,
@@ -553,6 +562,7 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
     });
 
     const user = loadUserDto(db, c, id, slug)!;
+    void afterSubscriptionCacheMutation(db, opts.masterKey);
     return c.json({ user, syncResults, syncScheduled });
   });
 
@@ -587,6 +597,7 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
     });
 
     const user = loadUserDto(db, c, id, slug)!;
+    void afterSubscriptionCacheMutation(db, opts.masterKey);
     return c.json({ ok: true, user });
   });
 
@@ -595,8 +606,10 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
     const existing = getVpnUserWithTokenById(db, id);
     if (!existing) return c.json({ error: "User not found" }, 404);
 
+    const oldToken = existing.subscription_token;
     const newToken = crypto.randomUUID();
     updateVpnUserSubscriptionToken(db, id, newToken);
+    syncSubscriptionCacheMutation({ revokeTokens: [oldToken] });
 
     const syncResults = await rotateUserTokensOnChains({
       db,
@@ -608,6 +621,7 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
     });
 
     const user = loadUserDto(db, c, id, slug)!;
+    void afterSubscriptionCacheMutation(db, opts.masterKey);
     return c.json({ user, syncResults });
   });
 
@@ -644,10 +658,16 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
 
   app.delete("/:id", async (c) => {
     const id = c.req.param("id");
-    const existing = db
+    const row = db
       .query<{ id: string }, [string]>("SELECT id FROM vpn_users WHERE id = ?")
       .get(id);
-    if (!existing) return c.json({ error: "User not found" }, 404);
+    if (!row) return c.json({ error: "User not found" }, 404);
+
+    let revokeToken: string | undefined;
+    if (subscriptionCacheWritesEnabled()) {
+      const existingUser = getVpnUserWithTokenById(db, id);
+      revokeToken = existingUser?.subscription_token;
+    }
 
     const assigned = db
       .query<{ chain_id: number }, [string]>(
@@ -669,6 +689,7 @@ export function usersRoutes(db: Database, opts: UsersRoutesOptions) {
     }
 
     db.query("DELETE FROM vpn_users WHERE id = ?").run(id);
+    void afterSubscriptionCacheMutation(db, opts.masterKey, revokeToken ? { revokeTokens: [revokeToken] } : undefined);
     return c.json({ ok: true, syncResults });
   });
 

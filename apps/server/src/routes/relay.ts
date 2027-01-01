@@ -88,6 +88,7 @@ import { isRelayPairStopped } from "../relay/relayPairStopGuards";
 import { listChainsSharingRelayPair } from "../relay/relayPairStopShared";
 import { relayPairStopIncomplete } from "../relay/relayPairStopTypes";
 import { withRelayPairMutationLock } from "../relay/relayPairMutationLock";
+import { afterSubscriptionCacheMutation } from "../subscriptions/subscriptionCacheInvalidate";
 
 type RelayRoutesOptions = {
   masterKey: Uint8Array;
@@ -580,6 +581,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
         JSON.stringify(updatedConfig),
         id,
       );
+      void afterSubscriptionCacheMutation(db, opts.masterKey);
       return c.json({ allocatedPorts });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
