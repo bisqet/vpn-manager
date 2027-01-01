@@ -15,6 +15,12 @@ kill_() {
   pkill -f "$1" 2>/dev/null || true
 }
 
+record_unit_active_ts() {
+  local unit="$1"
+  mkdir -p /var/lib/vpn-e2e/unit-ts
+  date -Iseconds > "/var/lib/vpn-e2e/unit-ts/${unit}"
+}
+
 if [ "$ROLE" = entry ]; then
   pkill -x rathole 2>/dev/null || true
   kill_ "sing-box run -c ${RELAY_ETC}/fast.json"
@@ -53,6 +59,7 @@ if [ "$ROLE" = entry ]; then
   start_bg subs-http python3 /usr/local/lib/vpn-subs/server.py
   nginx -t
   nginx || true
+  record_unit_active_ts vpn-relay.service
   exit 0
 fi
 
@@ -140,11 +147,17 @@ if [ "$ROLE" = exit ]; then
       if [ -x /docker/e2e-restart-sidecar-unit.sh ]; then
         /docker/e2e-restart-sidecar-unit.sh "test-hy2-${pns}.service" 2>/dev/null || true
         /docker/e2e-restart-sidecar-unit.sh "test-tuic-${pns}.service" 2>/dev/null || true
+        if [ -f "${pair_ns}/hy2-b/config.yaml" ]; then
+          /docker/e2e-restart-sidecar-unit.sh "test-hy2-b-${pns}.service" 2>/dev/null || true
+        fi
       fi
     done
   fi
   if [ "${isolated_hy2}" = 0 ]; then
     start_bg tuic sh -c 'sing-box run -c /opt/vpn-manager/test-tuic/config.json >>/tmp/tuic-server.log 2>&1'
+    record_unit_active_ts test-hy2.service
+    record_unit_active_ts test-hy2-b.service
+    record_unit_active_ts test-tuic.service
   fi
   if [ -f /usr/local/etc/xray/e2e-config.json ]; then
     start_bg xray xray run -c /usr/local/etc/xray/e2e-config.json
@@ -155,6 +168,8 @@ if [ "$ROLE" = exit ]; then
     /usr/local/sbin/vpn-fast-nat.sh || true
   fi
   /usr/local/bin/vpn-subs-build-exit 2>/dev/null || true
+  record_unit_active_ts vpn-relay.service
+  record_unit_active_ts vpn-backbone-watch.service
   exit 0
 fi
 
