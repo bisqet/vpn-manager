@@ -17,10 +17,7 @@ import { refreshRelaySubscriberArtifactsInDb } from "../../apps/server/src/relay
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
 import { E2E_DOCKER_SSH_CREDENTIAL } from "./e2eSsh";
 import { e2eRelayConfig } from "./render-fixtures";
-import { allocatePortsForPair } from "../../apps/server/src/relay/portAllocator";
-import { relayPairConfigSchema } from "../../apps/server/src/relay/types";
 import { isolatedSkipsPerPairSubsPipeline } from "../../apps/server/src/relay/isolatedRelay";
-import { pairNamespace } from "../../apps/server/src/relay/isolation";
 
 const ROOT = join(import.meta.dir, "../..");
 
@@ -115,18 +112,6 @@ async function main() {
   if (!pairRes.res.ok) throw new Error(`create pair: ${pairRes.text}`);
   const pairId = (pairRes.json as { relayPair: { id: number } }).relayPair.id;
 
-  const allocatedPorts = allocatePortsForPair(db, {
-    pairId,
-    entryProfileId: entryId,
-    exitProfileId: exitId,
-    shareBackbone: config.shareBackbone !== false,
-  });
-  const configWithPorts = relayPairConfigSchema.parse({ ...config, allocatedPorts });
-  db.query("UPDATE relay_pairs SET config_json = ? WHERE id = ?").run(
-    JSON.stringify(configWithPorts),
-    pairId,
-  );
-
   const token = "22222222-2222-4222-8222-222222222222";
   const subRes = await api(`/relay-pairs/${pairId}/subscribers`, {
     method: "POST",
@@ -173,7 +158,11 @@ async function main() {
     sshExec,
   });
 
-  const skipEntrySubsSync = isolatedSkipsPerPairSubsPipeline(configWithPorts);
+  const pairRow = db.query<{ config_json: string }, [number]>(
+    "SELECT config_json FROM relay_pairs WHERE id = ?",
+  ).get(pairId)!;
+  const pairConfigAfterApply = JSON.parse(pairRow.config_json) as ReturnType<typeof e2eRelayConfig>;
+  const skipEntrySubsSync = isolatedSkipsPerPairSubsPipeline(pairConfigAfterApply);
   if (!skipEntrySubsSync) {
     let entrySyncErr = "";
     for (let attempt = 0; attempt < 90; attempt++) {
@@ -199,17 +188,8 @@ async function main() {
 
   writeFileSync(
     ARTIFACT,
-    JSON.stringify(
-      {
-        pairId,
-        subId,
-        token,
-        entryHttps: "https://172.30.0.10:8443",
-        subsUrlPath: configWithPorts.allocatedPorts ? `/sub/${pairNamespace(pairId)}/` : "/sub/",
-      },
-      null,
-      2,
-    ) + "\n",
+    JSON.stringify({ pairId, subId, token, entryHttps: "https://172.30.0.10:8443", subsUrlPath: "/sub/" }, null, 2) +
+      "\n",
   );
   console.log("api-harness ok:", ARTIFACT);
   const keep = process.argv.includes("--keep-server");
