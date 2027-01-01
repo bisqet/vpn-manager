@@ -14,7 +14,7 @@ import {
   resolveRelayRenderContext,
 } from "../../apps/server/src/relay/relayRenderContext";
 import { buildRelayRollbackScript } from "../../apps/server/src/relay/relayRollback";
-import { encryptRelaySecrets } from "../../apps/server/src/relay/relaySecretsCrypto";
+import { decryptRelaySecrets, encryptRelaySecrets } from "../../apps/server/src/relay/relaySecretsCrypto";
 import { exitSidecarConfigPath } from "../../apps/server/src/relay/relaySidecarAuth";
 import {
   backboneUnitsForRuntimeReconciliation,
