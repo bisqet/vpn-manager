@@ -55,6 +55,18 @@ async function hy2SystemdUnit(pairId: number): Promise<string> {
   return probe.code === 0 ? isolated : "test-hy2.service";
 }
 
+async function waitForLegacyHy2Ready(pairId: number): Promise<void> {
+  const unit = await hy2SystemdUnit(pairId);
+  for (let i = 0; i < 45; i++) {
+    const active = await dockerExec(`systemctl is-active '${unit}'`);
+    const listen = await dockerExec("ss -ulnp | grep -qE ':443\\s'");
+    const rathole = await dockerExec("pgrep -x rathole >/dev/null");
+    if (active.stdout.trim() === "active" && listen.code === 0 && rathole.code === 0) return;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  throw new Error(`legacy hy2 not ready after apply (${unit})`);
+}
+
 async function readHy2ActiveEnterTimestamp(pairId: number): Promise<string> {
   const unit = await hy2SystemdUnit(pairId);
   const r = await dockerExec(`systemctl show -p ActiveEnterTimestamp --value '${unit}'`);
@@ -92,6 +104,7 @@ async function applySubscriberMutation(pairId: number, mutation: RelaySubscriber
     subscriberApply: { mutation },
   });
   db.close();
+  await waitForLegacyHy2Ready(pairId);
   const hy2After = await readHy2ActiveEnterTimestamp(pairId);
   if (hy2After === hy2Before) {
     throw new Error(`subscriber apply did not restart hy2 (${await hy2SystemdUnit(pairId)})`);
