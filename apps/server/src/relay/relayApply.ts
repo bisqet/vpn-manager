@@ -1342,9 +1342,14 @@ ${restoreExitSidecarStampsShell}`),
     if (subscriberApply && dockerE2e) {
       const entryRefresh = await execSshWithMgmtTunnelFallback(opts.sshExec, entryTarget, {
         remoteScript: wrapPhaseScriptWithErrTrap(`set -euo pipefail
-if [ -f /docker/e2e-mode ]; then
-  /docker/e2e-relay-activate.sh entry
-fi`),
+if [ ! -f /docker/e2e-mode ]; then exit 0; fi
+/docker/e2e-relay-activate.sh entry
+for _ in $(seq 1 45); do
+  ss -ulnp 2>/dev/null | grep -qE ':25443\\s' && break
+  sleep 1
+done
+ss -ulnp 2>/dev/null | grep -qE ':25443\\s'
+`),
         timeoutMs: 120_000,
       });
       if (entryRefresh.code !== 0) {
@@ -1356,6 +1361,32 @@ fi`),
             stdout: entryRefresh.stdout,
             stderr: entryRefresh.stderr,
             exitCode: entryRefresh.code,
+            redaction: applyErrorRedaction(),
+          }),
+        );
+      }
+      const exitRefresh = await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
+        remoteScript: wrapPhaseScriptWithErrTrap(`set -euo pipefail
+if [ ! -f /docker/e2e-mode ]; then exit 0; fi
+/docker/e2e-relay-activate.sh exit
+for _ in $(seq 1 45); do
+  pgrep -x rathole >/dev/null && ss -ulnp 2>/dev/null | grep -qE ':443\\s' && break
+  sleep 1
+done
+pgrep -x rathole >/dev/null
+ss -ulnp 2>/dev/null | grep -qE ':443\\s'
+`),
+        timeoutMs: 120_000,
+      });
+      if (exitRefresh.code !== 0) {
+        throw new Error(
+          formatRelayApplyPhaseError({
+            side: "exit",
+            profileLabel: exitProfileLabel,
+            phaseTitle: "Refresh exit relay after subscriber sidecar reload",
+            stdout: exitRefresh.stdout,
+            stderr: exitRefresh.stderr,
+            exitCode: exitRefresh.code,
             redaction: applyErrorRedaction(),
           }),
         );

@@ -119,6 +119,11 @@ async function applySubscriberMutation(pairId: number, mutation: RelaySubscriber
   if (proc.code !== 0 || !proc.stdout.includes(cfg)) {
     throw new Error(`no running hysteria for ${cfg} after subscriber apply`);
   }
+  for (let i = 0; i < 45; i++) {
+    const port = await dockerExecOn(ENTRY, "ss -ulnp | grep -qE ':25443\\s'");
+    if (port.code === 0) break;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
 }
 
 async function hy2ProofViaEntry(token: string, obfs: string): Promise<boolean> {
