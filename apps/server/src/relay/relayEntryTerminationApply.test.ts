@@ -1,0 +1,230 @@
+import { describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { encryptVpnPassword } from "../crypto/vpnSecret";
+import { DEFAULT_TEST_MASTER_KEY, prepareProtectedDb } from "../testHelpers/protectedSeed";
+import { withDefaultRelayConfig } from "./defaults";
+import { allocatePortsForPair } from "./portAllocator";
+import { generateRelayPairSecrets } from "./keys";
+import { encryptRelaySecrets } from "./relaySecretsCrypto";
+import { applyEntryTermination } from "./relayEntryTerminationApply";
+import type { SftpUploadFile } from "../vpn/sshSftp";
+import type { SshExecFn } from "../vpn/sshExec";
+
+type HostFs = Record<string, string>;
+
+function seedEarlyPair(db: Database, mode: "exit_only" | "early_terminate") {
+  db.query(
+    `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce, operational_status)
+     VALUES ('entry', 'entry.term.test', 22, 'root', x'00', x'00', 'working'),
+            ('exit', 'exit.term.test', 22, 'root', x'00', x'00', 'working')`,
+  ).run();
+  const chainId = Number(db.query("INSERT INTO chains (name) VALUES ('term-chain')").run().lastInsertRowid);
+  db.query("INSERT INTO chain_hops (chain_id, position, vpn_profile_id) VALUES (?, 0, 1)").run(chainId);
+  db.query("INSERT INTO chain_hops (chain_id, position, vpn_profile_id) VALUES (?, 1, 2)").run(chainId);
+  const hop0 = db.query<{ id: number }, [number]>("SELECT id FROM chain_hops WHERE chain_id = ? AND position = 0").get(chainId)!.id;
+  const hop1 = db.query<{ id: number }, [number]>("SELECT id FROM chain_hops WHERE chain_id = ? AND position = 1").get(chainId)!.id;
+  const rp0 = Number(
+    db
+      .query("INSERT INTO routing_profiles (name, chain_hop_id, default_action, termination_mode) VALUES (?, ?, ?, ?)")
+      .run("entry", hop0, "use_chain", mode).lastInsertRowid,
+  );
+  db.query(
+    "INSERT INTO routing_profiles (name, chain_hop_id, default_action, termination_mode) VALUES (?, ?, ?, ?)",
+  ).run("exit", hop1, "direct", "exit_only");
+  if (mode === "early_terminate") {
+    db.query(
+      "INSERT INTO rules (routing_profile_id, position, match_kind, match_value, action) VALUES (?, 0, 'domain', ?, 'direct')",
+    ).run(rp0, "early-term-probe.test");
+  }
+  return { chainId };
+}
+
+async function prepareDb(mode: "exit_only" | "early_terminate") {
+  const db = new Database(":memory:");
+  prepareProtectedDb(db, DEFAULT_TEST_MASTER_KEY);
+  const sshEnc = await encryptVpnPassword(DEFAULT_TEST_MASTER_KEY, "pw");
+  const { chainId } = seedEarlyPair(db, mode);
+  db.query("UPDATE vpn_profiles SET ssh_password_ciphertext = ?, ssh_password_nonce = ?").run(
+    sshEnc.ciphertext,
+    sshEnc.nonce,
+  );
+  db.query(
+    `INSERT INTO relay_pairs (id, name, entry_profile_id, exit_profile_id, config_json, apply_status)
+     VALUES (2, 'pair-2', 1, 2, '{}', 'applied')`,
+  ).run();
+  const allocatedPorts = allocatePortsForPair(db, {
+    pairId: 2,
+    entryProfileId: 1,
+    exitProfileId: 2,
+    shareBackbone: true,
+    yahooEnabled: true,
+    yahooSlitokEnabled: true,
+    chainGatewayPorts: false,
+  });
+  const config = withDefaultRelayConfig({
+    name: "pair-2",
+    shareBackbone: true,
+    entryAddresses: { ipv4: "203.0.113.10" },
+    exitAddresses: { ipv4: "203.0.113.20", tlsName: "relay.test" },
+    allocatedPorts,
+    backboneTls: { domain: "relay.test", available: true, checkedAt: "2026-01-01T00:00:00.000Z" },
+  });
+  const secrets = await generateRelayPairSecrets();
+  const enc = await encryptRelaySecrets(DEFAULT_TEST_MASTER_KEY, secrets);
+  db.query("UPDATE relay_pairs SET config_json = ?, secrets_ciphertext = ?, secrets_nonce = ? WHERE id = 2").run(
+    JSON.stringify(config),
+    enc.ciphertext,
+    enc.nonce,
+  );
+  return { db, chainId, config };
+}
+
+function makeRemote(opts?: { failValidate?: boolean; entryState?: string }) {
+  const entry: HostFs = {
+    "/opt/vpn-manager/sidecars/p2/tuic/tuic.crt": "EXITCERT",
+    "/opt/vpn-manager/sidecars/p2/tuic/tuic.key": "EXITKEY",
+  };
+  const exit: HostFs = {
+    "/opt/vpn-manager/sidecars/p2/tuic/tuic.crt": "EXITCERT",
+    "/opt/vpn-manager/sidecars/p2/tuic/tuic.key": "EXITKEY",
+  };
+  if (opts?.entryState) {
+    entry["/opt/vpn-manager/sidecars/p2/entry/state.json"] = opts.entryState;
+  }
+  const scripts: string[] = [];
+  const uploads: { host: string; path: string }[] = [];
+
+  const sshExec: SshExecFn = async ({ host, remoteScript }) => {
+    scripts.push(`${host}:${remoteScript}`);
+    const fs = host.includes("entry") ? entry : exit;
+    if (remoteScript.includes("xray") && remoteScript.includes("run -test") && opts?.failValidate) {
+      return { code: 1, stdout: "", stderr: "invalid config" };
+    }
+    const cat = remoteScript.match(/base64 -w0 '([^']+)'/);
+    if (cat) {
+      const body = fs[cat[1]!];
+      if (body == null) return { code: 1, stdout: "", stderr: `missing ${cat[1]}` };
+      return { code: 0, stdout: Buffer.from(body, "utf8").toString("base64"), stderr: "" };
+    }
+    const read = remoteScript.match(/if \[ -f '([^']+)' \]; then cat '([^']+)'; else echo "__MISSING__"; fi/);
+    if (read) {
+      const body = fs[read[1]!];
+      if (body == null) return { code: 0, stdout: "__MISSING__", stderr: "" };
+      return { code: 0, stdout: body, stderr: "" };
+    }
+    if (remoteScript.includes("ENTRY_TERMINATION_HEALTH_OK")) {
+      return { code: 0, stdout: "ENTRY_TERMINATION_HEALTH_OK\n", stderr: "" };
+    }
+    if (remoteScript.includes("sha256sum") && remoteScript.includes(".vpnmgr-tmp-")) {
+      return { code: 0, stdout: "", stderr: "" };
+    }
+    return { code: 0, stdout: "", stderr: "" };
+  };
+
+  const sftpUpload = async (
+    conn: { host: string },
+    files: SftpUploadFile[],
+  ) => {
+    const fs = conn.host.includes("entry") ? entry : exit;
+    for (const file of files) {
+      const body = typeof file.content === "string" ? file.content : Buffer.from(file.content).toString("utf8");
+      fs[file.remotePath] = body;
+      uploads.push({ host: conn.host, path: file.remotePath });
+    }
+  };
+
+  return { entry, exit, scripts, uploads, sshExec, sftpUpload };
+}
+
+describe("applyEntryTermination transactional routing apply", () => {
+  test("enable early_terminate allocates chain ports, runs install preflight, copies TLS, and restarts changed units", async () => {
+    const { db, chainId } = await prepareDb("early_terminate");
+    const remote = makeRemote();
+    const result = await applyEntryTermination({
+      db,
+      masterKey: DEFAULT_TEST_MASTER_KEY,
+      chainId,
+      sshExec: remote.sshExec,
+      sftpUpload: remote.sftpUpload,
+    });
+
+    expect(result.mode).toBe("early_terminate");
+    expect(result.changed).toBe(true);
+    expect(result.restartedUnits.length).toBeGreaterThan(0);
+    expect(result.restartedUnits.some((u) => u.includes("entry-hy2"))).toBe(true);
+
+    const cfg = JSON.parse(
+      db.query<{ config_json: string }, []>("SELECT config_json FROM relay_pairs WHERE id = 2").get()!.config_json,
+    ) as { allocatedPorts?: { entry?: Record<string, unknown>; exit?: Record<string, unknown> } };
+    expect(cfg.allocatedPorts?.entry?.bb_chain_socks).toBeDefined();
+    expect(cfg.allocatedPorts?.exit?.bb_chain_gw).toBeDefined();
+
+    expect(remote.scripts.some((s) => s.includes("vpn-relay-install-entry-sidecars"))).toBe(true);
+    expect(remote.scripts.some((s) => s.includes("run -test"))).toBe(true);
+    expect(remote.scripts.some((s) => s.includes("/var/backups/vpn-manager-relay"))).toBe(true);
+    expect(remote.entry["/opt/vpn-manager/sidecars/p2/entry/hy2/config.yaml"]).toContain("early-term-probe.test");
+    expect(remote.entry["/opt/vpn-manager/sidecars/p2/entry/tls/tls.crt"]).toBe("EXITCERT");
+    expect(remote.entry["/opt/vpn-manager/sidecars/p2/entry/tls/tls.key"]).toBe("EXITKEY");
+    expect(remote.exit["/opt/vpn-manager/sidecars/p2/chain-gw/config.json"]).toBeDefined();
+    expect(remote.uploads.some((u) => u.path.includes("/entry/hy2/config.yaml"))).toBe(true);
+  });
+
+  test("exit_only apply is a no-op when hosts have no entry sidecars", async () => {
+    const { db, chainId } = await prepareDb("exit_only");
+    const remote = makeRemote();
+    const result = await applyEntryTermination({
+      db,
+      masterKey: DEFAULT_TEST_MASTER_KEY,
+      chainId,
+      sshExec: remote.sshExec,
+      sftpUpload: remote.sftpUpload,
+    });
+    expect(result.mode).toBe("exit_only");
+    expect(result.changed).toBe(false);
+    expect(result.restartedUnits).toEqual([]);
+    expect(remote.uploads).toEqual([]);
+  });
+
+  test("revert to exit_only stops entry units and restores forwarding", async () => {
+    const { db, chainId } = await prepareDb("early_terminate");
+    const remote = makeRemote();
+    await applyEntryTermination({
+      db,
+      masterKey: DEFAULT_TEST_MASTER_KEY,
+      chainId,
+      sshExec: remote.sshExec,
+      sftpUpload: remote.sftpUpload,
+    });
+
+    db.query("UPDATE routing_profiles SET termination_mode = 'exit_only' WHERE name = 'entry'").run();
+    const reverted = await applyEntryTermination({
+      db,
+      masterKey: DEFAULT_TEST_MASTER_KEY,
+      chainId,
+      sshExec: remote.sshExec,
+      sftpUpload: remote.sftpUpload,
+    });
+    expect(reverted.mode).toBe("exit_only");
+    expect(reverted.changed).toBe(true);
+    expect(remote.scripts.some((s) => s.includes("systemctl stop") && s.includes("entry-hy2"))).toBe(true);
+    expect(remote.scripts.some((s) => s.includes("systemctl disable") && s.includes("entry-hy2"))).toBe(true);
+    const backbone = remote.entry[Object.keys(remote.entry).find((p) => p.endsWith("/backbone.json") && p.includes("-entry")) ?? ""];
+    expect(backbone ?? "").toContain("fwd-hy2");
+    expect(backbone ?? "").not.toContain("chain-socks-in");
+  });
+
+  test("validation failure rolls back uploaded entry files", async () => {
+    const { db, chainId } = await prepareDb("early_terminate");
+    const remote = makeRemote({ failValidate: true });
+    await expect(
+      applyEntryTermination({
+        db,
+        masterKey: DEFAULT_TEST_MASTER_KEY,
+        chainId,
+        sshExec: remote.sshExec,
+        sftpUpload: remote.sftpUpload,
+      }),
+    ).rejects.toThrow(/invalid config|validate/i);
+    expect(remote.scripts.some((s) => s.includes("MANIFEST") || s.includes("vpn-manager-relay"))).toBe(true);
+  });
+});

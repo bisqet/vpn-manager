@@ -1,0 +1,9 @@
+/etc/nginx/conf.d/vpn-subs.conf
+/etc/systemd/system/vpn-subs-http.service
+/etc/systemd/system/vpn-subs-sync.service
+/etc/systemd/system/vpn-subs-sync.timer
+/etc/vpn-relay/rathole-server.toml
+/etc/vpn-subs/synckey
+/usr/local/bin/vpn-subs-sync
+/usr/local/lib/vpn-subs/server.py
+/usr/local/sbin/vpn-relay-fw.sh

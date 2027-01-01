@@ -1,0 +1,139 @@
+{
+  "log": {
+    "loglevel": "warning"
+  },
+  "stats": {},
+  "api": {
+    "tag": "api",
+    "listen": "127.0.0.1:20002",
+    "services": [
+      "StatsService"
+    ]
+  },
+  "policy": {
+    "system": {
+      "statsInboundUplink": true,
+      "statsInboundDownlink": true
+    },
+    "levels": {
+      "0": {
+        "statsUserUplink": true,
+        "statsUserDownlink": true,
+        "statsUserOnline": true
+      }
+    }
+  },
+  "inbounds": [
+    {
+      "tag": "xhttp-h3-in",
+      "listen": "127.0.0.1",
+      "port": 46965,
+      "protocol": "vless",
+      "settings": {
+        "clients": [
+          {
+            "id": "b80179a2-6dea-44bf-b339-230bd7cb0bfc",
+            "email": "_vpnmgr_locked"
+          }
+        ],
+        "decryption": "none"
+      },
+      "streamSettings": {
+        "network": "xhttp",
+        "xhttpSettings": {
+          "path": "/live/segments",
+          "mode": "auto"
+        },
+        "security": "tls",
+        "tlsSettings": {
+          "alpn": [
+            "h3"
+          ],
+          "certificates": [
+            {
+              "certificateFile": "/opt/vpn-manager/sidecars/p2/tuic/tuic.crt",
+              "keyFile": "/opt/vpn-manager/sidecars/p2/tuic/tuic.key"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "tag": "xhttp-selfsteal-in",
+      "listen": "127.0.0.1",
+      "port": 27840,
+      "protocol": "vless",
+      "settings": {
+        "clients": [
+          {
+            "id": "b80179a2-6dea-44bf-b339-230bd7cb0bfc",
+            "email": "_vpnmgr_locked",
+            "flow": "xtls-rprx-vision"
+          }
+        ],
+        "decryption": "none"
+      },
+      "streamSettings": {
+        "network": "xhttp",
+        "xhttpSettings": {
+          "path": "/api/v2/sync",
+          "mode": "stream-one"
+        },
+        "security": "reality",
+        "realitySettings": {
+          "dest": "127.0.0.1:39000",
+          "serverNames": [
+            "relay.test"
+          ],
+          "privateKey": "ccccccccccccccccccccccccccccccccccccccccccc",
+          "shortIds": [
+            "ef01"
+          ]
+        }
+      }
+    },
+    {
+      "tag": "xhttp-reality-in",
+      "listen": "127.0.0.1",
+      "port": 13419,
+      "protocol": "vless",
+      "settings": {
+        "clients": [
+          {
+            "id": "b80179a2-6dea-44bf-b339-230bd7cb0bfc",
+            "email": "_vpnmgr_locked"
+          }
+        ],
+        "decryption": "none"
+      },
+      "streamSettings": {
+        "network": "xhttp",
+        "xhttpSettings": {
+          "path": "/assets/chunk",
+          "mode": "auto"
+        },
+        "security": "reality",
+        "realitySettings": {
+          "dest": "de.mirror.debcached.net:443",
+          "serverNames": [
+            "de.mirror.debcached.net"
+          ],
+          "privateKey": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "shortIds": [
+            "1234"
+          ]
+        }
+      }
+    }
+  ],
+  "outbounds": [
+    {
+      "tag": "direct",
+      "protocol": "freedom"
+    },
+    {
+      "tag": "block",
+      "protocol": "blackhole"
+    }
+  ]
+}

@@ -1,0 +1,314 @@
+{
+  "backboneLinkKey": "bb-1-2",
+  "shareBackbone": true,
+  "entry": {
+    "hy2": {
+      "port": 29851,
+      "protocol": "udp",
+      "bindScope": "public",
+      "purpose": "hy2"
+    },
+    "hy2b": {
+      "port": 59530,
+      "protocol": "udp",
+      "bindScope": "public",
+      "purpose": "hy2b"
+    },
+    "h3": {
+      "port": 44805,
+      "protocol": "udp",
+      "bindScope": "public",
+      "purpose": "h3"
+    },
+    "awg": {
+      "port": 54704,
+      "protocol": "udp",
+      "bindScope": "public",
+      "purpose": "awg"
+    },
+    "tuic": {
+      "port": 27809,
+      "protocol": "udp",
+      "bindScope": "public",
+      "purpose": "tuic"
+    },
+    "xreality": {
+      "port": 24693,
+      "protocol": "tcp",
+      "bindScope": "public",
+      "purpose": "xreality"
+    },
+    "vision": {
+      "port": 17676,
+      "protocol": "tcp",
+      "bindScope": "public",
+      "purpose": "vision"
+    },
+    "selfsteal": {
+      "port": 48769,
+      "protocol": "tcp",
+      "bindScope": "public",
+      "purpose": "selfsteal"
+    },
+    "yahoo": {
+      "port": 27036,
+      "protocol": "tcp",
+      "bindScope": "public",
+      "purpose": "yahoo"
+    },
+    "yahoo_slitok": {
+      "port": 38699,
+      "protocol": "tcp",
+      "bindScope": "public",
+      "purpose": "yahoo_slitok"
+    },
+    "subs": {
+      "port": 18400,
+      "protocol": "tcp",
+      "bindScope": "loopback",
+      "purpose": "subs"
+    },
+    "bb_tier3_hy2_socks": {
+      "port": 11000,
+      "protocol": "tcp",
+      "bindScope": "loopback",
+      "purpose": "bb_tier3_hy2_socks"
+    },
+    "bb_tier4_tuic_socks": {
+      "port": 11500,
+      "protocol": "tcp",
+      "bindScope": "loopback",
+      "purpose": "bb_tier4_tuic_socks"
+    },
+    "bb_tier5_reverse": {
+      "port": 32612,
+      "protocol": "tcp",
+      "bindScope": "public",
+      "purpose": "bb_tier5_reverse"
+    },
+    "bb_xray_api": {
+      "port": 10100,
+      "protocol": "tcp",
+      "bindScope": "loopback",
+      "purpose": "bb_xray_api"
+    },
+    "bb_xray_api_in": {
+      "port": 10300,
+      "protocol": "tcp",
+      "bindScope": "loopback",
+      "purpose": "bb_xray_api_in"
+    },
+    "bb_tier5_portal_in": {
+      "port": 10500,
+      "protocol": "tcp",
+      "bindScope": "loopback",
+      "purpose": "bb_tier5_portal_in"
+    },
+    "bb_active_probe_socks": {
+      "port": 18100,
+      "protocol": "tcp",
+      "bindScope": "loopback",
+      "purpose": "bb_active_probe_socks"
+    },
+    "bb_tier_probe_1": {
+      "port": 18200,
+      "protocol": "tcp",
+      "bindScope": "loopback",
+      "purpose": "bb_tier_probe_1"
+    },
+    "bb_tier_probe_2": {
+      "port": 18201,
+      "protocol": "tcp",
+      "bindScope": "loopback",
+      "purpose": "bb_tier_probe_2"
+    },
+    "bb_tier_probe_3": {
+      "port": 18202,
+      "protocol": "tcp",
+      "bindScope": "loopback",
+      "purpose": "bb_tier_probe_3"
+    },
+    "bb_tier_probe_4": {
+      "port": 18203,
+      "protocol": "tcp",
+      "bindScope": "loopback",
+      "purpose": "bb_tier_probe_4"
+    },
+    "bb_tier_probe_5": {
+      "port": 18204,
+      "protocol": "tcp",
+      "bindScope": "loopback",
+      "purpose": "bb_tier_probe_5"
+    }
+  },
+  "exit": {
+    "hy2": {
+      "port": 12027,
+      "protocol": "udp",
+      "bindScope": "public",
+      "purpose": "hy2"
+    },
+    "hy2b": {
+      "port": 59515,
+      "protocol": "udp",
+      "bindScope": "public",
+      "purpose": "hy2b"
+    },
+    "h3": {
+      "port": 46965,
+      "protocol": "udp",
+      "bindScope": "public",
+      "purpose": "h3"
+    },
+    "awg": {
+      "port": 33226,
+      "protocol": "udp",
+      "bindScope": "public",
+      "purpose": "awg"
+    },
+    "tuic": {
+      "port": 49812,
+      "protocol": "udp",
+      "bindScope": "public",
+      "purpose": "tuic"
+    },
+    "xreality": {
+      "port": 13419,
+      "protocol": "tcp",
+      "bindScope": "public",
+      "purpose": "xreality"
+    },
+    "vision": {
+      "port": 17662,
+      "protocol": "tcp",
+      "bindScope": "public",
+      "purpose": "vision"
+    },
+    "selfsteal": {
+      "port": 27840,
+      "protocol": "tcp",
+      "bindScope": "public",
+      "purpose": "selfsteal"
+    },
+    "selfsteal_caddy": {
+      "port": 39000,
+      "protocol": "tcp",
+      "bindScope": "loopback",
+      "purpose": "selfsteal_caddy"
+    },
+    "yahoo": {
+      "port": 48364,
+      "protocol": "tcp",
+      "bindScope": "public",
+      "purpose": "yahoo"
+    },
+    "yahoo_slitok": {
+      "port": 49921,
+      "protocol": "tcp",
+      "bindScope": "public",
+      "purpose": "yahoo_slitok"
+    },
+    "stats_hy2": {
+      "port": 20000,
+      "protocol": "tcp",
+      "bindScope": "loopback",
+      "purpose": "stats_hy2"
+    },
+    "stats_hy2b": {
+      "port": 20001,
+      "protocol": "tcp",
+      "bindScope": "loopback",
+      "purpose": "stats_hy2b"
+    },
+    "stats_xrayExit": {
+      "port": 20002,
+      "protocol": "tcp",
+      "bindScope": "loopback",
+      "purpose": "stats_xrayExit"
+    },
+    "stats_singboxTuic": {
+      "port": 20003,
+      "protocol": "tcp",
+      "bindScope": "loopback",
+      "purpose": "stats_singboxTuic"
+    },
+    "stats_singboxVision": {
+      "port": 20004,
+      "protocol": "tcp",
+      "bindScope": "loopback",
+      "purpose": "stats_singboxVision"
+    },
+    "stats_singboxEntryFast": {
+      "port": 20005,
+      "protocol": "tcp",
+      "bindScope": "loopback",
+      "purpose": "stats_singboxEntryFast"
+    },
+    "stats_singboxTuicV2ray": {
+      "port": 20006,
+      "protocol": "tcp",
+      "bindScope": "loopback",
+      "purpose": "stats_singboxTuicV2ray"
+    },
+    "stats_singboxVisionV2ray": {
+      "port": 20007,
+      "protocol": "tcp",
+      "bindScope": "loopback",
+      "purpose": "stats_singboxVisionV2ray"
+    },
+    "stats_singboxEntryFastV2ray": {
+      "port": 20008,
+      "protocol": "tcp",
+      "bindScope": "loopback",
+      "purpose": "stats_singboxEntryFastV2ray"
+    },
+    "stats_xrayCdn": {
+      "port": 20009,
+      "protocol": "tcp",
+      "bindScope": "loopback",
+      "purpose": "stats_xrayCdn"
+    },
+    "bb_tier1_reality": {
+      "port": 28280,
+      "protocol": "tcp",
+      "bindScope": "public",
+      "purpose": "bb_tier1_reality"
+    },
+    "bb_tier2_xhttp_tls": {
+      "port": 36987,
+      "protocol": "tcp",
+      "bindScope": "public",
+      "purpose": "bb_tier2_xhttp_tls"
+    },
+    "bb_tier2_xhttp_internal": {
+      "port": 26800,
+      "protocol": "tcp",
+      "bindScope": "loopback",
+      "purpose": "bb_tier2_xhttp_internal"
+    },
+    "bb_tier3_hy2": {
+      "port": 25010,
+      "protocol": "udp",
+      "bindScope": "public",
+      "purpose": "bb_tier3_hy2"
+    },
+    "bb_tier4_tuic": {
+      "port": 40586,
+      "protocol": "udp",
+      "bindScope": "public",
+      "purpose": "bb_tier4_tuic"
+    },
+    "bb_tier6_cdn": {
+      "port": 29000,
+      "protocol": "tcp",
+      "bindScope": "loopback",
+      "purpose": "bb_tier6_cdn"
+    },
+    "bb_ru_hub_socks": {
+      "port": 10900,
+      "protocol": "tcp",
+      "bindScope": "loopback",
+      "purpose": "bb_ru_hub_socks"
+    }
+  }
+}

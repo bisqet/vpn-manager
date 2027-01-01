@@ -1,0 +1,61 @@
+[client]
+remote_addr = "203.0.113.10:24680"
+default_token = "aaaaaaaaaaaaaaaaaaaaaaaa"
+heartbeat_timeout = 40
+retry_interval = 1
+
+[client.transport]
+type = "noise"
+
+[client.transport.tcp]
+nodelay = true
+keepalive_secs = 20
+keepalive_interval = 8
+
+[client.transport.noise]
+pattern = "Noise_NK_25519_ChaChaPoly_BLAKE2s"
+remote_public_key = "noisePubKeyB64=="
+
+[client.services.subs]
+type = "tcp"
+local_addr = "127.0.0.1:8445"
+
+[client.services.hy2]
+type = "udp"
+local_addr = "127.0.0.1:443"
+
+[client.services.hy2b]
+type = "udp"
+local_addr = "127.0.0.1:16443"
+
+[client.services.h3]
+type = "udp"
+local_addr = "127.0.0.1:17443"
+
+[client.services.awg]
+type = "udp"
+local_addr = "127.0.0.1:14723"
+
+[client.services.tuic]
+type = "udp"
+local_addr = "127.0.0.1:15831"
+
+[client.services.xreality]
+type = "tcp"
+local_addr = "127.0.0.1:2053"
+
+[client.services.vision]
+type = "tcp"
+local_addr = "127.0.0.1:9443"
+
+[client.services.selfsteal]
+type = "tcp"
+local_addr = "127.0.0.1:8443"
+
+[client.services.yahoo]
+type = "tcp"
+local_addr = "127.0.0.1:51468"
+
+[client.services.yahoo_slitok]
+type = "tcp"
+local_addr = "127.0.0.1:42801"

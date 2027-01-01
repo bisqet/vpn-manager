@@ -566,7 +566,7 @@ export function renderExitBackboneXray(
   opts: Omit<BackboneRenderOpts, "activeTier">,
 ): string {
   const layout = backboneLayout(ctx);
-  const chainGwPort = layout.chainGwPort;
+  const chainGwPort = opts.terminationPlan?.early === true ? layout.chainGwPort : undefined;
   const entryIp = config.entryAddresses.ipv4;
   const uuid = backboneVlessUuidFromSyncKey(secrets.subscriptionSyncKey);
   const ruExitUuid = backboneRuExitVlessUuidFromSyncKey(secrets.subscriptionSyncKey);

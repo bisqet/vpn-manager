@@ -66,5 +66,9 @@ export function defaultRelaySecretFileMode(remotePath: string): number {
   if (/\/fast(\.|$)/.test(remotePath) && remotePath.endsWith(".json")) return 0o600;
   if (remotePath.includes("/opt/vpn-manager/test-hy2") && remotePath.endsWith(".yaml")) return 0o600;
   if (remotePath.includes("tuic") && remotePath.endsWith(".json")) return 0o600;
+  if (remotePath.includes("/entry/tls/")) return 0o600;
+  if (remotePath.includes("/sidecars/") && remotePath.includes("/entry/") && (remotePath.endsWith(".yaml") || remotePath.endsWith(".json") || remotePath.endsWith(".key"))) {
+    return 0o600;
+  }
   return 0o644;
 }

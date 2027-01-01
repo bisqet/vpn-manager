@@ -1,0 +1,11 @@
+[Unit]
+Description=vpn ruexit firewall (adopted)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/vpn-ruexit-fw.sh
+[Install]
+WantedBy=multi-user.target

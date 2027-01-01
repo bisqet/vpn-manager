@@ -31,7 +31,8 @@ pkill -f 'hysteria client' 2>/dev/null || true
 sleep 1
 /usr/local/bin/hysteria client -c /tmp/hy2-client.yaml >>/tmp/hy2-client.log 2>&1 &
 sleep 8
-if curl -fsS --max-time 12 -x "socks5h://127.0.0.1:${SOCKS_PORT}" http://172.30.0.20:18881/ >/dev/null 2>&1; then
+MARKER_URL="${HY2_MARKER_URL:-http://172.30.0.20:18881/}"
+if curl -fsS --max-time 12 -x "socks5h://127.0.0.1:${SOCKS_PORT}" "${MARKER_URL}" >/dev/null 2>&1; then
   echo 'disabled token still works'
   exit 1
 fi

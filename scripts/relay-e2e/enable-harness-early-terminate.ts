@@ -1,15 +1,12 @@
 #!/usr/bin/env bun
 /**
- * Enable stage-2 early_terminate on the harness pair (after legacy e2e checks).
+ * Enable stage-2 early_terminate on the harness pair via routing apply only.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
-import { allocatePortsForPair } from "../../apps/server/src/relay/portAllocator";
 import { relayPairConfigSchema } from "../../apps/server/src/relay/types";
-import { loadEnv } from "../../apps/server/src/env";
-import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
 import { openE2eDatabase } from "./e2eDb";
+import { loadEnv } from "../../apps/server/src/env";
 
 const ROOT = join(import.meta.dir, "../..");
 const statePath = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
@@ -40,7 +37,6 @@ async function main() {
   process.env.DATABASE_PATH = dbPath;
   const env = loadEnv();
   const db = openE2eDatabase(dbPath, env.masterKey);
-  const sshExec = buildSshExecUsingSpawn();
 
   const entryHopRp = db
     .query<{ id: number }, [number]>(
@@ -57,53 +53,8 @@ async function main() {
     )
     .get(state.pairId);
   if (!entryHopRp) {
-    console.log("enable-harness-early-terminate: no entry routing profile; skip");
-    return;
+    throw new Error("enable-harness-early-terminate: no entry routing profile");
   }
-
-  const pairMeta = db
-    .query<{ config_json: string; entry_profile_id: number; exit_profile_id: number }, [number]>(
-      "SELECT config_json, entry_profile_id, exit_profile_id FROM relay_pairs WHERE id = ?",
-    )
-    .get(state.pairId);
-  if (!pairMeta) throw new Error(`harness pair ${state.pairId} missing`);
-  let pairConfig = relayPairConfigSchema.parse(JSON.parse(pairMeta.config_json));
-  if (!pairConfig.allocatedPorts) {
-    console.log("enable-harness-early-terminate: allocating isolated ports for entry terminators");
-    const allocatedPorts = allocatePortsForPair(db, {
-      pairId: state.pairId,
-      entryProfileId: pairMeta.entry_profile_id,
-      exitProfileId: pairMeta.exit_profile_id,
-      shareBackbone: pairConfig.shareBackbone !== false,
-    });
-    pairConfig = relayPairConfigSchema.parse({ ...pairConfig, allocatedPorts });
-    db.query("UPDATE relay_pairs SET config_json = ? WHERE id = ?").run(
-      JSON.stringify(pairConfig),
-      state.pairId,
-    );
-  }
-
-  const tlsName = pairConfig.exitAddresses.tlsName?.trim() || "relay.test";
-  pairConfig = relayPairConfigSchema.parse({
-    ...pairConfig,
-    backboneTls: {
-      domain: tlsName,
-      available: true,
-      checkedAt: new Date().toISOString(),
-    },
-  });
-  db.query("UPDATE relay_pairs SET config_json = ? WHERE id = ?").run(
-    JSON.stringify(pairConfig),
-    state.pairId,
-  );
-
-  console.log(`enable-harness-early-terminate: priming tiered relay apply (exit_only) pair ${state.pairId}`);
-  await applyRelayPair({
-    db,
-    masterKey: env.masterKey,
-    relayPairId: state.pairId,
-    sshExec,
-  });
 
   console.log(`enable-harness-early-terminate: profile ${entryHopRp.id} on pair ${state.pairId}`);
   const patch = await fetch(`${base}/routing/${entryHopRp.id}`, {
@@ -124,34 +75,32 @@ async function main() {
   });
   const applyText = await applyRouting.text();
   if (!applyRouting.ok) throw new Error(`apply routing early_terminate: ${applyText}`);
-
-  const chainGatewayPorts = true;
-  const allocatedPorts = allocatePortsForPair(db, {
-    pairId: state.pairId,
-    entryProfileId: pairMeta.entry_profile_id,
-    exitProfileId: pairMeta.exit_profile_id,
-    shareBackbone: pairConfig.shareBackbone !== false,
-    chainGatewayPorts,
-  });
-  pairConfig = relayPairConfigSchema.parse({ ...pairConfig, allocatedPorts });
-  db.query("UPDATE relay_pairs SET config_json = ? WHERE id = ?").run(
-    JSON.stringify(pairConfig),
-    state.pairId,
+  const applyJson = JSON.parse(applyText) as {
+    entryTermination?: { restartedUnits?: string[]; mode?: string };
+  };
+  console.log(
+    `enable-harness-early-terminate: restarted units: ${(applyJson.entryTermination?.restartedUnits ?? []).join(", ") || "(none)"}`,
   );
 
-  const entryActivate = Bun.spawn(
-    ["docker", "exec", "relay-e2e-entry-1", "bash", "-lc", "/docker/e2e-relay-activate.sh entry"],
-    { stdout: "inherit", stderr: "inherit" },
-  );
-  if ((await entryActivate.exited) !== 0) {
-    throw new Error("entry e2e-relay-activate failed after early_terminate");
+  const pairMeta = db
+    .query<{ config_json: string }, [number]>("SELECT config_json FROM relay_pairs WHERE id = ?")
+    .get(state.pairId);
+  if (!pairMeta) throw new Error(`harness pair ${state.pairId} missing`);
+  const pairConfig = relayPairConfigSchema.parse(JSON.parse(pairMeta.config_json));
+  if (!pairConfig.allocatedPorts?.entry?.bb_chain_socks || !pairConfig.allocatedPorts?.exit?.bb_chain_gw) {
+    throw new Error("enable-harness-early-terminate: chain gateway ports were not allocated after routing apply");
   }
-  const exitActivate = Bun.spawn(
-    ["docker", "exec", "relay-e2e-exit-1", "bash", "-lc", "/docker/e2e-relay-activate.sh exit"],
-    { stdout: "inherit", stderr: "inherit" },
-  );
-  if ((await exitActivate.exited) !== 0) {
-    throw new Error("exit e2e-relay-activate failed after early_terminate");
+
+  const entryHy2 = Bun.spawnSync([
+    "docker",
+    "exec",
+    "relay-e2e-entry-1",
+    "bash",
+    "-lc",
+    'find /opt/vpn-manager/sidecars -path "*/entry/hy2/config.yaml" | head -1',
+  ]);
+  if (!entryHy2.stdout.toString().trim()) {
+    throw new Error("enable-harness-early-terminate: routing apply did not deploy entry hy2 sidecar");
   }
 
   console.log("enable-harness-early-terminate: ok");

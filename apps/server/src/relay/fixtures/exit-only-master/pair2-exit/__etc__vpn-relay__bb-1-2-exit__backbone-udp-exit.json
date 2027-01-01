@@ -1,0 +1,73 @@
+{
+  "log": {
+    "level": "warn",
+    "timestamp": true
+  },
+  "inbounds": [
+    {
+      "type": "hysteria2",
+      "tag": "backbone-hy2-in",
+      "listen": "::",
+      "listen_port": 25010,
+      "users": [
+        {
+          "password": "d64be206-730e-7f40-1372-6b546869306a"
+        }
+      ],
+      "obfs": {
+        "type": "salamander",
+        "password": "obfs-password-alpha"
+      },
+      "tls": {
+        "enabled": true,
+        "certificate_path": "/etc/vpn-relay/bb-1-2-exit/udp-tls.crt",
+        "key_path": "/etc/vpn-relay/bb-1-2-exit/udp-tls.key",
+        "server_name": "relay.test"
+      }
+    },
+    {
+      "type": "tuic",
+      "tag": "backbone-tuic-in",
+      "listen": "::",
+      "listen_port": 40586,
+      "users": [
+        {
+          "uuid": "d64be206-730e-7f40-1372-6b546869306a",
+          "password": "d64be206-730e-7f40-1372-6b546869306a",
+          "name": "backbone@entry"
+        }
+      ],
+      "tls": {
+        "enabled": true,
+        "certificate_path": "/etc/vpn-relay/bb-1-2-exit/udp-tls.crt",
+        "key_path": "/etc/vpn-relay/bb-1-2-exit/udp-tls.key",
+        "server_name": "relay.test",
+        "alpn": [
+          "h3"
+        ]
+      }
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "inbound": [
+          "backbone-hy2-in"
+        ],
+        "outbound": "direct"
+      },
+      {
+        "inbound": [
+          "backbone-tuic-in"
+        ],
+        "outbound": "direct"
+      }
+    ]
+  }
+}

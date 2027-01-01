@@ -165,39 +165,40 @@ if (proved.length === 0) {
 }
 console.log(`early-terminate-check: use_chain proved for tiers: ${proved.join(", ")}`);
 
-console.log("early-terminate-check: all tiers down must fail closed");
-if (process.env.RELAY_E2E_LOCAL_XRAY === "1") {
-  const hadBackbone = sh(`${docker} exec ${entry} sh -c 'pgrep -x xray >/dev/null && echo yes || echo no'`);
-  if (hadBackbone !== "yes") {
-    throw new Error("early_terminate: no entry backbone xray for fail-closed test");
-  }
-  // Stop backbone and entry terminators so use_chain cannot egress (docker has no systemd tier-down hook).
-  sh(`${docker} exec ${entry} sh -c 'pkill -x xray 2>/dev/null; pkill -x hysteria 2>/dev/null; true'`);
-  try {
-    sh(
-      `${docker} exec ${exitC} env HY2_SERVER='${hy2Server}' HY2_AUTH='${`${hy2Creds.user}:${hy2Creds.pass}`.replace(/'/g, "'\\''")}' HY2_OBFS='${hy2Obfs}' bash /docker/hy2-proof-expect-fail.sh`,
-    );
-    console.log("early-terminate-check: all-tiers-down fail-closed ok");
-  } finally {
-    sh(`${docker} exec ${entry} bash /docker/e2e-relay-activate.sh entry`);
-  }
-} else {
-  const backboneUnit = sh(
-    `${docker} exec ${entry} bash -c 'systemctl list-units --type=service --all "vpn-backbone*" --no-pager --no-legend 2>/dev/null | awk "{print \\$1}" | grep -E "vpn-backbone-.*\\.service" | head -1'`,
+console.log("early-terminate-check: drop backbone tiers; entry hysteria must stay up");
+const hy2StillUp = () =>
+  sh(`${docker} exec ${entry} bash -c 'pgrep -af "hysteria server" 2>/dev/null | grep -F entry/hy2 || true'`);
+sh(`${docker} exec ${entry} bash /docker/early-terminate-drop-backbone.sh drop 172.30.0.20`);
+try {
+  assertIncludes(hy2StillUp(), "entry/hy2", "entry hy2 remains running during fail-closed");
+  sh(
+    `${docker} exec ${exitC} env HY2_SERVER='${hy2Server}' HY2_AUTH='${`${hy2Creds.user}:${hy2Creds.pass}`.replace(/'/g, "'\\''")}' HY2_OBFS='${hy2Obfs}' HY2_MARKER_URL='http://172.30.0.20:18881/' bash /docker/hy2-proof-expect-fail.sh`,
   );
-  if (backboneUnit) {
-    sh(`${docker} exec ${entry} systemctl stop '${backboneUnit}'`);
-    try {
-      sh(
-        `${docker} exec ${exitC} env HY2_SERVER='${hy2Server}' HY2_AUTH='${`${hy2Creds.user}:${hy2Creds.pass}`.replace(/'/g, "'\\''")}' HY2_OBFS='${hy2Obfs}' bash /docker/hy2-proof-expect-fail.sh`,
-      );
-      console.log("early-terminate-check: all-tiers-down fail-closed ok");
-    } finally {
-      sh(`${docker} exec ${entry} systemctl start '${backboneUnit}' || true`);
-    }
-  } else {
-    console.log("early-terminate-check: backbone unit not found; fail-closed covered by unit tests");
+  const sink = sh(
+    `${docker} exec ${exitC} bash -lc 'curl -fsS --max-time 3 http://127.0.0.1:18881/ || true'`,
+  );
+  if (!sink.includes("EXIT_FOREIGN_MARKER")) {
+    throw new Error("early_terminate: exit sink marker missing while checking fail-closed");
   }
+  sh(
+    `${docker} exec ${entry} bash -lc 'grep -q early-term-probe.test /etc/hosts || echo "172.30.0.10 early-term-probe.test" >> /etc/hosts'`,
+  );
+  sh(
+    `${docker} exec ${exitC} env HY2_REQUIRE_LOCAL_SERVER=0 HY2_SERVER='${hy2Server}' HY2_AUTH='${`${hy2Creds.user}:${hy2Creds.pass}`.replace(/'/g, "'\\''")}' HY2_OBFS='${hy2Obfs}' HY2_MARKER_URL='http://early-term-probe.test:18880/' HY2_EXPECT_MARKER='RU_ENTRY_MARKER' bash /docker/hy2-proof-client.sh`,
+  );
+  console.log("early-terminate-check: fail-closed and direct-rule ok");
+} finally {
+  sh(`${docker} exec ${entry} bash /docker/early-terminate-drop-backbone.sh restore 172.30.0.20`);
+}
+
+console.log("early-terminate-check: recovery with failover order");
+const recoveryOrder = proved.length > 0 ? proved : ["tier5-reverse"];
+for (const tier of recoveryOrder) {
+  sh(
+    `${docker} exec ${entry} env RELAY_E2E_DOCKER=1 bash /docker/early-terminate-force-tier.sh '${tier}' '${entryEtc}' '${stateDir}'`,
+  );
+  hy2ProofClient({ server: hy2Server, hy2User: hy2Creds.user, hy2Pass: hy2Creds.pass, obfs: hy2Obfs });
+  console.log(`early-terminate-check: recovery tier ${tier} ok`);
 }
 
 console.log("early-terminate-check: ok");

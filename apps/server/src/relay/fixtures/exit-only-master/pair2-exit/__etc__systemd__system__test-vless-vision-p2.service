@@ -1,0 +1,11 @@
+[Unit]
+Description=vpn-manager VLESS Reality Vision sing-box exit sidecar
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/sing-box run -c /opt/vpn-manager/sidecars/p2/vless-vision/config.json
+Restart=on-failure
+RestartSec=3
+[Install]
+WantedBy=multi-user.target

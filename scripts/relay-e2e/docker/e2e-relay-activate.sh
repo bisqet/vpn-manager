@@ -154,6 +154,9 @@ if [ "$ROLE" = entry ]; then
         -days 1 -subj "/CN=relay.test" 2>/dev/null
     fi
   done < <(find /opt/vpn-manager/sidecars -path '*/entry/hy2/config.yaml' 2>/dev/null || true)
+  if ! find /opt/vpn-manager/sidecars -path '*/entry/hy2/config.yaml' 2>/dev/null | grep -q .; then
+    pkill -f 'hysteria server -c /opt/vpn-manager/sidecars/.*/entry/' 2>/dev/null || true
+  fi
   while IFS= read -r hy2cfg; do
     [ -n "$hy2cfg" ] || continue
     [ -f "$hy2cfg" ] || continue
@@ -167,7 +170,7 @@ if [ "$ROLE" = entry ]; then
         sleep 1
       done
     fi
-  done < <(find /opt/vpn-manager/sidecars -path '*/entry/hy2/config.yaml' 2>/dev/null || true)
+  done < <(find /opt/vpn-manager/sidecars -path '*/entry/hy2/config.yaml' -o -path '*/entry/hy2-b/config.yaml' 2>/dev/null || true)
   for cfg in /etc/vpn-relay/bb-*-entry/backbone.json; do
     [ -f "$cfg" ] || continue
     dir=$(dirname "$cfg")

@@ -108,13 +108,9 @@ export function renderEntrySidecarAuthFiles(input: {
     input.ctx,
   );
   const entryTlsCert =
-    input.config.sidecarTls?.entryCertPath?.trim() ||
-    input.config.sidecarTls?.certPath?.trim() ||
-    `${entrySidecarTlsDir(input.ctx)}/tls.crt`;
+    input.config.sidecarTls?.entryCertPath?.trim() || `${entrySidecarTlsDir(input.ctx)}/tls.crt`;
   const entryTlsKey =
-    input.config.sidecarTls?.entryKeyPath?.trim() ||
-    input.config.sidecarTls?.keyPath?.trim() ||
-    `${entrySidecarTlsDir(input.ctx)}/tls.key`;
+    input.config.sidecarTls?.entryKeyPath?.trim() || `${entrySidecarTlsDir(input.ctx)}/tls.key`;
   void exitCertPath;
   void exitKeyPath;
   const lockSeed = input.secrets.subscriptionSyncKey;

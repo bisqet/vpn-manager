@@ -1,0 +1,87 @@
+{
+  "experimental": {
+    "clash_api": {
+      "external_controller": "127.0.0.1:20004",
+      "secret": "Y154VIIefpCMFqLFYX-yd5sb9GVv9ClI"
+    },
+    "v2ray_api": {
+      "listen": "127.0.0.1:20007",
+      "stats": {
+        "enabled": true,
+        "users": [
+          "_vpnmgr_locked"
+        ]
+      }
+    }
+  },
+  "inbounds": [
+    {
+      "type": "vless",
+      "tag": "vless-vision-in",
+      "listen": "127.0.0.1",
+      "listen_port": 17662,
+      "users": [
+        {
+          "name": "_vpnmgr_locked",
+          "uuid": "b80179a2-6dea-44bf-b339-230bd7cb0bfc",
+          "flow": "xtls-rprx-vision"
+        }
+      ],
+      "tls": {
+        "enabled": true,
+        "server_name": "yahoo.com",
+        "reality": {
+          "enabled": true,
+          "handshake": {
+            "server": "yahoo.com",
+            "server_port": 443
+          },
+          "private_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "short_id": [
+            "abcd"
+          ]
+        }
+      }
+    },
+    {
+      "type": "vless",
+      "tag": "tcp-reality-in",
+      "listen": "127.0.0.1",
+      "listen_port": 48364,
+      "users": [
+        {
+          "name": "_vpnmgr_locked",
+          "uuid": "b80179a2-6dea-44bf-b339-230bd7cb0bfc"
+        }
+      ],
+      "tls": {
+        "enabled": true,
+        "server_name": "de.mirror.debcached.net",
+        "reality": {
+          "enabled": true,
+          "handshake": {
+            "server": "de.mirror.debcached.net",
+            "server_port": 443
+          },
+          "private_key": "ggggggggggggggggggggggggggggggggggggggggggg",
+          "short_id": [
+            "5678"
+          ]
+        }
+      }
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
+  ],
+  "route": {
+    "final": "direct"
+  },
+  "log": {
+    "level": "warn",
+    "timestamp": true
+  }
+}

@@ -1,0 +1,20 @@
+[
+  {
+    "name": "De-frankfurt-TEST",
+    "token": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "emails": [
+      "test@example.com",
+      "test-vision2@example.com"
+    ],
+    "links": [
+      "dmxlc3M6Ly9leGFtcGxlQDIwMy4wLjExMy4xMDo5NDQzI3Rlc3Q="
+    ],
+    "upload": 4096,
+    "download": 8192,
+    "total": 1073741824,
+    "expire": 1893456000,
+    "xray": {},
+    "singbox": {},
+    "clash": null
+  }
+]

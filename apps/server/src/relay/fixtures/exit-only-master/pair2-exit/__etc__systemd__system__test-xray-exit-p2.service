@@ -1,0 +1,11 @@
+[Unit]
+Description=vpn-manager Xray multi-protocol exit sidecar
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/lib/vpn-manager/xray/26.11.9/xray run -c /opt/vpn-manager/sidecars/p2/xray-exit/config.json
+Restart=on-failure
+RestartSec=3
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,12 @@
+[Unit]
+Description=vpn-manager entry relay firewall (p2)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/vpn-relay-fw-p2-entry.sh
+
+[Install]
+WantedBy=multi-user.target

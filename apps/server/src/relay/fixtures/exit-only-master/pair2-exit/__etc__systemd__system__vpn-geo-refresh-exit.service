@@ -1,0 +1,6 @@
+[Unit]
+Description=Refresh RU geo rule-sets (exit)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/vpn-geo-refresh-exit.sh

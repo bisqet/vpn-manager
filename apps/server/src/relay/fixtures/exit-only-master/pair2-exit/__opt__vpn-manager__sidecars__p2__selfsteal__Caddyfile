@@ -1,0 +1,10 @@
+{
+  auto_https disable_redirects
+  https_port 39000
+  admin off
+  default_bind 127.0.0.1
+}
+relay.test {
+  tls internal
+  respond "ok" 200
+}

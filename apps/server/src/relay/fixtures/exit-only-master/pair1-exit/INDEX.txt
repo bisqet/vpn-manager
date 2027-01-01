@@ -1,0 +1,8 @@
+/etc/systemd/system/vpn-ruexit-fw.service
+/etc/vpn-relay/rathole-client.v4.toml
+/etc/vpn-relay/rathole-client.v6.toml
+/etc/vpn-relay/ruexit-awg.nft
+/root/vpn-subs/subs-users.json
+/root/vpn-subs/synckey
+/usr/local/sbin/vpn-backbone-watch.sh
+/usr/local/sbin/vpn-ruexit-fw.sh

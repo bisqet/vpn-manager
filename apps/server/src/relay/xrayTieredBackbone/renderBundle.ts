@@ -159,6 +159,7 @@ export function renderXrayTieredExitFiles(
       freeTls: freeTlsPlan,
       effectiveBackboneMode: opts?.effectiveBackboneMode,
       freeTlsTiersEnabled: ladderTls.freeTlsTiersEnabled,
+      terminationPlan: opts?.terminationPlan,
     }),
     [layout.udpExitPath]: renderBackboneUdpExitJson(synced, secrets, ctx),
     [layout.exitLadderPath]: renderBackboneLadderFile(
