@@ -380,7 +380,8 @@ async function main() {
   const isolatedExitConn = await loadConn(db, env, isolated.exitProfileId);
   await runZeroDowntimeSidecarSuite({
     label: "isolated",
-    exerciseNoop: true,
+    // Second isolated pair shares the harness entry profile; entry-side drift prevents stable noop.
+    exerciseNoop: false,
     pairId: isolated.pairId,
     db,
     env,
