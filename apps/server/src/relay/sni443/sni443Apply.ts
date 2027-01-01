@@ -537,6 +537,12 @@ _sni443_wait_tcp_443() {
   done
   return 1
 }
+_sni443_nginx_reopen_logs() {
+  _mp=$(_sni443_nginx_master_pid 2>/dev/null || true)
+  if [ -n "$_mp" ] && kill -0 "$_mp" 2>/dev/null; then
+    kill -USR1 "$_mp" 2>/dev/null || nginx -s reopen 2>/dev/null || true
+  fi
+}
 _sni443_nginx_restart() {
   SNI443_NGINX_RESTART_COUNT=$((SNI443_NGINX_RESTART_COUNT + 1))
   SNI443_NGINX_PIDS_BEFORE_RELOAD="$(_sni443_nginx_pid_snapshot)"
@@ -696,10 +702,18 @@ if [ "${input.disableFront ? "1" : "0"}" = "0" ]; then
   _sni443_wait_tcp_443 || verify_fail "no tcp :443 listener after reload (ss -ltn)"
 fi
 if [ "${input.disableFront ? "1" : "0"}" = "0" ]; then
-  if [ -f "$STREAM_LOG" ]; then
+  mkdir -p "$(dirname "$STREAM_LOG")"
+  if [ ! -e "$STREAM_LOG" ]; then
+    if ! install -o www-data -g adm -m 640 /dev/null "$STREAM_LOG" 2>/dev/null; then
+      touch "$STREAM_LOG"
+      chown www-data:adm "$STREAM_LOG" 2>/dev/null || true
+      chmod 640 "$STREAM_LOG" 2>/dev/null || true
+    fi
+  else
     chown www-data:adm "$STREAM_LOG" 2>/dev/null || true
     chmod 640 "$STREAM_LOG" 2>/dev/null || true
   fi
+  _sni443_nginx_reopen_logs
   NGINX_T_DUMP=$(nginx -T 2>/dev/null || true)
   printf '%s\\n' "$NGINX_T_DUMP" | grep -q stream || verify_fail "stream module not loaded after reload"
 fi
