@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { openE2eDatabase } from "./e2eDb";
 import { loadEnv } from "../../apps/server/src/env";
 import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
-import { buildRelayRenderContext } from "../../apps/server/src/relay/relayRenderContext";
+import { resolveRelayRenderContext } from "../../apps/server/src/relay/relayRenderContext";
 import { buildRelayRollbackScript } from "../../apps/server/src/relay/relayRollback";
 import { decryptRelaySecrets } from "../../apps/server/src/relay/relaySecretsCrypto";
 import { exitSidecarConfigPath } from "../../apps/server/src/relay/relaySidecarAuth";
@@ -112,7 +112,7 @@ function assertTimestampsUnchanged(before: Record<string, string>, after: Record
 }
 
 function managedUnits(
-  ctx: ReturnType<typeof buildRelayRenderContext>,
+  ctx: ReturnType<typeof resolveRelayRenderContext>,
   config: RelayPairConfig,
   secrets: Awaited<ReturnType<typeof decryptRelaySecrets>>,
 ) {
@@ -121,7 +121,6 @@ function managedUnits(
   const exitBackbone = backboneUnitsForRuntimeReconciliation("exit", ctx, config, xrayTiered);
   const slots = managedExitSidecarSlots(config, secrets);
   const sidecars = slots.map((s) => exitSidecarSystemdUnit(ctx, s));
-  sidecars.push(ctx.exit.systemd.sidecarSelfsteal);
   return { entry, exit: [...exitBackbone, ...sidecars] };
 }
 
@@ -156,11 +155,10 @@ async function main() {
 
   const config = JSON.parse(row.config_json) as RelayPairConfig;
   const secrets = await decryptRelaySecrets(env.masterKey, row.secrets_ciphertext, row.secrets_nonce);
-  const ctx = buildRelayRenderContext({
+  const ctx = resolveRelayRenderContext(config, undefined, {
     pairId,
     entryProfileId: row.entry_profile_id,
     exitProfileId: row.exit_profile_id,
-    config,
   });
   const { entry: entryUnits, exit: exitUnits } = managedUnits(ctx, config, secrets);
 
