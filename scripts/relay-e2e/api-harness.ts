@@ -11,7 +11,9 @@ import { loadEnv } from "../../apps/server/src/env";
 import { createApp } from "../../apps/server/src/index";
 import { hashPassword } from "../../apps/server/src/auth/password";
 import { encryptVpnPassword } from "../../apps/server/src/crypto/vpnSecret";
+import { allocatePortsForPair } from "../../apps/server/src/relay/portAllocator";
 import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
+import { relayPairConfigSchema } from "../../apps/server/src/relay/types";
 import { decryptRelaySecrets } from "../../apps/server/src/relay/relaySecretsCrypto";
 import { refreshRelaySubscriberArtifactsInDb } from "../../apps/server/src/relay/relaySubscriberSync";
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
@@ -97,13 +99,7 @@ async function main() {
 
   const entryId = await mkProfile("e2e-entry", ENTRY_SSH_HOST, ENTRY_SSH_PORT);
   const exitId = await mkProfile("e2e-exit", EXIT_SSH_HOST, EXIT_SSH_PORT);
-  const config = (() => {
-    let c = e2eRelayConfig();
-    if (process.env.RELAY_E2E_SNI443 === "1") {
-      c = { ...c, sni443: { enabled: true } };
-    }
-    return c;
-  })();
+  const config = e2eRelayConfig();
   const pairRes = await api("/relay-pairs", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -116,6 +112,22 @@ async function main() {
   });
   if (!pairRes.res.ok) throw new Error(`create pair: ${pairRes.text}`);
   const pairId = (pairRes.json as { relayPair: { id: number } }).relayPair.id;
+
+  if (process.env.RELAY_E2E_SNI443 === "1") {
+    const allocatedPorts = allocatePortsForPair(db, {
+      pairId,
+      entryProfileId: entryId,
+      exitProfileId: exitId,
+      shareBackbone: false,
+    });
+    const sni443Config = relayPairConfigSchema.parse({
+      ...e2eRelayConfig(),
+      sni443: { enabled: true },
+      allocatedPorts,
+    });
+    db.query(`UPDATE relay_pairs SET config_json = ? WHERE id = ?`).run(JSON.stringify(sni443Config), pairId);
+    console.log("api-harness: sni443 enabled with allocatedPorts for docker e2e");
+  }
 
   const token = "22222222-2222-4222-8222-222222222222";
   const subRes = await api(`/relay-pairs/${pairId}/subscribers`, {
@@ -147,7 +159,9 @@ async function main() {
     pairSecretsRow.secrets_ciphertext,
     pairSecretsRow.secrets_nonce,
   );
-  const pairConfig = JSON.parse(pairSecretsRow.config_json) as ReturnType<typeof e2eRelayConfig>;
+  const pairConfig = relayPairConfigSchema.parse(
+    JSON.parse(pairSecretsRow.config_json) as ReturnType<typeof e2eRelayConfig>,
+  );
   refreshRelaySubscriberArtifactsInDb({
     db,
     relayPairId: pairId,
