@@ -14,11 +14,8 @@ import {
   subsSyncScriptPath,
   type RelayRenderContext,
 } from "./relayRenderContext";
-import {
-  allocatedRealitySniOptional,
-  legacyDirectRealitySni,
-  unionRealityServerNames,
-} from "./sni443/resolveSni";
+import { legacyDirectRealitySni } from "./sni443/resolveSni";
+import { singboxSni443AlternateRenderInput } from "./sni443/sni443ListenPorts";
 import {
   DEFAULT_TCP_REALITY_SNI,
   DEFAULT_VISION_REALITY_SNI,
@@ -446,26 +443,19 @@ WantedBy=multi-user.target
     const tcpRel = secrets.panelRealityByTag?.["relay-tcp-reality"];
     const visionCfg = exitSidecarConfigPath(ctx, "vision", "json");
     const visionUnit = ctx?.exit.systemd.sidecarVision ?? "test-vless-vision.service";
-    const visionServerNames = unionRealityServerNames(
-      legacyDirectRealitySni(config, "vision"),
-      allocatedRealitySniOptional(config, "vision", ctx),
-    );
-    const tcpServerNames = unionRealityServerNames(
-      legacyDirectRealitySni(config, "yahoo"),
-      allocatedRealitySniOptional(config, "yahoo", ctx),
-    );
     files[visionCfg] = renderVlessVisionSingboxConfig({
       listenPort: exitPort(ctx, "vision", 9443),
-      serverNames: visionServerNames,
+      serverName: legacyDirectRealitySni(config, "vision"),
       privateKeyB64: vision.privateKeyB64,
       shortIds: vision.shortIds,
       subscribers,
       lockSeed: secrets.subscriptionSyncKey,
+      sni443Alternate: singboxSni443AlternateRenderInput(config, ctx),
       tcpReality:
         tcpRel?.privateKeyB64 && tcpRel.shortIds[0]
           ? {
               listenPort: exitPort(ctx, "yahoo", 51468),
-              serverNames: tcpServerNames,
+              serverName: legacyDirectRealitySni(config, "yahoo"),
               privateKeyB64: tcpRel.privateKeyB64,
               shortIds: tcpRel.shortIds,
             }

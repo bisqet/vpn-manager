@@ -31,6 +31,11 @@ import {
 } from "./sniAllocator";
 import { collectWebsiteServerNamesFromNginxT, mergeReservedWebsiteNames } from "./websiteNames";
 import { isReservedSni443MapKey } from "./sni443PurposeSnis";
+import {
+  clearSni443SingboxListenPorts,
+  ensureSni443SingboxListenPorts,
+  stripSni443ListenPortsFromAllocated,
+} from "./sni443ListenPorts";
 
 export type Sni443ReconcileResult =
   | { ok: true }
@@ -49,6 +54,8 @@ export async function ensureSni443ForPairApply(
 ): Promise<{ config: RelayPairConfig; warnings: string[] }> {
   let config = args.config;
   if (!config.sni443?.enabled) {
+    clearSni443SingboxListenPorts(db, args.pairId);
+    config = stripSni443ListenPortsFromAllocated(config);
     return { config, warnings: [] };
   }
   assertSni443EnableAllowed(config);
@@ -122,6 +129,12 @@ export async function ensureSni443ForPairApply(
   config = syncConfigAllocatedFromDb(db, args.pairId, {
     ...config,
     sni443: { ...config.sni443, enabled: true, allocated },
+  });
+  config = ensureSni443SingboxListenPorts(db, {
+    pairId: args.pairId,
+    entryProfileId: args.entryProfileId,
+    config,
+    allocatedSnis: allocated,
   });
   relayPairConfigSchema.parse(config);
   return { config, warnings };

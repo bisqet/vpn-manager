@@ -180,7 +180,7 @@ describe("relaySidecarAuth exit routing", () => {
   test("exit sing-box VLESS Vision injects sniff, domain_suffix, ip_cidr routes and default block", () => {
     const json = renderVlessVisionSingboxConfig({
       listenPort: 9443,
-      serverNames: ["yahoo.com"],
+      serverName: "yahoo.com",
       privateKeyB64: "a".repeat(43),
       shortIds: ["abcd1234"],
       subscribers: [{ token: "e".repeat(32), disabled: false }],
@@ -235,7 +235,7 @@ describe("relaySidecarAuth exit routing", () => {
   test("exit sing-box VLESS Vision without exit routing keeps default route final only", () => {
     const json = renderVlessVisionSingboxConfig({
       listenPort: 9443,
-      serverNames: ["yahoo.com"],
+      serverName: "yahoo.com",
       privateKeyB64: "a".repeat(43),
       shortIds: ["abcd1234"],
       subscribers: [{ token: "f".repeat(32), disabled: false }],
@@ -337,7 +337,7 @@ describe("relaySidecarAuth exit routing", () => {
   test("defaultAction ru_exit with zero rules sets VLESS Vision sing-box final to ru-exit", () => {
     const json = renderVlessVisionSingboxConfig({
       listenPort: 9443,
-      serverNames: ["yahoo.com"],
+      serverName: "yahoo.com",
       privateKeyB64: "a".repeat(43),
       shortIds: ["abcd1234"],
       subscribers: [{ token: "k".repeat(32), disabled: false }],

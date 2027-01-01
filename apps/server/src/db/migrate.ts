@@ -19,6 +19,7 @@ import { migrateObservabilityIfNeeded } from "./migrateObservability";
 import { migrateChainEnabledRelayProfilesIfNeeded } from "./migrateChainEnabledRelayProfiles";
 import { migrateHostPortAllocationsIfNeeded } from "./migrateHostPortAllocations";
 import { migrateHostSni443IfNeeded } from "./migrateHostSni443";
+import { migrateHostSni443ListenPortsIfNeeded } from "./migrateHostSni443ListenPorts";
 import { migrateCdnEndpointsIfNeeded } from "./migrateCdnEndpoints";
 import { migrateVpnProfileNetworkEnvironmentIfNeeded } from "./migrateVpnProfileNetworkEnvironment";
 import { migratePanelControlPlaneIfNeeded } from "./migratePanelControlPlane";
@@ -50,6 +51,7 @@ export function migrate(db: Database): void {
   migrateChainEnabledRelayProfilesIfNeeded(db);
   migrateHostPortAllocationsIfNeeded(db);
   migrateHostSni443IfNeeded(db);
+  migrateHostSni443ListenPortsIfNeeded(db);
   migrateCdnEndpointsIfNeeded(db);
   migrateVpnProfileNetworkEnvironmentIfNeeded(db);
   migratePanelControlPlaneIfNeeded(db);

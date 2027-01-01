@@ -117,8 +117,6 @@ export function panelInboundLegacyRealityHosts(
     case "xreality-reality-tcp":
       break;
     case "yahoo-reality-tcp":
-      destHost = DEFAULT_TCP_REALITY_SNI;
-      sniHost = DEFAULT_TCP_REALITY_SNI;
       break;
     case "yahoo-reality-h3":
       destHost = YAHOO_HOST;

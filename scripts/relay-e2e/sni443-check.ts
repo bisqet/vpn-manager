@@ -14,6 +14,7 @@ import {
 } from "../../apps/server/src/relay/sni443/constants";
 import { DEBIAN_STOCK_NGINX_DEFAULT_SITE } from "../../apps/server/src/relay/sni443/debianStockDefaultSite";
 import { buildSni443SubscriptionProbe } from "../../apps/server/src/relay/sni443/sni443SubscriptionProbe";
+import { renderSni443ProbeBackendShell } from "../../apps/server/src/relay/sni443/sni443ProbeBackends";
 
 const ROOT = join(import.meta.dir, "../..");
 
@@ -40,62 +41,18 @@ function shellSingleQuote(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;
 }
 
-function renderProbeBackendPrep(): string {
-  const chunks: string[] = [];
-  for (const r of probeStreamRoutes) {
-    const tag = r.purpose.replace(/[^a-z0-9]/gi, "_");
-    chunks.push(`
-openssl req -x509 -nodes -newkey rsa:2048 \\
-  -keyout "/tmp/sni443-e2e-tls/probe-${tag}-key.pem" \\
-  -out "/tmp/sni443-e2e-tls/probe-${tag}-cert.pem" -days 1 \\
-  -subj "/CN=${r.sni.replace(/"/g, "")}" 2>/dev/null
-if [ -f "/tmp/sni443-e2e-probe-${tag}.pid" ]; then
-  kill "$(cat /tmp/sni443-e2e-probe-${tag}.pid)" 2>/dev/null || true
-fi
-( while true; do
-  openssl s_server -accept 127.0.0.1:${r.entryPort} \\
-    -cert /tmp/sni443-e2e-tls/probe-${tag}-cert.pem \\
-    -key /tmp/sni443-e2e-tls/probe-${tag}-key.pem -quiet -naccept 1 </dev/null >/dev/null 2>&1 || true
-done ) >/tmp/sni443-e2e-probe-${tag}.log 2>&1 &
-echo $! > /tmp/sni443-e2e-probe-${tag}.pid
-`);
-  }
-  for (const h of probeHighPortBackends) {
-    const tag = `hp-${h.listenPort}`;
-    chunks.push(`
-openssl req -x509 -nodes -newkey rsa:2048 \\
-  -keyout "/tmp/sni443-e2e-tls/${tag}-key.pem" \\
-  -out "/tmp/sni443-e2e-tls/${tag}-cert.pem" -days 1 \\
-  -subj "/CN=${h.sni.replace(/"/g, "")}" 2>/dev/null
-if [ -f "/tmp/sni443-e2e-${tag}.pid" ]; then
-  kill "$(cat /tmp/sni443-e2e-${tag}.pid)" 2>/dev/null || true
-fi
-( while true; do
-  openssl s_server -accept 127.0.0.1:${h.listenPort} \\
-    -cert /tmp/sni443-e2e-tls/${tag}-cert.pem \\
-    -key /tmp/sni443-e2e-tls/${tag}-key.pem -quiet -naccept 1 </dev/null >/dev/null 2>&1 || true
-done ) >/tmp/sni443-e2e-${tag}.log 2>&1 &
-echo $! > /tmp/sni443-e2e-${tag}.pid
-`);
-  }
-  const waitPorts = [
-    ...probeStreamRoutes.map((r) => r.entryPort),
-    ...probeHighPortBackends.map((h) => h.listenPort),
-  ];
-  chunks.push(
-    [
-      `for _port in ${waitPorts.join(" ")}; do`,
-      "  _ok=0",
-      "  for _try in 1 2 3 4 5 6 7 8 9 10; do",
-      '    if ss -ltn | grep -qE ":${_port}[[:space:]]"; then _ok=1; break; fi',
-      "    sleep 0.2",
-      "  done",
-      '  if [ "$_ok" != "1" ]; then echo "probe backend not listening on $_port" >&2; exit 1; fi',
-      "done",
-    ].join("\n"),
-  );
-  return chunks.join("\n");
-}
+const probeBackendShell = await renderSni443ProbeBackendShell({
+  streamListens: probeStreamRoutes.map((r) => ({
+    listenPort: r.entryPort,
+    sni: r.sni,
+    purpose: r.purpose,
+  })),
+  highPortListens: subscriptionProbe.highPort.map((row, idx) => ({
+    listenPort: PROBE_BACKEND_BASE + 20 + idx,
+    sni: row.sni,
+    purpose: row.purpose,
+  })),
+});
 
 function renderProbePostEnableChecks(): string {
   const streamChecks = probeStreamRoutes
@@ -203,7 +160,7 @@ for name in panel subs site default vision; do
     -out "/tmp/sni443-e2e-tls/\${name}-cert.pem" -days 1 \\
     -subj "/CN=e2e-\${name}" 2>/dev/null
 done
-${renderProbeBackendPrep()}
+${probeBackendShell}
 cat > /etc/nginx/conf.d/vpn-manager-panel-e2e.conf <<'EOF'
 server {
   listen 443 ssl;

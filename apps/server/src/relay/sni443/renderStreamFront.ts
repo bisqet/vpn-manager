@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import type { RelayRenderContext } from "../relayRenderContext";
 import type { RelayPairConfig } from "../types";
 import { isReservedSni443MapKey, resolveSni443PurposeSnis } from "./sni443PurposeSnis";
+import { entryStreamPortForSni443Route } from "./sni443ListenPorts";
 import {
   SNI443_DEFAULT_HTTPS_BACKEND_PORT,
   SNI443_HTTPS_PROXY_HOP_PORT,
@@ -101,7 +102,14 @@ export function buildStreamFrontRoutesFromHost(
         pairId: row.pairId,
         purpose,
         sni,
-        entryPort: portRef.port,
+        entryPort: entryStreamPortForSni443Route(
+          db,
+          row.pairId,
+          purpose,
+          portRef.port,
+          row.config,
+          sni,
+        ),
         upstreamName: upstreamName(row.pairId, purpose),
       });
     }

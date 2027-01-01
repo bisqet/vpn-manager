@@ -21,6 +21,13 @@ import {
   type Sni443SubscriberProfilePurpose,
 } from "./sni443PurposeSnis";
 import { legacyDirectRealitySni, unionRealityServerNames } from "./resolveSni";
+import {
+  ensureSni443SingboxListenPorts,
+  singboxSni443AlternateRenderInput,
+  sni443AllocationPurposeKey,
+} from "./sni443ListenPorts";
+import { syncConfigAllocatedFromDb } from "./sniAllocator";
+import { renderVlessVisionSingboxConfig } from "../relaySidecarAuth";
 import { PROFILE_LABELS, relayProfileName, type RelayProfileKind } from "../relayProfileNames";
 import type { Sni443TcpProtocol } from "./constants";
 
@@ -61,7 +68,13 @@ function profileKindFromLinkName(name: string): RelayProfileKind | null {
 }
 
 describe("sni443 :443 subscriber SNIs", () => {
-  test("match stream map per purpose; high-port links unchanged; backends union SNIs", async () => {
+  test("yahoo-reality-tcp panel default is yahoo.com when sni443 off", () => {
+    const hosts = panelInboundLegacyRealityHosts("yahoo-reality-tcp", "exit.sslip.test");
+    expect(hosts.sniHost).toBe("yahoo.com");
+    expect(hosts.destHost).toBe("yahoo.com");
+  });
+
+  test("match stream map per purpose; high-port links use legacy SNIs; sing-box alternate inbound for :443", async () => {
     const prevE2eXray = process.env.RELAY_E2E_LOCAL_XRAY;
     delete process.env.RELAY_E2E_LOCAL_XRAY;
     try {
@@ -115,7 +128,10 @@ describe("sni443 :443 subscriber SNIs", () => {
             xreality: portRef("xreality", 2053),
             selfsteal: portRef("selfsteal", 8443),
           },
-          exit: {},
+          exit: {
+            vision: portRef("vision", 9443),
+            yahoo: portRef("yahoo", 51468),
+          },
         },
       });
       db.query("UPDATE relay_pairs SET config_json = ? WHERE id = ?").run(JSON.stringify(configOn), pairId);
@@ -135,6 +151,18 @@ describe("sni443 :443 subscriber SNIs", () => {
         });
       }
 
+      let configOnWithPorts = syncConfigAllocatedFromDb(db, pairId, configOn);
+      configOnWithPorts = ensureSni443SingboxListenPorts(db, {
+        pairId,
+        entryProfileId,
+        config: configOnWithPorts,
+        allocatedSnis: snis,
+      });
+      db.query("UPDATE relay_pairs SET config_json = ? WHERE id = ?").run(
+        JSON.stringify(configOnWithPorts),
+        pairId,
+      );
+
       const configOff = relayPairConfigSchema.parse({
         ...configOn,
         sni443: { enabled: false },
@@ -151,10 +179,10 @@ describe("sni443 :443 subscriber SNIs", () => {
         buildRelaySubscriberArtifacts(configOff, secrets, input),
       );
       const enrichedOn = enrichRelaySubscriberArtifacts(
-        configOn,
+        configOnWithPorts,
         secrets,
         input,
-        buildRelaySubscriberArtifacts(configOn, secrets, input),
+        buildRelaySubscriberArtifacts(configOnWithPorts, secrets, input),
         { db, pairId },
       );
 
@@ -171,22 +199,43 @@ describe("sni443 :443 subscriber SNIs", () => {
         const purpose = sni443PurposeForSubscriberProfile(profile);
         const legacy = legacyDirectRealitySni(configOn, purpose);
         expect(vlessQueryParam(link, "sni")).toBe(legacy);
-        expect(unionRealityServerNames(legacy, snis[purpose])).toContain(vlessQueryParam(link, "sni")!);
       }
 
       const ctx = buildRelayRenderContext({
         pairId,
         entryProfileId,
         exitProfileId,
-        config: configOn,
+        config: configOnWithPorts,
       });
-      const purposeSnis = resolveSni443PurposeSnis(configOn, { ctx, db, pairId });
+      const purposeSnis = resolveSni443PurposeSnis(configOnWithPorts, { ctx, db, pairId });
       expect(purposeSnis.vision).toBe(snis.vision);
 
       const routes = buildStreamFrontRoutesFromHost(
-        [{ pairId, config: configOn, allocations: {}, includeInFront: true, ctx }],
+        [{ pairId, config: configOnWithPorts, allocations: {}, includeInFront: true, ctx }],
         db,
       );
+      const visionAltEntry = ctx.allocatedPorts.entry[sni443AllocationPurposeKey("vision")]!.port;
+      expect(routes.find((r) => r.purpose === "vision")?.entryPort).toBe(visionAltEntry);
+      expect(visionAltEntry).not.toBe(configOnWithPorts.allocatedPorts!.entry.vision!.port);
+
+      const visionJson = renderVlessVisionSingboxConfig({
+        listenPort: configOnWithPorts.allocatedPorts!.exit.vision!.port,
+        serverName: legacyDirectRealitySni(configOnWithPorts, "vision"),
+        privateKeyB64: secrets.panelRealityByTag!["relay-vision"]!.privateKeyB64,
+        shortIds: secrets.panelRealityByTag!["relay-vision"]!.shortIds,
+        subscribers: [{ token: input.token, disabled: false }],
+        lockSeed: secrets.subscriptionSyncKey,
+        sni443Alternate: singboxSni443AlternateRenderInput(configOnWithPorts, ctx),
+      });
+      const visionDoc = JSON.parse(visionJson) as {
+        inbounds: { tag?: string; tls?: { server_name?: unknown } }[];
+      };
+      expect(
+        visionDoc.inbounds.find((i) => i.tag === "vless-vision-in")?.tls?.server_name,
+      ).toBe(legacyDirectRealitySni(configOnWithPorts, "vision"));
+      expect(
+        visionDoc.inbounds.find((i) => i.tag === "vless-vision-sni443-in")?.tls?.server_name,
+      ).toBe(snis.vision);
       const byUpstream = new Map(routes.map((r) => [r.upstreamName, r.sni]));
       for (const purpose of ["vision", "yahoo", "xreality", "selfsteal"] as const) {
         expect(byUpstream.get(streamUpstreamNameForPurpose(pairId, purpose))).toBe(snis[purpose]);
@@ -233,14 +282,14 @@ describe("sni443 :443 subscriber SNIs", () => {
         const purpose = sni443PurposeForPanelInboundKind(kind)!;
         const { sniHost: panelLegacySni, destHost: panelLegacyDest } = panelInboundLegacyRealityHosts(
           kind,
-          configOn.exitAddresses.tlsName!,
+          configOnWithPorts.exitAddresses.tlsName!,
         );
         const body = buildRelayPanelInboundBody({
           tag: "relay-test",
           port: 1,
           remark: "t",
           kind,
-          tlsName: configOn.exitAddresses.tlsName!,
+          tlsName: configOnWithPorts.exitAddresses.tlsName!,
           material:
             (kind === "yahoo-reality-tcp"
               ? secrets.panelRealityByTag?.["relay-tcp-reality"]
