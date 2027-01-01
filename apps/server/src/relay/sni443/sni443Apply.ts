@@ -49,19 +49,29 @@ manifest_path = pathlib.Path(sys.argv[3])
 realip_manifest = pathlib.Path(sys.argv[4])
 sha_manifest = pathlib.Path(sys.argv[5]) if len(sys.argv) > 5 else None
 ORIG_SNAPSHOT_DIR = "https-orig-snapshots"
-LISTEN_443 = re.compile(r"^(\\s*)listen\\s+(\\[::\\]:)?443\\s+ssl(.*);(.*)$")
+LISTEN_443 = re.compile(r"^(\\s*)listen\\s+(\\[::\\]:)?443(?!\\d)\\s+ssl(.*);(.*)$")
 REAL_IP_LINES = (
     "set_real_ip_from 127.0.0.1;",
     "set_real_ip_from ::1;",
     "real_ip_header proxy_protocol;",
 )
 
+
+def strip_nginx_comment(line: str) -> str:
+    if "#" in line:
+        line = line.split("#", 1)[0]
+    return line.rstrip()
+
+
+def active_line(line: str) -> str:
+    return strip_nginx_comment(line)
+
 def orig_backup_path(store: pathlib.Path, conf: pathlib.Path) -> pathlib.Path:
     digest = hashlib.sha256(str(conf).encode()).hexdigest()[:16]
     return store / f"orig-{digest}.conf"
 
 def loopback_line(orig_line: str) -> str | None:
-    m = LISTEN_443.match(orig_line.rstrip())
+    m = LISTEN_443.match(active_line(orig_line))
     if not m:
         return None
     indent, v6, rest, tail = m.group(1), m.group(2), m.group(3), m.group(4)
@@ -138,10 +148,11 @@ def needs_public_migrate(path: pathlib.Path) -> bool:
     if not path.is_file():
         return False
     for line in path.read_text().splitlines():
-        m = LISTEN_443.match(line)
+        act = active_line(line)
+        m = LISTEN_443.match(act)
         if not m:
             continue
-        if f"127.0.0.1:{backend}" in line or f"[::1]:{backend}" in line:
+        if f"127.0.0.1:{backend}" in act or f"[::1]:{backend}" in act:
             continue
         return True
     return False
@@ -166,11 +177,12 @@ if mode == "migrate":
             changed = False
             out = []
             for line in lines:
-                m = LISTEN_443.match(line)
+                act = active_line(line)
+                m = LISTEN_443.match(act)
                 if not m:
                     out.append(line)
                     continue
-                if f"127.0.0.1:{backend}" in line or f"[::1]:{backend}" in line:
+                if f"127.0.0.1:{backend}" in act or f"[::1]:{backend}" in act:
                     out.append(line)
                     continue
                 orig = line.rstrip()
@@ -307,7 +319,8 @@ function routeLogChecks(routes: Sni443RouteVerify[], streamLog: string): string 
     return `${offVar}=$(wc -c < ${streamLog} 2>/dev/null | tr -d ' ' || echo 0)
 ${tlsVar}=0
 for _sni443_tls_try in 1 2 3; do
-  if timeout 5 openssl s_client -servername "\${${v}}" -connect 127.0.0.1:443 </dev/null 2>&1 | grep -qE 'CONNECTED|Cipher is|SSL-Session'; then
+  _sni443_tls_out=$(timeout 5 openssl s_client -servername "\${${v}}" -connect 127.0.0.1:443 </dev/null 2>&1) || true
+  if echo "$_sni443_tls_out" | grep -qE 'CONNECTED|Cipher is|SSL-Session'; then
     ${tlsVar}=1
     break
   fi
@@ -334,7 +347,7 @@ for _sni443_route_try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
           continue
         fi
         if [ "$_bytes_sent" -eq 0 ] 2>/dev/null; then
-          echo "$_sni443_line" | grep -qE 'status=200' || continue
+          continue
         fi
         ${okVar}=1
         break 2
@@ -413,7 +426,7 @@ ${HTTPS_MIGRATE_RESTORE_PY}
 VPN_MANAGER_SNI443_HTTPS_PY
   SNI443_DID_MIGRATE=1
 fi
-_rem_pub_443=$(grep -rE 'listen[[:space:]]+(\[::\]:)?443[[:space:]]+ssl' /etc/nginx/conf.d /etc/nginx/sites-enabled 2>/dev/null | grep -vE '127\\.0\\.0\\.1:|\\[::1\\]:' || true)
+_rem_pub_443=$(_sni443_public_http_443_ssl_remaining)
 if [ -n "$_rem_pub_443" ]; then
   verify_fail "migrate incomplete: public http :443 ssl remains: $_rem_pub_443"
 fi
@@ -441,7 +454,8 @@ ${localBackendPorts
       input.websiteSnisForVerify[0] != null
         ? `\${${sniVar}}`
         : "localhost";
-    return `openssl s_client -connect 127.0.0.1:${port} -servername ${sniRef} -tls1_2 </dev/null 2>&1 | grep -qE 'CONNECTED|Cipher|alert' || verify_fail "verify failed: local backend port ${port} TLS"`;
+    return `_sni443_lb_tls_out=$(openssl s_client -connect 127.0.0.1:${port} -servername ${sniRef} -tls1_2 </dev/null 2>&1) || true
+echo "$_sni443_lb_tls_out" | grep -qE 'CONNECTED|Cipher|alert' || verify_fail "verify failed: local backend port ${port} TLS"`;
   })
   .join("\n")}
 ${websitePostChecks(input.websiteSnisForVerify)}
@@ -451,8 +465,8 @@ ${websitePostChecks(input.websiteSnisForVerify)}
   const port443Check = !input.disableFront
     ? `
 _sni443_assert_stream_holds_443() {
-  printf '%s\\n' "$NGINX_T_DUMP" | grep -A500 'vpn-manager sni443 stream front' | grep -qE 'listen[[:space:]]+(\\[::\\]:)?443[[:space:];]' || verify_fail "stream front missing listen :443 in nginx -T"
-  ss -ltn 2>/dev/null | grep -qE ':443[[:space:]]|\\[::\\]:443[[:space:]]' || verify_fail "nginx not listening on tcp :443 (stream front)"
+  _sni443_nginx_t_active_stream_listen_443 || verify_fail "stream front missing active listen :443 in nginx -T"
+  _sni443_ss_nginx_listens_443 || verify_fail "nginx not listening on tcp :443 (ss -ltnp)"
 }
 _sni443_assert_stream_holds_443
 `
@@ -482,6 +496,53 @@ _sni443_prune_old_backups() {
   if [ -n "$_old" ]; then
     printf '%s\\n' "$_old" | xargs -r rm -f
   fi
+}
+_sni443_nginx_strip_comment() {
+  local line="\${1%%#*}"
+  line="\${line%"\${line##*[![:space:]]}"}"
+  line="\${line#"\${line%%[![:space:]]*}"}"
+  printf '%s' "$line"
+}
+_sni443_nginx_active_lines_from_path() {
+  local path="$1" line active
+  [ -f "$path" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    active="$(_sni443_nginx_strip_comment "$line")"
+    [ -n "\${active//[[:space:]]/}" ] || continue
+    printf '%s\\n' "$active"
+  done < "$path"
+}
+_sni443_public_http_443_ssl_remaining() {
+  local out="" path active
+  for path in /etc/nginx/conf.d/* /etc/nginx/sites-enabled/*; do
+    [ -f "$path" ] || continue
+    while IFS= read -r active || [ -n "$active" ]; do
+      [[ "$active" =~ ^[[:space:]]*listen[[:space:]]+(\\[::\\]:)?443([^0-9]|$) ]] || continue
+      [[ "$active" =~ ssl ]] || continue
+      [[ "$active" =~ 127\\.0\\.0\\.1:|[[:space:]]\\[::1\\]: ]] && continue
+      out+="\${path}:\${active}"$'\\n'
+    done < <(_sni443_nginx_active_lines_from_path "$path")
+  done
+  printf '%s' "$out"
+}
+_sni443_nginx_t_active_stream_listen_443() {
+  local line active
+  while IFS= read -r line; do
+    active="$(_sni443_nginx_strip_comment "$line")"
+    [[ "$active" =~ listen[[:space:]]+(\\[::\\]:)?443([^0-9]|$) ]] && return 0
+  done < <(printf '%s\\n' "$NGINX_T_DUMP" | grep -A500 'vpn-manager sni443 stream front')
+  return 1
+}
+_sni443_ss_nginx_listens_443() {
+  local ssout
+  ssout=$(ss -ltnp 2>/dev/null | grep -E ':443[[:space:]]|\\[::\\]:443[[:space:]]' || true)
+  if [ -n "$ssout" ] && echo "$ssout" | grep -q nginx; then
+    return 0
+  fi
+  if [ -n "$ssout" ] && echo "$ssout" | grep -qE 'users:\\(\\(\"'; then
+    return 1
+  fi
+  pgrep -x nginx >/dev/null 2>&1 && ss -ltn 2>/dev/null | grep -qE ':443[[:space:]]|\\[::\\]:443[[:space:]]'
 }
 _sni443_nginx_master_pid() {
   for _pf in /run/nginx.pid /var/run/nginx.pid; do
@@ -535,7 +596,7 @@ _sni443_nginx_reload() {
 }
 _sni443_wait_tcp_443() {
   for _sni443_wait_443 in $(seq 1 25); do
-    if ss -ltn 2>/dev/null | grep -qE ':443[[:space:]]|\\[::\\]:443[[:space:]]'; then
+    if _sni443_ss_nginx_listens_443; then
       return 0
     fi
     sleep 0.2
@@ -709,7 +770,7 @@ if [ "\${SNI443_DID_MIGRATE:-0}" = "1" ]; then
 fi
 _sni443_assert_nginx_cycle_ok
 if [ "${input.disableFront ? "1" : "0"}" = "0" ]; then
-  _sni443_wait_tcp_443 || verify_fail "no tcp :443 listener after reload (ss -ltn)"
+  _sni443_wait_tcp_443 || verify_fail "no nginx tcp :443 listener after reload (ss -ltnp)"
 fi
 if [ "${input.disableFront ? "1" : "0"}" = "0" ]; then
   mkdir -p "$(dirname "$STREAM_LOG")"
@@ -731,7 +792,6 @@ ${port443Check}
 ${postReloadVerify}
 trap - ERR
 echo "sni443-nginx-lifecycle: reloads=\${SNI443_NGINX_RELOAD_COUNT} restarts=\${SNI443_NGINX_RESTART_COUNT} via=\${SNI443_RELOAD_VIA:-}" >&2
-rm -f "$BACKUP_TAR"
 _sni443_prune_old_backups
 `;
 }
