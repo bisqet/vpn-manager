@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   assertRelayTestBinaryPresent,
-  relayTestRepoRoot,
+  envWithXrayAssets,
   resolveSingboxTestBin,
   resolveXrayTestBin,
 } from "../../testHelpers/relayTestBinaries";
@@ -63,11 +63,10 @@ function xrayRunTest(json: string): void {
   const key = join(dir, "key.pem");
   const path = join(dir, "config.json");
   writeFileSync(path, substituteSelfSignedCerts(json, cert, key));
-  const xrayAssets = join(relayTestRepoRoot(), "tools", "xray");
   const res = spawnSync(XRAY_BIN, ["run", "-test", "-c", path], {
     encoding: "utf8",
     cwd: dir,
-    env: { ...process.env, XRAY_LOCATION_ASSETS: xrayAssets },
+    env: envWithXrayAssets(),
   });
   try {
     expect(res.status).toBe(0);

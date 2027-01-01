@@ -8,19 +8,27 @@ export function relayTestRepoRoot(): string {
 
 export function resolveSingboxTestBin(): string {
   const fromEnv = process.env.SINGBOX_BIN?.trim();
-  if (fromEnv) return fromEnv;
+  if (fromEnv) return resolve(fromEnv);
   const name = process.platform === "win32" ? "sing-box.exe" : "sing-box";
   return resolve(join(relayTestRepoRoot(), "tools", "sing-box", name));
 }
 
 export function resolveXrayTestBin(): string {
   const fromEnv = process.env.XRAY_BIN?.trim();
-  if (fromEnv) return fromEnv;
+  if (fromEnv) return resolve(fromEnv);
   const explicit =
     process.env.VPN_MANAGER_XRAY?.trim() || process.env.XRAY_PATH?.trim();
-  if (explicit) return explicit;
+  if (explicit) return resolve(explicit);
   const name = process.platform === "win32" ? "xray.exe" : "xray";
   return resolve(join(relayTestRepoRoot(), "tools", "xray", name));
+}
+
+export function xrayLocationAssetsDir(): string {
+  return resolve(join(relayTestRepoRoot(), "tools", "xray"));
+}
+
+export function envWithXrayAssets(): NodeJS.ProcessEnv {
+  return { ...process.env, XRAY_LOCATION_ASSETS: xrayLocationAssetsDir() };
 }
 
 export function assertRelayTestBinaryPresent(kind: "sing-box" | "xray", binPath: string): void {
