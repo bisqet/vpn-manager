@@ -17,10 +17,11 @@ function shellQuote(value: string): string {
 export function renderExitDestProbeScript(sni: string): string {
   const host = shellQuote(normalizeSniHostname(sni));
   return `set -euo pipefail
-if ! openssl s_client -connect ${host}:443 -servername ${host} -tls1_3 -alpn h2 </dev/null 2>/dev/null | openssl x509 -noout -checkhost ${host} 2>/dev/null | grep -q ' does match '; then
-  echo DEST_PROBE_FAIL=1
-else
+_sni443_dest_x509=$(openssl s_client -connect ${host}:443 -servername ${host} -tls1_3 -alpn h2 </dev/null 2>/dev/null | openssl x509 -noout -checkhost ${host} 2>/dev/null || true)
+if printf '%s\\n' "$_sni443_dest_x509" | grep -F ' does match ' >/dev/null; then
   echo DEST_PROBE_OK=1
+else
+  echo DEST_PROBE_FAIL=1
 fi
 `;
 }

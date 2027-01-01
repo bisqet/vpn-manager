@@ -48,6 +48,8 @@ export type ChainRelaySummary = {
     entry: Record<string, number>;
     exit: Record<string, number>;
   } | null;
+  /** Active legacy→isolated conversion state machine on this pair. */
+  legacyConversionActive: boolean;
   sni443?: {
     enabled: boolean;
     allocated: Record<string, string>;
@@ -272,6 +274,7 @@ export function buildChainRelaySummary(
     effectiveBackboneMode: resolvePairEffectiveBackboneMode(db, entryProfileId, exitProfileId, config),
     pairNamespace: bbNs ?? pairNs,
     allocatedPorts,
+    legacyConversionActive: Boolean(config.legacyConversion),
     ...(config.sni443?.enabled || getHostSni443Front(db, entryProfileId)?.enabled
       ? {
           sni443: {

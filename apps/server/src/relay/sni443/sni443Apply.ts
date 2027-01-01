@@ -29,7 +29,8 @@ function declareSniVars(snis: string[]): string {
 }
 
 function curlHttpsCode(sniVar: string): string {
-  return `code=$(curl -k -o /dev/null -s -w '%{http_code}' --max-time 8 --resolve "\${${sniVar}}:443:127.0.0.1" "https://\${${sniVar}}/" 2>/dev/null || echo "000")
+  return `code=$(curl -k -o /dev/null -s -w '%{http_code}' --max-time 8 --resolve "\${${sniVar}}:443:127.0.0.1" "https://\${${sniVar}}/" 2>/dev/null) || true
+code=\${code:-000}
 if [ -z "$code" ] || [ "$code" = "000" ]; then
   verify_fail "verify failed: HTTPS probe for \${${sniVar}} failed (curl error or no response)"
 fi`;
@@ -37,6 +38,7 @@ fi`;
 
 const HTTPS_MIGRATE_RESTORE_PY = `import glob
 import hashlib
+import os
 import pathlib
 import re
 import sys
@@ -97,7 +99,12 @@ def strip_real_ip(text: str) -> str:
     body = "\\n".join(lines)
     return body + ("\\n" if body and not body.endswith("\\n") else "")
 
-def partial_restore_file(path: pathlib.Path, manifest_path: pathlib.Path, realip_paths: set[pathlib.Path]) -> None:
+def partial_restore_file(
+    path: pathlib.Path,
+    manifest_path: pathlib.Path,
+    realip_paths: set[pathlib.Path],
+    backend: int,
+) -> None:
     if not path.is_file():
         return
     text = path.read_text()
@@ -110,8 +117,21 @@ def partial_restore_file(path: pathlib.Path, manifest_path: pathlib.Path, realip
         migrated = loopback_line(orig)
         if migrated and migrated in text:
             text = text.replace(migrated, orig.rstrip(), 1)
+            continue
+        for variant in (orig.rstrip(), orig.strip()):
+            migrated = loopback_line(variant)
+            if migrated and migrated in text:
+                text = text.replace(migrated, variant.rstrip(), 1)
+                break
     if path in realip_paths:
         text = strip_real_ip(text)
+    loopback_re = re.compile(
+        rf"^\\s*listen\\s+(127\\.0\\.0\\.1|\\[::1\\]):{backend}\\s+ssl",
+        re.M,
+    )
+    if loopback_re.search(text):
+        print(f"partial restore incomplete for {path}: loopback :{backend} ssl still present", file=sys.stderr)
+        sys.exit(1)
     path.write_text(text + ("\\n" if text and not text.endswith("\\n") else ""))
 
 def needs_public_migrate(path: pathlib.Path) -> bool:
@@ -142,7 +162,6 @@ if mode == "migrate":
             path = pathlib.Path(f)
             if not path.is_file() or not needs_public_migrate(path):
                 continue
-            pre_hash = file_sha256(path)
             lines = path.read_text().splitlines()
             changed = False
             out = []
@@ -167,12 +186,13 @@ if mode == "migrate":
                 continue
             store = manifest_path.parent / ORIG_SNAPSHOT_DIR
             store.mkdir(parents=True, exist_ok=True)
+            try:
+                os.chmod(store, 0o700)
+            except OSError:
+                pass
             bak = orig_backup_path(store, path)
             if not bak.exists():
                 bak.write_bytes(path.read_bytes())
-            if sha_manifest:
-                with sha_manifest.open("a") as sf:
-                    sf.write(f"{path}\\t{pre_hash}\\n")
             body = "\\n".join(out)
             if "real_ip_header" not in body:
                 realip_block = (
@@ -197,6 +217,10 @@ if mode == "migrate":
                 with realip_manifest.open("a") as rf:
                     rf.write(f"{path}\\n")
             path.write_text(body + ("\\n" if body and not body.endswith("\\n") else ""))
+            if sha_manifest:
+                post_hash = file_sha256(path)
+                with sha_manifest.open("a") as sf:
+                    sf.write(f"{path}\\t{post_hash}\\n")
 elif mode == "restore":
     if not manifest_path.is_file():
         sys.exit(0)
@@ -223,7 +247,7 @@ elif mode == "restore":
             path.write_bytes(bak.read_bytes())
             bak.unlink(missing_ok=True)
             continue
-        partial_restore_file(path, manifest_path, realip_paths)
+        partial_restore_file(path, manifest_path, realip_paths, backend)
 elif mode == "needs_migrate":
     found = False
     for pattern in ("/etc/nginx/conf.d/*.conf", "/etc/nginx/sites-enabled/*"):
@@ -281,7 +305,8 @@ function routeLogChecks(routes: Sni443RouteVerify[], streamLog: string): string 
     const upstreamPat = r.upstreamName.replace(/'/g, "'\\''");
     return `${offVar}=$(wc -c < ${streamLog} 2>/dev/null | tr -d ' ' || echo 0)
 timeout 3 openssl s_client -servername "\${${v}}" -connect 127.0.0.1:443 </dev/null 2>/dev/null || true
-code=$(curl -k -o /dev/null -s -w '%{http_code}' --max-time 3 --http1.0 --resolve "\${${v}}:443:127.0.0.1" "https://\${${v}}/" 2>/dev/null || echo "000")
+code=$(curl -k -o /dev/null -s -w '%{http_code}' --max-time 3 --http1.0 --resolve "\${${v}}:443:127.0.0.1" "https://\${${v}}/" 2>/dev/null) || true
+code=\${code:-000}
 if [ -z "$code" ] || [ "$code" = "000" ]; then
   verify_fail "verify failed: HTTPS probe for route \${${v}} failed (curl error or no response)"
 fi
@@ -408,9 +433,11 @@ ${websitePostChecks(input.websiteSnisForVerify)}
 
   const port443Check = !input.disableFront
     ? `
-if ! ss -ltnp 2>/dev/null | grep -E ':443[[:space:]]' | grep -qi nginx; then
-  verify_fail "port 443 not held by nginx after reload (ss -ltnp)"
-fi
+_sni443_assert_stream_holds_443() {
+  printf '%s\\n' "$NGINX_T_DUMP" | grep -qE 'listen[[:space:]]+(\\[::\\]:)?443[[:space:];]' || verify_fail "stream front missing listen :443 in nginx -T"
+  ss -ltnp 'sport = :443' 2>/dev/null | grep -q nginx || verify_fail "nginx not listening on tcp :443 (stream front)"
+}
+_sni443_assert_stream_holds_443
 `
     : "";
 
@@ -491,11 +518,13 @@ sni443_dump_verify_diagnostics() {
   echo "=== end sni443 diagnostics ===" >&2
 }
 _sni443_backup_had_stream() {
-  tar -tzf "$BACKUP_TAR" 2>/dev/null | grep -q 'etc/nginx/vpn-manager-sni443/stream.conf'
+  _sni443_tar_list=$(tar -tzf "$BACKUP_TAR" 2>/dev/null || true)
+  printf '%s\\n' "$_sni443_tar_list" | grep -E 'etc/nginx/vpn-manager-sni443/stream\\.conf$' >/dev/null
 }
 _sni443_discard_partial_enable() {
   if ! _sni443_backup_had_stream; then
     rm -rf "$STREAM_DIR"
+    rm -f ${logrotateConf}
     sed -i '\\#${includeMarkerEsc}#d' /etc/nginx/nginx.conf 2>/dev/null || true
   fi
 }
@@ -517,7 +546,7 @@ on_apply_err() {
   _sni443_discard_partial_enable
 }
 trap on_apply_err ERR
-if ! grep -rq ngx_stream_module /etc/nginx/modules-enabled /etc/nginx/nginx.conf 2>/dev/null; then
+if ! grep -R -l ngx_stream_module /etc/nginx/modules-enabled /etc/nginx/nginx.conf 2>/dev/null | grep -q .; then
   DEBIAN_FRONTEND=noninteractive apt-get install -y libnginx-mod-stream
   SNI443_STREAM_MODULE_INSTALLED=1
 fi
@@ -539,6 +568,13 @@ if ! nginx -t 2> /tmp/vpn-manager-sni443-nginx-t.err; then
 fi
 if [ "${input.disableFront ? "1" : "0"}" = "0" ]; then
   mkdir -p "$(dirname "$STREAM_LOG")"
+  if [ ! -e "$STREAM_LOG" ]; then
+    if ! install -o www-data -g adm -m 640 /dev/null "$STREAM_LOG" 2>/dev/null; then
+      touch "$STREAM_LOG"
+      chown www-data:adm "$STREAM_LOG" 2>/dev/null || true
+      chmod 640 "$STREAM_LOG" 2>/dev/null || true
+    fi
+  fi
   cat > ${logrotateConf} <<'VPN_MANAGER_SNI443_LOGROTATE_EOF'
 ${SNI443_LOG_PATH} {
   daily
@@ -563,7 +599,6 @@ fi
 if [ "${input.disableFront ? "1" : "0"}" = "0" ]; then
   NGINX_T_DUMP=$(nginx -T 2>/dev/null || true)
   printf '%s\\n' "$NGINX_T_DUMP" | grep -q stream || verify_fail "stream module not loaded after reload"
-  ss -ltnp 'sport = :443' 2>/dev/null | grep -q nginx || verify_fail "nginx not listening on tcp :443 after reload"
 fi
 ${port443Check}
 ${postReloadVerify}

@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  writeFileSync,
+  rmSync,
+  mkdirSync,
+  symlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -20,7 +27,11 @@ import {
   websiteSnisExcludingRoutes,
 } from "./renderStreamFront";
 import { buildRelayRenderContext } from "../relayRenderContext";
-import { rewriteNginxHttpsListensToBackend, restoreNginxHttpsListensFromManifest } from "./httpsListenMove";
+import {
+  rewriteNginxHttpsListensToBackend,
+  restoreNginxHttpsListensFromManifest,
+  stripNginxProxyProtocolRealIp,
+} from "./httpsListenMove";
 import { cloneVlessLinkToPort443 } from "./subscriptionLinks";
 import { relayPairConfigSchema } from "../types";
 import { allocatePortsForPair } from "../portAllocator";
@@ -280,6 +291,63 @@ describe("renderStreamFront", () => {
 });
 
 describe("sni443Apply host script", () => {
+  test("stream module probe follows symlinks (grep -R) and reloads when present", () => {
+    const script = renderSni443HostApplyScript({
+      streamConf: "stream {}",
+      httpsBackendPort: 10_443,
+      disableFront: false,
+      websiteSnisForVerify: [],
+      routesForVerify: [],
+      stamp: "unit",
+    });
+    expect(script).toContain("grep -R -l ngx_stream_module");
+    expect(script).not.toContain("grep -rq ngx_stream_module");
+    expect(script).toContain("_sni443_nginx_reload");
+    expect(script).toContain("SNI443_STREAM_MODULE_INSTALLED=1");
+    const dir = mkdtempSync(join(tmpdir(), "sni443-mod-"));
+    try {
+      const avail = join(dir, "modules-available");
+      const enabled = join(dir, "modules-enabled");
+      mkdirSync(avail, { recursive: true });
+      mkdirSync(enabled, { recursive: true });
+      const mod = join(avail, "50-mod-stream.conf");
+      writeFileSync(mod, "load_module modules/ngx_stream_module.so;\n");
+      symlinkSync(mod, join(enabled, "50-mod-stream.conf"));
+      const probe = spawnSync("grep", ["-R", "-l", "ngx_stream_module", enabled], {
+        encoding: "utf8",
+      });
+      expect(probe.status).toBe(0);
+      expect(probe.stdout.trim()).toContain("50-mod-stream.conf");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("discard partial enable removes logrotate conf", () => {
+    const script = renderSni443HostApplyScript({
+      streamConf: "stream {}",
+      httpsBackendPort: 10_443,
+      disableFront: false,
+      websiteSnisForVerify: [],
+      routesForVerify: [],
+      stamp: "unit",
+    });
+    expect(script).toContain("rm -f '/etc/logrotate.d/vpn-manager-sni443'");
+  });
+
+  test("curl http_code defaults to 000 on failure without concatenation", () => {
+    const script = renderSni443HostApplyScript({
+      streamConf: "stream {}",
+      httpsBackendPort: 10_443,
+      disableFront: false,
+      websiteSnisForVerify: ["site.example.test"],
+      routesForVerify: [],
+      stamp: "unit",
+    });
+    expect(script).toContain("code=${code:-000}");
+    expect(script).not.toMatch(/echo "000"\)/);
+  });
+
   test("HTTPS verify uses shell SNI vars not quoted literals", () => {
     const script = renderSni443HostApplyScript({
       streamConf: "stream {}",
@@ -298,6 +366,28 @@ describe("sni443Apply host script", () => {
 });
 
 describe("httpsListenMove", () => {
+  test("disable restores public listens after vhost edited while front enabled", () => {
+    const backend = 10_443;
+    const src = `server {
+  listen 443 ssl http2;
+  listen [::]:443 ssl http2;
+}`;
+    const moved = rewriteNginxHttpsListensToBackend(src, backend, {
+      realIpDirectives: true,
+      withProxyProtocol: true,
+    });
+    expect(moved.changed).toBe(true);
+    const postMigrate = moved.content;
+    const edited = postMigrate.replace("server {", "server {\n  # operator edit\n");
+    const manifestEntries = moved.manifest.map((e) => ({ ...e, file: "/etc/nginx/conf.d/vpn-manager-sub-domain.conf" }));
+    let restored = restoreNginxHttpsListensFromManifest(edited, manifestEntries, backend);
+    restored = stripNginxProxyProtocolRealIp(restored);
+    expect(restored).toContain("listen 443 ssl http2");
+    expect(restored).toContain("listen [::]:443 ssl http2");
+    expect(restored).not.toContain(`127.0.0.1:${backend}`);
+    expect(restored).not.toContain("real_ip_header proxy_protocol");
+  });
+
   test("rewrites 443 listens and restores from manifest", () => {
     const src = `server {
   listen 443 ssl http2;

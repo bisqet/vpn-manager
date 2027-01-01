@@ -91,6 +91,8 @@ import { withRelayPairMutationLock } from "../relay/relayPairMutationLock";
 import { afterSubscriptionCacheMutation } from "../subscriptions/subscriptionCacheInvalidate";
 import { deletePairSniAllocations } from "../relay/sni443/hostSni443Db";
 import { reconcileEntryHostSni443Front } from "../relay/sni443/sni443Reconcile";
+import { legacyConversionRoutes } from "./relayLegacyConversion";
+import { conversionBlocksStandardApply } from "../relay/legacyConversion/helpers";
 
 type RelayRoutesOptions = {
   masterKey: Uint8Array;
@@ -262,6 +264,7 @@ function toDto(row: RelayPairRow) {
 }
 
 export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
+  const conversion = legacyConversionRoutes(db, opts);
   const app = new Hono();
 
   app.get("/", (c) => {
@@ -447,6 +450,17 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
     }
     if (row.stopped_at) {
       return relayChainStoppedJson(c);
+    }
+    const applyConfig = parseConfig(row.config_json);
+    if (conversionBlocksStandardApply(applyConfig)) {
+      return c.json(
+        {
+          error: "conversion_in_progress",
+          message:
+            "Use POST /api/relay-pairs/:id/convert-to-isolated/stage for parallel isolated apply during conversion.",
+        },
+        409,
+      );
     }
     if (!opts.sshExec) {
       db.query("UPDATE relay_pairs SET apply_status = ?, last_apply_error = ?, updated_at = datetime('now') WHERE id = ?").run(
@@ -1594,6 +1608,8 @@ bash "$PROBE"
             : `CDN probe exited with code ${r.code}.`,
     });
   });
+
+  app.route("/", conversion);
 
   return app;
 }

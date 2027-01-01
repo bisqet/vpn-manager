@@ -82,6 +82,24 @@ export function rewriteNginxHttpsListensToBackend(
   return { content: body, changed, manifest };
 }
 
+/** Remove proxy_protocol real_ip directives added during https migrate. */
+export function stripNginxProxyProtocolRealIp(content: string): string {
+  const drop = new Set([
+    "set_real_ip_from 127.0.0.1;",
+    "set_real_ip_from ::1;",
+    "real_ip_header proxy_protocol;",
+  ]);
+  return content
+    .split("\n")
+    .filter((line) => {
+      const s = line.trim();
+      if (drop.has(s)) return false;
+      if (s.startsWith("set_real_ip_from ") && s.endsWith(";")) return false;
+      return s !== "real_ip_header proxy_protocol;";
+    })
+    .join("\n");
+}
+
 export function restoreNginxHttpsListensFromManifest(
   fileContent: string,
   entriesForFile: HttpsListenManifestEntry[],
