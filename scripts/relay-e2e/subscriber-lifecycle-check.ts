@@ -2,8 +2,15 @@
 /**
  * After api-harness: add/rotate/delete a subscriber on an applied pair via guarded apply only.
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
+import { decryptRelaySecrets } from "../../apps/server/src/relay/relaySecretsCrypto";
+import { refreshRelaySubscriberArtifactsInDb } from "../../apps/server/src/relay/relaySubscriberSync";
+import { relayPairConfigSchema } from "../../apps/server/src/relay/types";
+import { loadEnv } from "../../apps/server/src/env";
+import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
+import { openE2eDatabase } from "./e2eDb";
 import {
   EXIT_CONTAINER,
   hy2ProofViaEntryWithTarget,
@@ -13,6 +20,43 @@ import {
 
 const ROOT = join(import.meta.dir, "../..");
 const statePath = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
+
+function loadServerDotenv() {
+  const envPath = join(ROOT, "apps/server/.env");
+  if (!existsSync(envPath)) return;
+  for (const line of readFileSync(envPath, "utf8").split("\n")) {
+    const t = line.trim();
+    if (!t || t.startsWith("#")) continue;
+    const eq = t.indexOf("=");
+    if (eq < 1) continue;
+    const key = t.slice(0, eq).trim();
+    const val = t.slice(eq + 1).trim();
+    if (process.env[key] === undefined) process.env[key] = val;
+  }
+}
+
+async function refreshHarnessSubscriberOnExit(pairId: number, subId: number) {
+  loadServerDotenv();
+  process.env.VPN_SSH_ENABLED = "1";
+  process.env.DATABASE_PATH = join(ROOT, "scripts/relay-e2e/.tmp/e2e-api.db");
+  const env = loadEnv();
+  const db = openE2eDatabase(process.env.DATABASE_PATH, env.masterKey);
+  const row = db
+    .query<{ config_json: string; secrets_ciphertext: Uint8Array; secrets_nonce: Uint8Array }, [number]>(
+      "SELECT config_json, secrets_ciphertext, secrets_nonce FROM relay_pairs WHERE id = ?",
+    )
+    .get(pairId);
+  if (!row) throw new Error(`relay pair ${pairId} missing in harness db`);
+  const config = relayPairConfigSchema.parse(JSON.parse(row.config_json));
+  const secrets = await decryptRelaySecrets(env.masterKey, row.secrets_ciphertext, row.secrets_nonce);
+  refreshRelaySubscriberArtifactsInDb({ db, relayPairId: pairId, subId, config, secrets });
+  await applyRelayPair({
+    db,
+    masterKey: env.masterKey,
+    relayPairId: pairId,
+    sshExec: buildSshExecUsingSpawn(),
+  });
+}
 
 async function dockerExecOn(container: string, script: string) {
   const proc = Bun.spawn(["docker", "exec", container, "bash", "-lc", script], {
@@ -51,6 +95,8 @@ async function main() {
     }
     return { res, json, text };
   }
+
+  await refreshHarnessSubscriberOnExit(state.pairId, state.subId);
 
   const hy2Target = await resolveEntryHy2E2eTarget();
   await dockerExec("/docker/e2e-relay-activate.sh exit");
