@@ -32,6 +32,7 @@ import {
   restoreNginxHttpsListensFromManifest,
   stripNginxProxyProtocolRealIp,
 } from "./httpsListenMove";
+import { renderSubscriptionNginxVhost } from "../../panel/panelNginx";
 import { cloneVlessLinkToPort443 } from "./subscriptionLinks";
 import { relayPairConfigSchema } from "../types";
 import { allocatePortsForPair } from "../portAllocator";
@@ -417,6 +418,36 @@ describe("sni443Apply host script", () => {
 });
 
 describe("httpsListenMove", () => {
+  test("modern http2 subscription vhost migrates to loopback and restores http2 on", () => {
+    const backend = 10_443;
+    const src = renderSubscriptionNginxVhost({
+      subHost: "sub.example.test",
+      appPort: 3000,
+      sslCertPath: "/etc/letsencrypt/live/sub.example.test/fullchain.pem",
+      sslKeyPath: "/etc/letsencrypt/live/sub.example.test/privkey.pem",
+      subscriptionBaseUrl: "https://sub.example.test",
+      listenSslStyle: "modern_http2_directive",
+    });
+    expect((src.match(/http2 on;/g) ?? []).length).toBe(1);
+    const moved = rewriteNginxHttpsListensToBackend(src, backend, {
+      realIpDirectives: true,
+      withProxyProtocol: true,
+    });
+    expect(moved.changed).toBe(true);
+    expect(moved.content).toContain(`127.0.0.1:${backend}`);
+    expect((moved.content.match(/http2 on;/g) ?? []).length).toBe(1);
+    const manifest = moved.manifest.map((e) => ({
+      ...e,
+      file: "/etc/nginx/conf.d/vpn-manager-sub-domain.conf",
+    }));
+    let restored = restoreNginxHttpsListensFromManifest(moved.content, manifest, backend);
+    restored = stripNginxProxyProtocolRealIp(restored);
+    expect(restored).toContain("listen 443 ssl;");
+    expect(restored).toContain("http2 on;");
+    expect((restored.match(/http2 on;/g) ?? []).length).toBe(1);
+    expect(restored).not.toContain(`127.0.0.1:${backend}`);
+  });
+
   test("disable restores public listens after vhost edited while front enabled", () => {
     const backend = 10_443;
     const src = `server {

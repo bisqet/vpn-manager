@@ -9,6 +9,11 @@ import {
   renderSubscriptionNginxVhost,
 } from "./panelNginx";
 import { MGMT_TUNNEL_NGINX_SNIPPET_PATH } from "../vpn/mgmtTunnelNginxApply";
+import {
+  restoreNginxHttpsListensFromManifest,
+  rewriteNginxHttpsListensToBackend,
+  stripNginxProxyProtocolRealIp,
+} from "../relay/sni443/httpsListenMove";
 
 const nginxAvailable = (() => {
   const p = spawnSync("bash", ["-lc", "command -v nginx"], { encoding: "utf8" });
@@ -69,7 +74,9 @@ async function setupConfRoot(serverBlocks: string): Promise<{ root: string; conf
     .replaceAll("listen 8443 ", "listen 18443 ")
     .replaceAll("listen [::]:8443 ", "listen [::]:18443 ")
     .replaceAll("listen 2053 ", "listen 12053 ")
-    .replaceAll("listen [::]:2053 ", "listen [::]:12053 ");
+    .replaceAll("listen [::]:2053 ", "listen [::]:12053 ")
+    .replaceAll("127.0.0.1:10443", "127.0.0.1:29443")
+    .replaceAll("[::1]:10443", "[::1]:29443");
   const nginxConf = `pid ${join(root, "var/run/nginx.pid")};
 error_log ${join(root, "var/log/nginx/error.log")};
 events { worker_connections 32; }
@@ -158,6 +165,39 @@ describe.skipIf(!nginxAvailable)("panel nginx vhost syntax (real nginx -t)", () 
       nginxSyntaxOk(confPath);
     }
   });
+
+  it.skipIf(!isModernHttp2)(
+    "modern subscription vhost passes nginx -t after sni443 https migrate round-trip",
+    async () => {
+      const backend = 10_443;
+      const src = renderSubscriptionNginxVhost({
+        subHost: "sub.example.test",
+        appPort: 3000,
+        sslCertPath: "__CERT__",
+        sslKeyPath: "__KEY__",
+        subscriptionBaseUrl: "https://sub.example.test",
+        listenSslStyle: "modern_http2_directive",
+      });
+      const moved = rewriteNginxHttpsListensToBackend(src, backend, {
+        realIpDirectives: true,
+        withProxyProtocol: true,
+      });
+      expect(moved.changed).toBe(true);
+      const { root: migratedRoot, confPath: migratedConf } = await setupConfRoot(moved.content);
+      roots.push(migratedRoot);
+      nginxSyntaxOk(migratedConf);
+
+      const manifest = moved.manifest.map((e) => ({
+        ...e,
+        file: "/etc/nginx/conf.d/vpn-manager-sub-domain.conf",
+      }));
+      let restored = restoreNginxHttpsListensFromManifest(moved.content, manifest, backend);
+      restored = stripNginxProxyProtocolRealIp(restored);
+      const { root: restoredRoot, confPath: restoredConf } = await setupConfRoot(restored);
+      roots.push(restoredRoot);
+      nginxSyntaxOk(restoredConf);
+    },
+  );
 
   it.skipIf(!isModernHttp2)("modern http2: panel and mgmt CDN vhosts pass nginx -t", async () => {
     const panel = renderPanelNginxVhost({
