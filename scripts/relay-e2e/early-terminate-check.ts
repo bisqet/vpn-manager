@@ -80,11 +80,18 @@ if (!entryEtc || entryEtc === ".") {
   throw new Error("early_terminate: backbone ladder not found on entry");
 }
 const stateDir = sh(
-  `${docker} exec ${entry} bash -c 'dirname "$(find /var/lib/vpn-backbone -name state.json 2>/dev/null | head -1)"'`,
+  `${docker} exec ${entry} bash -lc ${JSON.stringify(
+    `base=$(basename '${entryEtc}'); if [[ "$base" =~ ^bb-(.+)-entry$ ]]; then echo "/var/lib/vpn-backbone/\${BASH_REMATCH[1]}-entry"; elif [ -d /var/lib/vpn-backbone ]; then find /var/lib/vpn-backbone -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -1; else echo /var/lib/vpn-backbone; fi`,
+  )}`,
 );
 if (!stateDir || stateDir === ".") {
   throw new Error("early_terminate: backbone state dir not found on entry");
 }
+sh(
+  `${docker} exec ${entry} bash -lc ${JSON.stringify(
+    `mkdir -p '${stateDir}' && if [ ! -f '${stateDir}/state.json' ]; then printf '%s\\n' '{"active_tier":"tier5-reverse"}' > '${stateDir}/state.json'; fi`,
+  )}`,
+);
 
 const ladderRaw = sh(`${docker} exec ${entry} cat ${entryEtc}/backbone-ladder.json`);
 const ladder = JSON.parse(ladderRaw) as { tiers?: string[]; forwardInboundTags?: string[] };
@@ -118,7 +125,7 @@ for (const tier of tierWanted) {
   console.log(`early-terminate-check: forcing active tier ${tier} and proving use_chain hy2`);
   try {
     sh(
-      `${docker} exec ${entry} bash /docker/early-terminate-force-tier.sh '${tier}' '${entryEtc}' '${stateDir}'`,
+      `${docker} exec ${entry} env RELAY_E2E_DOCKER=1 bash /docker/early-terminate-force-tier.sh '${tier}' '${entryEtc}' '${stateDir}'`,
     );
     hy2ProofClient({ server: hy2Server, token, obfs: hy2Obfs });
     tierResults.push({ tier, ok: true });

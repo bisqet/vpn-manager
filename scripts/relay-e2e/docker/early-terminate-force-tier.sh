@@ -14,7 +14,19 @@ fi
 export ETC_DIR="${ETC_DIR:-$ENTRY_ETC}"
 export STATE_DIR="${STATE_DIR:-$3}"
 export XRAY_BIN="${XRAY_BIN:-/usr/local/bin/xray}"
-export XRAY_API_SERVER="${XRAY_API_SERVER:-127.0.0.1:10085}"
+if [ -f "${ETC_DIR}/backbone.json" ]; then
+  api_listen=$(python3 - "${ETC_DIR}/backbone.json" <<'PY'
+import json
+import sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    doc = json.load(f)
+print(doc.get("api", {}).get("listen", "127.0.0.1:10085"))
+PY
+  )
+  export XRAY_API_SERVER="${XRAY_API_SERVER:-$api_listen}"
+else
+  export XRAY_API_SERVER="${XRAY_API_SERVER:-127.0.0.1:10085}"
+fi
 
 printf '%s\n' "$TIER" > "${ETC_DIR}/backbone.active-tier"
 python3 - "$TIER" <<'PY'
@@ -26,6 +38,18 @@ import watchdog  # noqa: E402
 
 tier = sys.argv[1]
 doc = watchdog.load_ladder()
-watchdog.hot_swap_tier(tier, doc, "relay_e2e_force_tier")
-print(f"hot_swap_ok:{tier}")
+method = watchdog.hot_swap_tier(tier, doc, "relay_e2e_force_tier")
+print(f"hot_swap_ok:{tier}:{method}")
 PY
+
+if [ "${RELAY_E2E_DOCKER:-}" = "1" ] && [ -f "${ETC_DIR}/backbone.json" ]; then
+  if ! pgrep -f "xray run -c ${ETC_DIR}/backbone.json" >/dev/null 2>&1; then
+    if [ -f "${ETC_DIR}/backbone-active-routing.json" ]; then
+      xray run -c "${ETC_DIR}/backbone.json" -c "${ETC_DIR}/backbone-active-routing.json" \
+        >>/tmp/entry-xray-backbone.log 2>&1 &
+    else
+      xray run -c "${ETC_DIR}/backbone.json" >>/tmp/entry-xray-backbone.log 2>&1 &
+    fi
+    echo "docker_restarted_backbone_xray pid=$!"
+  fi
+fi
