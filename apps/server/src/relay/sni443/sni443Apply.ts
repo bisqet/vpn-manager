@@ -69,11 +69,25 @@ if mode == "migrate":
                 continue
             body = "\\n".join(out)
             if "real_ip_header" not in body:
-                body = (
-                    "set_real_ip_from 127.0.0.1;\\n"
-                    "set_real_ip_from ::1;\\n"
-                    "real_ip_header proxy_protocol;\\n" + body
+                realip_block = (
+                    "    set_real_ip_from 127.0.0.1;\\n"
+                    "    set_real_ip_from ::1;\\n"
+                    "    real_ip_header proxy_protocol;\\n"
                 )
+                if re.search(r"^\\s*server\\s*\\{", body, re.M):
+                    body = re.sub(
+                        r"(^\\s*server\\s*\\{)\\s*\\n",
+                        r"\\1\\n" + realip_block,
+                        body,
+                        count=1,
+                        flags=re.M,
+                    )
+                else:
+                    body = (
+                        "set_real_ip_from 127.0.0.1;\\n"
+                        "set_real_ip_from ::1;\\n"
+                        "real_ip_header proxy_protocol;\\n" + body
+                    )
                 with realip_manifest.open("a") as rf:
                     rf.write(f"{path}\\n")
             path.write_text(body + ("\\n" if body and not body.endswith("\\n") else ""))
@@ -169,7 +183,7 @@ VPN_MANAGER_SNI443_HTTPS_PY
     while IFS= read -r f; do
       [ -n "$f" ] || continue
       [ -f "$f" ] || continue
-      sed -i '/^set_real_ip_from 127\\.0\\.0\\.1;$/d;/^set_real_ip_from ::1;$/d;/^real_ip_header proxy_protocol;$/d' "$f"
+      sed -i '/^set_real_ip_from 127\\.0\\.0\\.1;$/d;/^set_real_ip_from ::1;$/d;/^real_ip_header proxy_protocol;$/d;/^[[:space:]]*set_real_ip_from 127\\.0\\.0\\.1;$/d;/^[[:space:]]*set_real_ip_from ::1;$/d;/^[[:space:]]*real_ip_header proxy_protocol;$/d' "$f"
     done < ${realipManifest}
     rm -f ${realipManifest}
   fi
