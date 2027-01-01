@@ -337,12 +337,13 @@ export async function applyPairExitSidecarReload(opts: {
       ? `
 /docker/e2e-restart-sidecar-unit.sh test-hy2.service`
       : "";
-  const dockerBackfill = opts.dockerE2e
-    ? `
+  const dockerBackfill =
+    opts.dockerE2e && !legacyHy2Uploaded
+      ? `
 if [ -f /docker/e2e-mode ]; then
   /docker/e2e-relay-activate.sh exit
 fi`
-    : "";
+      : "";
   const reloadRemoteScript = wrapPhaseScriptWithErrTrap(`set -euo pipefail
 if [ -x ${reloadScriptPath} ]; then
   ${reloadScriptPath}
