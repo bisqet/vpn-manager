@@ -27,8 +27,9 @@ if [ "$ROLE" = entry ]; then
   kill_ "nginx:"
   kill_ "vpn-subs/server.py"
   sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
-  chmod +x /usr/local/sbin/vpn-relay-fw.sh 2>/dev/null || true
-  /usr/local/sbin/vpn-relay-fw.sh || true
+  if [ -x /usr/local/sbin/vpn-relay-fw.sh ]; then
+    /usr/local/sbin/vpn-relay-fw.sh || true
+  fi
   rathole -s "${RELAY_ETC}/rathole-server.toml" >>/tmp/rathole-entry.log 2>&1 &
   echo "started rathole-entry pid=$!"
   for _ in $(seq 1 45); do

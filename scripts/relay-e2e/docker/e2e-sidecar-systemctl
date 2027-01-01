@@ -46,8 +46,15 @@ is_active_unit() {
       local pair_ns="${unit#test-xray-exit-}"; pair_ns="${pair_ns%.service}"
       pgrep -f "xray run -c /opt/vpn-manager/sidecars/${pair_ns}/xray-exit" >/dev/null
       ;;
-    vpn-relay.service|vpn-relay-p*-entry.service)
+    vpn-relay-p*-entry.service)
       pgrep -x rathole >/dev/null && ss -tlnp 2>/dev/null | grep -qE ':24680[[:space:]]'
+      ;;
+    vpn-relay.service)
+      if [ "${ROLE:-exit}" = entry ]; then
+        pgrep -x rathole >/dev/null && ss -tlnp 2>/dev/null | grep -qE ':24680[[:space:]]'
+      else
+        pgrep -x rathole >/dev/null
+      fi
       ;;
     vpn-relay-p*-exit.service|vpn-fast-p*-entry.service|vpn-fast-p*-exit.service)
       return 0
