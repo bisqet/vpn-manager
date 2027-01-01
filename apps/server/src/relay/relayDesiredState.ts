@@ -178,9 +178,6 @@ export async function buildRelayRenderedDesiredFiles(opts: {
     secrets = exitDeploy.secrets;
     exitSubsRemotePaths = Object.keys(exitDeploy.files);
     exitDesired = { ...exitDesired, ...exitDeploy.files };
-    for (const p of Object.keys(exitDesired)) {
-      if (p.startsWith("/root/vpn-subs/users/")) delete exitDesired[p];
-    }
   } else {
     for (const p of Object.keys(exitDesired)) {
       if (p.startsWith("/root/vpn-subs/users/")) delete exitDesired[p];
@@ -373,7 +370,7 @@ export async function buildRelayDesiredState(opts: {
     secrets = adopted.secrets;
     Object.assign(entryDesired, adopted.entry);
     Object.assign(exitDesired, adopted.exit);
-  } else {
+  } else if (skipExitSubsPipeline || isolatedPair) {
     for (const p of Object.keys(exitDesired)) {
       if (p.startsWith("/root/vpn-subs/users/")) delete exitDesired[p];
     }
