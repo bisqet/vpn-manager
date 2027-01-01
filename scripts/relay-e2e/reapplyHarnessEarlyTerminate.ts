@@ -2,6 +2,7 @@
  * Re-sync stage-2 entry termination on the docker harness pair after multi-chain
  * re-applies relay pair files without re-running routing apply.
  */
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
 import { loadEnv } from "../../apps/server/src/env";
@@ -10,12 +11,28 @@ import { openE2eDatabase } from "./e2eDb";
 
 const ROOT = join(import.meta.dir, "../..");
 
+function loadServerDotenv() {
+  const envPath = join(ROOT, "apps/server/.env");
+  if (!existsSync(envPath)) return;
+  for (const line of readFileSync(envPath, "utf8").split("\n")) {
+    const t = line.trim();
+    if (!t || t.startsWith("#")) continue;
+    const eq = t.indexOf("=");
+    if (eq < 1) continue;
+    const key = t.slice(0, eq).trim();
+    const val = t.slice(eq + 1).trim();
+    if (process.env[key] === undefined) process.env[key] = val;
+  }
+}
+
 export async function reapplyHarnessEarlyTerminate(opts: {
   pairId: number;
   apiBase: string;
   cookie: string;
 }): Promise<boolean> {
+  loadServerDotenv();
   const dbPath = join(ROOT, "scripts/relay-e2e/.tmp/e2e-api.db");
+  process.env.DATABASE_PATH = dbPath;
   const env = loadEnv();
   const db = openE2eDatabase(dbPath, env.masterKey);
   const sshExec = buildSshExecUsingSpawn();
