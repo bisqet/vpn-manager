@@ -116,9 +116,10 @@ function nginxIncludePaths(content: string): string[] {
   const paths: string[] = [];
   for (const m of content.matchAll(/^\s*include\s+([^;]+);/gm)) {
     const raw = stripQuotes(m[1]!.trim());
-    if (!raw.includes("*") && !raw.includes("?")) {
-      paths.push(raw);
+    if (raw.includes("*") || raw.includes("?")) {
+      throw new Error(`legacy tier2 nginx glob includes are not supported: ${raw}`);
     }
+    paths.push(raw);
   }
   return paths;
 }
@@ -136,6 +137,9 @@ export function expandNginxIncludesForParse(
   }
   const included: string[] = [];
   for (const inc of nginxIncludePaths(content)) {
+    if (chain.includes(inc)) {
+      throw new Error(`legacy tier2 nginx include cycle: ${inc} (via ${entryPath})`);
+    }
     const body = readFile(inc);
     if (body == null) {
       throw new Error(`legacy tier2 nginx include not found: ${inc} (from ${entryPath})`);

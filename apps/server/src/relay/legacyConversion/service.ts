@@ -81,11 +81,15 @@ import {
   parseLegacyTier2VhostOnExitForDryRun,
 } from "./legacyTier2VhostParse";
 import {
-  execOnExitProfile,
+  assertLegacyExitBackupOnHost,
+  finalizeTier2HandoverBackupOnHost,
+  markTier2HandoverIsolatedAppliedOnHost,
   probe12083OwnerOnExit,
-  restoreLegacyExitTier2OnExitHost,
-  renderRemoveLegacyExitTier2BackupScript,
+  probeTier2NginxOnExit,
+  releaseIsolatedAndRestoreLegacyTier2OnExitHost,
+  resolveLegacyExitXrayConfigOnHost,
   stripLegacyTier2OnExitHost,
+  type Tier2HandoverHostContext,
 } from "./tier2PortHandover";
 import {
   deadLegacyListenerPortsAfterSwitch,
@@ -96,6 +100,49 @@ import { TIER2_XHTTP_INTERNAL_PORT } from "../xrayTieredBackbone/constants";
 import { loadChainRoutingForRelayPair } from "../chainRoutingCompile";
 import { buildRelaySubscriberArtifacts } from "../relayExitSubscriptionBuild";
 import { enrichRelaySubscriberArtifacts } from "../relaySubscriberRealityEnrich";
+
+async function patchLegacyConversion(
+  db: Database,
+  pairId: number,
+  patch: Partial<LegacyConversion>,
+): Promise<RelayPairConfig> {
+  const row = db
+    .query<{ config_json: string }, [number]>("SELECT config_json FROM relay_pairs WHERE id = ?")
+    .get(pairId);
+  if (!row) throw new Error("relay pair not found");
+  const config = relayPairConfigSchema.parse(JSON.parse(row.config_json));
+  if (!config.legacyConversion) throw new Error("conversion not active");
+  const next: RelayPairConfig = {
+    ...config,
+    legacyConversion: { ...config.legacyConversion, ...patch },
+  };
+  await writeRelayPairConfigOnly(db, pairId, next);
+  return next;
+}
+
+function buildTier2HandoverHostContext(opts: {
+  db: Database;
+  masterKey: Uint8Array;
+  row: ConversionRow;
+  sshExec: SshExecFn;
+  resolvedConfigPath?: string;
+}): Tier2HandoverHostContext {
+  const bbNs = backboneNamespace({
+    pairId: opts.row.id,
+    entryProfileId: opts.row.entry_profile_id,
+    exitProfileId: opts.row.exit_profile_id,
+    shareBackbone: true,
+  });
+  return {
+    db: opts.db,
+    masterKey: opts.masterKey,
+    exitProfileId: opts.row.exit_profile_id,
+    pairId: opts.row.id,
+    sshExec: opts.sshExec,
+    isolatedExitUnits: [`vpn-backbone-xray-exit-${bbNs}.service`],
+    resolvedConfigPath: opts.resolvedConfigPath,
+  };
+}
 
 export type ConversionRow = {
   id: number;
@@ -553,64 +600,95 @@ export async function switchConversionSubscription(opts: {
     },
   };
 
-  let legacyTier2Stripped = false;
-  const exitHandover = {
-    db: opts.db,
-    masterKey: opts.masterKey,
-    exitProfileId: opts.row.exit_profile_id,
-    pairId: opts.row.id,
-    sshExec: opts.sshExec!,
-  };
-
-  const rollbackLegacyTier2 = async () => {
-    if (!legacyTier2Stripped || !opts.sshExec) return;
-    await restoreLegacyExitTier2OnExitHost(exitHandover);
-    const owner = await probe12083OwnerOnExit(exitHandover);
-    if (owner !== "legacy-xray") {
-      throw new Error(
-        `legacy exit tier2 rollback failed: port ${TIER2_XHTTP_INTERNAL_PORT} owner is ${owner}, expected legacy-xray`,
-      );
-    }
+  const rollbackHostTier2Handover = async (handoverCtx: Tier2HandoverHostContext) => {
+    await releaseIsolatedAndRestoreLegacyTier2OnExitHost(handoverCtx);
+    await patchLegacyConversion(opts.db, opts.row.id, { tier2Handover: undefined });
   };
 
   if (reuseTier2 && opts.sshExec) {
-    const beforeOwner = await probe12083OwnerOnExit(exitHandover);
-    if (beforeOwner !== "legacy-xray" && beforeOwner !== "none") {
-      throw new Error(
-        `tier2 internal port ${TIER2_XHTTP_INTERNAL_PORT} must be owned by legacy exit before switch (owner=${beforeOwner})`,
-      );
-    }
-    if (beforeOwner === "legacy-xray") {
-      await stripLegacyTier2OnExitHost(exitHandover);
-      legacyTier2Stripped = true;
-    }
-    try {
-      await applyRelayPairCore({
-        db: opts.db,
-        masterKey: opts.masterKey,
-        relayPairId: opts.row.id,
-        sshExec: opts.sshExec,
-        conversionSubscriptionSwitch: true,
-        conversionSwitchRenderConfig: switchRenderConfig,
-        force: true,
-        sftpUpload: opts.sftpUpload,
+    let convConfig = config;
+    let resolvedPath = convConfig.legacyConversion?.resolvedLegacyExitXrayConfig;
+  const handoverCtx = buildTier2HandoverHostContext({
+      db: opts.db,
+      masterKey: opts.masterKey,
+      row: opts.row,
+      sshExec: opts.sshExec,
+      resolvedConfigPath: resolvedPath,
+    });
+    if (!resolvedPath) {
+      resolvedPath = await resolveLegacyExitXrayConfigOnHost(handoverCtx);
+      convConfig = await patchLegacyConversion(opts.db, opts.row.id, {
+        resolvedLegacyExitXrayConfig: resolvedPath,
       });
-      const afterOwner = await probe12083OwnerOnExit(exitHandover);
-      if (afterOwner !== "isolated-xray") {
+      handoverCtx.resolvedConfigPath = resolvedPath;
+    }
+    const handoverPhase = convConfig.legacyConversion?.tier2Handover;
+    let owner = await probe12083OwnerOnExit(handoverCtx);
+
+    if (handoverPhase === "isolated_applied" && owner === "isolated") {
+      const tier2Name =
+        switchRenderConfig.backboneTls?.domain ??
+        switchRenderConfig.exitAddresses?.tlsName ??
+        "localhost";
+      await probeTier2NginxOnExit(handoverCtx, tier2Name);
+    } else {
+      if (owner === "foreign") {
         throw new Error(
-          `isolated exit must own tier2 internal port ${TIER2_XHTTP_INTERNAL_PORT} after switch apply (owner=${afterOwner})`,
+          `tier2 internal port ${TIER2_XHTTP_INTERNAL_PORT} held by unexpected process (owner=foreign)`,
         );
       }
-    } catch (err) {
+      if (handoverPhase !== "stripped" && handoverPhase !== "isolated_applied") {
+        if (owner !== "legacy" && owner !== "free") {
+          throw new Error(
+            `tier2 internal port ${TIER2_XHTTP_INTERNAL_PORT} must be legacy or free before strip (owner=${owner})`,
+          );
+        }
+        if (owner === "legacy") {
+          await stripLegacyTier2OnExitHost(handoverCtx);
+          await patchLegacyConversion(opts.db, opts.row.id, { tier2Handover: "stripped" });
+          owner = await probe12083OwnerOnExit(handoverCtx);
+        }
+      }
+      if (owner === "legacy") {
+        throw new Error("legacy exit still owns tier2 internal port after strip (or resume state)");
+      }
       try {
-        await rollbackLegacyTier2();
-      } catch (rollbackErr) {
-        throw new Error(
-          `subscription switch host apply failed and legacy tier2 rollback also failed: ${rollbackErr instanceof Error ? rollbackErr.message : rollbackErr}`,
-          { cause: err },
-        );
+        if (handoverPhase !== "isolated_applied") {
+          await applyRelayPairCore({
+            db: opts.db,
+            masterKey: opts.masterKey,
+            relayPairId: opts.row.id,
+            sshExec: opts.sshExec,
+            conversionSubscriptionSwitch: true,
+            conversionSwitchRenderConfig: switchRenderConfig,
+            force: true,
+            sftpUpload: opts.sftpUpload,
+          });
+          await markTier2HandoverIsolatedAppliedOnHost(handoverCtx);
+          await patchLegacyConversion(opts.db, opts.row.id, { tier2Handover: "isolated_applied" });
+        }
+        owner = await probe12083OwnerOnExit(handoverCtx);
+        if (owner !== "isolated") {
+          throw new Error(
+            `isolated exit must own tier2 internal port ${TIER2_XHTTP_INTERNAL_PORT} after switch apply (owner=${owner})`,
+          );
+        }
+        const tier2Name =
+          switchRenderConfig.backboneTls?.domain ??
+          switchRenderConfig.exitAddresses?.tlsName ??
+          "localhost";
+        await probeTier2NginxOnExit(handoverCtx, tier2Name);
+      } catch (err) {
+        try {
+          await rollbackHostTier2Handover({ ...handoverCtx, resolvedConfigPath: resolvedPath });
+        } catch (rollbackErr) {
+          throw new Error(
+            `subscription switch host apply failed and legacy tier2 rollback also failed: ${rollbackErr instanceof Error ? rollbackErr.message : rollbackErr}`,
+            { cause: err },
+          );
+        }
+        throw err;
       }
-      throw err;
     }
   } else if (opts.sshExec) {
     await applyRelayPairCore({
@@ -688,16 +766,6 @@ export async function runConversionCleanup(opts: {
   await loadAndRun(opts.row.entry_profile_id, "entry");
   await loadAndRun(opts.row.exit_profile_id, "exit");
 
-  if (conversionReusesLegacyTier2Vhost(config)) {
-    await execOnExitProfile({
-      db: opts.db,
-      masterKey: opts.masterKey,
-      exitProfileId: opts.row.exit_profile_id,
-      sshExec: opts.sshExec,
-      remoteScript: renderRemoveLegacyExitTier2BackupScript(opts.row.id),
-    });
-  }
-
   const cleanedAt = new Date().toISOString();
   const next: RelayPairConfig = {
     ...config,
@@ -722,18 +790,21 @@ export async function rollbackConversion(opts: {
     throw new Error("no conversion in progress");
   }
 
-  if (
+  const handoverRestoreFirst =
     opts.sshExec &&
     conversionReusesLegacyTier2Vhost(config) &&
-    (conv.state === "switched" || conv.state === "done")
-  ) {
-    await restoreLegacyExitTier2OnExitHost({
+    (conv.state === "switched" || conv.state === "done");
+
+  if (handoverRestoreFirst) {
+    const handoverCtx = buildTier2HandoverHostContext({
       db: opts.db,
       masterKey: opts.masterKey,
-      exitProfileId: opts.row.exit_profile_id,
-      pairId: opts.row.id,
-      sshExec: opts.sshExec,
+      row: opts.row,
+      sshExec: opts.sshExec!,
+      resolvedConfigPath: conv.resolvedLegacyExitXrayConfig,
     });
+    await assertLegacyExitBackupOnHost(handoverCtx);
+    await releaseIsolatedAndRestoreLegacyTier2OnExitHost(handoverCtx);
   }
 
   if (
@@ -828,6 +899,17 @@ export async function rollbackConversion(opts: {
   });
   const restored = relayPairConfigSchema.parse(conv.legacySnapshot);
   await writeRelayPairConfigOnly(opts.db, opts.row.id, restored);
+  if (handoverRestoreFirst && opts.sshExec) {
+    await finalizeTier2HandoverBackupOnHost(
+      buildTier2HandoverHostContext({
+        db: opts.db,
+        masterKey: opts.masterKey,
+        row: opts.row,
+        sshExec: opts.sshExec,
+        resolvedConfigPath: conv.resolvedLegacyExitXrayConfig,
+      }),
+    );
+  }
 }
 
 export function conversionStatus(config: RelayPairConfig) {

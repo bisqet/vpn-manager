@@ -13,6 +13,10 @@ export const legacyConversionSchema = z.object({
   stagedAt: z.string().min(1).optional(),
   switchedAt: z.string().min(1).optional(),
   cleanedAt: z.string().min(1).optional(),
+  /** Host tier2 :12083 handover progress (crash-safe resume). */
+  tier2Handover: z.enum(["stripped", "isolated_applied"]).optional(),
+  /** Resolved from legacy unit ExecStart (not the stale /etc/vpn-backbone path). */
+  resolvedLegacyExitXrayConfig: z.string().min(1).optional(),
   /** Config snapshot before commit (no allocatedPorts / no legacyConversion). */
   legacySnapshot: z.record(z.unknown()),
   /** Last isolated apply backup stamp from stage apply (rollback helper). */
