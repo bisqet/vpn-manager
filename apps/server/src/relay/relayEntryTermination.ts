@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { CompiledChainRouting } from "./chainRoutingCompile";
+import { entryHopWantsEarlyTermination, type CompiledChainRouting } from "./chainRoutingCompile";
 import { isIsolatedRelayPair } from "./isolatedRelay";
 import type { RelayPairConfig, RatholeServiceDef, RelayPairSecrets } from "./types";
 import { shouldRenderExitXraySidecar, shouldRenderVisionSidecar } from "./relaySidecarAuth";
@@ -55,9 +55,8 @@ export function planEntryTermination(
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
 ): EntryTerminationPlan {
-  const entry = compiled.entry;
   const early =
-    entry?.terminationMode === "early_terminate" &&
+    entryHopWantsEarlyTermination(compiled) &&
     isIsolatedRelayPair(config) &&
     config.adoption == null;
 

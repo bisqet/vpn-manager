@@ -89,7 +89,7 @@ describe("exit sidecar deploy includes entry-hop routing", () => {
     expect(hy2).toContain(`reject(suffix:${ENTRY_RULE_SUFFIX})`);
   });
 
-  test("buildRelayDesiredState isolated exit desired Hy2 includes entry-hop rule", async () => {
+  test("buildRelayDesiredState isolated exit Hy2 omits entry-hop rules when entry terminates locally", async () => {
     const masterKey = DEFAULT_TEST_MASTER_KEY;
     const db = new Database(":memory:");
     prepareProtectedDb(db, masterKey);
@@ -137,6 +137,7 @@ describe("exit sidecar deploy includes entry-hop routing", () => {
       shareBackbone: false,
       yahooEnabled: true,
       yahooSlitokEnabled: true,
+      chainGatewayPorts: true,
     });
     const config = withDefaultRelayConfig({
       name: "iso-entry-routing",
@@ -178,6 +179,6 @@ describe("exit sidecar deploy includes entry-hop routing", () => {
     });
     const hy2Key = Object.keys(state.exitDesired).find((p) => p.endsWith("/hy2/config.yaml"));
     expect(hy2Key).toBeDefined();
-    expect(state.exitDesired[hy2Key!]).toContain(`reject(suffix:${ENTRY_RULE_SUFFIX})`);
+    expect(state.exitDesired[hy2Key!]).not.toContain(`reject(suffix:${ENTRY_RULE_SUFFIX})`);
   });
 });

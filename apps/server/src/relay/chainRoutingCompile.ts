@@ -151,6 +151,16 @@ export function compileEffectiveEntryRouting(compiled: CompiledChainRouting): Ef
   return { rules, defaultAction };
 }
 
+/** True when entry hop is early_terminate and has at least one local direct/block rule or default. */
+export function entryHopWantsEarlyTermination(compiled: CompiledChainRouting): boolean {
+  if (compiled.entry?.terminationMode !== "early_terminate") return false;
+  return compileEffectiveEntryRouting(compiled) != null;
+}
+
+export function loadEntryHopWantsEarlyTermination(db: Database, relayPairId: number): boolean {
+  return entryHopWantsEarlyTermination(loadChainRoutingForRelayPair(db, relayPairId));
+}
+
 /** Exit-hop rules only for the loopback chain gateway (use_chain → direct). */
 export function compileExitGatewayRouting(compiled: CompiledChainRouting): EffectiveGatewayRouting | null {
   const exit = compiled.exit;

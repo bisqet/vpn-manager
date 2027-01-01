@@ -39,4 +39,11 @@ describe("backbonePurposesForMode", () => {
     expect(p.has("bb_free1_ss2022")).toBe(true);
     expect(p.has("bb_tier1_reality")).toBe(true);
   });
+
+  test("chain gateway ports are opt-in", () => {
+    expect(backbonePurposesForMode("censored").has("bb_chain_gw")).toBe(false);
+    expect(backbonePurposesForMode("censored", { includeChainGateway: true }).has("bb_chain_gw")).toBe(
+      true,
+    );
+  });
 });

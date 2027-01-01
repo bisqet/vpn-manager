@@ -966,6 +966,8 @@ export function renderExitSidecarAuthFiles(input: {
   ctx?: RelayRenderContext;
   entryRouting?: HopRoutingProfile | null;
   exitRouting?: HopRoutingProfile | null;
+  /** Stage-2 entry local termination active (early_terminate with local rules). */
+  entryLocalTermination?: boolean;
 }): Record<string, string> {
   const obfs = requireHy2ObfsSecrets(input.secrets, input.config, "hy2");
   const obfsB = requireHy2ObfsSecrets(input.secrets, input.config, "hy2b");
@@ -978,7 +980,11 @@ export function renderExitSidecarAuthFiles(input: {
   const ruPort = ruHubSocksPort(ctx);
   const effectiveExitRouting = compileEffectiveExitRouting(
     { entry: input.entryRouting ?? null, exit: input.exitRouting ?? null },
-    { ruHubSocksPort: ruPort },
+    {
+      ruHubSocksPort: ruPort,
+      entryTerminatesLocally: input.entryLocalTermination === true,
+      passthroughEntryRules: input.entryLocalTermination !== true,
+    },
   );
   const hy2 = renderHy2ServerYaml({
     listenPort: exitClientPort(ctx, "hy2", 443),
@@ -1103,11 +1109,13 @@ export function renderExitSidecarAuthFiles(input: {
   const reloadPath = ctx
     ? `/usr/local/sbin/vpn-relay-reload-sidecars-${ctx.pairNs}.sh`
     : "/usr/local/sbin/vpn-relay-reload-sidecars.sh";
-  out[reloadPath] = renderExitSidecarReloadScriptForDesiredState({
-    rendered: out,
-    renderCtx: ctx,
-    includeVision,
-    includeExitXray,
-  });
+  out[reloadPath] = input.entryLocalTermination
+    ? renderExitSidecarReloadScriptForDesiredState({
+        rendered: out,
+        renderCtx: ctx,
+        includeVision,
+        includeExitXray,
+      })
+    : renderSidecarReloadScript({ includeVision, includeExitXray, ctx });
   return out;
 }

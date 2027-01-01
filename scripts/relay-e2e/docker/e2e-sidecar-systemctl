@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# Minimal systemctl shim for docker e2e sidecar sequential reload scripts.
+set -euo pipefail
+cmd="${1:?}"
+shift || true
+
+next_unit_arg() {
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --quiet|-q) shift ;;
+      *) echo "$1"; return 0 ;;
+    esac
+  done
+  return 1
+}
+
+is_active_unit() {
+  local unit="$1"
+  case "$unit" in
+    test-hy2.service) pgrep -f "/opt/vpn-manager/test-hy2/config.yaml" >/dev/null ;;
+    test-hy2-b.service) pgrep -f "/opt/vpn-manager/test-hy2-b/config.yaml" >/dev/null ;;
+    test-tuic.service) pgrep -f "/opt/vpn-manager/test-tuic/config.json" >/dev/null ;;
+    test-vless-vision.service) pgrep -f "sing-box run -c /opt/vpn-manager/test-vless-vision" >/dev/null ;;
+    test-selfsteal-caddy.service) pgrep -f "/opt/vpn-manager/test-selfsteal/Caddyfile" >/dev/null ;;
+    test-hy2-p*.service)
+      local pair_ns="${unit#test-hy2-}"; pair_ns="${pair_ns%.service}"
+      pgrep -f "/opt/vpn-manager/sidecars/${pair_ns}/hy2/config.yaml" >/dev/null
+      ;;
+    test-tuic-p*.service)
+      local pair_ns="${unit#test-tuic-}"; pair_ns="${pair_ns%.service}"
+      pgrep -f "/opt/vpn-manager/sidecars/${pair_ns}/tuic/config.json" >/dev/null
+      ;;
+    test-hy2-b-p*.service)
+      local pair_ns="${unit#test-hy2-b-}"; pair_ns="${pair_ns%.service}"
+      pgrep -f "/opt/vpn-manager/sidecars/${pair_ns}/hy2-b/config.yaml" >/dev/null
+      ;;
+    test-vless-vision-p*.service)
+      local pair_ns="${unit#test-vless-vision-}"; pair_ns="${pair_ns%.service}"
+      pgrep -f "sing-box run -c /opt/vpn-manager/sidecars/${pair_ns}/vless-vision" >/dev/null
+      ;;
+    test-selfsteal-caddy-p*.service)
+      local pair_ns="${unit#test-selfsteal-caddy-}"; pair_ns="${pair_ns%.service}"
+      pgrep -f "/opt/vpn-manager/sidecars/${pair_ns}/selfsteal/Caddyfile" >/dev/null
+      ;;
+    test-xray-exit-p*.service)
+      local pair_ns="${unit#test-xray-exit-}"; pair_ns="${pair_ns%.service}"
+      pgrep -f "xray run -c /opt/vpn-manager/sidecars/${pair_ns}/xray-exit" >/dev/null
+      ;;
+    vpn-relay-p*-entry.service)
+      pgrep -x rathole >/dev/null && ss -tlnp 2>/dev/null | grep -qE ':24680[[:space:]]'
+      ;;
+    vpn-relay.service)
+      if [ "${ROLE:-exit}" = entry ]; then
+        pgrep -x rathole >/dev/null && ss -tlnp 2>/dev/null | grep -qE ':24680[[:space:]]'
+      else
+        pgrep -x rathole >/dev/null
+      fi
+      ;;
+    vpn-relay-p*-exit.service|vpn-fast-p*-entry.service|vpn-fast-p*-exit.service)
+      return 0
+      ;;
+    vpn-backbone-watch-p*.service|vpn-backbone-watch.service)
+      return 0
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+case "$cmd" in
+  daemon-reload) exit 0 ;;
+  cat)
+    unit="$(next_unit_arg "$@")" || exit 1
+    f="/etc/systemd/system/${unit}"
+    if [ -f "$f" ]; then cat "$f"; exit 0; fi
+    case "$unit" in
+      test-hy2.service|test-hy2-b.service|test-tuic.service|test-vless-vision.service|test-selfsteal-caddy.service)
+        printf '[Unit]\nDescription=e2e legacy %s\n[Service]\nType=simple\n' "$unit"
+        exit 0
+        ;;
+      test-hy2-p*.service|test-hy2-b-p*.service|test-tuic-p*.service|test-vless-vision-p*.service|test-selfsteal-caddy-p*.service|test-xray-exit-p*.service)
+        printf '[Unit]\nDescription=e2e isolated %s\n[Service]\nType=simple\n' "$unit"
+        exit 0
+        ;;
+    esac
+    exit 1
+    ;;
+  try-reload-or-restart|restart)
+    unit="$(next_unit_arg "$@")" || exit 1
+    /docker/e2e-restart-sidecar-unit.sh "$unit"
+    ;;
+  is-active)
+    unit="$(next_unit_arg "$@")" || exit 1
+    if is_active_unit "$unit"; then echo active; exit 0; fi
+    echo inactive
+    exit 3
+    ;;
+  show)
+    unit=""
+    prop=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        -p) prop="$2"; shift 2 ;;
+        *) unit="$1"; shift ;;
+      esac
+    done
+    tsf="/var/lib/vpn-e2e/unit-ts/${unit}"
+    if [ "$prop" = "ActiveState" ]; then
+      if is_active_unit "$unit"; then echo active; else echo inactive; fi
+      exit 0
+    fi
+    if [ "$prop" = "ActiveEnterTimestamp" ]; then
+      if [ -f "$tsf" ]; then tr -d '\n' <"$tsf"; else echo "n/a"; fi
+      exit 0
+    fi
+    exit 0
+    ;;
+  list-unit-files) exit 0 ;;
+  *) exit 0 ;;
+esac

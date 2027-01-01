@@ -38,5 +38,5 @@ EOF
 pkill -f 'hysteria client -c /tmp/hy2-client.yaml' 2>/dev/null || true
 : > /tmp/hy2-client.log
 /usr/local/bin/hysteria client -c /tmp/hy2-client.yaml >>/tmp/hy2-client.log 2>&1 &
-sleep 6
+sleep 3
 curl -fsS --max-time 20 -x "socks5h://127.0.0.1:${SOCKS_PORT}" "${MARKER_URL}" | grep -q EXIT_FOREIGN_MARKER

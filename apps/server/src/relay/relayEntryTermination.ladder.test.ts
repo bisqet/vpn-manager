@@ -26,7 +26,7 @@ describe("entry termination ladder forward tags", () => {
       entry: {
         terminationMode: "early_terminate" as const,
         defaultAction: "use_chain" as const,
-        rules: [],
+        rules: [{ matchKind: "domain" as const, matchValue: ".local.test", action: "direct" as const }],
       },
       exit: null,
     };

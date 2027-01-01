@@ -1,7 +1,7 @@
 import { RELAY_ETC_DIR } from "./defaults";
 import { buildRelayApplyHealthGateScript } from "./healthProbe";
 import type { RelayRenderContext } from "./relayRenderContext";
-import { pairFwScriptPath } from "./relayRenderContext";
+import { backboneStateDir, pairFwScriptPath } from "./relayRenderContext";
 import { backboneLayout } from "./relayBackboneLayout";
 import { conversionReusesLegacyTier2Vhost } from "./legacyConversion/tier2Reuse";
 import { isTieredIsolatedPair } from "./isolatedRelay";
@@ -28,13 +28,27 @@ import {
 import { buildCdnNginxDeletionShell } from "./cdnFallback/nginxMerge";
 import { activeCdnFallback } from "./cdnFallback/schema";
 import { xrayCdnConfigPath } from "./cdnFallback/render";
+import { renderRuntimeStampWriteShellForUnits } from "./relayUnitRuntimeApply";
 import {
   renderPinnedXrayInstallBlock,
   relayUsesPinnedXray,
   relayXrayBinFor,
   RELAY_XRAY_VERSION,
 } from "./relayXrayBinary";
-import { exitSidecarConfigPath } from "./relaySidecarAuth";
+import { exitSidecarConfigPath, shouldRenderVisionSidecar } from "./relaySidecarAuth";
+
+function singBoxConsumerUnitsForContext(
+  renderCtx: RelayRenderContext | undefined,
+  config?: import("./types").RelayPairConfig,
+  secrets?: import("./types").RelayPairSecrets,
+): string[] {
+  if (renderCtx && config && secrets) {
+    const units = [renderCtx.exit.systemd.sidecarTuic];
+    if (shouldRenderVisionSidecar(config, secrets)) units.push(renderCtx.exit.systemd.sidecarVision);
+    return units;
+  }
+  return ["test-tuic.service", "test-vless-vision.service"];
+}
 
 export type RelayApplyPhase = {
   id: string;
@@ -52,6 +66,7 @@ export type RelayApplyPhaseOpts = {
   backupStamp: string;
   backupPaths: string[];
   config?: import("./types").RelayPairConfig;
+  secrets?: import("./types").RelayPairSecrets;
   /** Conversion stage apply: do not stop unrelated legacy units during backup. */
   conversionParallelStage?: boolean;
   skipSidecarInstall?: boolean;
@@ -65,6 +80,10 @@ export type RelayApplyPhaseOpts = {
   cdnPrereqs?: CdnApplyPrereqs;
   xrayTieredBackbone?: boolean;
   renderCtx?: RelayRenderContext;
+  /** When set, overrides path-derived restart list (runtime-stamp filtered). */
+  entryRestartUnits?: string[];
+  exitRestartUnits?: string[];
+  runtimeStampByUnit?: Record<string, { stampPath: string; fingerprint: string }>;
 };
 
 function shellQuote(path: string): string {
@@ -84,6 +103,8 @@ export function renderCoreBinsInstallScript(opts: {
   pinnedXray?: boolean;
   /** Test-only: overrides pinned Xray install destination */
   pinnedXrayBinPath?: string;
+  /** systemd units to restart after sing-box binary replacement */
+  singBoxConsumerUnits?: string[];
 }): string {
   if (opts.dockerE2e) {
     return `set -euo pipefail
@@ -155,8 +176,8 @@ if [ "$need_sb" = "1" ]; then
   mv -f /usr/local/bin/sing-box.new /usr/local/bin/sing-box
   rm -rf "$tmp" "/tmp/sing-box-1.11.5-linux-\${sb_arch}"
   if command -v systemctl >/dev/null 2>&1; then
-    for u in test-tuic.service test-vless-vision.service; do
-      if systemctl is-active --quiet "$u" 2>/dev/null; then
+    for u in ${(opts.singBoxConsumerUnits ?? ["test-tuic.service", "test-vless-vision.service"]).map((u) => `"${u}"`).join(" ")}; do
+      if systemctl cat "$u" >/dev/null 2>&1; then
         systemctl restart "$u" || true
       fi
     done
@@ -337,6 +358,7 @@ export function buildEntryRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayAppl
         skipRathole: tieredIsolated && !opts.dockerE2e,
         isolatedEntry: tieredIsolated,
         pinnedXray,
+        singBoxConsumerUnits: singBoxConsumerUnitsForContext(opts.renderCtx, opts.config, opts.secrets),
       }),
     },
   ];
@@ -382,7 +404,8 @@ ${entryFwScript}
     });
   }
   const entryChanged = opts.changedPaths ?? new Set<string>();
-  const entryRestartUnits = entryRestartUnitsForChangedPaths(entryChanged, opts.renderCtx);
+  const entryRestartUnits =
+    opts.entryRestartUnits ?? entryRestartUnitsForChangedPaths(entryChanged, opts.renderCtx);
   const entryWatchdogUnit =
     opts.renderCtx && opts.xrayTieredBackbone
       ? backboneLayout(opts.renderCtx).backboneWatchdogUnit
@@ -402,13 +425,17 @@ ${entryFwScript}
   const dockerRealSystemd = opts.dockerE2e && process.env.RELAY_E2E_REAL_SYSTEMD === "1";
   if (opts.dockerE2e && !dockerRealSystemd) {
     if (entryRestartUnits.length > 0 || entryEnable.length > 0 || entryChmodLines.length > 0) {
+      const entryRuntimeStamps = renderRuntimeStampWriteShellForUnits(
+        entryRestartUnits,
+        opts.runtimeStampByUnit,
+      );
       phases.push({
         id: "systemd",
         title: "Activate entry relay stack (docker e2e)",
         script: `set -euo pipefail
 ${entryChmodLines}
 if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh entry; fi
-`,
+${entryRuntimeStamps}`,
       });
     }
   } else if (entryRestartUnits.length > 0 || entryEnable.length > 0 || entryChmodLines.length > 0) {
@@ -429,6 +456,8 @@ ${entryEnable}
 ${buildRestartUnitsShell(entryRestartUnits, {
         daemonReload: false,
         preRestartShell: watchdogPreflight || undefined,
+        runtimeStampByUnit: opts.runtimeStampByUnit,
+        backboneFailoverGraceStateDir: opts.renderCtx ? backboneStateDir(opts.renderCtx) : undefined,
       })}`,
     });
     if (!opts.dockerE2e) {
@@ -489,6 +518,7 @@ export function buildExitRelayApplyPhases(opts: RelayApplyPhaseOpts): RelayApply
         },
         skipRathole: tieredIsolated && !opts.dockerE2e,
         pinnedXray,
+        singBoxConsumerUnits: singBoxConsumerUnitsForContext(opts.renderCtx, opts.config, opts.secrets),
       }),
     },
   ];
@@ -581,12 +611,15 @@ ${exitFwScript}
     }
   }
   const exitChanged = opts.changedPaths ?? new Set<string>();
-  const exitRestartUnits = exitRestartUnitsForChangedPaths(exitChanged, {
-    backboneActive: opts.backboneActive,
-    xrayTieredBackbone: opts.xrayTieredBackbone,
-    renderCtx: opts.renderCtx,
-    config: opts.config,
-  });
+  const exitRestartUnits =
+    opts.exitRestartUnits ??
+    exitRestartUnitsForChangedPaths(exitChanged, {
+      backboneActive: opts.backboneActive,
+      xrayTieredBackbone: opts.xrayTieredBackbone,
+      renderCtx: opts.renderCtx,
+      config: opts.config,
+      secrets: opts.secrets,
+    });
   const stopLegacyExitVpnFast = opts.renderCtx ? "" : buildStopLegacyExitVpnFastBeforeXrayShell();
   const exitEnable = systemdEnableNowShell(exitChanged, {
     desiredPaths: opts.desiredPaths,
@@ -601,6 +634,10 @@ ${exitFwScript}
   const dockerRealSystemdExit = opts.dockerE2e && process.env.RELAY_E2E_REAL_SYSTEMD === "1";
   if (opts.dockerE2e && !dockerRealSystemdExit) {
     if (exitRestartUnits.length > 0 || exitEnable.length > 0 || exitChmodLines.length > 0) {
+      const exitRuntimeStamps = renderRuntimeStampWriteShellForUnits(
+        exitRestartUnits,
+        opts.runtimeStampByUnit,
+      );
       phases.push({
         id: "systemd",
         title: "Activate exit relay stack (docker e2e)",
@@ -610,7 +647,7 @@ if [ -f /docker/e2e-mode ]; then
   /docker/e2e-relay-activate.sh exit
   bash /docker/backbone-watch-docker.sh &
 fi
-`,
+${exitRuntimeStamps}`,
       });
     }
   } else if (exitRestartUnits.length > 0 || exitEnable.length > 0 || exitChmodLines.length > 0) {
@@ -626,7 +663,10 @@ ${stopLegacyExitVpnFast}
 ${opts.renderCtx ? "" : `${buildRemoveLegacyFastConfigShell()}\n`}
 systemctl daemon-reload
 ${exitEnable}
-${buildRestartUnitsShell(exitRestartUnits, { daemonReload: false })}`,
+${buildRestartUnitsShell(exitRestartUnits, {
+        daemonReload: false,
+        runtimeStampByUnit: opts.runtimeStampByUnit,
+      })}`,
     });
     if (!opts.dockerE2e && opts.healthProbe) {
       phases.push({

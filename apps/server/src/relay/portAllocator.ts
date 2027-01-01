@@ -485,7 +485,9 @@ function backfillMissingPortsForPair(db: Database, input: AllocatePortsForPairIn
   if (!input.cdnFallbackEnabled) optionalPurposes.add("cdnFallback");
 
   const backboneMode = input.effectiveBackboneMode ?? "censored";
-  const allowedBackbone = backbonePurposesForMode(backboneMode);
+  const allowedBackbone = backbonePurposesForMode(backboneMode, {
+    includeChainGateway: input.chainGatewayPorts === true,
+  });
   const specs = [
     ...CLIENT_PORT_SPECS.filter((s) => !s.optional || !optionalPurposes.has(s.purpose)),
     ...BACKBONE_PORT_SPECS.filter((s) => allowedBackbone.has(s.purpose)),
@@ -568,6 +570,8 @@ export type AllocatePortsForPairInput = {
   yahooSlitokEnabled?: boolean;
   cdnFallbackEnabled?: boolean;
   effectiveBackboneMode?: EffectiveBackboneNetworkMode;
+  /** Stage-2 chain gateway loopback ports (only when entry hop uses early_terminate). */
+  chainGatewayPorts?: boolean;
   /** Extra busy port keys (`tcp:443`) per side — legacy listeners during conversion allocation. */
   externallyBusy?: { entry?: Set<string>; exit?: Set<string> };
 };
@@ -609,7 +613,9 @@ export function allocatePortsForPair(db: Database, input: AllocatePortsForPairIn
   }
 
   const backboneMode = input.effectiveBackboneMode ?? "censored";
-  const allowedBackbone = backbonePurposesForMode(backboneMode);
+  const allowedBackbone = backbonePurposesForMode(backboneMode, {
+    includeChainGateway: input.chainGatewayPorts === true,
+  });
   const specs = [
     ...CLIENT_PORT_SPECS.filter((s) => !s.optional || !optionalPurposes.has(s.purpose)),
     ...BACKBONE_PORT_SPECS.filter((s) => allowedBackbone.has(s.purpose)),
@@ -692,7 +698,9 @@ export function planPortsForPair(db: Database, input: AllocatePortsForPairInput)
   if (!input.cdnFallbackEnabled) optionalPurposes.add("cdnFallback");
 
   const backboneMode = input.effectiveBackboneMode ?? "censored";
-  const allowedBackbone = backbonePurposesForMode(backboneMode);
+  const allowedBackbone = backbonePurposesForMode(backboneMode, {
+    includeChainGateway: input.chainGatewayPorts === true,
+  });
   const specs = [
     ...CLIENT_PORT_SPECS.filter((s) => !s.optional || !optionalPurposes.has(s.purpose)),
     ...BACKBONE_PORT_SPECS.filter((s) => allowedBackbone.has(s.purpose)),

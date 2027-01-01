@@ -109,7 +109,11 @@ async function main() {
   const patch = await fetch(`${base}/routing/${entryHopRp.id}`, {
     method: "PATCH",
     headers: { "content-type": "application/json", cookie },
-    body: JSON.stringify({ terminationMode: "early_terminate", defaultAction: "use_chain", rules: [] }),
+    body: JSON.stringify({
+      terminationMode: "early_terminate",
+      defaultAction: "use_chain",
+      rules: [{ matchKind: "domain", matchValue: "early-term-probe.test", action: "direct" }],
+    }),
   });
   const patchText = await patch.text();
   if (!patch.ok) throw new Error(`patch early_terminate: ${patchText}`);
@@ -121,13 +125,19 @@ async function main() {
   const applyText = await applyRouting.text();
   if (!applyRouting.ok) throw new Error(`apply routing early_terminate: ${applyText}`);
 
-  await applyRelayPair({
-    db,
-    masterKey: env.masterKey,
-    relayPairId: state.pairId,
-    sshExec,
-    force: true,
+  const chainGatewayPorts = true;
+  const allocatedPorts = allocatePortsForPair(db, {
+    pairId: state.pairId,
+    entryProfileId: pairMeta.entry_profile_id,
+    exitProfileId: pairMeta.exit_profile_id,
+    shareBackbone: pairConfig.shareBackbone !== false,
+    chainGatewayPorts,
   });
+  pairConfig = relayPairConfigSchema.parse({ ...pairConfig, allocatedPorts });
+  db.query("UPDATE relay_pairs SET config_json = ? WHERE id = ?").run(
+    JSON.stringify(pairConfig),
+    state.pairId,
+  );
 
   const entryActivate = Bun.spawn(
     ["docker", "exec", "relay-e2e-entry-1", "bash", "-lc", "/docker/e2e-relay-activate.sh entry"],

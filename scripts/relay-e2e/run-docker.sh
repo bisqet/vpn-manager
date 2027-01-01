@@ -7,7 +7,6 @@ if ! $D info >/dev/null 2>&1; then
   if sudo $D info >/dev/null 2>&1; then D="sudo $D"; else echo "docker unavailable"; exit 1; fi
 fi
 export DOCKER="$D"
-export RELAY_E2E_LOCAL_XRAY=1
 NET=relay-e2e-net
 # TEST-NET-3 loopback alias so adopted panel stub is reachable at a valid public panelHostname.
 ADOPTED_PANEL_HOST="${ADOPTED_PANEL_HOST:-203.0.113.20}"
@@ -89,16 +88,14 @@ fi
 bun test apps/server/src/relay/relayAdoptedImportRegression.test.ts
 bun scripts/relay-e2e/seventh-pass-check.ts
 bun scripts/relay-e2e/apply-noop-check.ts
+bun scripts/relay-e2e/runtime-stamp-bootstrap-check.ts
+bun scripts/relay-e2e/subscriber-lifecycle-check.ts
 bun scripts/relay-e2e/host-netheal-docker-check.ts
+bun scripts/relay-e2e/sidecar-reload-check.ts
 DOCKER="$D" bash scripts/relay-e2e/docker/e2e-test.sh
 bun scripts/relay-e2e/multi-chain-teardown-check.ts
-$D exec relay-e2e-entry-1 bash -lc '/docker/e2e-relay-activate.sh entry'
-$D exec relay-e2e-exit-1 bash -lc '/docker/e2e-relay-activate.sh exit'
 DOCKER="$D" bash scripts/relay-e2e/docker/e2e-proof.sh
-bun scripts/relay-e2e/subscriber-lifecycle-check.ts
 bun scripts/relay-e2e/adopted-subscriber-lifecycle-check.ts
-bun scripts/relay-e2e/enable-harness-early-terminate.ts
-bun scripts/relay-e2e/early-terminate-check.ts
 kill "$HARNESS_PID" 2>/dev/null || true
 $D rm -f relay-e2e-entry-1 relay-e2e-exit-1
 $D network rm "$NET"

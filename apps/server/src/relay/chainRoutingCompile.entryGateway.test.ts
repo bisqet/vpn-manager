@@ -3,6 +3,7 @@ import {
   compileEffectiveEntryRouting,
   compileEffectiveExitRouting,
   compileExitGatewayRouting,
+  entryHopWantsEarlyTermination,
 } from "./chainRoutingCompile";
 
 describe("entry and gateway routing compile", () => {
@@ -32,6 +33,15 @@ describe("entry and gateway routing compile", () => {
       { matchKind: "domain", matchValue: ".exit.block", action: "block" },
     ]);
     expect(gw?.defaultAction).toBe("direct");
+  });
+
+  test("use_chain-only early_terminate is a no-op (no local termination)", () => {
+    const compiled = {
+      entry: { ...entryHop, terminationMode: "early_terminate" as const, defaultAction: "use_chain" as const, rules: [] },
+      exit: exitHop,
+    };
+    expect(entryHopWantsEarlyTermination(compiled)).toBe(false);
+    expect(compileEffectiveEntryRouting(compiled)).toBeNull();
   });
 
   test("exit_only compileEffectiveExitRouting unchanged without early flags", () => {

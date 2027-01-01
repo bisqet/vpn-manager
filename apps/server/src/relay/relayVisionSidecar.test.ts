@@ -85,9 +85,9 @@ describe("out-of-the-box VLESS Reality Vision", () => {
 
     const restartUnits = exitRestartUnitsForChangedPaths(
       new Set(["/opt/vpn-manager/test-vless-vision/config.json"]),
-      "v4",
+      { backboneActive: "v4" },
     );
-    expect(restartUnits).toContain("test-vless-vision.service");
+    expect(restartUnits).not.toContain("test-vless-vision.service");
   });
 
   test("enrichRelaySubscriberArtifacts populates Reality across links, xray, sing-box, and clash", async () => {

@@ -5,6 +5,7 @@ import { isIsolatedRelayPair, isTieredIsolatedPair } from "./isolatedRelay";
 import { backboneLayout } from "./relayBackboneLayout";
 import { buildRelayRenderContext } from "./relayRenderContext";
 import { loadChainRoutingForRelayPair } from "./chainRoutingCompile";
+import { planEntryTermination } from "./relayEntryTermination";
 import { renderExitSidecarAuthFiles } from "./relaySidecarAuth";
 import { fetchRemoteFiles } from "./relayRemote";
 import type { SshExecFn } from "../vpn/sshExec";
@@ -94,7 +95,10 @@ export async function buildRelayRenderedDesiredFiles(opts: {
   const subsRows = listRelaySubscribers(opts.db, opts.relayPairId);
   const sidecarSubs = subsRows.map((s) => ({ token: s.token, disabled: s.disabled === 1 }));
   const chainRouting = loadChainRoutingForRelayPair(opts.db, opts.relayPairId);
-  const relayRenderOpts = { effectiveBackboneMode, chainRouting };
+  const terminationPlan = planEntryTermination(chainRouting, opts.config, secrets);
+  const relayRenderOpts = terminationPlan.early
+    ? { effectiveBackboneMode, chainRouting, terminationPlan }
+    : { effectiveBackboneMode, terminationPlan };
   let exitSubsRemotePaths: string[] | undefined;
   let e2eXrayJson: string | undefined;
   if (dockerE2e) {
@@ -161,6 +165,7 @@ export async function buildRelayRenderedDesiredFiles(opts: {
       ctx: renderCtx,
       entryRouting: chainRouting.entry,
       exitRouting: chainRouting.exit,
+      entryLocalTermination: terminationPlan.early,
     });
     exitDesired = { ...exitDesired, ...sidecarFiles };
     appendCdnFallbackExitFiles(exitDesired, opts.config, secrets, sidecarSubs);

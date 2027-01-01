@@ -19,6 +19,7 @@ import {
   getProtectedPortsForProfile,
   type PortReassignment,
 } from "./portAllocator";
+import { loadEntryHopWantsEarlyTermination } from "./chainRoutingCompile";
 import { resolvePairEffectiveBackboneMode } from "./resolvePairBackboneMode";
 import {
   allocationPurposeByPortKey,
@@ -197,6 +198,7 @@ export async function ensureRelayPairPortsOnApply(opts: {
     opts.exitProfileId,
     opts.config,
   );
+  const chainGatewayPorts = loadEntryHopWantsEarlyTermination(opts.db, opts.relayPairId);
   allocatePortsForPair(opts.db, {
     pairId: opts.relayPairId,
     entryProfileId: opts.entryProfileId,
@@ -206,6 +208,7 @@ export async function ensureRelayPairPortsOnApply(opts: {
     yahooSlitokEnabled: yahooSlitok,
     cdnFallbackEnabled: Boolean(cdn),
     effectiveBackboneMode,
+    chainGatewayPorts,
   });
 
   const loadProfile = (id: number) =>
@@ -322,6 +325,7 @@ export async function ensureRelayPairPortsOnApply(opts: {
     yahooSlitokEnabled: yahooSlitok,
     cdnFallbackEnabled: Boolean(cdn),
     effectiveBackboneMode,
+    chainGatewayPorts,
   });
 
   const entryProtected = getProtectedPortsForProfile(opts.db, opts.entryProfileId);

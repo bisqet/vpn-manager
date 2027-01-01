@@ -10,6 +10,7 @@ import { buildSftpUploadFn, sha256Hex } from "../vpn/sshSftp";
 import { decryptRelaySecrets } from "./relaySecretsCrypto";
 import { findRelayPairForChain } from "../users/userProvisioning";
 import type { HopRoutingProfile } from "./chainRoutingCompile";
+import { entryHopWantsEarlyTermination } from "./chainRoutingCompile";
 import { ensureRelaySecretsForRender } from "./relayDesiredState";
 import { isRelayPairStopped } from "./relayPairStopGuards";
 import { buildRelayRenderContext, sidecarReloadScriptPath } from "./relayRenderContext";
@@ -312,6 +313,10 @@ export async function applyRoutingProfileToExitSidecars(opts: {
   const includeVision = shouldRenderVisionSidecar(config, secrets);
   const includeExitXray = shouldRenderExitXraySidecar(config, secrets);
 
+  const entryLocalTermination = entryHopWantsEarlyTermination({
+    entry: opts.entryRouting ?? null,
+    exit: opts.exitRouting ?? null,
+  });
   const rendered = renderExitSidecarAuthFiles({
     config,
     secrets,
@@ -319,6 +324,7 @@ export async function applyRoutingProfileToExitSidecars(opts: {
     ctx: renderCtx,
     entryRouting: opts.entryRouting,
     exitRouting: opts.exitRouting,
+    entryLocalTermination,
   });
 
   const configPaths = sidecarConfigPaths(renderCtx, includeVision, includeExitXray);
@@ -396,7 +402,7 @@ export async function applyRoutingProfileToExitSidecars(opts: {
   );
 
   let reloadStdout = "";
-  const shouldRunReload = reloadTargets.length > 0 || syncReloadScriptOnly;
+  const shouldRunReload = reloadTargets.length > 0;
   if (shouldRunReload) {
     const reloadRemoteScript = wrapPhaseScriptWithErrTrap(`set -euo pipefail
 if [ -f /docker/e2e-mode ]; then
