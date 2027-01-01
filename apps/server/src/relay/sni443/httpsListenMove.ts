@@ -1,3 +1,5 @@
+import { matchListen443SslLine, nginxActiveLine } from "./nginxConfigActive";
+
 export type HttpsListenManifestEntry = {
   file: string;
   original: string;
@@ -19,14 +21,15 @@ export function parseHttpsMoveManifest(raw: string): HttpsListenManifestEntry[] 
     });
 }
 
-export const LISTEN_LINE_RE = /^(\s*)listen\s+(\[::\]:)?443\s+ssl([^;]*);(.*)$/;
+/** @deprecated prefer LISTEN_443_SSL_RE on {@link nginxActiveLine} — does not ignore comments. */
+export const LISTEN_LINE_RE = /^(\s*)listen\s+(\[::\]:)?443(?!\d)\s+ssl([^;]*);(.*)$/;
 
 export function loopbackListenLine(
   originalLine: string,
   backendPort: number,
   withProxyProtocol = true,
 ): string | null {
-  const m = LISTEN_LINE_RE.exec(originalLine.trim());
+  const m = matchListen443SslLine(nginxActiveLine(originalLine));
   if (!m) return null;
   const indent = m[1] ?? "";
   const v6 = Boolean(m[2]);
@@ -53,7 +56,8 @@ export function rewriteNginxHttpsListensToBackend(
   const lines = content.split("\n");
   const out: string[] = [];
   for (const line of lines) {
-    const m = LISTEN_LINE_RE.exec(line);
+    const active = nginxActiveLine(line);
+    const m = matchListen443SslLine(active);
     if (!m) {
       out.push(line);
       continue;
@@ -62,7 +66,7 @@ export function rewriteNginxHttpsListensToBackend(
     const v6 = Boolean(m[2]);
     const rest = m[3] ?? "";
     const tail = m[4] ?? "";
-    if (line.includes(`127.0.0.1:${backendPort}`) || line.includes(`[::1]:${backendPort}`)) {
+    if (active.includes(`127.0.0.1:${backendPort}`) || active.includes(`[::1]:${backendPort}`)) {
       out.push(line);
       continue;
     }

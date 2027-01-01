@@ -12,6 +12,7 @@ import {
   SNI443_DEFAULT_HTTPS_BACKEND_PORT,
   SNI443_HTTPS_PROXY_HOP_PORT,
 } from "../../apps/server/src/relay/sni443/constants";
+import { DEBIAN_STOCK_NGINX_DEFAULT_SITE } from "../../apps/server/src/relay/sni443/debianStockDefaultSite";
 
 const ROOT = join(import.meta.dir, "../..");
 
@@ -40,11 +41,14 @@ const SITE_SNI = "sni443-e2e.test";
 const DEFAULT_SNI = "default.sni443-e2e.test";
 
 const CONF_FILES = [
+  "/etc/nginx/sites-enabled/default",
   "/etc/nginx/conf.d/vpn-manager-panel-e2e.conf",
   "/etc/nginx/conf.d/vpn-manager-subs.conf",
   "/etc/nginx/conf.d/vpn-manager-sni443-e2e-site.conf",
   "/etc/nginx/conf.d/vpn-manager-sni443-e2e-default.conf",
 ] as const;
+
+const debianDefaultForShell = DEBIAN_STOCK_NGINX_DEFAULT_SITE.replace(/'/g, `'\\''`);
 
 function dockerExec(script: string): { code: number | null; stdout: string; stderr: string } {
   const res = spawnSync(D!, ["exec", "-i", ENTRY, "bash", "-s"], {
@@ -85,8 +89,9 @@ command -v nginx >/dev/null
 command -v openssl >/dev/null
 command -v curl >/dev/null
 command -v ss >/dev/null
-rm -f /etc/nginx/sites-enabled/default 2>/dev/null || true
-mkdir -p /etc/nginx/conf.d /tmp/sni443-e2e-tls /var/log/nginx
+mkdir -p /etc/nginx/sites-enabled /etc/nginx/conf.d /tmp/sni443-e2e-tls /var/log/nginx
+printf '%s' '${debianDefaultForShell}' > /etc/nginx/sites-enabled/default
+chmod 644 /etc/nginx/sites-enabled/default
 for name in panel subs site default vision; do
   openssl req -x509 -nodes -newkey rsa:2048 \\
     -keyout "/tmp/sni443-e2e-tls/\${name}-key.pem" \\
