@@ -702,6 +702,7 @@ fi
 if [ "\${SNI443_DID_MIGRATE:-0}" = "1" ]; then
   sleep 1
   _sni443_nginx_reload
+  sleep 12
 fi
 _sni443_assert_nginx_cycle_ok
 if [ "${input.disableFront ? "1" : "0"}" = "0" ]; then
