@@ -9,7 +9,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 STATE="$ROOT/fixtures/e2e-harness-state.json"
 test -f "$STATE"
 TOKEN=$(python3 -c "import json; print(json.load(open('$STATE'))['token'])")
-ENTRY_HTTPS="https://172.30.0.10:8443"
+ENTRY_HTTPS=$(python3 -c "import json; s=json.load(open('$STATE')); print(s.get('entryHttps','https://172.30.0.10:8443'))")
+SUBS_PATH=$(python3 -c "import json; s=json.load(open('$STATE')); print(s.get('subsUrlPath','/sub/'))")
+SUB_URL="${ENTRY_HTTPS%/}${SUBS_PATH}${TOKEN}"
 
 mark_stub_http() {
   echo "e2e-proof: waiting for RU/foreign HTTP stubs from start-relay.sh"
@@ -36,7 +38,7 @@ mark_stub_http() {
 echo "== subscription fetch + parse (entry nginx :8443) =="
 fetch_sub() {
   local ua="$1"
-  curl -fsSk --max-time 20 -A "$ua" "${ENTRY_HTTPS}/sub/${TOKEN}" -D - -o "/tmp/sub-${ua//\//_}.out"
+  curl -fsSk --max-time 20 -A "$ua" "$SUB_URL" -D - -o "/tmp/sub-${ua//\//_}.out"
 }
 fetch_sub "v2rayN/6.42"
 fetch_sub "sing-box/1.11 SFA/1"

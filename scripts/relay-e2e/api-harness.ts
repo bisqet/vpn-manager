@@ -20,6 +20,7 @@ import { e2eRelayConfig } from "./render-fixtures";
 import { allocatePortsForPair } from "../../apps/server/src/relay/portAllocator";
 import { relayPairConfigSchema } from "../../apps/server/src/relay/types";
 import { isolatedSkipsPerPairSubsPipeline } from "../../apps/server/src/relay/isolatedRelay";
+import { pairNamespace } from "../../apps/server/src/relay/isolation";
 
 const ROOT = join(import.meta.dir, "../..");
 
@@ -172,8 +173,7 @@ async function main() {
     sshExec,
   });
 
-  const skipEntrySubsSync =
-    configWithPorts.relayE2eDockerMode === true || isolatedSkipsPerPairSubsPipeline(configWithPorts);
+  const skipEntrySubsSync = isolatedSkipsPerPairSubsPipeline(configWithPorts);
   if (!skipEntrySubsSync) {
     let entrySyncErr = "";
     for (let attempt = 0; attempt < 90; attempt++) {
@@ -199,7 +199,17 @@ async function main() {
 
   writeFileSync(
     ARTIFACT,
-    JSON.stringify({ pairId, subId, token, entryHttps: "https://172.30.0.10:8443" }, null, 2) + "\n",
+    JSON.stringify(
+      {
+        pairId,
+        subId,
+        token,
+        entryHttps: "https://172.30.0.10:8443",
+        subsUrlPath: configWithPorts.allocatedPorts ? `/sub/${pairNamespace(pairId)}/` : "/sub/",
+      },
+      null,
+      2,
+    ) + "\n",
   );
   console.log("api-harness ok:", ARTIFACT);
   const keep = process.argv.includes("--keep-server");

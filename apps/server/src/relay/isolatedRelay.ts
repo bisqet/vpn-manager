@@ -21,6 +21,7 @@ export function pairStaysLegacyOnApply(config: RelayPairConfig, lastApplyAt: str
 
 /** Isolated pairs use the panel unified subscription URL; skip per-pair subs HTTP/sync on hosts. */
 export function isolatedSkipsPerPairSubsPipeline(config: RelayPairConfig): boolean {
+  if (config.relayE2eDockerMode) return false;
   return isIsolatedRelayPair(config);
 }
 
