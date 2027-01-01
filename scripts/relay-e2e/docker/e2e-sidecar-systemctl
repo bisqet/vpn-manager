@@ -18,7 +18,10 @@ is_active_unit() {
   local unit="$1"
   case "$unit" in
     test-hy2.service) pgrep -f "hysteria server -c /opt/vpn-manager/test-hy2" >/dev/null ;;
+    test-hy2-b.service) pgrep -f "hysteria server -c /opt/vpn-manager/test-hy2-b" >/dev/null ;;
     test-tuic.service) pgrep -f "sing-box run -c /opt/vpn-manager/test-tuic" >/dev/null ;;
+    test-vless-vision.service) pgrep -f "sing-box run -c /opt/vpn-manager/test-vless-vision" >/dev/null ;;
+    test-selfsteal-caddy.service) pgrep -f "caddy run --config /opt/vpn-manager/test-selfsteal" >/dev/null ;;
     test-hy2-p*.service)
       local pair_ns="${unit#test-hy2-}"; pair_ns="${pair_ns%.service}"
       pgrep -f "hysteria server -c /opt/vpn-manager/sidecars/${pair_ns}/hy2" >/dev/null
@@ -27,8 +30,21 @@ is_active_unit() {
       local pair_ns="${unit#test-tuic-}"; pair_ns="${pair_ns%.service}"
       pgrep -f "sing-box run -c /opt/vpn-manager/sidecars/${pair_ns}/tuic" >/dev/null
       ;;
-    test-hy2-b-p*.service|test-vless-vision-p*.service|test-selfsteal-caddy-p*.service|test-xray-exit-p*.service)
-      return 0
+    test-hy2-b-p*.service)
+      local pair_ns="${unit#test-hy2-b-}"; pair_ns="${pair_ns%.service}"
+      pgrep -f "hysteria server -c /opt/vpn-manager/sidecars/${pair_ns}/hy2-b" >/dev/null
+      ;;
+    test-vless-vision-p*.service)
+      local pair_ns="${unit#test-vless-vision-}"; pair_ns="${pair_ns%.service}"
+      pgrep -f "sing-box run -c /opt/vpn-manager/sidecars/${pair_ns}/vless-vision" >/dev/null
+      ;;
+    test-selfsteal-caddy-p*.service)
+      local pair_ns="${unit#test-selfsteal-caddy-}"; pair_ns="${pair_ns%.service}"
+      pgrep -f "caddy run --config /opt/vpn-manager/sidecars/${pair_ns}/selfsteal" >/dev/null
+      ;;
+    test-xray-exit-p*.service)
+      local pair_ns="${unit#test-xray-exit-}"; pair_ns="${pair_ns%.service}"
+      pgrep -f "xray run -c /opt/vpn-manager/sidecars/${pair_ns}/xray-exit" >/dev/null
       ;;
     vpn-relay.service|vpn-relay-p*-entry.service)
       pgrep -x rathole >/dev/null && ss -tlnp 2>/dev/null | grep -qE ':24680[[:space:]]'
