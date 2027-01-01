@@ -468,15 +468,6 @@ if ! nginx -t 2> /tmp/vpn-manager-sni443-nginx-t.err; then
 fi
 if [ "${input.disableFront ? "1" : "0"}" = "0" ]; then
   mkdir -p "$(dirname "$STREAM_LOG")"
-  touch "$STREAM_LOG" 2>/dev/null || true
-  _sni443_log_user=$(awk '/^user[[:space:]]+/ { print $2; exit }' /etc/nginx/nginx.conf 2>/dev/null | tr -d ';' || true)
-  if [ -z "$_sni443_log_user" ]; then
-    _sni443_log_user=$(ps -eo user=,comm= 2>/dev/null | awk '$2 ~ /^nginx/ && $1 != "root" { print $1; exit }' || true)
-  fi
-  if [ -n "$_sni443_log_user" ]; then
-    chown "$_sni443_log_user":adm "$STREAM_LOG" 2>/dev/null || chown "$_sni443_log_user":"$_sni443_log_user" "$STREAM_LOG" 2>/dev/null || true
-  fi
-  chmod 640 "$STREAM_LOG" 2>/dev/null || true
   cat > ${logrotateConf} <<'VPN_MANAGER_SNI443_LOGROTATE_EOF'
 ${SNI443_LOG_PATH} {
   daily
@@ -499,6 +490,16 @@ fi
 if [ "${input.disableFront ? "1" : "0"}" = "0" ]; then
   NGINX_T_DUMP=$(nginx -T 2>/dev/null || true)
   printf '%s\\n' "$NGINX_T_DUMP" | grep -q stream || verify_fail "stream module not loaded after reload"
+  touch "$STREAM_LOG" 2>/dev/null || true
+  _sni443_log_user=$(awk '/^user[[:space:]]+/ { print $2; exit }' /etc/nginx/nginx.conf 2>/dev/null | tr -d ';' || true)
+  if [ -z "$_sni443_log_user" ]; then
+    _sni443_log_user=$(ps -eo user=,comm= 2>/dev/null | awk '$2 ~ /^nginx/ && $1 != "root" { print $1; exit }' || true)
+  fi
+  if [ -n "$_sni443_log_user" ]; then
+    chown "$_sni443_log_user":adm "$STREAM_LOG" 2>/dev/null || chown "$_sni443_log_user":"$_sni443_log_user" "$STREAM_LOG" 2>/dev/null || true
+  fi
+  chmod 640 "$STREAM_LOG" 2>/dev/null || true
+  nginx -s reopen 2>/dev/null || true
 fi
 ${port443Check}
 ${postReloadVerify}
