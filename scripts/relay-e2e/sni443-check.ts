@@ -43,6 +43,7 @@ if (D && process.env.SKIP_DOCKER_E2E !== "1") {
 command -v nginx >/dev/null
 command -v openssl >/dev/null
 systemctl start nginx 2>/dev/null || nginx 2>/dev/null || true
+rm -f /etc/nginx/sites-enabled/default 2>/dev/null || true
 ENTRY_IP=172.30.0.10
 mkdir -p "/etc/letsencrypt/live/\${ENTRY_IP}"
 if [ ! -f "/etc/letsencrypt/live/\${ENTRY_IP}/fullchain.pem" ]; then

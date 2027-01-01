@@ -118,7 +118,7 @@ if [ ! -f ${manifest} ]; then
   for f in /etc/nginx/conf.d/*.conf /etc/nginx/sites-enabled/*; do
     [ -f "$f" ] || continue
     case "$(basename "$f")" in
-      vpn-manager-subs.conf|vpn-subs.conf|vpn-manager-sub-domain.conf) continue ;;
+      default|vpn-manager-subs.conf|vpn-subs.conf|vpn-manager-sub-domain.conf) continue ;;
     esac
     grep -qE 'listen[[:space:]].*443[[:space:]].*ssl' "$f" || continue
     grep -q "127.0.0.1:${input.httpsBackendPort}" "$f" && continue
@@ -127,7 +127,7 @@ if [ ! -f ${manifest} ]; then
     done < <(grep -E 'listen[[:space:]]+((\\[::\\]:443)|443)[[:space:]].*ssl' "$f" || true)
     sed -i 's/listen \\[::\\]:443 ssl/listen [::1]:${input.httpsBackendPort} ssl proxy_protocol/g' "$f"
     sed -i 's/listen 443 ssl/listen 127.0.0.1:${input.httpsBackendPort} ssl proxy_protocol/g' "$f"
-    if ! grep -q real_ip_header "$f"; then
+    if ! grep -qE 'real_ip_header|set_real_ip_from' "$f"; then
       sed -i '1i set_real_ip_from 127.0.0.1;\\nset_real_ip_from ::1;\\nreal_ip_header proxy_protocol;' "$f"
       echo "$f" >> ${realipManifest}
     fi
