@@ -166,6 +166,22 @@ async function runZeroDowntimeSidecarSuite(opts: {
   const tuicUnit = exitSidecarSystemdUnit(ctx, "tuic");
   const hy2Path = exitSidecarConfigPath(ctx, "hy2", "yaml");
 
+  if (opts.exerciseNoop !== false) {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const settled = await applyRelayPair({
+        db: opts.db,
+        masterKey: opts.env.masterKey,
+        relayPairId: opts.pairId,
+        sshExec: opts.base,
+      });
+      if (settled.noop === true) break;
+      if (attempt === 4) {
+        console.error(`sidecar-reload-check: ${opts.label} did not settle to noop before noop test`, settled);
+        process.exit(1);
+      }
+    }
+  }
+
   let stampBaseline = await readAllUnitTimestamps(opts.base, opts.entryConn, opts.exitConn, entryUnits, exitUnits);
 
   if (opts.exerciseNoop !== false) {
