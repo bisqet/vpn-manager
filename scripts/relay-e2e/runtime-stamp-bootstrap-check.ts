@@ -15,7 +15,24 @@ const ROOT = join(import.meta.dir, "../..");
 const ARTIFACT = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
 const dbPath = join(ROOT, "scripts/relay-e2e/.tmp/e2e-api.db");
 
+function loadServerDotenv() {
+  const envPath = join(ROOT, "apps/server/.env");
+  if (!existsSync(envPath)) return;
+  for (const line of readFileSync(envPath, "utf8").split("\n")) {
+    const t = line.trim();
+    if (!t || t.startsWith("#")) continue;
+    const eq = t.indexOf("=");
+    if (eq < 1) continue;
+    const key = t.slice(0, eq).trim();
+    const val = t.slice(eq + 1).trim();
+    if (process.env[key] === undefined) process.env[key] = val;
+  }
+}
+
 async function main() {
+  loadServerDotenv();
+  process.env.RELAY_E2E_LOCAL_XRAY = "1";
+  process.env.VPN_SSH_ENABLED = "1";
   if (!existsSync(ARTIFACT) || !existsSync(dbPath)) {
     console.error("runtime-stamp-bootstrap-check: missing harness artifacts");
     process.exit(1);
@@ -71,8 +88,11 @@ find /var/lib/vpn-manager-relay/unit-runtime -name '*.applied-sha256' -delete 2>
   const pidSnap = await base({
     ...(await loadPass(row.exit_profile_id)),
     remoteScript: `set -euo pipefail
-for u in test-hy2.service vpn-backbone.service 2>/dev/null; do
-  systemctl show -p MainPID --value "$u" 2>/dev/null || true
+for u in test-hy2.service test-tuic.service; do
+  if systemctl cat "$u" >/dev/null 2>&1; then
+    systemctl show -p ActiveEnterTimestamp --value "$u" 2>/dev/null | tr -d '\\n'
+    printf '\\n'
+  fi
 done
 `,
     timeoutMs: 30_000,

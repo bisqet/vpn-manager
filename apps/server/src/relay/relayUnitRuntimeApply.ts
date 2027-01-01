@@ -396,17 +396,22 @@ active=$(systemctl show -p ActiveState --value "$unit" 2>/dev/null || echo inact
 if [ "$active" != "active" ]; then
   printf '%s\\trestart\\tinactive\\n' "$unit"
 else
-  start_epoch=$(date -d "$(systemctl show -p ActiveEnterTimestamp --value "$unit" 2>/dev/null)" +%s 2>/dev/null || echo 0)
-  newer=0
-  for f in ${pathQs}; do
-    [ -f "$f" ] || continue
-    mtime=$(stat -c %Y "$f" 2>/dev/null || echo 0)
-    if [ "$mtime" -gt "$start_epoch" ]; then newer=1; break; fi
-  done
-  if [ "$newer" = "1" ]; then
-    printf '%s\\trestart\\tinput-newer\\n' "$unit"
+  start_raw=$(systemctl show -p ActiveEnterTimestamp --value "$unit" 2>/dev/null || true)
+  start_epoch=$(date -d "$start_raw" +%s 2>/dev/null || echo 0)
+  if [ "$start_epoch" = "0" ]; then
+    printf '%s\\tadopt\\tactive-no-start-ts\\n' "$unit"
   else
-    printf '%s\\tadopt\\tok\\n' "$unit"
+    newer=0
+    for f in ${pathQs}; do
+      [ -f "$f" ] || continue
+      mtime=$(stat -c %Y "$f" 2>/dev/null || echo 0)
+      if [ "$mtime" -gt "$start_epoch" ]; then newer=1; break; fi
+    done
+    if [ "$newer" = "1" ]; then
+      printf '%s\\trestart\\tinput-newer\\n' "$unit"
+    else
+      printf '%s\\tadopt\\tok\\n' "$unit"
+    fi
   fi
 fi`;
   });
