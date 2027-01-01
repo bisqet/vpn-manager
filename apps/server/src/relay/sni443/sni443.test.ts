@@ -32,6 +32,7 @@ import {
   restoreNginxHttpsListensFromManifest,
   stripNginxProxyProtocolRealIp,
 } from "./httpsListenMove";
+import { DEBIAN_STOCK_NGINX_DEFAULT_SITE } from "./debianStockDefaultSite";
 import { cloneVlessLinkToPort443 } from "./subscriptionLinks";
 import { relayPairConfigSchema } from "../types";
 import { allocatePortsForPair } from "../portAllocator";
@@ -387,6 +388,37 @@ describe("sni443Apply host script", () => {
     expect(script).toContain('rm -rf "$STREAM_DIR"');
   });
 
+  test("migrate check uses comment-aware public 443 helper not raw grep", () => {
+    const script = renderSni443HostApplyScript({
+      streamConf: "stream {}",
+      httpsBackendPort: 10_443,
+      disableFront: false,
+      websiteSnisForVerify: ["site.example.test"],
+      routesForVerify: [],
+      stamp: "unit",
+    });
+    expect(script).toContain("_sni443_public_http_443_ssl_remaining");
+    expect(script).not.toMatch(
+      /grep -rE 'listen\[\[:space:\]\]\+\(\\\[::\\\]:\)\?443/,
+    );
+    expect(script).toContain("_sni443_ss_nginx_listens_443");
+    expect(script).toContain("_sni443_tls_out=");
+    expect(script).not.toMatch(/openssl s_client[^\n]*\| grep -q/);
+  });
+
+  test("successful apply keeps newest backup tarball only", () => {
+    const script = renderSni443HostApplyScript({
+      streamConf: "stream {}",
+      httpsBackendPort: 10_443,
+      disableFront: false,
+      websiteSnisForVerify: [],
+      routesForVerify: [],
+      stamp: "unit",
+    });
+    expect(script).toMatch(/sni443-nginx-lifecycle:[\s\S]*_sni443_prune_old_backups/);
+    expect(script).not.toMatch(/sni443-nginx-lifecycle:[\s\S]*rm -f "\$BACKUP_TAR"/);
+  });
+
   test("rollback ensures nginx is running after failed restart", () => {
     const script = renderSni443HostApplyScript({
       streamConf: "stream {}",
@@ -437,6 +469,29 @@ describe("httpsListenMove", () => {
     expect(restored).toContain("listen [::]:443 ssl http2");
     expect(restored).not.toContain(`127.0.0.1:${backend}`);
     expect(restored).not.toContain("real_ip_header proxy_protocol");
+  });
+
+  test("Debian stock default site: commented 443 ssl listens are not migrated", () => {
+    const moved = rewriteNginxHttpsListensToBackend(DEBIAN_STOCK_NGINX_DEFAULT_SITE, 10_443);
+    expect(moved.changed).toBe(false);
+    expect(moved.content).toBe(DEBIAN_STOCK_NGINX_DEFAULT_SITE);
+    expect(moved.manifest).toHaveLength(0);
+  });
+
+  test("does not treat listen 4430 ssl as public :443", () => {
+    const src = `server {
+  listen 4430 ssl;
+}`;
+    const moved = rewriteNginxHttpsListensToBackend(src, 10_443);
+    expect(moved.changed).toBe(false);
+    expect(moved.content).toContain("listen 4430 ssl");
+  });
+
+  test("disable restores Debian default byte-identically after enable migrate skipped", () => {
+    const backend = 10_443;
+    const moved = rewriteNginxHttpsListensToBackend(DEBIAN_STOCK_NGINX_DEFAULT_SITE, backend);
+    const restored = restoreNginxHttpsListensFromManifest(moved.content, moved.manifest, backend);
+    expect(restored).toBe(DEBIAN_STOCK_NGINX_DEFAULT_SITE);
   });
 
   test("rewrites 443 listens and restores from manifest", () => {
