@@ -280,7 +280,11 @@ function routeLogChecks(routes: Sni443RouteVerify[], streamLog: string): string 
     const sniPat = r.sni.replace(/'/g, "'\\''");
     const upstreamPat = r.upstreamName.replace(/'/g, "'\\''");
     return `${offVar}=$(wc -c < ${streamLog} 2>/dev/null | tr -d ' ' || echo 0)
-${curlHttpsCode(v)}
+timeout 3 openssl s_client -servername "\${${v}}" -connect 127.0.0.1:443 </dev/null 2>/dev/null || true
+code=$(curl -k -o /dev/null -s -w '%{http_code}' --max-time 3 --http1.0 --resolve "\${${v}}:443:127.0.0.1" "https://\${${v}}/" 2>/dev/null || echo "000")
+if [ -z "$code" ] || [ "$code" = "000" ]; then
+  verify_fail "verify failed: HTTPS probe for route \${${v}} failed (curl error or no response)"
+fi
 ${okVar}=0
 for _sni443_route_try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
   while IFS= read -r _sni443_line; do
@@ -289,7 +293,8 @@ for _sni443_route_try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
         if echo "$_sni443_line" | grep -qE 'status=502|status=000'; then
           continue
         fi
-        if echo "$_sni443_line" | grep -qE 'bytes=0/0($|[[:space:]])'; then
+        _bytes_sent=$(echo "$_sni443_line" | sed -n 's/.*bytes=\\([0-9][0-9]*\\)\\/.*/\\1/p')
+        if [ -z "$_bytes_sent" ] || [ "$_bytes_sent" -eq 0 ] 2>/dev/null; then
           continue
         fi
         ${okVar}=1
@@ -301,8 +306,7 @@ for _sni443_route_try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
 done
 sleep 1
 if [ "$${okVar}" != "1" ]; then
-  _sni443_log_tail=$(tail -n 12 ${streamLog} 2>/dev/null || true)
-  verify_fail "verify failed: stream log missing route ${q(r.sni)} backend=${r.upstreamName} (log tail: \${_sni443_log_tail})"
+  verify_fail "verify failed: stream log missing route ${q(r.sni)} backend=${r.upstreamName}"
 fi`;
   });
   return `${sniDecl}
@@ -423,19 +427,76 @@ REALIP_MANIFEST=${realipManifest}
 SHA_MANIFEST=${shaManifest}
 BACKUP_TAR=${backup}
 STREAM_LOG=${streamLog}
+SNI443_STREAM_MODULE_INSTALLED=0
 mkdir -p "$STREAM_DIR"
 chmod 700 "$STREAM_DIR"
 tar -czf "$BACKUP_TAR" -C / etc/nginx
+_sni443_nginx_pid_snapshot() {
+  ps -eo pid=,args= 2>/dev/null | grep '[n]ginx' | sort -n || true
+}
+_sni443_nginx_reload() {
+  SNI443_NGINX_PIDS_BEFORE_RELOAD="$(_sni443_nginx_pid_snapshot)"
+  SNI443_RELOAD_VIA="nginx -s reload"
+  if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet nginx 2>/dev/null; then
+    SNI443_RELOAD_VIA="systemctl reload nginx"
+    if ! systemctl reload nginx 2>/tmp/sni443-nginx-reload.err; then
+      SNI443_RELOAD_VIA="systemctl reload failed; nginx -s reload"
+      nginx -s reload 2>>/tmp/sni443-nginx-reload.err || true
+    fi
+  else
+    nginx -s reload 2>/tmp/sni443-nginx-reload.err || SNI443_RELOAD_VIA="nginx -s reload failed"
+  fi
+  SNI443_NGINX_PIDS_AFTER_RELOAD="$(_sni443_nginx_pid_snapshot)"
+}
+_sni443_nginx_restart() {
+  SNI443_NGINX_PIDS_BEFORE_RELOAD="$(_sni443_nginx_pid_snapshot)"
+  SNI443_RELOAD_VIA="nginx stop; nginx start"
+  nginx -s stop 2>/dev/null || true
+  kill "$(cat /run/nginx.pid 2>/dev/null)" 2>/dev/null || true
+  sleep 1
+  nginx
+  SNI443_NGINX_PIDS_AFTER_RELOAD="$(_sni443_nginx_pid_snapshot)"
+}
+sni443_dump_verify_diagnostics() {
+  echo "=== sni443 verify diagnostics ===" >&2
+  nginx -v 2>&1 >&2 || true
+  echo "-- reload path: \${SNI443_RELOAD_VIA:-unknown} --" >&2
+  echo "-- nginx pids before reload --" >&2
+  printf '%s\\n' "\${SNI443_NGINX_PIDS_BEFORE_RELOAD:-}" >&2
+  echo "-- nginx pids after reload --" >&2
+  printf '%s\\n' "\${SNI443_NGINX_PIDS_AFTER_RELOAD:-}" >&2
+  echo "-- ss :443 --" >&2
+  ss -ltnp 'sport = :443' 2>&1 >&2 || ss -ltnp 2>&1 | grep ':443' >&2 || true
+  echo "-- nginx processes --" >&2
+  ps aux 2>/dev/null | grep '[n]ginx' >&2 || true
+  for _pf in /run/nginx.pid /var/run/nginx.pid; do
+    [ -f "$_pf" ] && echo "pidfile $_pf=$(cat "$_pf" 2>/dev/null)" >&2
+  done
+  echo "-- systemctl --" >&2
+  if command -v systemctl >/dev/null 2>&1; then
+    file "$(command -v systemctl)" 2>&1 >&2 || true
+    systemctl is-system-running 2>&1 >&2 || true
+    systemctl status nginx 2>&1 | head -20 >&2 || true
+  else
+    echo "no systemctl binary" >&2
+  fi
+  echo "-- nginx -T (stream|access_log|listen.*443) --" >&2
+  nginx -T 2>/dev/null | grep -nE 'stream|access_log|listen .*443' >&2 || true
+  echo "-- stream log file --" >&2
+  ls -la "$STREAM_LOG" 2>&1 >&2 || true
+  echo "-- /var/log/nginx/error.log tail --" >&2
+  tail -n 40 /var/log/nginx/error.log 2>&1 >&2 || true
+  echo "-- stream log tail --" >&2
+  tail -n 20 "$STREAM_LOG" 2>&1 >&2 || true
+  echo "=== end sni443 diagnostics ===" >&2
+}
 restore_backup() {
   tar -xzf "$BACKUP_TAR" -C /
-  if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet nginx 2>/dev/null; then
-    systemctl reload nginx 2>/dev/null || true
-  else
-    nginx -s reload 2>/dev/null || true
-  fi
+  _sni443_nginx_reload || true
 }
 verify_fail() {
   echo "$*" >&2
+  sni443_dump_verify_diagnostics
   restore_backup
   rm -rf "$STREAM_DIR"
   trap - ERR
@@ -449,6 +510,7 @@ on_apply_err() {
 trap on_apply_err ERR
 if ! grep -rq ngx_stream_module /etc/nginx/modules-enabled /etc/nginx/nginx.conf 2>/dev/null; then
   DEBIAN_FRONTEND=noninteractive apt-get install -y libnginx-mod-stream
+  SNI443_STREAM_MODULE_INSTALLED=1
 fi
 if ! grep -q ${q(includeMarker)} /etc/nginx/nginx.conf; then
   echo "include ${includeMarker};" >> /etc/nginx/nginx.conf
@@ -482,24 +544,17 @@ VPN_MANAGER_SNI443_LOGROTATE_EOF
   chmod 644 ${logrotateConf} 2>/dev/null || true
 fi
 ${websiteVarDecl}${baselineBlock}
-if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet nginx 2>/dev/null; then
-  systemctl reload nginx 2>/dev/null || nginx -s reload
+if [ "\${SNI443_STREAM_MODULE_INSTALLED:-0}" = "1" ]; then
+  _sni443_nginx_restart
+elif [ "${input.disableFront ? "1" : "0"}" = "0" ] && ! pgrep -x nginx >/dev/null 2>&1; then
+  _sni443_nginx_restart
 else
-  nginx -s reload
+  _sni443_nginx_reload
 fi
 if [ "${input.disableFront ? "1" : "0"}" = "0" ]; then
   NGINX_T_DUMP=$(nginx -T 2>/dev/null || true)
   printf '%s\\n' "$NGINX_T_DUMP" | grep -q stream || verify_fail "stream module not loaded after reload"
-  touch "$STREAM_LOG" 2>/dev/null || true
-  _sni443_log_user=$(awk '/^user[[:space:]]+/ { print $2; exit }' /etc/nginx/nginx.conf 2>/dev/null | tr -d ';' || true)
-  if [ -z "$_sni443_log_user" ]; then
-    _sni443_log_user=$(ps -eo user=,comm= 2>/dev/null | awk '$2 ~ /^nginx/ && $1 != "root" { print $1; exit }' || true)
-  fi
-  if [ -n "$_sni443_log_user" ]; then
-    chown "$_sni443_log_user":adm "$STREAM_LOG" 2>/dev/null || chown "$_sni443_log_user":"$_sni443_log_user" "$STREAM_LOG" 2>/dev/null || true
-  fi
-  chmod 640 "$STREAM_LOG" 2>/dev/null || true
-  nginx -s reopen 2>/dev/null || true
+  ss -ltnp 'sport = :443' 2>/dev/null | grep -q nginx || verify_fail "nginx not listening on tcp :443 after reload"
 fi
 ${port443Check}
 ${postReloadVerify}

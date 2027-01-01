@@ -65,7 +65,7 @@ command -v nginx >/dev/null
 command -v openssl >/dev/null
 command -v curl >/dev/null
 command -v ss >/dev/null
-systemctl start nginx 2>/dev/null || nginx 2>/dev/null || true
+if ! pgrep -x nginx >/dev/null 2>&1; then nginx; fi
 rm -f /etc/nginx/sites-enabled/default 2>/dev/null || true
 mkdir -p /etc/nginx/conf.d /tmp/sni443-e2e-tls /var/log/nginx
 for name in panel subs site default vision; do
@@ -124,12 +124,17 @@ server {
   listen [::]:${ROUTE_PORT} ssl;
   ssl_certificate /tmp/sni443-e2e-tls/route-vision-cert.pem;
   ssl_certificate_key /tmp/sni443-e2e-tls/route-vision-key.pem;
-  location / { return 200 'vision-route\\n'; add_header Content-Type text/plain; }
+  keepalive_timeout 0;
+  location / {
+    return 200 'vision-route\\n';
+    add_header Content-Type text/plain;
+    add_header Connection close;
+  }
 }
 EOF
 nginx -t
 if pgrep -x nginx >/dev/null 2>&1; then
-  systemctl reload nginx 2>/dev/null || nginx -s reload
+  nginx -s reload
 else
   nginx
 fi
