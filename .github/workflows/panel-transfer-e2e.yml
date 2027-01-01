@@ -1,6 +1,14 @@
 name: Panel transfer E2E
 
 on:
+  push:
+    branches: ["cursor/**"]
+    paths:
+      - "apps/server/src/panel/**"
+      - "apps/server/src/relay/sni443/**"
+      - "apps/server/src/routes/panelTransfer.ts"
+      - "scripts/panel-transfer-e2e/**"
+      - ".github/workflows/panel-transfer-e2e.yml"
   pull_request:
     paths:
       - "apps/server/src/panel/**"
