@@ -300,13 +300,14 @@ describe("sni443Apply host script", () => {
       routesForVerify: [],
       stamp: "unit",
     });
-    expect(script).toContain("grep -R -l ngx_stream_module");
+    expect(script).toContain("grep -R -q ngx_stream_module");
+    expect(script).not.toContain("grep -R -l ngx_stream_module");
     expect(script).not.toContain("grep -rq ngx_stream_module");
     expect(script).toContain("_sni443_nginx_reload");
     expect(script).toContain("SNI443_STREAM_MODULE_INSTALLED=1");
-    expect(script).toContain("SNI443_HTTPS_MIGRATED=1");
+    expect(script).not.toMatch(/SNI443_HTTPS_MIGRATED/);
     expect(script).toMatch(
-      /SNI443_STREAM_MODULE_INSTALLED:-0\}" = "1" \] \|\| \[ "\$\{SNI443_HTTPS_MIGRATED:-0\}" = "1" \]/,
+      /\[ "\$\{SNI443_STREAM_MODULE_INSTALLED:-0\}" = "1" \]; then[\s\S]*_sni443_nginx_restart/,
     );
     const dir = mkdtempSync(join(tmpdir(), "sni443-mod-"));
     try {
@@ -381,8 +382,38 @@ describe("sni443Apply host script", () => {
     expect(script).toContain('"https://${SNI443_VERIFY_0}/"');
     expect(script).not.toMatch(/https:\/\/'/);
     expect(script).toContain("SNI443_ROUTE_LOG_OFF_0");
+    expect(script).toContain("SNI443_ROUTE_TLS_OK_0");
     expect(script).toContain("backend=p2_vision");
+    expect(script).not.toMatch(/route.*curl -k.*--http1\.0.*www\.samsung\.com/s);
     expect(script).toContain('rm -rf "$STREAM_DIR"');
+  });
+
+  test("rollback ensures nginx is running after failed restart", () => {
+    const script = renderSni443HostApplyScript({
+      streamConf: "stream {}",
+      httpsBackendPort: 10_443,
+      disableFront: false,
+      websiteSnisForVerify: ["site.example.test"],
+      routesForVerify: [],
+      stamp: "unit",
+    });
+    expect(script).toContain("_sni443_ensure_nginx_running");
+    expect(script).toMatch(/verify_fail\(\) {[\s\S]*_sni443_ensure_nginx_running/);
+    expect(script).toMatch(/on_apply_err\(\) {[\s\S]*_sni443_ensure_nginx_running/);
+    expect(script).toContain("_sni443_prune_old_backups");
+  });
+
+  test("start failure path documents rollback nginx recovery hooks", () => {
+    const script = renderSni443HostApplyScript({
+      streamConf: "stream {}",
+      httpsBackendPort: 10_443,
+      disableFront: false,
+      websiteSnisForVerify: [],
+      routesForVerify: [{ sni: "route.test", upstreamName: "p2_vision" }],
+      stamp: "unit",
+    });
+    expect(script).toMatch(/restore_backup\(\) {[\s\S]*_sni443_ensure_nginx_running/);
+    expect(script).toContain("nginx start failed");
   });
 });
 

@@ -301,14 +301,16 @@ function routeLogChecks(routes: Sni443RouteVerify[], streamLog: string): string 
     const v = bashSniVar(1000 + i);
     const offVar = `SNI443_ROUTE_LOG_OFF_${i}`;
     const okVar = `SNI443_ROUTE_OK_${i}`;
+    const tlsVar = `SNI443_ROUTE_TLS_OK_${i}`;
     const sniPat = r.sni.replace(/'/g, "'\\''");
     const upstreamPat = r.upstreamName.replace(/'/g, "'\\''");
     return `${offVar}=$(wc -c < ${streamLog} 2>/dev/null | tr -d ' ' || echo 0)
-timeout 3 openssl s_client -servername "\${${v}}" -connect 127.0.0.1:443 </dev/null 2>/dev/null || true
-code=$(curl -k -o /dev/null -s -w '%{http_code}' --max-time 3 --http1.0 --resolve "\${${v}}:443:127.0.0.1" "https://\${${v}}/" 2>/dev/null) || true
-code=\${code:-000}
-if [ -z "$code" ] || [ "$code" = "000" ]; then
-  verify_fail "verify failed: HTTPS probe for route \${${v}} failed (curl error or no response)"
+${tlsVar}=0
+if timeout 5 openssl s_client -servername "\${${v}}" -connect 127.0.0.1:443 </dev/null 2>&1 | grep -qE 'CONNECTED|Cipher is|SSL-Session'; then
+  ${tlsVar}=1
+fi
+if [ "$${tlsVar}" != "1" ]; then
+  verify_fail "verify failed: TLS handshake for route \${${v}} via stream :443 failed"
 fi
 sleep 2
 ${okVar}=0
@@ -389,7 +391,6 @@ rm -f ${logrotateConf}
 
   const migrateBlock = !input.disableFront
     ? `
-SNI443_HTTPS_MIGRATED=0
 if python3 - ${input.httpsBackendPort} needs_migrate ${manifest} ${realipManifest} ${shaManifest} <<'VPN_MANAGER_SNI443_HTTPS_PY'
 ${HTTPS_MIGRATE_RESTORE_PY}
 VPN_MANAGER_SNI443_HTTPS_PY
@@ -397,7 +398,6 @@ then
   python3 - ${input.httpsBackendPort} migrate ${manifest} ${realipManifest} ${shaManifest} <<'VPN_MANAGER_SNI443_HTTPS_PY'
 ${HTTPS_MIGRATE_RESTORE_PY}
 VPN_MANAGER_SNI443_HTTPS_PY
-  SNI443_HTTPS_MIGRATED=1
 fi
 _rem_pub_443=$(grep -rE 'listen[[:space:]]+(\[::\]:)?443[[:space:]]+ssl' /etc/nginx/conf.d /etc/nginx/sites-enabled 2>/dev/null | grep -vE '127\\.0\\.0\\.1:|\\[::1\\]:' || true)
 if [ -n "$_rem_pub_443" ]; then
@@ -458,34 +458,81 @@ SHA_MANIFEST=${shaManifest}
 BACKUP_TAR=${backup}
 STREAM_LOG=${streamLog}
 SNI443_STREAM_MODULE_INSTALLED=0
+SNI443_NGINX_RELOAD_COUNT=0
+SNI443_NGINX_RESTART_COUNT=0
 mkdir -p "$STREAM_DIR"
 chmod 700 "$STREAM_DIR"
 tar -czf "$BACKUP_TAR" -C / etc/nginx
+_sni443_prune_old_backups() {
+  ls -t /root/vpn-manager-sni443-backup-*.tgz 2>/dev/null | tail -n +2 | xargs -r rm -f
+}
+_sni443_nginx_master_pid() {
+  for _pf in /run/nginx.pid /var/run/nginx.pid; do
+    if [ -r "$_pf" ]; then
+      tr -d '[:space:]' < "$_pf"
+      return 0
+    fi
+  done
+  return 1
+}
 _sni443_nginx_pid_snapshot() {
   ps -eo pid=,args= 2>/dev/null | grep '[n]ginx' | sort -n || true
 }
+_sni443_log_post_cycle_ss() {
+  echo "-- sni443 post-cycle ss :443 --" >&2
+  ss -ltnp 'sport = :443' 2>&1 >&2 || true
+  ps aux 2>/dev/null | grep '[n]ginx' >&2 || true
+}
 _sni443_nginx_reload() {
+  SNI443_NGINX_RELOAD_COUNT=$((SNI443_NGINX_RELOAD_COUNT + 1))
   SNI443_NGINX_PIDS_BEFORE_RELOAD="$(_sni443_nginx_pid_snapshot)"
   SNI443_RELOAD_VIA="nginx -s reload"
   if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet nginx 2>/dev/null; then
     SNI443_RELOAD_VIA="systemctl reload nginx"
     if ! systemctl reload nginx 2>/tmp/sni443-nginx-reload.err; then
       SNI443_RELOAD_VIA="systemctl reload failed; nginx -s reload"
-      nginx -s reload 2>>/tmp/sni443-nginx-reload.err || true
+      nginx -s reload 2>>/tmp/sni443-nginx-reload.err || SNI443_RELOAD_VIA="nginx -s reload failed"
     fi
+  elif _sni443_nginx_master_pid >/dev/null 2>&1; then
+    nginx -s reload 2>/tmp/sni443-nginx-reload.err || SNI443_RELOAD_VIA="nginx -s reload failed"
+  elif ! pgrep -x nginx >/dev/null 2>&1; then
+    SNI443_RELOAD_VIA="nginx start (no master)"
+    nginx 2>/tmp/sni443-nginx-start.err || SNI443_RELOAD_VIA="nginx start failed"
   else
     nginx -s reload 2>/tmp/sni443-nginx-reload.err || SNI443_RELOAD_VIA="nginx -s reload failed"
   fi
   SNI443_NGINX_PIDS_AFTER_RELOAD="$(_sni443_nginx_pid_snapshot)"
+  _sni443_log_post_cycle_ss
 }
 _sni443_nginx_restart() {
+  SNI443_NGINX_RESTART_COUNT=$((SNI443_NGINX_RESTART_COUNT + 1))
   SNI443_NGINX_PIDS_BEFORE_RELOAD="$(_sni443_nginx_pid_snapshot)"
   SNI443_RELOAD_VIA="nginx stop; nginx start"
   nginx -s stop 2>/dev/null || true
-  kill "$(cat /run/nginx.pid 2>/dev/null)" 2>/dev/null || true
+  _sni443_nginx_master_pid 2>/dev/null | xargs -r kill 2>/dev/null || true
   sleep 1
   nginx 2>/tmp/sni443-nginx-start.err || SNI443_RELOAD_VIA="nginx start failed"
   SNI443_NGINX_PIDS_AFTER_RELOAD="$(_sni443_nginx_pid_snapshot)"
+  _sni443_log_post_cycle_ss
+}
+_sni443_ensure_nginx_running() {
+  if pgrep -x nginx >/dev/null 2>&1; then
+    return 0
+  fi
+  if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl start nginx 2>/tmp/sni443-nginx-start.err || true
+  fi
+  if ! pgrep -x nginx >/dev/null 2>&1; then
+    nginx 2>/tmp/sni443-nginx-start.err || true
+  fi
+  if ! pgrep -x nginx >/dev/null 2>&1; then
+    echo "rollback: nginx failed to start after restore" >&2
+    return 1
+  fi
+  if ! ss -ltnp 'sport = :443' 2>/dev/null | grep -q nginx; then
+    _sni443_nginx_reload || true
+  fi
+  return 0
 }
 _sni443_assert_nginx_cycle_ok() {
   case "\${SNI443_RELOAD_VIA:-}" in
@@ -540,13 +587,20 @@ _sni443_discard_partial_enable() {
 }
 restore_backup() {
   tar -xzf "$BACKUP_TAR" -C /
-  _sni443_nginx_reload || true
+  if pgrep -x nginx >/dev/null 2>&1; then
+    _sni443_nginx_reload || true
+  else
+    _sni443_ensure_nginx_running || true
+  fi
 }
 verify_fail() {
   echo "$*" >&2
   sni443_dump_verify_diagnostics
   restore_backup
   _sni443_discard_partial_enable
+  _sni443_ensure_nginx_running || true
+  rm -f "$BACKUP_TAR"
+  _sni443_prune_old_backups
   trap - ERR
   exit 1
 }
@@ -554,9 +608,14 @@ on_apply_err() {
   echo "sni443 host apply failed (line $LINENO): \${BASH_COMMAND}" >&2
   restore_backup
   _sni443_discard_partial_enable
+  _sni443_ensure_nginx_running || true
+  rm -f "$BACKUP_TAR"
+  _sni443_prune_old_backups
+  trap - ERR
+  exit 1
 }
 trap on_apply_err ERR
-if ! grep -R -l ngx_stream_module /etc/nginx/modules-enabled /etc/nginx/nginx.conf 2>/dev/null | grep -q .; then
+if ! grep -R -q ngx_stream_module /etc/nginx/modules-enabled /etc/nginx/nginx.conf 2>/dev/null; then
   DEBIAN_FRONTEND=noninteractive apt-get install -y libnginx-mod-stream
   SNI443_STREAM_MODULE_INSTALLED=1
 fi
@@ -592,7 +651,7 @@ VPN_MANAGER_SNI443_LOGROTATE_EOF
   chmod 644 ${logrotateConf} 2>/dev/null || true
 fi
 ${websiteVarDecl}${baselineBlock}
-if [ "\${SNI443_STREAM_MODULE_INSTALLED:-0}" = "1" ] || [ "\${SNI443_HTTPS_MIGRATED:-0}" = "1" ]; then
+if [ "\${SNI443_STREAM_MODULE_INSTALLED:-0}" = "1" ]; then
   _sni443_nginx_restart
 elif [ "${input.disableFront ? "1" : "0"}" = "0" ] && ! pgrep -x nginx >/dev/null 2>&1; then
   _sni443_nginx_restart
@@ -611,6 +670,8 @@ fi
 ${port443Check}
 ${postReloadVerify}
 trap - ERR
+echo "sni443-nginx-lifecycle: reloads=\${SNI443_NGINX_RELOAD_COUNT} restarts=\${SNI443_NGINX_RESTART_COUNT} via=\${SNI443_RELOAD_VIA:-}" >&2
 rm -f "$BACKUP_TAR"
+_sni443_prune_old_backups
 `;
 }

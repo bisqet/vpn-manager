@@ -55,6 +55,26 @@ function dockerExec(script: string): { code: number | null; stdout: string; stde
   return { code: res.status, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
 }
 
+function tallyNginxLifecycle(stderr: string, stdout: string): void {
+  const text = `${stderr}\n${stdout}`;
+  for (const line of text.split("\n")) {
+    const m = /^sni443-nginx-lifecycle: reloads=(\d+) restarts=(\d+)/.exec(line);
+    if (m) {
+      lifecycleReloads += Number(m[1]);
+      lifecycleRestarts += Number(m[2]);
+    }
+  }
+}
+
+let lifecycleReloads = 0;
+let lifecycleRestarts = 0;
+
+function dockerExecApply(script: string): ReturnType<typeof dockerExec> {
+  const res = dockerExec(script);
+  tallyNginxLifecycle(res.stderr, res.stdout);
+  return res;
+}
+
 function shaSumScript(): string {
   return `sha256sum ${CONF_FILES.join(" ")}`;
 }
@@ -117,20 +137,13 @@ server {
   location / { return 200 'default-ok\\n'; add_header Content-Type text/plain; }
 }
 EOF
-cat > /etc/nginx/conf.d/vpn-manager-sni443-e2e-vision-mock.conf <<'EOF'
-server {
-  listen ${ROUTE_PORT} ssl;
-  listen [::]:${ROUTE_PORT} ssl;
-  ssl_certificate /tmp/sni443-e2e-tls/route-vision-cert.pem;
-  ssl_certificate_key /tmp/sni443-e2e-tls/route-vision-key.pem;
-  keepalive_timeout 0;
-  location / {
-    return 200 'vision-route\\n';
-    add_header Content-Type text/plain;
-    add_header Connection close;
-  }
-}
-EOF
+# TLS-only vision backend (no HTTP) — route verify must use stream log + TLS, not curl.
+openssl s_server -accept ${ROUTE_PORT} -cert /tmp/sni443-e2e-tls/route-vision-cert.pem \\
+  -key /tmp/sni443-e2e-tls/route-vision-key.pem -quiet -nocache -no_cache \\
+  >/tmp/sni443-e2e-vision-s_server.log 2>&1 &
+echo $! > /tmp/sni443-e2e-vision-s_server.pid
+sleep 0.5
+ss -ltn | grep -q ':${ROUTE_PORT} ' || { echo 'vision s_server not listening' >&2; exit 1; }
 nginx -t
 if pgrep -x nginx >/dev/null 2>&1; then
   nginx -s reload
@@ -172,7 +185,7 @@ ${shaSumScript()} > /tmp/sni443-pre-enable.sha
     stamp,
   });
 
-  const enable = dockerExec(enableScript);
+  const enable = dockerExecApply(enableScript);
   if (enable.code !== 0) {
     console.error("sni443-check: enable failed");
     console.error(enable.stderr || enable.stdout || "(no output)");
@@ -208,7 +221,7 @@ grep -q '${ROUTE_SNI}' /etc/nginx/vpn-manager-sni443/stream.conf
     routesForVerify: [],
     stamp: `${stamp}-off-clean`,
   });
-  const disableClean = dockerExec(disableCleanScript);
+  const disableClean = dockerExecApply(disableCleanScript);
   if (disableClean.code !== 0) {
     console.error("sni443-check: byte-identical disable failed", disableClean.stderr || disableClean.stdout);
     process.exit(1);
@@ -224,7 +237,7 @@ diff -q /tmp/sni443-pre-enable.sha <(${shaSumScript()})
     process.exit(1);
   }
 
-  const enableAfterDisable = dockerExec(enableScript);
+  const enableAfterDisable = dockerExecApply(enableScript);
   if (enableAfterDisable.code !== 0) {
     console.error("sni443-check: re-enable after clean disable failed", enableAfterDisable.stderr || enableAfterDisable.stdout);
     process.exit(1);
@@ -241,7 +254,7 @@ diff -q /tmp/sni443-pre-enable.sha <(${shaSumScript()})
     ],
     stamp: failStamp,
   });
-  const fail = dockerExec(failScript);
+  const fail = dockerExecApply(failScript);
   if (fail.code === 0) {
     console.error("sni443-check: expected verify failure + rollback");
     process.exit(1);
@@ -258,7 +271,7 @@ grep -q '${ROUTE_SNI}' /etc/nginx/vpn-manager-sni443/stream.conf
     process.exit(1);
   }
 
-  const reEnableForEdit = dockerExec(enableScript);
+  const reEnableForEdit = dockerExecApply(enableScript);
   if (reEnableForEdit.code !== 0) {
     console.error("sni443-check: re-enable before edit test failed", reEnableForEdit.stderr || reEnableForEdit.stdout);
     process.exit(1);
@@ -281,7 +294,7 @@ nginx -t && (systemctl reload nginx 2>/dev/null || nginx -s reload)
     routesForVerify: [],
     stamp: `${stamp}-off-edit`,
   });
-  const disableAfterEdit = dockerExec(disableAfterEditScript);
+  const disableAfterEdit = dockerExecApply(disableAfterEditScript);
   if (disableAfterEdit.code !== 0) {
     console.error("sni443-check: disable after edit failed", disableAfterEdit.stderr || disableAfterEdit.stdout);
     process.exit(1);
@@ -301,4 +314,6 @@ grep -qE 'listen[[:space:]]+\\[::\\]:443[[:space:]]+ssl' /etc/nginx/conf.d/vpn-m
   dockerExec(`nginx -t 2>/dev/null && (systemctl reload nginx 2>/dev/null || nginx -s reload) || true`);
 }
 
-console.log("sni443-check OK");
+console.log(
+  `sni443-check OK (nginx lifecycle in apply scripts: ${lifecycleReloads} reload(s), ${lifecycleRestarts} restart(s))`,
+);
