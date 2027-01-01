@@ -12,6 +12,7 @@ import { loadEnv } from "../../apps/server/src/env";
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
 import { openE2eDatabase } from "./e2eDb";
 import {
+  ENTRY_CONTAINER,
   EXIT_CONTAINER,
   hy2ProofViaEntryWithTarget,
   resolveEntryHy2E2eTarget,
@@ -99,8 +100,9 @@ async function main() {
   await refreshHarnessSubscriberOnExit(state.pairId, state.subId);
 
   const hy2Target = await resolveEntryHy2E2eTarget();
+  await dockerExecOn(ENTRY_CONTAINER, "/docker/e2e-relay-activate.sh entry");
   await dockerExec("/docker/e2e-relay-activate.sh exit");
-  await waitForEntryHy2Udp(hy2Target);
+  await waitForEntryHy2Udp(hy2Target, 120_000);
   for (let i = 0; i < 30; i++) {
     const m = await dockerExec("curl -fsS --max-time 2 http://127.0.0.1:18881/ | head -c 20");
     if (m.code === 0 && m.stdout.includes("EXIT")) break;

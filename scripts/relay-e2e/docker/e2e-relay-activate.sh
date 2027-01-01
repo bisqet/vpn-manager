@@ -70,6 +70,17 @@ if [ "$ROLE" = entry ]; then
     hysteria server -c "$hy2cfg" >>"/tmp/entry-hy2-$(basename "$(dirname "$(dirname "$hy2cfg")")").log" 2>&1 &
     echo "started entry hysteria pid=$! config=${hy2cfg}"
   done < <(find /opt/vpn-manager/sidecars -path '*/entry/hy2/config.yaml' 2>/dev/null || true)
+  for cfg in /etc/vpn-relay/bb-*-entry/backbone.json; do
+    [ -f "$cfg" ] || continue
+    dir=$(dirname "$cfg")
+    kill_ "xray run -c ${dir}/backbone.json"
+    if [ -f "${dir}/backbone-active-routing.json" ]; then
+      xray run -c "$cfg" -c "${dir}/backbone-active-routing.json" >>/tmp/entry-xray-backbone.log 2>&1 &
+    else
+      xray run -c "$cfg" >>/tmp/entry-xray-backbone.log 2>&1 &
+    fi
+    echo "started entry backbone xray pid=$! config=${cfg}"
+  done
   exit 0
 fi
 
