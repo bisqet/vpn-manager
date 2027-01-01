@@ -395,7 +395,9 @@ export async function applyRoutingProfileToExitSidecars(opts: {
     opts.sshExec,
   );
 
-  if (reloadTargets.length > 0) {
+  let reloadStdout = "";
+  const shouldRunReload = reloadTargets.length > 0 || syncReloadScriptOnly;
+  if (shouldRunReload) {
     const reloadRemoteScript = wrapPhaseScriptWithErrTrap(`set -euo pipefail
 if [ -f /docker/e2e-mode ]; then
   /docker/e2e-relay-activate.sh exit
@@ -415,11 +417,10 @@ fi
         `Exit sidecar reload failed (exit ${reload.code}): ${reload.stderr || reload.stdout}`.trim(),
       );
     }
+    reloadStdout = reload.stdout ?? "";
   }
 
-  const { restartedUnits: reloadedUnits, skippedUnits } = parseSidecarReloadScriptMarkers(
-    reload.stdout,
-  );
+  const { restartedUnits: reloadedUnits, skippedUnits } = parseSidecarReloadScriptMarkers(reloadStdout);
 
   return {
     ok: true,
