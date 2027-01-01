@@ -99,7 +99,7 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE" "$ROOT/users"
 if [ -f "$ROOT/subs-users.json" ]; then
   python3 - <<'PY'
-import json, os, shutil, tarfile
+import json, os, shutil, sys, tarfile
 root = "/root/vpn-subs"
 raw = open(os.path.join(root, "subs-users.json")).read()
 doc = json.loads(raw)
