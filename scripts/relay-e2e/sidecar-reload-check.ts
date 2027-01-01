@@ -27,7 +27,7 @@ import { relayPairConfigSchema } from "../../apps/server/src/relay/types";
 import { usesXrayTieredBackbone } from "../../apps/server/src/relay/xrayTieredBackbone/transport";
 import { decryptSshCredential } from "../../apps/server/src/vpn/sshCredential";
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
-import { E2E_DOCKER_SSH_CREDENTIAL } from "./e2eSsh";
+import { E2E_DOCKER_SSH_CREDENTIAL, E2E_EXIT_DOCKER_SSH } from "./e2eSsh";
 import { e2eRelayConfig } from "./render-fixtures";
 
 const ROOT = join(import.meta.dir, "../..");
@@ -267,7 +267,7 @@ async function createAndApplyIsolatedPair(
   db.run(
     `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce, operational_status)
      VALUES ('sidecar-reload-exit', ?, ?, 'root', ?, ?, 'working')`,
-    [E2E_DOCKER_SSH_CREDENTIAL.host, E2E_DOCKER_SSH_CREDENTIAL.port, enc.ciphertext, enc.nonce],
+    [E2E_EXIT_DOCKER_SSH.host, E2E_EXIT_DOCKER_SSH.port, enc.ciphertext, enc.nonce],
   );
   const exitProfileId = db.query<{ id: number }, []>("SELECT last_insert_rowid() AS id").get()!.id;
 
