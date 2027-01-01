@@ -341,7 +341,7 @@ export async function buildRelayDesiredState(opts: {
     db: opts.db,
     relayPairId: opts.relayPairId,
     config: opts.config,
-    secrets: opts.secrets,
+    secrets,
     onHostFiles: exitActual,
   });
   let entryDesired = rendered.entryDesired;
