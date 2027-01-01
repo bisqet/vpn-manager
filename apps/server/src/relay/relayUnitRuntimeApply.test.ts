@@ -11,6 +11,7 @@ import {
   computeUnitRuntimeFingerprint,
   computeUnitRuntimeFingerprintFromDigests,
   exitRollbackRestartUnitsForChangedPaths,
+  exitChangedTouchesManagedSidecar,
   exitSidecarSystemdUnit,
   legacyExitSidecarUnitForSlot,
   managedExitSidecarSlots,

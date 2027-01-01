@@ -47,10 +47,11 @@ import {
 import {
   backboneRuntimeNeedsReconciliation,
   backboneUnitsForRuntimeReconciliation,
+  exitChangedTouchesManagedSidecar,
   exitSidecarRuntimeNeedsReconciliation,
   filterRestartUnitsByRemoteRuntimeStamp,
 } from "./relayUnitRuntimeApply";
-import { buildRelayRenderContext, subsSyncScriptPath } from "./relayRenderContext";
+import { buildRelayRenderContext, resolveRelayRenderContext, subsSyncScriptPath } from "./relayRenderContext";
 import { withRelayPairMutationLock } from "./relayPairMutationLock";
 import { isRelayPairStopped } from "./relayPairStopGuards";
 import { activeCdnFallback } from "./cdnFallback/schema";
@@ -623,7 +624,10 @@ async function applyRelayPairInner(
   const runtimePathKeys = [...new Set([...Object.keys(entryDesired), ...Object.keys(exitDesired)])];
   let exitSidecarReconcile = false;
   let backboneReconcile = false;
-  if (renderCtx) {
+  const backboneReconcileCtx =
+    renderCtx ??
+    (dockerE2e ? resolveRelayRenderContext(configForRender, undefined, pairIds) : undefined);
+  if (renderCtx || dockerE2e) {
     exitSidecarReconcile = await exitSidecarRuntimeNeedsReconciliation({
       sshExec: opts.sshExec,
       exitTarget,
@@ -634,11 +638,13 @@ async function applyRelayPairInner(
       changedPaths: exitChangedSet,
       force: opts.force,
     });
+  }
+  if (backboneReconcileCtx) {
     backboneReconcile = await backboneRuntimeNeedsReconciliation({
       sshExec: opts.sshExec,
       entryTarget,
       exitTarget,
-      renderCtx,
+      renderCtx: backboneReconcileCtx,
       config: configForRender,
       secrets,
       pathKeys: runtimePathKeys,
@@ -1083,10 +1089,10 @@ done
       runtimeStampByUnit = { ...runtimeStampByUnit, ...filtered.runtimeStampByUnit };
     }
   }
-  if (!sidecarOnlyReconcile && !fileDrift && backboneReconcile && renderCtx) {
+  if (!sidecarOnlyReconcile && !fileDrift && backboneReconcile && backboneReconcileCtx) {
     const entryBackboneUnits = backboneUnitsForRuntimeReconciliation(
       "entry",
-      renderCtx,
+      backboneReconcileCtx,
       configForRender,
       xrayTieredBackbone,
     );
@@ -1095,7 +1101,7 @@ done
         sshExec: opts.sshExec,
         target: entryTarget,
         side: "entry",
-        renderCtx,
+        renderCtx: backboneReconcileCtx,
         config: configForRender,
         secrets,
         units: entryBackboneUnits,
@@ -1107,7 +1113,7 @@ done
     }
     const exitBackboneUnits = backboneUnitsForRuntimeReconciliation(
       "exit",
-      renderCtx,
+      backboneReconcileCtx,
       configForRender,
       xrayTieredBackbone,
     );
@@ -1116,7 +1122,7 @@ done
         sshExec: opts.sshExec,
         target: exitTarget,
         side: "exit",
-        renderCtx,
+        renderCtx: backboneReconcileCtx,
         config: configForRender,
         secrets,
         units: exitBackboneUnits,
@@ -1214,13 +1220,24 @@ ${buildEntrySubsSyncPostExitShell(renderCtx)}`,
   }
 
   const exitE2eXrayChanged = dockerE2e && exitChangedSet.has(e2eXrayConfigPath);
-  const runExitSidecarReload =
-    (Boolean(renderCtx) || dockerE2e) &&
-    (exitChangedSet.size > 0 ||
+  const exitSidecarMaterialChange = exitChangedTouchesManagedSidecar(
+    exitChangedSet,
+    renderCtx,
+    configForRender,
+    secrets,
+  );
+  const runExitSidecarReload = renderCtx
+    ? exitChangedSet.size > 0 ||
       exitSidecarReconcile ||
       opts.force ||
       subscriberApply ||
-      exitE2eXrayChanged);
+      exitE2eXrayChanged
+    : dockerE2e
+      ? exitSidecarMaterialChange ||
+        exitSidecarReconcile ||
+        opts.force ||
+        subscriberApply
+      : false;
   if (
     runExitSidecarReload &&
     (!skipExitSubsPipeline || subscriberApply || exitE2eXrayChanged || renderCtx || dockerE2e)

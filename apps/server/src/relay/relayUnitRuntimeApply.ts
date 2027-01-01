@@ -146,6 +146,32 @@ export function managedExitSidecarSlots(
   return slots;
 }
 
+/** True when a changed exit path touches a managed sidecar unit or its runtime inputs. */
+export function exitChangedTouchesManagedSidecar(
+  changedPaths: Set<string>,
+  renderCtx: RelayRenderContext | undefined,
+  config: RelayPairConfig,
+  secrets: RelayPairSecrets,
+): boolean {
+  const sidecarUnits = new Set<string>();
+  for (const slot of managedExitSidecarSlots(config, secrets)) {
+    sidecarUnits.add(exitSidecarSystemdUnit(renderCtx, slot));
+  }
+  sidecarUnits.add(exitSidecarSystemdUnit(renderCtx, "selfsteal"));
+  const installScript = sidecarInstallScriptPathForContext(renderCtx);
+  for (const p of changedPaths) {
+    if (p.includes("/unit-runtime/") || p.endsWith(".applied-sha256")) continue;
+    if (p === installScript) return true;
+    const unit = systemdUnitFromUnitFilePath(p);
+    if (unit && sidecarUnits.has(unit)) return true;
+    for (const slot of [...managedExitSidecarSlots(config, secrets), "selfsteal"] as const) {
+      const dir = exitSidecarDir(renderCtx, slot === "selfsteal" ? "selfsteal" : slot);
+      if (p === dir || p.startsWith(`${dir}/`)) return true;
+    }
+  }
+  return false;
+}
+
 function exitSidecarSlotForPath(path: string, renderCtx: RelayRenderContext): ExitSidecarSlot | null {
   const slots: ExitSidecarSlot[] = ["hy2", "hy2b", "tuic", "vision", "selfsteal", "xrayExit"];
   for (const slot of slots) {
