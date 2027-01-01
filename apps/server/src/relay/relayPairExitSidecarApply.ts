@@ -350,7 +350,7 @@ export async function applyPairExitSidecarReload(opts: {
 /docker/e2e-restart-sidecar-unit.sh test-hy2.service`
       : "";
   const dockerBackfill =
-    opts.dockerE2e && !legacyHy2Uploaded
+    opts.dockerE2e && !legacyHy2Uploaded && withListen.length === 0
       ? `
 if [ -f /docker/e2e-mode ]; then
   /docker/e2e-relay-activate.sh exit
