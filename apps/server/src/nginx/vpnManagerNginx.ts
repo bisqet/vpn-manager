@@ -1,7 +1,7 @@
 import type { LocalExecFn } from "../vpn/mgmtTunnelPortalApply";
 
 export const VPN_MANAGER_NGINX_BACKUP_ROOT = "/var/backups/vpn-manager/nginx";
-export const VPN_MANAGER_NGINX_LOCK_PATH = "/var/lock/vpn-manager-nginx-apply.lock";
+export const VPN_MANAGER_NGINX_LOCK_PATH = "/run/vpn-manager/nginx-apply.lock";
 
 export const MGMT_TUNNEL_NGINX_BACKUP_STAMP = "vpn-manager-mgmt-nginx";
 export const CDN_ENDPOINT_NGINX_BACKUP_STAMP = "vpn-manager-cdn-nginx";
@@ -39,7 +39,11 @@ export function stripNginxHashComments(text: string): string {
 
 export function listenSpecHasHttpsPort(spec: string): boolean {
   const ports = spec.match(/(?<![0-9])(\d{2,5})(?![0-9])/g) ?? [];
-  return ports.some((p) => p === "443" || p === "8443");
+  if (ports.some((p) => p === "443" || p === "8443")) return true;
+  if (/\bssl\b/.test(spec) && /\bproxy_protocol\b/.test(spec)) {
+    if (/127\.0\.0\.1:\d+/.test(spec) || /\[::1\]:\d+/.test(spec)) return true;
+  }
+  return false;
 }
 
 export function serverBlockListensOnHttpsPort(block: string): boolean {
@@ -389,7 +393,7 @@ vpnmgr_emit_rollback_status() {
   echo "VPN_MANAGER_NGINX_RETEST_OK=\$_VPNMGR_RETEST_OK"
 }
 
-install -d -m 755 "$(dirname ${shellQuote(VPN_MANAGER_NGINX_LOCK_PATH)})"
+install -d "$(dirname ${shellQuote(VPN_MANAGER_NGINX_LOCK_PATH)})"
 exec 9>${shellQuote(VPN_MANAGER_NGINX_LOCK_PATH)}
 flock -w 120 9 || { echo "vpn-manager: nginx apply lock timeout" >&2; exit 4; }
 
@@ -418,13 +422,14 @@ ${restoreBlocks}
 
 vpnmgr_on_signal() {
   vpnmgr_rollback
-  trap - ERR INT TERM EXIT
+  trap - ERR INT TERM
   exit 130
 }
 
 vpnmgr_on_exit() {
   if [ "$_VPNMGR_SUCCESS" = 1 ]; then
     rm -rf "$_VPNMGR_BACKUP_DIR"
+    vpnmgr_prune_apply_backup_dirs
   elif [ -n "\${_VPNMGR_BACKUP_DIR:-}" ]; then
     vpnmgr_prune_apply_backup_dirs
   fi
@@ -442,7 +447,7 @@ ${changeDetect || ":"}
 
 if [ "$_VPNMGR_ANY_CONTENT_CHANGE" != 1 ] && [ "$_VPNMGR_ANY_MODE_CHANGE" != 1 ]; then
   _VPNMGR_SUCCESS=1
-  trap - ERR INT TERM EXIT
+  trap - ERR INT TERM
   echo "VPN_MANAGER_NGINX_NOOP=1"
   exit 0
 fi
@@ -453,7 +458,7 @@ ${writeBlocks}
 
 if [ "$_VPNMGR_ANY_CONTENT_CHANGE" != 1 ]; then
   _VPNMGR_SUCCESS=1
-  trap - ERR INT TERM EXIT
+  trap - ERR INT TERM
   echo "VPN_MANAGER_NGINX_OK=1"
   exit 0
 fi
@@ -461,7 +466,7 @@ fi
 _NGINX_TEST_OUT=$(vpnmgr_nginx_test 2>&1) || {
   echo "$_NGINX_TEST_OUT" >&2
   vpnmgr_rollback
-  trap - ERR INT TERM EXIT
+  trap - ERR INT TERM
   echo "vpn-manager: nginx -t failed after apply; rolled back" >&2
   exit 1
 }
@@ -469,14 +474,14 @@ _NGINX_TEST_OUT=$(vpnmgr_nginx_test 2>&1) || {
 if ! vpnmgr_do_reload; then
   echo "vpn-manager: nginx reload failed; rolling back" >&2
   vpnmgr_rollback
-  trap - ERR INT TERM EXIT
+  trap - ERR INT TERM
   vpnmgr_nginx_test 2>&1 || true
   vpnmgr_nginx_reload || true
   exit 1
 fi
 
 _VPNMGR_SUCCESS=1
-trap - ERR INT TERM EXIT
+trap - ERR INT TERM
 echo "VPN_MANAGER_NGINX_OK=1"
 `;
 }
@@ -516,11 +521,16 @@ export function parseNginxApplyScriptOutcome(res: {
 
 export function formatMgmtNginxPromotionWarning(outcome: NginxApplyOutcome): string {
   const err = outcome.nginxError ?? "mgmt CDN nginx apply failed";
-  const rollbackNote = outcome.rolledBack
-    ? outcome.rollbackRetestOk
-      ? " Changes were rolled back; nginx -t passes again on the previous config."
-      : " Changes were rolled back, but nginx -t still reports errors — inspect nginx manually."
-    : " Rollback may not have completed.";
+  const backupOnlyAbort =
+    !outcome.rolledBack &&
+    (outcome.nginxError?.includes("no nginx files were modified") ?? false);
+  const rollbackNote = backupOnlyAbort
+    ? ""
+    : outcome.rolledBack
+      ? outcome.rollbackRetestOk
+        ? " Changes were rolled back; nginx -t passes again on the previous config."
+        : " Changes were rolled back, but nginx -t still reports errors — inspect nginx manually."
+      : " Rollback may not have completed.";
   const pathNote = outcome.failedPath ? ` Affected file: ${outcome.failedPath}.` : "";
   return `Panel promotion: CDN management-tunnel nginx apply failed (${err}).${rollbackNote}${pathNote}`;
 }

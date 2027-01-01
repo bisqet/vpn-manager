@@ -27,6 +27,11 @@ describe("vpnManagerNginx listen discovery", () => {
       serverBlockListensOnHttpsPort(`server { listen 8443 ssl http2; }`),
     ).toBe(true);
     expect(
+      serverBlockListensOnHttpsPort(
+        `server { listen 127.0.0.1:10443 ssl proxy_protocol; }`,
+      ),
+    ).toBe(true);
+    expect(
       serverBlockListensOnHttpsPort(`server { listen 44330 ssl; }`),
     ).toBe(false);
     expect(listenSpecHasHttpsPort("8443 ssl")).toBe(true);

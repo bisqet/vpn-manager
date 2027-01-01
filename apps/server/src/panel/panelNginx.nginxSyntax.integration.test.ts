@@ -10,6 +10,7 @@ import {
 } from "./panelNginx";
 import { MGMT_TUNNEL_NGINX_SNIPPET_PATH } from "../vpn/mgmtTunnelNginxApply";
 import {
+  replaceLoopbackListensWithPublic443,
   restoreNginxHttpsListensFromManifest,
   rewriteNginxHttpsListensToBackend,
   stripNginxProxyProtocolRealIp,
@@ -167,6 +168,32 @@ describe.skipIf(!nginxAvailable)("panel nginx vhost syntax (real nginx -t)", () 
   });
 
   it.skipIf(!isModernHttp2)(
+    "modern subscription with sni443 front disables to public 443 and passes nginx -t",
+    async () => {
+      const backend = 10_443;
+      const deployed = renderSubscriptionNginxVhost({
+        subHost: "sub.example.test",
+        appPort: 3000,
+        sslCertPath: "__CERT__",
+        sslKeyPath: "__KEY__",
+        subscriptionBaseUrl: "https://sub.example.test",
+        listenSslStyle: "modern_http2_directive",
+        sni443Front: { enabled: true, backendPort: backend },
+      });
+      let disabled = stripNginxProxyProtocolRealIp(deployed);
+      disabled = replaceLoopbackListensWithPublic443(
+        disabled,
+        backend,
+        "modern_http2_directive",
+      );
+      expect((disabled.match(/http2 on;/g) ?? []).length).toBe(1);
+      const { root, confPath } = await setupConfRoot(disabled);
+      roots.push(root);
+      nginxSyntaxOk(confPath);
+    },
+  );
+
+  it.skipIf(!isModernHttp2)(
     "modern subscription vhost passes nginx -t after sni443 https migrate round-trip",
     async () => {
       const backend = 10_443;
@@ -181,6 +208,7 @@ describe.skipIf(!nginxAvailable)("panel nginx vhost syntax (real nginx -t)", () 
       const moved = rewriteNginxHttpsListensToBackend(src, backend, {
         realIpDirectives: true,
         withProxyProtocol: true,
+        listenSslStyle: "modern_http2_directive",
       });
       expect(moved.changed).toBe(true);
       const { root: migratedRoot, confPath: migratedConf } = await setupConfRoot(moved.content);

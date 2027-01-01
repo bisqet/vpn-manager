@@ -229,6 +229,20 @@ export async function applyMgmtTunnelCdnNginx(opts: {
     }
 
     const patches = planMgmtTunnelNginxVhostPatches(files);
+    const patchedPaths = new Set(patches.map((p) => p.path));
+    for (const file of files) {
+      if (patchedPaths.has(file.path)) continue;
+      const ranges = findServerBlockRanges(file.content);
+      const hasHttps = ranges.some((r) =>
+        serverBlockListensOnHttpsPort(file.content.slice(r.start, r.end)),
+      );
+      if (!hasHttps) continue;
+      patches.push({
+        path: file.path,
+        previousContent: file.content,
+        nextContent: file.content,
+      });
+    }
     const markedAlready = files.some((f) => f.content.includes(MGMT_TUNNEL_NGINX_BEGIN));
     const snippetRes = await exec(`cat ${shellQuote(MGMT_TUNNEL_NGINX_SNIPPET_PATH)} 2>/dev/null || true`);
     const snippetAlready =

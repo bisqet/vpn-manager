@@ -54,7 +54,7 @@ function localizeScript(script: string, root: string): string {
   return script
     .replaceAll("/etc/nginx", `${root}/etc/nginx`)
     .replaceAll(VPN_MANAGER_NGINX_BACKUP_ROOT, `${root}/var/backups/vpn-manager/nginx`)
-    .replaceAll(VPN_MANAGER_NGINX_LOCK_PATH, `${root}/var/lock/vpn-manager-nginx-apply.lock`);
+    .replaceAll(VPN_MANAGER_NGINX_LOCK_PATH, `${root}/run/vpn-manager/nginx-apply.lock`);
 }
 
 async function runLocalizedScript(
@@ -107,7 +107,7 @@ describe.skipIf(!nginxAvailable)("mgmtTunnelNginxApply integration (real nginx)"
     await mkdir(join(ngx, "conf.d"), { recursive: true });
     await mkdir(join(ngx, "snippets"), { recursive: true });
     await mkdir(join(root, "var/backups/vpn-manager/nginx"), { recursive: true });
-    await mkdir(join(root, "var/lock"), { recursive: true });
+    await mkdir(join(root, "run/vpn-manager"), { recursive: true });
     await mkdir(join(root, "var/log/nginx"), { recursive: true });
     await mkdir(join(root, "var/run"), { recursive: true });
     await mkdir(join(root, "var/lib/nginx/body"), { recursive: true });
@@ -284,11 +284,11 @@ exec /bin/cp "$@"
     });
     const localized = localizeScript(script, root);
     const nginxConf = join(root, "etc/nginx/nginx.conf");
-    const res = spawnSync("bash", ["-lc", localized], {
+    const res = spawnSync("bash", ["-c", localized], {
       encoding: "utf8",
       env: {
         ...process.env,
-        PATH: `${fakeBin}:${process.env.PATH}`,
+        PATH: `${fakeBin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
         VPN_MANAGER_NGINX_CONF: nginxConf,
       },
     });

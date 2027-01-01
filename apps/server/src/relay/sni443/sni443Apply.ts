@@ -60,16 +60,83 @@ def orig_backup_path(store: pathlib.Path, conf: pathlib.Path) -> pathlib.Path:
     digest = hashlib.sha256(str(conf).encode()).hexdigest()[:16]
     return store / f"orig-{digest}.conf"
 
-def loopback_line(orig_line: str) -> str | None:
+def nginx_modern_http2() -> bool:
+    import subprocess
+    try:
+        out = subprocess.check_output(["nginx", "-v"], stderr=subprocess.STDOUT, text=True)
+    except (subprocess.CalledProcessError, FileNotFoundError, OSError):
+        return False
+    m = re.search(r"nginx/(\\d+)\\.(\\d+)\\.(\\d+)", out)
+    if not m:
+        return False
+    major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if major > 1:
+        return True
+    if minor > 25:
+        return True
+    if minor == 25 and patch >= 1:
+        return True
+    return False
+
+def loopback_line(orig_line: str, file_text: str) -> str | None:
     m = LISTEN_443.match(orig_line.rstrip())
     if not m:
         return None
     indent, v6, rest, tail = m.group(1), m.group(2), m.group(3), m.group(4)
     host = "[::1]" if v6 else "127.0.0.1"
-    rest = rest or ""
+    rest = (rest or "").strip()
+    modern = bool(re.search(r"^\\s*http2\\s+on\\s*;", file_text, re.M))
+    if modern:
+        rest = re.sub(r"\\bhttp2\\b", "", rest).strip()
     if "proxy_protocol" not in rest:
-        rest = f"{rest} proxy_protocol"
-    return f"{indent}listen {host}:{backend} ssl{rest};{tail}"
+        rest = f"{rest} proxy_protocol".strip() if rest else "proxy_protocol"
+    mid = f" {rest}" if rest else ""
+    return f"{indent}listen {host}:{backend} ssl{mid};{tail}"
+
+def replace_loopback_with_public(text: str, backend: int, modern: bool) -> str:
+    lines = text.splitlines()
+    out = []
+    indent = "  "
+    replaced = False
+    loopback_re = re.compile(
+        rf"^(\\s*)listen\\s+(127\\.0\\.0\\.1|\\[::1\\]):{backend}\\s+ssl([^;]*);(.*)$"
+    )
+    for line in lines:
+        m = loopback_re.match(line)
+        if not m:
+            out.append(line)
+            continue
+        extras = m.group(3) or ""
+        if "proxy_protocol" not in extras:
+            out.append(line)
+            continue
+        if not replaced:
+            indent = m.group(1) or "  "
+            if modern:
+                out.append(f"{indent}listen 443 ssl;")
+                out.append(f"{indent}listen [::]:443 ssl;")
+            else:
+                out.append(f"{indent}listen 443 ssl http2;")
+                out.append(f"{indent}listen [::]:443 ssl http2;")
+            replaced = True
+        continue
+    body = "\\n".join(out)
+    if not replaced:
+        return text
+    if modern:
+        seen = False
+        fixed = []
+        for line in body.splitlines():
+            if re.match(r"^\\s*http2\\s+on\\s*;", line):
+                if not seen:
+                    fixed.append(f"{indent}http2 on;")
+                    seen = True
+                continue
+            fixed.append(line)
+        if not seen:
+            fixed.insert(2 if len(fixed) > 2 else len(fixed), f"{indent}http2 on;")
+        body = "\\n".join(fixed)
+    return body + ("\\n" if body and not body.endswith("\\n") else "")
 
 def file_sha256(path: pathlib.Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -107,6 +174,7 @@ def partial_restore_file(
 ) -> None:
     if not path.is_file():
         return
+    modern = nginx_modern_http2()
     text = path.read_text()
     for raw in manifest_path.read_text().splitlines():
         if not raw.strip():
@@ -114,17 +182,14 @@ def partial_restore_file(
         file, orig = raw.split("\\t", 1)
         if pathlib.Path(file.strip()) != path:
             continue
-        migrated = loopback_line(orig)
-        if migrated and migrated in text:
-            text = text.replace(migrated, orig.rstrip(), 1)
-            continue
         for variant in (orig.rstrip(), orig.strip()):
-            migrated = loopback_line(variant)
+            migrated = loopback_line(variant, text)
             if migrated and migrated in text:
                 text = text.replace(migrated, variant.rstrip(), 1)
                 break
     if path in realip_paths:
         text = strip_real_ip(text)
+    text = replace_loopback_with_public(text, backend, modern)
     loopback_re = re.compile(
         rf"^\\s*listen\\s+(127\\.0\\.0\\.1|\\[::1\\]):{backend}\\s+ssl",
         re.M,
@@ -162,7 +227,8 @@ if mode == "migrate":
             path = pathlib.Path(f)
             if not path.is_file() or not needs_public_migrate(path):
                 continue
-            lines = path.read_text().splitlines()
+            file_text = path.read_text()
+            lines = file_text.splitlines()
             changed = False
             out = []
             for line in lines:
@@ -174,7 +240,7 @@ if mode == "migrate":
                     out.append(line)
                     continue
                 orig = line.rstrip()
-                migrated = loopback_line(line)
+                migrated = loopback_line(line, file_text)
                 if not migrated:
                     out.append(line)
                     continue

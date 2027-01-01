@@ -418,6 +418,33 @@ describe("sni443Apply host script", () => {
 });
 
 describe("httpsListenMove", () => {
+  test("modern vhost with sni443 front disables to single http2 on public listens", () => {
+    const backend = 10_443;
+    const deployed = renderSubscriptionNginxVhost({
+      subHost: "sub.example.test",
+      appPort: 3000,
+      sslCertPath: "/etc/letsencrypt/live/sub.example.test/fullchain.pem",
+      sslKeyPath: "/etc/letsencrypt/live/sub.example.test/privkey.pem",
+      subscriptionBaseUrl: "https://sub.example.test",
+      listenSslStyle: "modern_http2_directive",
+      sni443Front: { enabled: true, backendPort: backend },
+    });
+    expect((deployed.match(/http2 on;/g) ?? []).length).toBe(1);
+    expect(deployed).toContain(`listen 127.0.0.1:${backend} ssl proxy_protocol;`);
+    expect(deployed).not.toMatch(/listen 443 ssl;/);
+    let restored = stripNginxProxyProtocolRealIp(deployed);
+    restored = restoreNginxHttpsListensFromManifest(
+      restored,
+      [],
+      backend,
+      "modern_http2_directive",
+    );
+    expect(restored).toContain("listen 443 ssl;");
+    expect(restored).toContain("http2 on;");
+    expect((restored.match(/http2 on;/g) ?? []).length).toBe(1);
+    expect(restored).not.toContain(`127.0.0.1:${backend}`);
+  });
+
   test("modern http2 subscription vhost migrates to loopback and restores http2 on", () => {
     const backend = 10_443;
     const src = renderSubscriptionNginxVhost({
@@ -432,15 +459,23 @@ describe("httpsListenMove", () => {
     const moved = rewriteNginxHttpsListensToBackend(src, backend, {
       realIpDirectives: true,
       withProxyProtocol: true,
+      listenSslStyle: "modern_http2_directive",
     });
     expect(moved.changed).toBe(true);
-    expect(moved.content).toContain(`127.0.0.1:${backend}`);
+    expect(moved.content).toContain(`listen 127.0.0.1:${backend} ssl proxy_protocol;`);
+    expect(moved.content).not.toContain("ssl http2 proxy_protocol");
+    expect((moved.content.match(/http2 on;/g) ?? []).length).toBe(1);
     expect((moved.content.match(/http2 on;/g) ?? []).length).toBe(1);
     const manifest = moved.manifest.map((e) => ({
       ...e,
       file: "/etc/nginx/conf.d/vpn-manager-sub-domain.conf",
     }));
-    let restored = restoreNginxHttpsListensFromManifest(moved.content, manifest, backend);
+    let restored = restoreNginxHttpsListensFromManifest(
+      moved.content,
+      manifest,
+      backend,
+      "modern_http2_directive",
+    );
     restored = stripNginxProxyProtocolRealIp(restored);
     expect(restored).toContain("listen 443 ssl;");
     expect(restored).toContain("http2 on;");

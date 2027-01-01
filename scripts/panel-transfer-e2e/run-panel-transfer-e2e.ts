@@ -919,7 +919,7 @@ async function runSuite(docker: string, runIndex: number) {
     }
     const promoteSteps = (promoteJob.steps ?? []) as Array<{ step: string; status: string }>;
     const cdnNginxStep = [...promoteSteps].reverse().find((s) => s.step === "cdn_nginx");
-    if (!cdnNginxStep || (cdnNginxStep.status !== "ok" && cdnNginxStep.status !== "skipped")) {
+    if (!cdnNginxStep || cdnNginxStep.status !== "ok") {
       fail(`promote repoint must record cdn_nginx ok (got ${JSON.stringify(cdnNginxStep)})`);
     }
     await assertNginxIncludeDirsClean(docker, "source-panel", "source after promote");
