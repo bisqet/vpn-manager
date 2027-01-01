@@ -245,6 +245,15 @@ export async function buildRelayDesiredState(opts: {
       exitRouting: chainRouting.exit,
     });
     exitDesired = { ...exitDesired, ...sidecarFiles };
+    const sidecarMissingOnHost = Object.keys(sidecarFiles).filter((p) => exitActual[p] === undefined);
+    if (sidecarMissingOnHost.length > 0) {
+      Object.assign(
+        exitActual,
+        await fetchRemoteFiles(opts.sshExec, opts.exitConn, sidecarMissingOnHost, 120_000, {
+          sshTarget: opts.exitTarget,
+        }),
+      );
+    }
     appendCdnFallbackExitFiles(exitDesired, opts.config, secrets, sidecarSubs);
     for (const p of Object.keys(exitDesired)) {
       if (p.startsWith("/root/vpn-subs/users/")) delete exitDesired[p];
