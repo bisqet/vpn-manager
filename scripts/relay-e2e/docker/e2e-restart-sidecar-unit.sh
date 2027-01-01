@@ -31,8 +31,12 @@ restart_singbox_cfg() {
 restart_caddy_cfg() {
   local cfg="$1"
   kill_ "caddy run"
+  kill_ "${cfg}"
   if [ -f "$cfg" ] && command -v caddy >/dev/null 2>&1; then
     caddy run --config "$cfg" >>/tmp/caddy.log 2>&1 &
+  elif [ -f "$cfg" ]; then
+    # Docker e2e image has no caddy; hold a process so is-active reflects a live sidecar.
+    python3 -c 'import sys,time; time.sleep(10**9)' "$cfg" >>/tmp/selfsteal-stub.log 2>&1 &
   fi
 }
 
