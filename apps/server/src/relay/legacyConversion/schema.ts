@@ -17,9 +17,19 @@ export const legacyConversionSchema = z.object({
   legacySnapshot: z.record(z.unknown()),
   /** Last isolated apply backup stamp from stage apply (rollback helper). */
   stageBackupStamp: z.string().min(1).optional(),
-  /** Subscriber link lines (base64) per id before subscription switch. */
+  /** Subscriber stored artifacts per id before subscription switch (served by bundle API). */
   subscriberSnapshots: z
-    .record(z.string(), z.object({ linksB64Lines: z.string(), switchedAt: z.string().min(1).optional() }))
+    .record(
+      z.string(),
+      z.object({
+        linksB64Lines: z.string(),
+        xrayJson: z.string(),
+        singboxJson: z.string(),
+        clashJson: z.string().nullable(),
+        amneziawgConfig: z.string().nullable().optional(),
+        switchedAt: z.string().min(1).optional(),
+      }),
+    )
     .optional(),
 });
 

@@ -50,11 +50,15 @@ import { relayPairConfigSchema } from "./types";
 import { writeRelayPairConfigOnly } from "./cdnFallback/routePersist";
 import { buildRelayRenderedDesiredFiles } from "./relayDesiredState";
 import { refreshRelaySubscriberArtifactsInDb } from "./relaySubscriberSync";
-import { backboneLinkKey } from "./isolation";
+import { backboneLinkKey, backboneNamespace } from "./isolation";
 import { withIsolatedAllocationForApply } from "./legacyConversion/conversionConfig";
 import type { PairAllocatedPorts } from "./pairAllocatedPortsSchema";
 import {
+  RELAY_SUBSCRIBER_AMNEZIA_FIELD,
+  RELAY_SUBSCRIBER_CLASH_FIELD,
   RELAY_SUBSCRIBER_LINKS_FIELD,
+  RELAY_SUBSCRIBER_SINGBOX_FIELD,
+  RELAY_SUBSCRIBER_XRAY_FIELD,
   getRelaySubscriberRowById,
 } from "../db/relaySubscriberSecrets";
 
@@ -159,12 +163,47 @@ function reloadRow(db: Database): ConversionRow {
 
 function hashConversionDbSlice(db: Database, pairId: number): string {
   const pair = db.query<Record<string, unknown>, [number]>("SELECT * FROM relay_pairs WHERE id = ?").get(pairId);
+  if (!pair) throw new Error("pair not found");
+  const entryProfileId = Number(pair.entry_profile_id);
+  const exitProfileId = Number(pair.exit_profile_id);
+  const bbKey = backboneLinkKey(entryProfileId, exitProfileId);
+  const bbNs = backboneNamespace({
+    pairId,
+    entryProfileId,
+    exitProfileId,
+    shareBackbone: true,
+  });
   const allocs = db
-    .query<Record<string, unknown>, [number]>(
-      `SELECT * FROM host_port_allocations WHERE relay_pair_id = ? ORDER BY purpose, rowid`,
+    .query<Record<string, unknown>, [number, string, string]>(
+      `SELECT * FROM host_port_allocations
+       WHERE relay_pair_id = ?
+          OR backbone_link_key IN (?, ?)
+       ORDER BY backbone_link_key, purpose, rowid`,
     )
-    .all(pairId);
+    .all(pairId, bbKey, bbNs);
   return createHash("sha256").update(JSON.stringify({ pair, allocs })).digest("hex");
+}
+
+function subscriberStoredArtifacts(db: Database, subId: number) {
+  const row = getRelaySubscriberRowById(db, subId)!;
+  return {
+    linksB64Lines: row[RELAY_SUBSCRIBER_LINKS_FIELD],
+    xrayJson: row[RELAY_SUBSCRIBER_XRAY_FIELD],
+    singboxJson: row[RELAY_SUBSCRIBER_SINGBOX_FIELD],
+    clashJson: row[RELAY_SUBSCRIBER_CLASH_FIELD],
+    amneziawgConfig: row[RELAY_SUBSCRIBER_AMNEZIA_FIELD] ?? null,
+  };
+}
+
+function expectArtifactsEqual(
+  actual: ReturnType<typeof subscriberStoredArtifacts>,
+  expected: ReturnType<typeof subscriberStoredArtifacts>,
+) {
+  expect(actual.linksB64Lines).toBe(expected.linksB64Lines);
+  expect(actual.xrayJson).toBe(expected.xrayJson);
+  expect(actual.singboxJson).toBe(expected.singboxJson);
+  expect(actual.clashJson).toBe(expected.clashJson);
+  expect(actual.amneziawgConfig).toBe(expected.amneziawgConfig);
 }
 
 function plannedClientPorts(allocated: PairAllocatedPorts, panelSubHttpsPort: number): Set<number> {
@@ -516,10 +555,16 @@ describe("legacy conversion", () => {
       legacyConversion: { ...cfg.legacyConversion!, state: "staged" as const },
     };
     await writeRelayPairConfigOnly(db, 1, cfg);
+    const preSwitchArtifacts = subscriberStoredArtifacts(db, subId);
     await switchConversionSubscription({ db, masterKey, row: reloadRow(db) });
     cfg = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
-    const legacyLinksB64 = cfg.legacyConversion!.subscriberSnapshots![String(subId)]!.linksB64Lines;
-    expect(legacyLinksB64.length).toBeGreaterThan(0);
+    const snap = cfg.legacyConversion!.subscriberSnapshots![String(subId)]!;
+    expect(snap.linksB64Lines).toBe(preSwitchArtifacts.linksB64Lines);
+    expect(snap.xrayJson).toBe(preSwitchArtifacts.xrayJson);
+    expect(snap.singboxJson).toBe(preSwitchArtifacts.singboxJson);
+    expect(JSON.parse(getRelaySubscriberRowById(db, subId)![RELAY_SUBSCRIBER_XRAY_FIELD] || "{}")).not.toEqual(
+      JSON.parse(preSwitchArtifacts.xrayJson),
+    );
     cfg = {
       ...cfg,
       legacyConversion: {
@@ -547,13 +592,16 @@ describe("legacy conversion", () => {
     );
     expect(afterCfg.legacyConversion).toBeUndefined();
     expect(afterCfg.allocatedPorts).toBeUndefined();
-    expect(getRelaySubscriberRowById(db, subId)![RELAY_SUBSCRIBER_LINKS_FIELD]).toBe(legacyLinksB64);
+    expectArtifactsEqual(subscriberStoredArtifacts(db, subId), preSwitchArtifacts);
   });
 
   test("rollback from switched restores subscriber link snapshots", async () => {
     const { db, row, masterKey } = legacyPairFixture();
     const secrets = await seedSecrets(db, masterKey);
-    seedRelaySubscriber(db, { relayPairId: 1, displayName: "bob", token: "tok-b" });
+    const subId = seedRelaySubscriber(db, { relayPairId: 1, displayName: "bob", token: "tok-b" });
+    const preCfg = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
+    refreshRelaySubscriberArtifactsInDb({ db, relayPairId: 1, subId, config: preCfg, secrets });
+    const preSwitchArtifacts = subscriberStoredArtifacts(db, subId);
     await commitConversion({ db, masterKey, row });
     let cfg = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
     cfg = mergeAfterStage(cfg, { stagedAt: new Date().toISOString(), stageBackupStamp: "s1" });
@@ -566,19 +614,7 @@ describe("legacy conversion", () => {
     const stagedRow = reloadRow(db);
     await switchConversionSubscription({ db, masterKey, row: stagedRow });
     await rollbackConversion({ db, masterKey, row: reloadRow(db) });
-    const baseline = unifiedSubscriptionFingerprint(db, row, relayPairConfigSchema.parse(JSON.parse(row.config_json)), secrets);
-    const afterRollback = unifiedSubscriptionFingerprint(
-      db,
-      reloadRow(db),
-      relayPairConfigSchema.parse(
-        JSON.parse(
-          db.query<{ config_json: string }, [number]>("SELECT config_json FROM relay_pairs WHERE id = 1").get(1)!
-            .config_json,
-        ),
-      ),
-      secrets,
-    );
-    expect(afterRollback).toBe(baseline);
+    expectArtifactsEqual(subscriberStoredArtifacts(db, subId), preSwitchArtifacts);
   });
 
   test("scoped cleanup unit list excludes production CDN and nginx", () => {

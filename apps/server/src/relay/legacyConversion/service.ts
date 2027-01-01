@@ -3,7 +3,6 @@ import { activeCdnFallback } from "../cdnFallback/schema";
 import { ensureCdnFallbackSecrets } from "../cdnFallback/secrets";
 import { writeRelayPairConfigOnly } from "../cdnFallback/routePersist";
 import {
-  getRelaySubscriberRowById,
   listRelaySubscriberDetailRows,
   RELAY_SUBSCRIBER_CLASH_FIELD,
   RELAY_SUBSCRIBER_LINKS_FIELD,
@@ -235,7 +234,6 @@ export async function buildConversionDryRun(opts: {
   secrets = rendered.secrets;
   const { entryDesired: entryFiles, exitDesired: exitFiles, renderCtx, pairIds } = rendered;
   const exitBackupPaths = relayBackupPathsForSide("exit", renderConfig, secrets, renderCtx, pairIds);
-  const entryBackupPaths = relayBackupPathsForSide("entry", renderConfig, secrets, renderCtx, pairIds);
 
   const exitPhases = buildExitRelayApplyPhases({
     backupStamp: "dry-run",
@@ -274,11 +272,9 @@ export async function buildConversionDryRun(opts: {
     ...Object.keys(exitFiles),
     ...exitBackupPaths,
   ].filter((p) => p.includes("nginx") && p.endsWith(".conf"));
-  const stageScriptsForNginxAudit =
-    exitNginxPaths.length > 0 ? stageAuxScripts : stageAuxScripts.slice(0, -1);
   const nginxTouched =
     exitApplyPlanTouchesNginx(Object.keys(exitFiles)) ||
-    conversionStageScriptsTouchNginx(stageScriptsForNginxAudit) ||
+    conversionStageScriptsTouchNginx(stageAuxScripts) ||
     exitNginxPaths.length > 0;
 
   const entryChangedPaths = new Set(Object.keys(entryFiles));
@@ -436,13 +432,19 @@ export async function switchConversionSubscription(opts: {
   }
   const secrets = await decryptRelaySecrets(opts.masterKey, opts.row.secrets_ciphertext, opts.row.secrets_nonce);
   const subs = listRelaySubscriberDetailRows(opts.db, opts.row.id);
-  const snapshots: Record<string, { linksB64Lines: string }> = {
+  const snapshots: NonNullable<RelayPairConfig["legacyConversion"]>["subscriberSnapshots"] = {
     ...(config.legacyConversion.subscriberSnapshots ?? {}),
   };
   const switchedAt = new Date().toISOString();
   for (const sub of subs) {
     if (!snapshots[String(sub.id)]) {
-      snapshots[String(sub.id)] = { linksB64Lines: sub[RELAY_SUBSCRIBER_LINKS_FIELD] };
+      snapshots[String(sub.id)] = {
+        linksB64Lines: sub[RELAY_SUBSCRIBER_LINKS_FIELD],
+        xrayJson: sub[RELAY_SUBSCRIBER_XRAY_FIELD] || "{}",
+        singboxJson: sub[RELAY_SUBSCRIBER_SINGBOX_FIELD] || "{}",
+        clashJson: sub[RELAY_SUBSCRIBER_CLASH_FIELD],
+        amneziawgConfig: sub[RELAY_SUBSCRIBER_AMNEZIA_FIELD] ?? null,
+      };
     }
     refreshRelaySubscriberArtifactsInDb({
       db: opts.db,
@@ -612,15 +614,18 @@ export async function rollbackConversion(opts: {
     const snapshots = conv.subscriberSnapshots;
     for (const sub of subs) {
       const snap = snapshots?.[String(sub.id)];
-      if (snap?.linksB64Lines) {
-        const row = getRelaySubscriberRowById(opts.db, sub.id);
-        if (!row) continue;
+      if (
+        snap?.linksB64Lines &&
+        snap.xrayJson != null &&
+        snap.singboxJson != null &&
+        snap.clashJson !== undefined
+      ) {
         updateRelaySubscriberArtifacts(opts.db, sub.id, {
           linksB64Lines: snap.linksB64Lines,
-          xrayJson: row[RELAY_SUBSCRIBER_XRAY_FIELD] || "{}",
-          singboxJson: row[RELAY_SUBSCRIBER_SINGBOX_FIELD] || "{}",
-          clashJson: row[RELAY_SUBSCRIBER_CLASH_FIELD],
-          amneziawgConfig: row[RELAY_SUBSCRIBER_AMNEZIA_FIELD] ?? undefined,
+          xrayJson: snap.xrayJson,
+          singboxJson: snap.singboxJson,
+          clashJson: snap.clashJson,
+          amneziawgConfig: snap.amneziawgConfig ?? undefined,
         });
         continue;
       }
