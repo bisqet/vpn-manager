@@ -50,6 +50,7 @@ async function restartHy2ForPair(pairId: number): Promise<void> {
   const isolated = `/opt/vpn-manager/sidecars/${pairNs}/hy2/config.yaml`;
   const hasIsolated = (await dockerExec(`test -f '${isolated}'`)).code === 0;
   const unit = hasIsolated ? `test-hy2-${pairNs}.service` : "test-hy2.service";
+  await dockerExec("pkill -f 'hysteria server' || true");
   const r = await dockerExec(`/docker/e2e-restart-sidecar-unit.sh ${unit}`);
   if (r.code !== 0) throw new Error(`hy2 restart failed: ${r.stderr || r.stdout}`);
 }
@@ -111,8 +112,16 @@ async function main() {
   });
   if (!add.res.ok) throw new Error(`add subscriber: ${add.text}`);
 
+  const hy2Cfg = await hy2ConfigPathForPair(state.pairId);
+  const tokenPresent = await dockerExec(`grep -qF '${addToken}' '${hy2Cfg}'`);
+  if (tokenPresent.code !== 0) {
+    throw new Error(`added subscriber token missing from ${hy2Cfg} after apply`);
+  }
   await restartHy2ForPair(state.pairId);
-  if (!(await hy2ProofViaEntry(addToken, obfs))) throw new Error("hy2 proof failed for added subscriber");
+  if (!(await hy2ProofViaEntry(addToken, obfs))) {
+    const diag = await dockerExec("tail -40 /tmp/hy2-client.log 2>/dev/null; tail -30 /tmp/hy2.log 2>/dev/null");
+    throw new Error(`hy2 proof failed for added subscriber: ${diag.stdout || diag.stderr}`);
+  }
   if (!(await hy2ProofViaEntry(state.token, obfs))) throw new Error("original subscriber lost access after add");
 
   const subRow = await api(`/relay-pairs/${state.pairId}/subscribers`);
