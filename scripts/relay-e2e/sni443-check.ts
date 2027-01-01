@@ -65,7 +65,6 @@ command -v nginx >/dev/null
 command -v openssl >/dev/null
 command -v curl >/dev/null
 command -v ss >/dev/null
-if ! pgrep -x nginx >/dev/null 2>&1; then nginx; fi
 rm -f /etc/nginx/sites-enabled/default 2>/dev/null || true
 mkdir -p /etc/nginx/conf.d /tmp/sni443-e2e-tls /var/log/nginx
 for name in panel subs site default vision; do
