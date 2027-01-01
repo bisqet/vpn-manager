@@ -13,6 +13,7 @@ import { deriveRelayStatsSecret, RELAY_STATS_PORTS } from "./relayStatsConfig";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { RU_HUB_SOCKS_PORT } from "./xrayTieredBackbone/constants";
 import { mergeSingboxOnChainObservabilityLog } from "../observability/onChainLogConfig";
+import { renderExitSidecarReloadScriptForDesiredState } from "./relaySidecarReloadPlan";
 
 export type ExitSidecarSlot = "hy2" | "hy2b" | "tuic" | "vision" | "selfsteal" | "xrayExit";
 
@@ -1010,8 +1011,6 @@ export function renderExitSidecarAuthFiles(input: {
           }
         : {}),
     }),
-    [ctx ? `/usr/local/sbin/vpn-relay-reload-sidecars-${ctx.pairNs}.sh` : "/usr/local/sbin/vpn-relay-reload-sidecars.sh"]:
-      renderSidecarReloadScript({ includeVision, includeExitXray, ctx }),
   };
   if (includeVision) {
     const vision = input.secrets.panelRealityByTag!["relay-vision"]!;
@@ -1062,5 +1061,14 @@ export function renderExitSidecarAuthFiles(input: {
       ruSocksPort: ruPort,
     });
   }
+  const reloadPath = ctx
+    ? `/usr/local/sbin/vpn-relay-reload-sidecars-${ctx.pairNs}.sh`
+    : "/usr/local/sbin/vpn-relay-reload-sidecars.sh";
+  out[reloadPath] = renderExitSidecarReloadScriptForDesiredState({
+    rendered: out,
+    renderCtx: ctx,
+    includeVision,
+    includeExitXray,
+  });
   return out;
 }

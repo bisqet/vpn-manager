@@ -12,8 +12,8 @@ import {
   exitSidecarAppliedStampPath,
   planExitSidecarRoutingReload,
   readRemoteAppliedStampByConfigPath,
-  renderExitSidecarReloadScriptForDesiredState,
 } from "./relayRoutingExitApply";
+import { renderExitSidecarReloadScriptForDesiredState } from "./relaySidecarReloadPlan";
 
 describe("relayRoutingExitApply", () => {
   test("buildExitSidecarConfigUploadFiles assigns numeric SFTP modes, never functions", () => {
