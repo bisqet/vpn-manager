@@ -367,6 +367,10 @@ then
 ${HTTPS_MIGRATE_RESTORE_PY}
 VPN_MANAGER_SNI443_HTTPS_PY
 fi
+_rem_pub_443=$(grep -rE 'listen[[:space:]]+(\[::\]:)?443[[:space:]]+ssl' /etc/nginx/conf.d /etc/nginx/sites-enabled 2>/dev/null | grep -vE '127\\.0\\.0\\.1:|\\[::1\\]:' || true)
+if [ -n "$_rem_pub_443" ]; then
+  verify_fail "migrate incomplete: public http :443 ssl remains: $_rem_pub_443"
+fi
 `
     : "";
 
@@ -465,10 +469,12 @@ fi
 if [ "${input.disableFront ? "1" : "0"}" = "0" ]; then
   mkdir -p "$(dirname "$STREAM_LOG")"
   touch "$STREAM_LOG" 2>/dev/null || true
-  if id www-data >/dev/null 2>&1; then
-    chown www-data:adm "$STREAM_LOG" 2>/dev/null || chown www-data:www-data "$STREAM_LOG" 2>/dev/null || true
-  elif id nginx >/dev/null 2>&1; then
-    chown nginx:adm "$STREAM_LOG" 2>/dev/null || chown nginx:nginx "$STREAM_LOG" 2>/dev/null || true
+  _sni443_log_user=$(awk '/^user[[:space:]]+/ { print $2; exit }' /etc/nginx/nginx.conf 2>/dev/null | tr -d ';' || true)
+  if [ -z "$_sni443_log_user" ]; then
+    _sni443_log_user=$(ps -eo user=,comm= 2>/dev/null | awk '$2 ~ /^nginx/ && $1 != "root" { print $1; exit }' || true)
+  fi
+  if [ -n "$_sni443_log_user" ]; then
+    chown "$_sni443_log_user":adm "$STREAM_LOG" 2>/dev/null || chown "$_sni443_log_user":"$_sni443_log_user" "$STREAM_LOG" 2>/dev/null || true
   fi
   chmod 640 "$STREAM_LOG" 2>/dev/null || true
   cat > ${logrotateConf} <<'VPN_MANAGER_SNI443_LOGROTATE_EOF'
