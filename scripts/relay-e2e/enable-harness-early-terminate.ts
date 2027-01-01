@@ -5,7 +5,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { relayPairConfigSchema } from "../../apps/server/src/relay/types";
-import { openE2eDatabase } from "./e2eDb";
+import { entryRoutingProfileIdForRelayPair, openE2eDatabase } from "./e2eDb";
 import { loadEnv } from "../../apps/server/src/env";
 
 const ROOT = join(import.meta.dir, "../..");
@@ -38,26 +38,15 @@ async function main() {
   const env = loadEnv();
   const db = openE2eDatabase(dbPath, env.masterKey);
 
-  const entryHopRp = db
-    .query<{ id: number }, [number]>(
-      `SELECT rp.id
-       FROM routing_profiles rp
-       JOIN chain_hops ch ON ch.id = rp.chain_hop_id AND ch.position = 0
-       WHERE ch.chain_id IN (
-         SELECT h0.chain_id FROM chain_hops h0
-         JOIN relay_pairs p ON p.id = ?
-         WHERE h0.vpn_profile_id = p.entry_profile_id AND h0.position = 0
-         LIMIT 1
-       )
-       LIMIT 1`,
-    )
-    .get(state.pairId);
-  if (!entryHopRp) {
+  const entryRoutingProfileId = entryRoutingProfileIdForRelayPair(db, state.pairId);
+  if (entryRoutingProfileId === null) {
     throw new Error("enable-harness-early-terminate: no entry routing profile");
   }
 
-  console.log(`enable-harness-early-terminate: profile ${entryHopRp.id} on pair ${state.pairId}`);
-  const patch = await fetch(`${base}/routing/${entryHopRp.id}`, {
+  console.log(
+    `enable-harness-early-terminate: profile ${entryRoutingProfileId} on pair ${state.pairId}`,
+  );
+  const patch = await fetch(`${base}/routing/${entryRoutingProfileId}`, {
     method: "PATCH",
     headers: { "content-type": "application/json", cookie },
     body: JSON.stringify({
@@ -69,7 +58,7 @@ async function main() {
   const patchText = await patch.text();
   if (!patch.ok) throw new Error(`patch early_terminate: ${patchText}`);
 
-  const applyRouting = await fetch(`${base}/routing/${entryHopRp.id}/apply?sync=1`, {
+  const applyRouting = await fetch(`${base}/routing/${entryRoutingProfileId}/apply?sync=1`, {
     method: "POST",
     headers: { cookie },
   });
