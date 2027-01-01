@@ -204,7 +204,7 @@ describe("relayUnitRuntimeApply", () => {
     expect(plans).toHaveLength(0);
   });
 
-  test("planExitSidecarUnitReloads with changed hy2 only skips tuic stamp drift", async () => {
+  test("planExitSidecarUnitReloads with changed hy2 also reconciles tuic stamp drift", async () => {
     const { config, secrets } = buildAdoptExistingPairFixture();
     const hy2Cfg = exitSidecarConfigPath(undefined, "hy2", "yaml");
     const tuicCfg = exitSidecarConfigPath(undefined, "tuic", "json");
@@ -232,7 +232,9 @@ describe("relayUnitRuntimeApply", () => {
       pathKeys,
       changedPaths: new Set([hy2Cfg]),
     });
-    expect(plans.map((p) => p.unit)).toEqual([hy2Unit]);
+    expect(plans.map((p) => p.unit)).toContain(hy2Unit);
+    expect(plans.map((p) => p.unit)).toContain(tuicUnit);
+    expect(plans.map((p) => p.unit)).not.toContain("test-xray-exit.service");
   });
 
   test("exit rollback restarts isolated hy2 sidecar and clears runtime stamp", async () => {
@@ -265,7 +267,7 @@ describe("relayUnitRuntimeApply", () => {
       dockerE2e: true,
     });
     expect(dockerScript).toContain("test-hy2.service");
-    expect(dockerScript).not.toContain("e2e-relay-activate.sh");
+    expect(dockerScript).toContain("systemctl restart");
   });
 
   test("rollback includes unit when entry unit file changed", () => {

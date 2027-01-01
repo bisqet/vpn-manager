@@ -49,7 +49,12 @@ import {
   backboneUnitsForRuntimeReconciliation,
   exitChangedTouchesManagedSidecar,
   exitSidecarRuntimeNeedsReconciliation,
+  exitSidecarSystemdUnit,
   filterRestartUnitsByRemoteRuntimeStamp,
+  managedExitSidecarSlots,
+  readRemoteUnitRuntimeStamps,
+  renderRestoreUnitRuntimeStampShell,
+  unitRuntimeStampPath,
 } from "./relayUnitRuntimeApply";
 import { buildRelayRenderContext, subsSyncScriptPath } from "./relayRenderContext";
 import { withRelayPairMutationLock } from "./relayPairMutationLock";
@@ -1240,11 +1245,21 @@ ${buildEntrySubsSyncPostExitShell(renderCtx)}`,
         exitSidecarReconcile ||
         opts.force ||
         subscriberApply
-      : false;
+      : exitChangedSet.size > 0 || Boolean(subscriberApply) || opts.force;
   if (
     runExitSidecarReload &&
     (!skipExitSubsPipeline || subscriberApply || exitE2eXrayChanged || renderCtx || dockerE2e)
   ) {
+  let restoreExitSidecarStampsShell = "";
+  if (sidecarOnlyReconcile && renderCtx) {
+    const stampPaths = managedExitSidecarSlots(configForRender, secrets).map((slot) =>
+      unitRuntimeStampPath(renderCtx, exitSidecarSystemdUnit(renderCtx, slot)),
+    );
+    if (stampPaths.length > 0) {
+      const priorStamps = await readRemoteUnitRuntimeStamps(opts.sshExec, exitTarget, stampPaths);
+      restoreExitSidecarStampsShell = renderRestoreUnitRuntimeStampShell(priorStamps);
+    }
+  }
   try {
     if (renderCtx || dockerE2e) {
       const chainRouting = loadChainRoutingForRelayPair(opts.db, opts.relayPairId);
@@ -1301,6 +1316,13 @@ fi
       }
     }
   } catch (reloadErr) {
+    if (restoreExitSidecarStampsShell.trim()) {
+      await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
+        remoteScript: wrapPhaseScriptWithErrTrap(`set -euo pipefail
+${restoreExitSidecarStampsShell}`),
+        timeoutMs: 120_000,
+      });
+    }
     const raw = reloadErr instanceof Error ? reloadErr.message : String(reloadErr);
     const message =
       raw.includes("Exit sidecar reload failed") || raw.includes("profileLabel")

@@ -474,6 +474,20 @@ export function renderClearUnitRuntimeStampShell(
   return `${lines.join("\n")}\n`;
 }
 
+export function renderRestoreUnitRuntimeStampShell(stampsByPath: Record<string, string | null>): string {
+  const lines: string[] = [];
+  for (const [stampPath, value] of Object.entries(stampsByPath)) {
+    const q = `'${stampPath.replace(/'/g, "'\\''")}'`;
+    if (value == null || value === "") {
+      lines.push(`rm -f ${q}`);
+    } else {
+      const body = `'${value.replace(/'/g, "'\\''")}'`;
+      lines.push(`printf '%s\\n' ${body} > ${q}`);
+    }
+  }
+  return lines.length > 0 ? `${lines.join("\n")}\n` : "";
+}
+
 export async function readRemoteUnitRuntimeStamps(
   sshExec: SshExecFn,
   target: ProfileSshTarget,
@@ -563,8 +577,7 @@ export function planExitSidecarUnitReloads(opts: {
       (inputPaths.some((p) => opts.changedPaths!.has(p)) ||
         (opts.changedPaths!.has(sidecarInstallScriptPathForContext(opts.renderCtx)) &&
           (slot === "hy2" || slot === "hy2b" || slot === "selfsteal")));
-    const driftScopedReload = Boolean(opts.changedPaths && opts.changedPaths.size > 0);
-    const needsReload = touched || (!driftScopedReload && remote !== fingerprint);
+    const needsReload = touched || remote !== fingerprint;
     if (needsReload) {
       targets.push({ unit, fingerprint, stampPath });
     }

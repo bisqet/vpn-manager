@@ -16,8 +16,6 @@ next_unit_arg() {
 
 is_active_unit() {
   local unit="$1"
-  local tsf="/var/lib/vpn-e2e/unit-ts/${unit}"
-  if [ -f "$tsf" ]; then return 0; fi
   case "$unit" in
     test-hy2.service) pgrep -f "hysteria server -c /opt/vpn-manager/test-hy2" >/dev/null ;;
     test-tuic.service) pgrep -f "sing-box run -c /opt/vpn-manager/test-tuic" >/dev/null ;;

@@ -1,21 +1,20 @@
 #!/usr/bin/env bun
 /**
- * Docker e2e: pair-apply sidecar/backbone reload behavior (no restart shims).
- * (a) noop apply leaves every managed unit ActiveEnterTimestamp unchanged.
- * (b) hy2-only drift restarts only the hy2 sidecar unit.
- * (c) rollback after a hy2 apply restarts the hy2 sidecar again.
+ * Docker e2e: sidecar reload behavior for isolated (allocated ports) and legacy pairs.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { openE2eDatabase } from "./e2eDb";
+import { encryptVpnPassword } from "../../apps/server/src/crypto/vpnSecret";
 import { loadEnv } from "../../apps/server/src/env";
+import { generateRelayPairSecrets } from "../../apps/server/src/relay/keys";
 import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
 import {
   buildRelayRenderContext,
   resolveRelayRenderContext,
 } from "../../apps/server/src/relay/relayRenderContext";
 import { buildRelayRollbackScript } from "../../apps/server/src/relay/relayRollback";
-import { decryptRelaySecrets } from "../../apps/server/src/relay/relaySecretsCrypto";
+import { encryptRelaySecrets } from "../../apps/server/src/relay/relaySecretsCrypto";
 import { exitSidecarConfigPath } from "../../apps/server/src/relay/relaySidecarAuth";
 import {
   backboneUnitsForRuntimeReconciliation,
@@ -23,9 +22,13 @@ import {
   managedExitSidecarSlots,
 } from "../../apps/server/src/relay/relayUnitRuntimeApply";
 import type { RelayPairConfig } from "../../apps/server/src/relay/types";
+import { allocatePortsForPair } from "../../apps/server/src/relay/portAllocator";
+import { relayPairConfigSchema } from "../../apps/server/src/relay/types";
 import { usesXrayTieredBackbone } from "../../apps/server/src/relay/xrayTieredBackbone/transport";
 import { decryptSshCredential } from "../../apps/server/src/vpn/sshCredential";
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
+import { E2E_DOCKER_SSH_CREDENTIAL } from "./e2eSsh";
+import { e2eRelayConfig } from "./render-fixtures";
 
 const ROOT = join(import.meta.dir, "../..");
 const ARTIFACT = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
@@ -127,6 +130,188 @@ function managedUnits(
   return { entry, exit: [...exitBackbone, ...sidecars] };
 }
 
+async function loadConn(db: ReturnType<typeof openE2eDatabase>, env: ReturnType<typeof loadEnv>, profileId: number): Promise<SshConn> {
+  const p = db
+    .query<
+      {
+        host: string;
+        ssh_port: number;
+        ssh_user: string;
+        ssh_password_ciphertext: Uint8Array;
+        ssh_password_nonce: Uint8Array;
+      },
+      [number]
+    >("SELECT host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce FROM vpn_profiles WHERE id = ?")
+    .get(profileId)!;
+  return {
+    host: p.host,
+    port: p.ssh_port,
+    user: p.ssh_user,
+    credential: await decryptSshCredential(env.masterKey, p.ssh_password_ciphertext, p.ssh_password_nonce),
+    timeoutMs: 120_000,
+  };
+}
+
+async function runZeroDowntimeSidecarSuite(opts: {
+  label: string;
+  pairId: number;
+  db: ReturnType<typeof openE2eDatabase>;
+  env: ReturnType<typeof loadEnv>;
+  base: ReturnType<typeof buildSshExecUsingSpawn>;
+  entryConn: SshConn;
+  exitConn: SshConn;
+  config: RelayPairConfig;
+  secrets: Awaited<ReturnType<typeof decryptRelaySecrets>>;
+  pairIds: { pairId: number; entryProfileId: number; exitProfileId: number };
+}) {
+  const ctx = opts.config.allocatedPorts
+    ? buildRelayRenderContext({ ...opts.pairIds, config: opts.config })
+    : resolveRelayRenderContext(opts.config, undefined, opts.pairIds);
+  const { entry: entryUnits, exit: exitUnits } = managedUnits(ctx, opts.config, opts.secrets);
+  const hy2Unit = exitSidecarSystemdUnit(ctx, "hy2");
+  const tuicUnit = exitSidecarSystemdUnit(ctx, "tuic");
+  const hy2Path = exitSidecarConfigPath(ctx, "hy2", "yaml");
+
+  const baseline = await readAllUnitTimestamps(opts.base, opts.entryConn, opts.exitConn, entryUnits, exitUnits);
+
+  const noop = await applyRelayPair({
+    db: opts.db,
+    masterKey: opts.env.masterKey,
+    relayPairId: opts.pairId,
+    sshExec: opts.base,
+  });
+  const afterNoop = await readAllUnitTimestamps(opts.base, opts.entryConn, opts.exitConn, entryUnits, exitUnits);
+  assertTimestampsUnchanged(baseline, afterNoop, `${opts.label} noop apply`);
+  if (noop.noop !== true) {
+    console.error(`sidecar-reload-check: ${opts.label} expected noop apply`, noop);
+    process.exit(1);
+  }
+
+  const exitRollbackStamp = opts.db
+    .query<{ stamp: string }, [number]>(
+      `SELECT stamp FROM relay_backups WHERE relay_pair_id = ? AND side = 'exit' ORDER BY rowid DESC LIMIT 1`,
+    )
+    .get(opts.pairId)?.stamp;
+  if (!exitRollbackStamp) {
+    console.error(`sidecar-reload-check: ${opts.label} missing exit rollback stamp`);
+    process.exit(1);
+  }
+
+  await sshExec(
+    opts.base,
+    opts.exitConn,
+    `set -euo pipefail
+printf '\\n# e2e-hy2-drift\\n' >> ${shellQuote(hy2Path)}
+`,
+  );
+
+  const hy2BeforeApply = afterNoop[`exit:${hy2Unit}`];
+  const tuicBeforeApply = afterNoop[`exit:${tuicUnit}`];
+
+  await applyRelayPair({
+    db: opts.db,
+    masterKey: opts.env.masterKey,
+    relayPairId: opts.pairId,
+    sshExec: opts.base,
+  });
+  const hy2AfterApply = await readActiveEnterTimestamp(opts.base, opts.exitConn, hy2Unit);
+  const tuicAfterApply = await readActiveEnterTimestamp(opts.base, opts.exitConn, tuicUnit);
+  if (hy2AfterApply === hy2BeforeApply) {
+    console.error(`sidecar-reload-check: ${opts.label} hy2 unit did not restart after hy2 drift + apply`);
+    process.exit(1);
+  }
+  if (tuicAfterApply !== tuicBeforeApply) {
+    console.error(`sidecar-reload-check: ${opts.label} tuic restarted when only hy2 input changed`);
+    process.exit(1);
+  }
+
+  await new Promise((r) => setTimeout(r, 1100));
+
+  const rollbackScript = buildRelayRollbackScript(exitRollbackStamp, "exit", opts.config, opts.secrets, {
+    renderCtx: opts.config.allocatedPorts ? ctx : undefined,
+    changedPaths: new Set([hy2Path]),
+    dockerE2e: true,
+  });
+  const rb = await sshExec(opts.base, opts.exitConn, rollbackScript);
+  if (rb.code !== 0) {
+    console.error(`sidecar-reload-check: ${opts.label} rollback script failed`, rb.stderr || rb.stdout);
+    process.exit(1);
+  }
+  const hy2AfterRollback = await readActiveEnterTimestamp(opts.base, opts.exitConn, hy2Unit);
+  if (hy2AfterRollback === hy2AfterApply) {
+    console.error(`sidecar-reload-check: ${opts.label} hy2 unit did not restart on rollback`);
+    process.exit(1);
+  }
+}
+
+async function createAndApplyIsolatedPair(
+  db: ReturnType<typeof openE2eDatabase>,
+  env: ReturnType<typeof loadEnv>,
+  base: ReturnType<typeof buildSshExecUsingSpawn>,
+  legacyPairId: number,
+): Promise<{
+  pairId: number;
+  entryProfileId: number;
+  exitProfileId: number;
+  config: RelayPairConfig;
+  secrets: Awaited<ReturnType<typeof decryptRelaySecrets>>;
+}> {
+  const pair1Row = db
+    .query<{ entry_profile_id: number; exit_profile_id: number }, [number]>(
+      "SELECT entry_profile_id, exit_profile_id FROM relay_pairs WHERE id = ?",
+    )
+    .get(legacyPairId);
+  if (!pair1Row) throw new Error("legacy pair missing");
+
+  const enc = await encryptVpnPassword(env.masterKey, E2E_DOCKER_SSH_CREDENTIAL.password);
+  db.run(
+    `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce, operational_status)
+     VALUES ('sidecar-reload-exit', ?, ?, 'root', ?, ?, 'working')`,
+    [E2E_DOCKER_SSH_CREDENTIAL.host, E2E_DOCKER_SSH_CREDENTIAL.port, enc.ciphertext, enc.nonce],
+  );
+  const exitProfileId = db.query<{ id: number }, []>("SELECT last_insert_rowid() AS id").get()!.id;
+
+  const pairSecrets = await generateRelayPairSecrets();
+  const encSecrets = await encryptRelaySecrets(env.masterKey, pairSecrets);
+  db.run(
+    `INSERT INTO relay_pairs (name, entry_profile_id, exit_profile_id, config_json, secrets_ciphertext, secrets_nonce, apply_status)
+     VALUES ('sidecar-reload-isolated', ?, ?, ?, ?, ?, 'draft')`,
+    [pair1Row.entry_profile_id, exitProfileId, JSON.stringify(e2eRelayConfig()), encSecrets.ciphertext, encSecrets.nonce],
+  );
+  const pairId = db.query<{ id: number }, []>("SELECT last_insert_rowid() AS id").get()!.id;
+
+  const allocatedPorts = allocatePortsForPair(db, {
+    pairId,
+    entryProfileId: pair1Row.entry_profile_id,
+    exitProfileId,
+    shareBackbone: false,
+  });
+  const config = relayPairConfigSchema.parse({
+    ...e2eRelayConfig(),
+    shareBackbone: false,
+    allocatedPorts,
+  });
+  db.run(`UPDATE relay_pairs SET config_json = ? WHERE id = ?`, [JSON.stringify(config), pairId]);
+
+  await applyRelayPair({ db, masterKey: env.masterKey, relayPairId: pairId, sshExec: base });
+  db.run(`UPDATE relay_pairs SET apply_status = 'applied' WHERE id = ?`, [pairId]);
+
+  const row = db
+    .query<{ secrets_ciphertext: Uint8Array; secrets_nonce: Uint8Array }, [number]>(
+      "SELECT secrets_ciphertext, secrets_nonce FROM relay_pairs WHERE id = ?",
+    )
+    .get(pairId)!;
+  const secrets = await decryptRelaySecrets(env.masterKey, row.secrets_ciphertext, row.secrets_nonce);
+
+  return {
+    pairId,
+    entryProfileId: pair1Row.entry_profile_id,
+    exitProfileId,
+    config,
+    secrets,
+  };
+}
+
 async function main() {
   loadServerDotenv();
   process.env.RELAY_E2E_LOCAL_XRAY = "1";
@@ -135,12 +320,32 @@ async function main() {
     console.error("sidecar-reload-check: run api-harness first");
     process.exit(1);
   }
-  const { pairId } = JSON.parse(readFileSync(ARTIFACT, "utf8")) as { pairId: number };
+  const { pairId: legacyPairId } = JSON.parse(readFileSync(ARTIFACT, "utf8")) as { pairId: number };
   const env = loadEnv();
   const db = openE2eDatabase(dbPath, env.masterKey);
   const base = buildSshExecUsingSpawn();
 
-  const row = db
+  const isolated = await createAndApplyIsolatedPair(db, env, base, legacyPairId);
+  const isolatedEntryConn = await loadConn(db, env, isolated.entryProfileId);
+  const isolatedExitConn = await loadConn(db, env, isolated.exitProfileId);
+  await runZeroDowntimeSidecarSuite({
+    label: "isolated",
+    pairId: isolated.pairId,
+    db,
+    env,
+    base,
+    entryConn: isolatedEntryConn,
+    exitConn: isolatedExitConn,
+    config: isolated.config,
+    secrets: isolated.secrets,
+    pairIds: {
+      pairId: isolated.pairId,
+      entryProfileId: isolated.entryProfileId,
+      exitProfileId: isolated.exitProfileId,
+    },
+  });
+
+  const legacyRow = db
     .query<
       {
         config_json: string;
@@ -153,108 +358,31 @@ async function main() {
     >(
       "SELECT config_json, entry_profile_id, exit_profile_id, secrets_ciphertext, secrets_nonce FROM relay_pairs WHERE id = ?",
     )
-    .get(pairId);
-  if (!row) process.exit(1);
-
-  const config = JSON.parse(row.config_json) as RelayPairConfig;
-  const secrets = await decryptRelaySecrets(env.masterKey, row.secrets_ciphertext, row.secrets_nonce);
-  const pairIds = {
-    pairId,
-    entryProfileId: row.entry_profile_id,
-    exitProfileId: row.exit_profile_id,
-  };
-  const ctx = resolveRelayRenderContext(config, undefined, pairIds);
-  const pathCtx = config.allocatedPorts ? buildRelayRenderContext({ ...pairIds, config }) : undefined;
-  const { entry: entryUnits, exit: exitUnits } = managedUnits(ctx, config, secrets);
-
-  const loadConn = async (profileId: number): Promise<SshConn> => {
-    const p = db
-      .query<
-        {
-          host: string;
-          ssh_port: number;
-          ssh_user: string;
-          ssh_password_ciphertext: Uint8Array;
-          ssh_password_nonce: Uint8Array;
-        },
-        [number]
-      >("SELECT host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce FROM vpn_profiles WHERE id = ?")
-      .get(profileId)!;
-    return {
-      host: p.host,
-      port: p.ssh_port,
-      user: p.ssh_user,
-      credential: await decryptSshCredential(env.masterKey, p.ssh_password_ciphertext, p.ssh_password_nonce),
-      timeoutMs: 120_000,
-    };
-  };
-  const entryConn = await loadConn(row.entry_profile_id);
-  const exitConn = await loadConn(row.exit_profile_id);
-
-  const hy2Unit = exitSidecarSystemdUnit(ctx, "hy2");
-  const tuicUnit = exitSidecarSystemdUnit(ctx, "tuic");
-  const hy2Path = exitSidecarConfigPath(pathCtx, "hy2", "yaml");
-
-  const baseline = await readAllUnitTimestamps(base, entryConn, exitConn, entryUnits, exitUnits);
-
-  const noop = await applyRelayPair({ db, masterKey: env.masterKey, relayPairId: pairId, sshExec: base });
-  const afterNoop = await readAllUnitTimestamps(base, entryConn, exitConn, entryUnits, exitUnits);
-  assertTimestampsUnchanged(baseline, afterNoop, "noop apply");
-  if (noop.noop !== true) {
-    console.error("sidecar-reload-check: expected noop apply", noop);
-    process.exit(1);
-  }
-
-  const exitRollbackStamp = db
-    .query<{ stamp: string }, [number]>(
-      `SELECT stamp FROM relay_backups WHERE relay_pair_id = ? AND side = 'exit' ORDER BY rowid DESC LIMIT 1`,
-    )
-    .get(pairId)?.stamp;
-  if (!exitRollbackStamp) {
-    console.error("sidecar-reload-check: missing exit rollback stamp");
-    process.exit(1);
-  }
-
-  await sshExec(
-    base,
-    exitConn,
-    `set -euo pipefail
-printf '\\n# e2e-hy2-drift\\n' >> ${shellQuote(hy2Path)}
-`,
+    .get(legacyPairId)!;
+  const legacyConfig = JSON.parse(legacyRow.config_json) as RelayPairConfig;
+  const legacySecrets = await decryptRelaySecrets(
+    env.masterKey,
+    legacyRow.secrets_ciphertext,
+    legacyRow.secrets_nonce,
   );
-
-  const hy2BeforeApply = afterNoop[`exit:${hy2Unit}`];
-  const tuicBeforeApply = afterNoop[`exit:${tuicUnit}`];
-
-  await applyRelayPair({ db, masterKey: env.masterKey, relayPairId: pairId, sshExec: base });
-  const hy2AfterApply = await readActiveEnterTimestamp(base, exitConn, hy2Unit);
-  const tuicAfterApply = await readActiveEnterTimestamp(base, exitConn, tuicUnit);
-  if (hy2AfterApply === hy2BeforeApply) {
-    console.error("sidecar-reload-check: hy2 unit did not restart after hy2 drift + apply");
-    process.exit(1);
-  }
-  if (tuicAfterApply !== tuicBeforeApply) {
-    console.error("sidecar-reload-check: tuic restarted when only hy2 input changed");
-    process.exit(1);
-  }
-
-  await new Promise((r) => setTimeout(r, 1100));
-
-  const rollbackScript = buildRelayRollbackScript(exitRollbackStamp, "exit", config, secrets, {
-    renderCtx: config.allocatedPorts ? ctx : undefined,
-    dockerE2e: true,
-    changedPaths: new Set([hy2Path]),
+  const legacyEntryConn = await loadConn(db, env, legacyRow.entry_profile_id);
+  const legacyExitConn = await loadConn(db, env, legacyRow.exit_profile_id);
+  await runZeroDowntimeSidecarSuite({
+    label: "legacy",
+    pairId: legacyPairId,
+    db,
+    env,
+    base,
+    entryConn: legacyEntryConn,
+    exitConn: legacyExitConn,
+    config: legacyConfig,
+    secrets: legacySecrets,
+    pairIds: {
+      pairId: legacyPairId,
+      entryProfileId: legacyRow.entry_profile_id,
+      exitProfileId: legacyRow.exit_profile_id,
+    },
   });
-  const rb = await sshExec(base, exitConn, rollbackScript);
-  if (rb.code !== 0) {
-    console.error("sidecar-reload-check: rollback script failed", rb.stderr || rb.stdout);
-    process.exit(1);
-  }
-  const hy2AfterRollback = await readActiveEnterTimestamp(base, exitConn, hy2Unit);
-  if (hy2AfterRollback === hy2AfterApply) {
-    console.error("sidecar-reload-check: hy2 unit did not restart on rollback");
-    process.exit(1);
-  }
 
   db.close();
   console.log("sidecar-reload-check OK");

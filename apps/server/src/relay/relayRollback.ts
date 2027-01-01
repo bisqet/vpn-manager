@@ -106,10 +106,7 @@ export function buildRelayRollbackScript(
     side === "exit" && exitSidecarRollbackUnits.length > 0
       ? renderClearUnitRuntimeStampShell(exitSidecarRollbackUnits, renderCtx)
       : "";
-  const restartUnits =
-    dockerE2e && side === "exit" && exitSidecarRollbackUnits.length > 0
-      ? exitSidecarRollbackUnits
-      : restarted;
+  const restartUnits = restarted;
   const units =
     dockerE2e && side === "entry"
       ? `# docker e2e: restore files only (stack left to proof harness)\n`

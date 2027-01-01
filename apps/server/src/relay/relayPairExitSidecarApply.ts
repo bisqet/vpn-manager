@@ -278,16 +278,6 @@ export async function applyPairExitSidecarReload(opts: {
   const allUnits = allSidecarUnitNames(opts.renderCtx, includeVision, includeExitXray);
 
   const pathKeys = Object.keys(material);
-  const unitReloadPlans = await planExitSidecarUnitReloadsFromRemote({
-    sshExec: opts.sshExec,
-    exitTarget: opts.exitTarget,
-    renderCtx: opts.renderCtx,
-    config: opts.config,
-    secrets: opts.secrets,
-    pathKeys,
-    changedPaths: opts.changedPaths,
-  });
-
   const localDigestByPath = Object.fromEntries(
     uploadFiles.map((f) => [f.remotePath, sha256Hex(f.content)]),
   );
@@ -300,6 +290,20 @@ export async function applyPairExitSidecarReload(opts: {
     const localSha = localDigestByPath[f.remotePath]!;
     const remoteSha = remoteConfigDigestByPath[f.remotePath] ?? null;
     return remoteSha !== localSha;
+  });
+
+  if (filesToUpload.length > 0) {
+    await sftpUpload(opts.exitConn, filesToUpload, opts.sshExec, { parallelVerify: true });
+  }
+
+  const unitReloadPlans = await planExitSidecarUnitReloadsFromRemote({
+    sshExec: opts.sshExec,
+    exitTarget: opts.exitTarget,
+    renderCtx: opts.renderCtx,
+    config: opts.config,
+    secrets: opts.secrets,
+    pathKeys,
+    changedPaths: opts.changedPaths,
   });
 
   const unitPlanByUnit = new Map(unitReloadPlans.map((p) => [p.unit, p]));
@@ -329,10 +333,6 @@ export async function applyPairExitSidecarReload(opts: {
         : listenChecksForSidecarConfig(configPath, rendered[configPath] ?? ""),
     };
   });
-
-  if (filesToUpload.length > 0) {
-    await sftpUpload(opts.exitConn, filesToUpload, opts.sshExec, { parallelVerify: true });
-  }
 
   const reloadScriptContent = renderSequentialSidecarReloadScript(withListen);
   await sftpUpload(
