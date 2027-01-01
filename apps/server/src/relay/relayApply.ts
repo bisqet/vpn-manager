@@ -55,6 +55,7 @@ import {
   managedExitSidecarSlots,
   planExitSidecarUnitReloadsFromRemote,
   readRemoteUnitRuntimeStamps,
+  renderEnsureUnitFilesOnHostShell,
   renderRestoreUnitRuntimeStampShell,
   unitRuntimeStampPath,
   writeAdoptedUnitRuntimeStampsOnHost,
@@ -725,6 +726,22 @@ async function applyRelayPairInner(
   let backboneReconcile = false;
   const unitRuntimeDecisions: UnitRuntimeStampDecision[] = [];
   if (renderCtx) {
+    if (dockerE2e) {
+      const entryUnitShell = renderEnsureUnitFilesOnHostShell(entryDesired);
+      if (entryUnitShell) {
+        await execSshWithMgmtTunnelFallback(opts.sshExec, entryTarget, {
+          remoteScript: entryUnitShell,
+          timeoutMs: 120_000,
+        });
+      }
+      const exitUnitShell = renderEnsureUnitFilesOnHostShell(exitDesired);
+      if (exitUnitShell) {
+        await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
+          remoteScript: exitUnitShell,
+          timeoutMs: 120_000,
+        });
+      }
+    }
     const sidecarPlan = await planExitSidecarUnitReloadsFromRemote({
       sshExec: opts.sshExec,
       exitTarget,

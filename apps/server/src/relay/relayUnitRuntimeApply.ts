@@ -30,18 +30,15 @@ export function runtimePathsPresentOnHost(
   return paths.filter((p) => digestByPath[p] != null);
 }
 
-/** Bootstrap adoption needs deploy evidence on disk (unit file and/or sidecar config paths). */
+/** Bootstrap adoption requires the managed unit file to exist on the host. */
 export function canBootstrapUnitRuntimeStamp(
   paths: readonly string[],
   digestByPath: Record<string, string | null>,
 ): boolean {
-  const present = runtimePathsPresentOnHost(paths, digestByPath);
-  if (present.length === 0) return false;
   const unitFile = paths.find(
     (p) => p.startsWith(`${SYSTEMD_DIR}/`) && (p.endsWith(".service") || p.endsWith(".timer")),
   );
-  if (unitFile != null && digestByPath[unitFile] != null) return true;
-  return present.some((p) => !p.startsWith(`${SYSTEMD_DIR}/`));
+  return unitFile != null && digestByPath[unitFile] != null;
 }
 
 /** de-144 / Pair-1 CDN: never restart via relay apply phase orchestration. */
@@ -425,7 +422,7 @@ else
   start_raw=$(systemctl show -p ActiveEnterTimestamp --value "$unit" 2>/dev/null || true)
   start_epoch=$(date -d "$start_raw" +%s 2>/dev/null || echo 0)
   if [ "$start_epoch" = "0" ]; then
-    printf '%s\\tadopt\\tactive-no-start-ts\\n' "$unit"
+    printf '%s\\trestart\\tactive-no-start-ts\\n' "$unit"
   else
     newer=0
     for f in ${pathQs}; do
@@ -472,6 +469,24 @@ export async function readRemoteUnitRuntimeBootstrapDecisions(
     out[unit] = { action, reason: reason ?? "" };
   }
   return out;
+}
+
+/** Write systemd unit files on the host (docker e2e harness — matches prod paths before stamp bootstrap). */
+export function renderEnsureUnitFilesOnHostShell(files: Record<string, string>): string {
+  const writes: string[] = [];
+  for (const [path, content] of Object.entries(files)) {
+    if (!path.startsWith(`${SYSTEMD_DIR}/`) || !path.endsWith(".service")) continue;
+    const dir = path.replace(/\/[^/]+$/, "");
+    const b64 = Buffer.from(content, "utf8").toString("base64");
+    writes.push(
+      `mkdir -p ${shellQuotePath(dir)}
+printf '%s' ${shellQuotePath(b64)} | base64 -d > ${shellQuotePath(path)}`,
+    );
+  }
+  if (writes.length === 0) return "";
+  return `set -euo pipefail
+${writes.join("\n")}
+`;
 }
 
 export function renderRuntimeStampWriteShellForUnits(

@@ -184,30 +184,137 @@ describe("relayUnitRuntimeApply", () => {
     expect(shell).not.toContain("b.service");
   });
 
-  test("canBootstrapUnitRuntimeStamp allows adopt when optional inputs are absent", () => {
-    const { ctx, config } = isolatedCtx();
-    const layout = backboneLayout(ctx);
-    const paths = runtimeInputPathsForRelayBackboneUnit(
-      "entry",
-      layout.backboneWatchdogUnit,
-      ctx,
-      [],
-      config,
-    );
-    const unitFile = `/etc/systemd/system/${layout.backboneWatchdogUnit}`;
-    const digestByPath: Record<string, string | null> = { [unitFile]: sha256Hex("unit") };
-    expect(canBootstrapUnitRuntimeStamp(paths, digestByPath)).toBe(true);
-  });
-
-  test("canBootstrapUnitRuntimeStamp allows docker e2e sidecar without unit file on disk", async () => {
+  test("canBootstrapUnitRuntimeStamp requires unit file on host (config alone is insufficient)", async () => {
     const { ctx, config } = isolatedCtx();
     const secrets = await generateRelayPairSecrets();
     const hy2Cfg = exitSidecarConfigPath(ctx, "hy2", "yaml");
     const paths = runtimeInputPathsForExitSidecarUnit("hy2", ctx, config, secrets, [hy2Cfg]);
+    expect(canBootstrapUnitRuntimeStamp(paths, { [hy2Cfg]: sha256Hex("hy2") })).toBe(false);
+    const unitFile = `/etc/systemd/system/${ctx.exit.systemd.sidecarHy2}`;
+    expect(
+      canBootstrapUnitRuntimeStamp(paths, {
+        [hy2Cfg]: sha256Hex("hy2"),
+        [unitFile]: sha256Hex("unit"),
+      }),
+    ).toBe(true);
+  });
+
+  test("sidecar stamp bootstrap: config without unit file restarts not adopts", async () => {
+    const { ctx, config } = isolatedCtx();
+    const secrets = await generateRelayPairSecrets();
+    const hy2Cfg = exitSidecarConfigPath(ctx, "hy2", "yaml");
+    const unit = ctx.exit.systemd.sidecarHy2;
+    const pathKeys = [hy2Cfg];
+    const digestByPath: Record<string, string | null> = { [hy2Cfg]: sha256Hex("cfg-bytes") };
+    const plans = planExitSidecarUnitReloads({
+      renderCtx: ctx,
+      config,
+      secrets,
+      digestByPath,
+      remoteStampByPath: {},
+      pathKeys,
+      bootstrapByUnit: { [unit]: { action: "adopt", reason: "ok" } },
+    });
+    expect(plans.adopt).toHaveLength(0);
+    expect(plans.restart.map((p) => p.unit)).toContain(unit);
+  });
+
+  test("sidecar stamp bootstrap: unparseable ActiveEnterTimestamp restarts", async () => {
+    const { ctx, config } = isolatedCtx();
+    const secrets = await generateRelayPairSecrets();
+    const hy2Cfg = exitSidecarConfigPath(ctx, "hy2", "yaml");
+    const unit = ctx.exit.systemd.sidecarHy2;
+    const unitFile = `/etc/systemd/system/${unit}`;
+    const pathKeys = [hy2Cfg, unitFile];
     const digestByPath: Record<string, string | null> = {
-      [hy2Cfg]: sha256Hex("hy2"),
+      [hy2Cfg]: sha256Hex("cfg"),
+      [unitFile]: sha256Hex("unit"),
     };
-    expect(canBootstrapUnitRuntimeStamp(paths, digestByPath)).toBe(true);
+    const plans = planExitSidecarUnitReloads({
+      renderCtx: ctx,
+      config,
+      secrets,
+      digestByPath,
+      remoteStampByPath: {},
+      pathKeys,
+      bootstrapByUnit: { [unit]: { action: "restart", reason: "active-no-start-ts" } },
+    });
+    expect(plans.adopt).toHaveLength(0);
+    expect(plans.restart.map((p) => p.unit)).toContain(unit);
+  });
+
+  test("sidecar stamp bootstrap: input newer than ActiveEnterTimestamp restarts", async () => {
+    const { ctx, config } = isolatedCtx();
+    const secrets = await generateRelayPairSecrets();
+    const hy2Cfg = exitSidecarConfigPath(ctx, "hy2", "yaml");
+    const unit = ctx.exit.systemd.sidecarHy2;
+    const unitFile = `/etc/systemd/system/${unit}`;
+    const pathKeys = [hy2Cfg, unitFile];
+    const digestByPath: Record<string, string | null> = {
+      [hy2Cfg]: sha256Hex("cfg"),
+      [unitFile]: sha256Hex("unit"),
+    };
+    const plans = planExitSidecarUnitReloads({
+      renderCtx: ctx,
+      config,
+      secrets,
+      digestByPath,
+      remoteStampByPath: {},
+      pathKeys,
+      bootstrapByUnit: { [unit]: { action: "restart", reason: "input-newer" } },
+    });
+    expect(plans.adopt).toHaveLength(0);
+    expect(plans.restart.map((p) => p.unit)).toContain(unit);
+  });
+
+  test("sidecar stamp bootstrap: adopt then matching stamp yields no restarts", async () => {
+    const { ctx, config } = isolatedCtx();
+    const secrets = await generateRelayPairSecrets();
+    const material: Record<string, string> = {};
+    const remoteStampByPath: Record<string, string | null> = {};
+    const bootstrapByUnit: Record<string, { action: "adopt" | "restart"; reason: string }> = {};
+    const slots = managedExitSidecarSlots(config, secrets);
+    const pathKeys: string[] = [];
+    for (const slot of slots) {
+      const unit = exitSidecarSystemdUnit(ctx, slot);
+      const ext = slot === "hy2" || slot === "hy2b" ? "yaml" : "json";
+      const cfg = exitSidecarConfigPath(ctx, slot, ext);
+      material[cfg] = `${slot}-cfg`;
+      material[`/etc/systemd/system/${unit}`] = `[Service]\n#${slot}\n`;
+      pathKeys.push(cfg, `/etc/systemd/system/${unit}`);
+      bootstrapByUnit[unit] = { action: "adopt", reason: "ok" };
+    }
+    const digestByPath = digestMapForMaterial(
+      [...new Set(slots.flatMap((slot) => runtimeInputPathsForExitSidecarUnit(slot, ctx, config, secrets, pathKeys)))],
+      material,
+    );
+    const first = planExitSidecarUnitReloads({
+      renderCtx: ctx,
+      config,
+      secrets,
+      digestByPath,
+      remoteStampByPath: {},
+      pathKeys,
+      bootstrapByUnit,
+    });
+    expect(first.restart).toHaveLength(0);
+    expect(first.adopt.length).toBe(slots.length);
+    for (const slot of slots) {
+      const unit = exitSidecarSystemdUnit(ctx, slot);
+      const inputPaths = runtimeInputPathsForExitSidecarUnit(slot, ctx, config, secrets, pathKeys);
+      const fingerprint = computeUnitRuntimeFingerprintFromDigests(inputPaths, (p) => digestByPath[p] ?? null);
+      remoteStampByPath[unitRuntimeStampPath(ctx, unit)] = fingerprint;
+    }
+    const second = planExitSidecarUnitReloads({
+      renderCtx: ctx,
+      config,
+      secrets,
+      digestByPath,
+      remoteStampByPath,
+      pathKeys,
+    });
+    expect(second.restart).toHaveLength(0);
+    expect(second.adopt).toHaveLength(0);
   });
 
   test("protected CDN units are excluded from managed runtime stamp filtering", () => {

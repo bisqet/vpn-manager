@@ -21,6 +21,76 @@ record_unit_active_ts() {
   date -Iseconds > "/var/lib/vpn-e2e/unit-ts/${unit}"
 }
 
+# Match prod: sidecar stamp bootstrap fingerprints include unit files under /etc/systemd/system.
+ensure_isolated_sidecar_unit_files() {
+  mkdir -p /etc/systemd/system
+  shopt -s nullglob
+  for hy2_cfg in /opt/vpn-manager/sidecars/*/hy2/config.yaml; do
+    pair_ns=$(basename "$(dirname "$(dirname "$hy2_cfg")")")
+    unit="test-hy2-${pair_ns}.service"
+    f="/etc/systemd/system/${unit}"
+    [ -f "$f" ] || cat >"$f" <<UNIT_EOF
+[Unit]
+Description=vpn-manager e2e Hysteria2 ${pair_ns}
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/hysteria server -c ${hy2_cfg}
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+UNIT_EOF
+  done
+  for cfg in /opt/vpn-manager/sidecars/*/hy2-b/config.yaml; do
+    pair_ns=$(basename "$(dirname "$(dirname "$cfg")")")
+    unit="test-hy2-b-${pair_ns}.service"
+    f="/etc/systemd/system/${unit}"
+    [ -f "$f" ] || cat >"$f" <<UNIT_EOF
+[Unit]
+Description=vpn-manager e2e Hysteria2-B ${pair_ns}
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/hysteria server -c ${cfg}
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+UNIT_EOF
+  done
+  for tuic_cfg in /opt/vpn-manager/sidecars/*/tuic/config.json; do
+    pair_ns=$(basename "$(dirname "$(dirname "$tuic_cfg")")")
+    unit="test-tuic-${pair_ns}.service"
+    f="/etc/systemd/system/${unit}"
+    [ -f "$f" ] || cat >"$f" <<UNIT_EOF
+[Unit]
+Description=vpn-manager e2e TUIC ${pair_ns}
+[Service]
+Type=simple
+ExecStart=/usr/bin/sing-box run -c ${tuic_cfg}
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+UNIT_EOF
+  done
+  for legacy_unit_cfg in \
+    "/opt/vpn-manager/test-hy2/config.yaml#test-hy2.service#/usr/local/bin/hysteria server -c /opt/vpn-manager/test-hy2/config.yaml" \
+    "/opt/vpn-manager/test-hy2-b/config.yaml#test-hy2-b.service#/usr/local/bin/hysteria server -c /opt/vpn-manager/test-hy2-b/config.yaml" \
+    "/opt/vpn-manager/test-tuic/config.json#test-tuic.service#/usr/bin/sing-box run -c /opt/vpn-manager/test-tuic/config.json"; do
+    IFS='#' read -r cfg unit exec_line <<<"$legacy_unit_cfg"
+    [ -f "$cfg" ] || continue
+    f="/etc/systemd/system/${unit}"
+    [ -f "$f" ] || cat >"$f" <<UNIT_EOF
+[Unit]
+Description=vpn-manager e2e legacy ${unit}
+[Service]
+Type=simple
+ExecStart=${exec_line}
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+UNIT_EOF
+  done
+  shopt -u nullglob
+}
+
 if [ "$ROLE" = entry ]; then
   pkill -x rathole 2>/dev/null || true
   kill_ "sing-box run -c ${RELAY_ETC}/fast.json"
@@ -64,7 +134,8 @@ if [ "$ROLE" = entry ]; then
   exit 0
 fi
 
-if [ "$ROLE" = exit ]; then
+if [ "$ROLE" = "exit" ]; then
+  ensure_isolated_sidecar_unit_files
   kill_ "rathole -c ${RELAY_ETC}/rathole-client.toml"
   kill_ "sing-box run -c ${RELAY_ETC}/fast.json"
   kill_ "hysteria server"
@@ -126,7 +197,8 @@ if [ "$ROLE" = exit ]; then
   isolated_hy2=0
   shopt -s nullglob
   for hy2_cfg in /opt/vpn-manager/sidecars/*/hy2/config.yaml; do
-  isolated_hy2=1
+    isolated_hy2=1
+    pair_ns=$(basename "$(dirname "$(dirname "$hy2_cfg")")")
     hy2_dir="${hy2_cfg%/config.yaml}"
     if [ ! -f "${hy2_dir}/tls.crt" ]; then
       openssl req -x509 -nodes -newkey rsa:2048 \
@@ -139,6 +211,7 @@ if [ "$ROLE" = exit ]; then
     fi
     hysteria server -c "${hy2_cfg}" >>/tmp/hy2.log 2>&1 &
     echo "started isolated hy2 ${hy2_cfg} pid=$!"
+    record_unit_active_ts "test-hy2-${pair_ns}.service"
   done
   shopt -u nullglob
   if [ "${isolated_hy2}" = 0 ]; then
