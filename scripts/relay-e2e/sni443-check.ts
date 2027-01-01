@@ -8,7 +8,10 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderStreamFrontConf } from "../../apps/server/src/relay/sni443/renderStreamFront";
 import { renderSni443HostApplyScript } from "../../apps/server/src/relay/sni443/sni443Apply";
-import { SNI443_DEFAULT_HTTPS_BACKEND_PORT } from "../../apps/server/src/relay/sni443/constants";
+import {
+  SNI443_DEFAULT_HTTPS_BACKEND_PORT,
+  SNI443_HTTPS_PROXY_HOP_PORT,
+} from "../../apps/server/src/relay/sni443/constants";
 
 const ROOT = join(import.meta.dir, "../..");
 
@@ -122,7 +125,7 @@ sleep 0.2
     disableFront: false,
     websiteSnisForVerify: [SITE_SNI, SUBS_SNI],
     allocatedSnisForVerify: [...ROUTE_SNIS],
-    localBackendPortsForVerify: [SNI443_DEFAULT_HTTPS_BACKEND_PORT],
+    localBackendPortsForVerify: [SNI443_HTTPS_PROXY_HOP_PORT],
     stamp,
   });
 
@@ -181,7 +184,7 @@ done
   const rollbackOk = dockerExec(`set -euo pipefail
 diff -q /tmp/sni443-post-enable.sha <(sha256sum /etc/nginx/conf.d/vpn-manager-subs.conf /etc/nginx/conf.d/vpn-manager-sni443-e2e-site.conf)
 test -f /etc/nginx/vpn-manager-sni443/stream.conf
-ss -ltnp 2>/dev/null | grep -E '(:|\\])443\\b' | grep -qi nginx
+ss -ltnp 2>/dev/null | grep -E ':443[[:space:]]' | grep -qi nginx
 `);
   if (rollbackOk.code !== 0) {
     console.error("sni443-check: rollback after failed verify incomplete", rollbackOk.stderr || rollbackOk.stdout);

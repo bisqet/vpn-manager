@@ -9,7 +9,7 @@ import { decryptSshCredential } from "../../vpn/sshCredential";
 import { buildRelayRenderContext } from "../relayRenderContext";
 import { relayPairConfigSchema } from "../types";
 import type { RelayPairConfig } from "../types";
-import { SNI443_DEFAULT_HTTPS_BACKEND_PORT } from "./constants";
+import { SNI443_DEFAULT_HTTPS_BACKEND_PORT, SNI443_HTTPS_PROXY_HOP_PORT } from "./constants";
 import {
   countEnabledSni443PairsOnEntry,
   getHostSni443Front,
@@ -256,7 +256,7 @@ export async function reconcileEntryHostSni443Front(opts: {
         })
       : "";
 
-    const localBackendPortsForVerify = shouldEnable ? [backendPort] : [];
+    const localBackendPortsForVerify = shouldEnable ? [SNI443_HTTPS_PROXY_HOP_PORT] : [];
 
     const script = renderSni443HostApplyScript({
       streamConf,
