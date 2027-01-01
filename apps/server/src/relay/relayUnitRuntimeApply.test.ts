@@ -181,7 +181,7 @@ describe("relayUnitRuntimeApply", () => {
       "/etc/systemd/system/test-hy2-p2.service": "[Unit]\nDescription=x\n",
     });
     expect(shell).toContain("cmp -s");
-    expect(shell).not.toContain("> '/etc/systemd/system/test-hy2-p2.service'");
+    expect(shell).toContain("if [ ! -f ");
   });
 
   test("renderRuntimeStampWriteShellForUnits writes stamps for restarted units", () => {
