@@ -83,13 +83,26 @@ async function main() {
     );
   }
 
+  const tlsName = pairConfig.exitAddresses.tlsName?.trim() || "relay.test";
+  pairConfig = relayPairConfigSchema.parse({
+    ...pairConfig,
+    backboneTls: {
+      domain: tlsName,
+      available: true,
+      checkedAt: new Date().toISOString(),
+    },
+  });
+  db.query("UPDATE relay_pairs SET config_json = ? WHERE id = ?").run(
+    JSON.stringify(pairConfig),
+    state.pairId,
+  );
+
   console.log(`enable-harness-early-terminate: priming tiered relay apply (exit_only) pair ${state.pairId}`);
   await applyRelayPair({
     db,
     masterKey: env.masterKey,
     relayPairId: state.pairId,
     sshExec,
-    force: true,
   });
 
   console.log(`enable-harness-early-terminate: profile ${entryHopRp.id} on pair ${state.pairId}`);

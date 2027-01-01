@@ -402,6 +402,7 @@ async function applyRelayPairInner(
   if (
     renderCtxEarly &&
     isTieredIsolatedPair(config) &&
+    !dockerE2e &&
     !shouldSkipIsolatedBackboneTlsProvision({
       config,
       force: opts.force,
