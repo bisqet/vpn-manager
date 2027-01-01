@@ -92,7 +92,7 @@ describe("renderStreamFront", () => {
     const websites = websiteSnisExcludingRoutes([tlsSite, "sub.example.test"], routes);
     expect(websites).toEqual(["sub.example.test"]);
     const conf = renderStreamFrontConf({ websiteSnis: [tlsSite, "sub.example.test"], routes });
-    expect(conf.match(new RegExp(`^\\s+${tlsSite.replace(/\./g, "\\.")}\\s+https_local`, "m"))).toBeNull();
+    expect(conf.match(new RegExp(`^\\s+${tlsSite.replace(/\./g, "\\.")}\\s+https_proxy_hop`, "m"))).toBeNull();
     expect(conf).toContain(`${tlsSite}                 p1_selfsteal`);
   });
 
@@ -153,8 +153,10 @@ describe("renderStreamFront", () => {
         },
       ],
     });
-    expect(conf).toContain("default                         https_local");
+    expect(conf).toContain("default                         https_proxy_hop");
     expect(conf).toContain("upstream https_local");
+    expect(conf).toContain("upstream https_proxy_hop");
+    expect(conf).toContain("listen 127.0.0.1:19043");
     expect(conf).toContain("proxy_protocol on");
     expect(conf).toContain("proxy_timeout 1h");
     expect(conf).toContain("server 127.0.0.1:39592");

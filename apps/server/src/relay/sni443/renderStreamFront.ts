@@ -2,6 +2,7 @@ import type { RelayRenderContext } from "../relayRenderContext";
 import type { RelayPairConfig } from "../types";
 import {
   SNI443_DEFAULT_HTTPS_BACKEND_PORT,
+  SNI443_HTTPS_PROXY_HOP_PORT,
   SNI443_LOG_PATH,
   type Sni443TcpProtocol,
 } from "./constants";
@@ -99,23 +100,19 @@ export function renderStreamFrontConf(input: RenderStreamFrontInput): string {
   validateStreamFrontMapKeys({ ...input, websiteSnis });
   const backendPort = input.httpsBackendPort ?? SNI443_DEFAULT_HTTPS_BACKEND_PORT;
   const websiteLines = websiteSnis
-    .map((sni) => `        ${sni}                 https_local;`)
+    .map((sni) => `        ${sni}                 https_proxy_hop;`)
     .join("\n");
 
   const mapLines = input.routes
     .map((r) => `        ${r.sni}                 ${r.upstreamName};`)
     .join("\n");
 
+  const hopPort = SNI443_HTTPS_PROXY_HOP_PORT;
   const upstreamBlocks = [
-    `    upstream https_local {
-        server 127.0.0.1:${backendPort};
-        proxy_protocol on;
-    }`,
+    `    upstream https_local { server 127.0.0.1:${backendPort}; }`,
+    `    upstream https_proxy_hop { server 127.0.0.1:${hopPort}; }`,
     ...input.routes.map(
-      (r) => `    upstream ${r.upstreamName} {
-        server 127.0.0.1:${r.entryPort};
-        proxy_protocol off;
-    }`,
+      (r) => `    upstream ${r.upstreamName} { server 127.0.0.1:${r.entryPort}; }`,
     ),
   ].join("\n");
 
@@ -129,10 +126,18 @@ stream {
         hostnames;
 ${websiteLines}
 ${mapLines}
-        default                         https_local;
+        default                         https_proxy_hop;
     }
 
 ${upstreamBlocks}
+
+    server {
+        listen 127.0.0.1:${hopPort};
+        proxy_pass https_local;
+        proxy_protocol on;
+        proxy_connect_timeout 5s;
+        proxy_timeout 1h;
+    }
 
     server {
         listen 443;
@@ -142,6 +147,7 @@ ${upstreamBlocks}
         proxy_connect_timeout 5s;
         proxy_timeout 1h;
         proxy_socket_keepalive on;
+        proxy_protocol off;
     }
 }
 `;

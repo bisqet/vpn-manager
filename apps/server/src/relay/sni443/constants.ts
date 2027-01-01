@@ -4,6 +4,8 @@ export const SNI443_HTTPS_MANIFEST = `${SNI443_STREAM_DIR}/https-move.manifest`;
 export const SNI443_HTTPS_REALIP_MANIFEST = `${SNI443_STREAM_DIR}/https-realip.manifest`;
 export const SNI443_NGINX_INCLUDE_MARKER = "vpn-manager-sni443/stream.conf";
 export const SNI443_DEFAULT_HTTPS_BACKEND_PORT = 10_443;
+/** Loopback port for a stream hop that adds PROXY protocol toward {@link SNI443_DEFAULT_HTTPS_BACKEND_PORT}. */
+export const SNI443_HTTPS_PROXY_HOP_PORT = 19_043;
 export const SNI443_LOG_PATH = "/var/log/nginx/vpn-manager-sni443.log";
 
 /** Curated pool domains (generic CDNs); overridable via app_settings key `sni443.pool`. */
