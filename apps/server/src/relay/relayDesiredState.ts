@@ -135,7 +135,7 @@ export async function buildRelayRenderedDesiredFiles(opts: {
     for (const p of Object.keys(exitDesired)) {
       if (p.startsWith("/root/vpn-subs/users/")) delete exitDesired[p];
     }
-  } else if (!skipExitSubsPipeline && !dockerE2e) {
+  } else if (!skipExitSubsPipeline) {
     const exitDeploy = await buildProvisionSubscriberExitFiles({
       db: opts.db,
       relayPairId: opts.relayPairId,
