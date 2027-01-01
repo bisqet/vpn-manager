@@ -68,8 +68,17 @@ if [ "$ROLE" = exit ]; then
   kill_ "sing-box run -c ${RELAY_ETC}/fast.json"
   kill_ "hysteria server"
   kill_ "sing-box run -c /opt/vpn-manager/test-tuic"
+  kill_ "xray run -c /usr/local/etc/xray/e2e-config.json"
   pkill -x xray 2>/dev/null || true
-  sleep 1
+  for _ in $(seq 1 40); do
+    pgrep -x xray >/dev/null || break
+    sleep 0.25
+  done
+  for _ in $(seq 1 40); do
+    ss -tlnp 2>/dev/null | grep -qE ':42801\s' || break
+    pkill -x xray 2>/dev/null || true
+    sleep 0.25
+  done
   kill_ "exit-bundle-http.py"
   cur=v6
   if [ -f /docker/e2e-mode ]; then cur=v4; fi
@@ -161,6 +170,15 @@ if [ "$ROLE" = exit ]; then
   fi
   if [ -f /usr/local/etc/xray/e2e-config.json ]; then
     start_bg xray xray run -c /usr/local/etc/xray/e2e-config.json
+    for _ in $(seq 1 45); do
+      pgrep -x xray >/dev/null && ss -tlnp 2>/dev/null | grep -qE ':42801\s' && break
+      sleep 1
+    done
+    if ! pgrep -x xray >/dev/null; then
+      echo "xray failed to stay running after activate; recent log:" >&2
+      journalctl -u xray --no-pager -n 20 2>/dev/null || true
+      exit 1
+    fi
   fi
   chmod +x /usr/local/lib/vpn-subs/exit-bundle-http.py 2>/dev/null || true
   VPN_SUBS_HTTP_BIND=0.0.0.0 start_bg subs-bundle python3 /usr/local/lib/vpn-subs/exit-bundle-http.py
