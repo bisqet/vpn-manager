@@ -161,6 +161,7 @@ async function main() {
   });
   db.close();
 
+  await dockerExec("/docker/e2e-relay-activate.sh exit");
   await restartHy2ForPair(state.pairId);
   const tokenPresent = await dockerExec(
     `grep -qF '${addToken}' /opt/vpn-manager/test-hy2/config.yaml || grep -qF '${addToken}' /opt/vpn-manager/sidecars/${pairNamespace(state.pairId)}/hy2/config.yaml`,
