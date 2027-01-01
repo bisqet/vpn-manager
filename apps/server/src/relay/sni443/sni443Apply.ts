@@ -389,6 +389,7 @@ rm -f ${logrotateConf}
 
   const migrateBlock = !input.disableFront
     ? `
+SNI443_HTTPS_MIGRATED=0
 if python3 - ${input.httpsBackendPort} needs_migrate ${manifest} ${realipManifest} ${shaManifest} <<'VPN_MANAGER_SNI443_HTTPS_PY'
 ${HTTPS_MIGRATE_RESTORE_PY}
 VPN_MANAGER_SNI443_HTTPS_PY
@@ -396,6 +397,7 @@ then
   python3 - ${input.httpsBackendPort} migrate ${manifest} ${realipManifest} ${shaManifest} <<'VPN_MANAGER_SNI443_HTTPS_PY'
 ${HTTPS_MIGRATE_RESTORE_PY}
 VPN_MANAGER_SNI443_HTTPS_PY
+  SNI443_HTTPS_MIGRATED=1
 fi
 _rem_pub_443=$(grep -rE 'listen[[:space:]]+(\[::\]:)?443[[:space:]]+ssl' /etc/nginx/conf.d /etc/nginx/sites-enabled 2>/dev/null | grep -vE '127\\.0\\.0\\.1:|\\[::1\\]:' || true)
 if [ -n "$_rem_pub_443" ]; then
@@ -482,8 +484,15 @@ _sni443_nginx_restart() {
   nginx -s stop 2>/dev/null || true
   kill "$(cat /run/nginx.pid 2>/dev/null)" 2>/dev/null || true
   sleep 1
-  nginx
+  nginx 2>/tmp/sni443-nginx-start.err || SNI443_RELOAD_VIA="nginx start failed"
   SNI443_NGINX_PIDS_AFTER_RELOAD="$(_sni443_nginx_pid_snapshot)"
+}
+_sni443_assert_nginx_cycle_ok() {
+  case "\${SNI443_RELOAD_VIA:-}" in
+    *failed*|*"start failed"*)
+      verify_fail "nginx reload/restart failed: \${SNI443_RELOAD_VIA} $(tr '\\n' ' ' </tmp/sni443-nginx-reload.err 2>/dev/null || true) $(tr '\\n' ' ' </tmp/sni443-nginx-start.err 2>/dev/null || true)"
+      ;;
+  esac
 }
 sni443_dump_verify_diagnostics() {
   echo "=== sni443 verify diagnostics ===" >&2
@@ -583,13 +592,14 @@ VPN_MANAGER_SNI443_LOGROTATE_EOF
   chmod 644 ${logrotateConf} 2>/dev/null || true
 fi
 ${websiteVarDecl}${baselineBlock}
-if [ "\${SNI443_STREAM_MODULE_INSTALLED:-0}" = "1" ]; then
+if [ "\${SNI443_STREAM_MODULE_INSTALLED:-0}" = "1" ] || [ "\${SNI443_HTTPS_MIGRATED:-0}" = "1" ]; then
   _sni443_nginx_restart
 elif [ "${input.disableFront ? "1" : "0"}" = "0" ] && ! pgrep -x nginx >/dev/null 2>&1; then
   _sni443_nginx_restart
 else
   _sni443_nginx_reload
 fi
+_sni443_assert_nginx_cycle_ok
 if [ "${input.disableFront ? "1" : "0"}" = "0" ]; then
   if [ -f "$STREAM_LOG" ]; then
     chown www-data:adm "$STREAM_LOG" 2>/dev/null || true

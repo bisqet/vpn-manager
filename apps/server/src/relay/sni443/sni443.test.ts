@@ -304,6 +304,10 @@ describe("sni443Apply host script", () => {
     expect(script).not.toContain("grep -rq ngx_stream_module");
     expect(script).toContain("_sni443_nginx_reload");
     expect(script).toContain("SNI443_STREAM_MODULE_INSTALLED=1");
+    expect(script).toContain("SNI443_HTTPS_MIGRATED=1");
+    expect(script).toMatch(
+      /SNI443_STREAM_MODULE_INSTALLED:-0\}" = "1" \] \|\| \[ "\$\{SNI443_HTTPS_MIGRATED:-0\}" = "1" \]/,
+    );
     const dir = mkdtempSync(join(tmpdir(), "sni443-mod-"));
     try {
       const avail = join(dir, "modules-available");
