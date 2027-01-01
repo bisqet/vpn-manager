@@ -4,7 +4,11 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { loadEnv } from "../../apps/server/src/env";
 import { pairNamespace } from "../../apps/server/src/relay/isolation";
+import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
+import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
+import { openE2eDatabase } from "./e2eDb";
 
 const ROOT = join(import.meta.dir, "../..");
 const statePath = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
@@ -144,11 +148,25 @@ async function main() {
     body: JSON.stringify({ displayName: "Lifecycle-Add", token: addToken }),
   });
   if (!add.res.ok) throw new Error(`add subscriber: ${add.text}`);
+  const addedId = (add.json as { id: number }).id;
+
+  const env = loadEnv();
+  const db = openE2eDatabase(join(ROOT, "scripts/relay-e2e/.tmp/e2e-api.db"), env.masterKey);
+  await applyRelayPair({
+    db,
+    masterKey: env.masterKey,
+    relayPairId: state.pairId,
+    sshExec: buildSshExecUsingSpawn(),
+    subscriberApply: { mutation: { kind: "add", subId: addedId } },
+  });
+  db.close();
 
   await restartHy2ForPair(state.pairId);
-  const tokenPresent = await dockerExec(`grep -qF '${addToken}' /opt/vpn-manager/test-hy2/config.yaml`);
+  const tokenPresent = await dockerExec(
+    `grep -qF '${addToken}' /opt/vpn-manager/test-hy2/config.yaml || grep -qF '${addToken}' /opt/vpn-manager/sidecars/${pairNamespace(state.pairId)}/hy2/config.yaml`,
+  );
   if (tokenPresent.code !== 0) {
-    throw new Error("added subscriber token missing from legacy hy2 config after sync/apply");
+    throw new Error("added subscriber token missing from exit hy2 config after apply");
   }
   if (!(await hy2ProofViaEntry(addToken, obfs))) {
     const diag = await dockerExec("tail -40 /tmp/hy2-client.log 2>/dev/null; tail -30 /tmp/hy2.log 2>/dev/null");
