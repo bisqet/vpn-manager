@@ -85,16 +85,18 @@ find /var/lib/vpn-manager-relay/unit-runtime -name '*.applied-sha256' -delete 2>
     await base({ ...conn, remoteScript: clearStamps, timeoutMs: 60_000 });
   }
 
-  const pidSnap = await base({
-    ...(await loadPass(row.exit_profile_id)),
-    remoteScript: `set -euo pipefail
+  const timestampSnapScript = `set -euo pipefail
 for u in test-hy2.service test-tuic.service; do
   if systemctl cat "$u" >/dev/null 2>&1; then
     systemctl show -p ActiveEnterTimestamp --value "$u" 2>/dev/null | tr -d '\\n'
     printf '\\n'
   fi
 done
-`,
+`;
+  const exitConn = await loadPass(row.exit_profile_id);
+  const pidSnap = await base({
+    ...exitConn,
+    remoteScript: timestampSnapScript,
     timeoutMs: 30_000,
   });
   const pidsBefore = pidSnap.stdout.trim();
