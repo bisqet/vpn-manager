@@ -142,7 +142,7 @@ if [ -f /tmp/sni443-e2e-vision-s_server.pid ]; then
   kill "$(cat /tmp/sni443-e2e-vision-s_server.pid)" 2>/dev/null || true
 fi
 openssl s_server -accept 127.0.0.1:${ROUTE_PORT} -cert /tmp/sni443-e2e-tls/route-vision-cert.pem \\
-  -key /tmp/sni443-e2e-tls/route-vision-key.pem -quiet -nocache -no_cache \\
+  -key /tmp/sni443-e2e-tls/route-vision-key.pem -quiet \\
   >/tmp/sni443-e2e-vision-s_server.log 2>&1 &
 echo $! > /tmp/sni443-e2e-vision-s_server.pid
 _sni443_s_server_ok=0
