@@ -59,7 +59,7 @@ def orig_backup_path(store: pathlib.Path, conf: pathlib.Path) -> pathlib.Path:
     return store / f"orig-{digest}.conf"
 
 def loopback_line(orig_line: str) -> str | None:
-    m = LISTEN_443.match(orig_line.strip())
+    m = LISTEN_443.match(orig_line.rstrip())
     if not m:
         return None
     indent, v6, rest, tail = m.group(1), m.group(2), m.group(3), m.group(4)
@@ -107,9 +107,9 @@ def partial_restore_file(path: pathlib.Path, manifest_path: pathlib.Path, realip
         file, orig = raw.split("\\t", 1)
         if pathlib.Path(file.strip()) != path:
             continue
-        migrated = loopback_line(orig.strip())
+        migrated = loopback_line(orig)
         if migrated and migrated in text:
-            text = text.replace(migrated, orig.strip(), 1)
+            text = text.replace(migrated, orig.rstrip(), 1)
     if path in realip_paths:
         text = strip_real_ip(text)
     path.write_text(text + ("\\n" if text and not text.endswith("\\n") else ""))
@@ -154,7 +154,7 @@ if mode == "migrate":
                 if f"127.0.0.1:{backend}" in line or f"[::1]:{backend}" in line:
                     out.append(line)
                     continue
-                orig = line.strip()
+                orig = line.rstrip()
                 migrated = loopback_line(line)
                 if not migrated:
                     out.append(line)
