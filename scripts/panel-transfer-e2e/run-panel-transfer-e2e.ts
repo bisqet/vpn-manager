@@ -918,7 +918,7 @@ async function runSuite(docker: string, runIndex: number) {
       fail(`promote repoint must not warn on cdn nginx: ${nginxWarning}`);
     }
     const promoteSteps = (promoteJob.steps ?? []) as Array<{ step: string; status: string }>;
-    const cdnNginxStep = promoteSteps.find((s) => s.step === "cdn_nginx");
+    const cdnNginxStep = [...promoteSteps].reverse().find((s) => s.step === "cdn_nginx");
     if (!cdnNginxStep || (cdnNginxStep.status !== "ok" && cdnNginxStep.status !== "skipped")) {
       fail(`promote repoint must record cdn_nginx ok (got ${JSON.stringify(cdnNginxStep)})`);
     }

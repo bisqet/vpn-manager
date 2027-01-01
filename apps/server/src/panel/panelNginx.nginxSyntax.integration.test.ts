@@ -8,6 +8,7 @@ import {
   renderPanelNginxVhost,
   renderSubscriptionNginxVhost,
 } from "./panelNginx";
+import { MGMT_TUNNEL_NGINX_SNIPPET_PATH } from "../vpn/mgmtTunnelNginxApply";
 
 const nginxAvailable = (() => {
   const p = spawnSync("bash", ["-lc", "command -v nginx"], { encoding: "utf8" });
@@ -24,8 +25,11 @@ const isModernHttp2 =
   /nginx\/1\.(2[6-9]|[3-9][0-9])/.test(nginxVersionOutput) ||
   /nginx\/1\.25\.([1-9]|[1-9][0-9])/.test(nginxVersionOutput);
 
-function nginxSyntaxOk(serverBlocks: string, root: string, confPath: string): void {
+function nginxSyntaxOk(root: string, confPath: string): void {
   const test = spawnSync("nginx", ["-t", "-c", confPath], { encoding: "utf8" });
+  if (test.status !== 0) {
+    throw new Error(`nginx -t failed: ${test.stderr}\n${test.stdout}`);
+  }
   expect(test.status).toBe(0);
 }
 
@@ -80,7 +84,17 @@ http {
 ${body}
 }
 `;
-  await writeFile(confPath, nginxConf, "utf8");
+  const snippetDir = join(ngx, "snippets");
+  const snippetPath = join(snippetDir, "vpn-manager-mgmt-tunnel.conf");
+  await mkdir(snippetDir, { recursive: true });
+  await writeFile(
+    snippetPath,
+    "# vpn-manager mgmt tunnel (test stub)\nlocation /cdn-mgmt-stub/ { return 404; }\n",
+    "utf8",
+  );
+  const confBody = body.replaceAll(MGMT_TUNNEL_NGINX_SNIPPET_PATH, snippetPath);
+  const nginxConfFinal = nginxConf.replace(body, confBody);
+  await writeFile(confPath, nginxConfFinal, "utf8");
   return { root, confPath };
 }
 
@@ -107,7 +121,7 @@ describe.skipIf(!nginxAvailable)("panel nginx vhost syntax (real nginx -t)", () 
       expect((vhost.match(/http2 on;/g) ?? []).length).toBe(1);
       const { root, confPath } = await setupConfRoot(vhost);
       roots.push(root);
-      nginxSyntaxOk(vhost, root, confPath);
+      nginxSyntaxOk(root, confPath);
     },
   );
 
@@ -141,7 +155,7 @@ describe.skipIf(!nginxAvailable)("panel nginx vhost syntax (real nginx -t)", () 
     for (const block of cases) {
       const { root, confPath } = await setupConfRoot(block);
       roots.push(root);
-      nginxSyntaxOk(block, root, confPath);
+      nginxSyntaxOk(root, confPath);
     }
   });
 
@@ -164,6 +178,6 @@ describe.skipIf(!nginxAvailable)("panel nginx vhost syntax (real nginx -t)", () 
     });
     const { root, confPath } = await setupConfRoot(`${panel}\n${mgmt}`);
     roots.push(root);
-    nginxSyntaxOk(panel, root, confPath);
+    nginxSyntaxOk(root, confPath);
   });
 });
