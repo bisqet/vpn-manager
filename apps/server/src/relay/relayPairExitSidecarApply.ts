@@ -102,7 +102,7 @@ export function listenChecksForSidecarConfig(configPath: string, content: string
 }
 
 function mainConfigPathForSlot(
-  renderCtx: RelayRenderContext,
+  renderCtx: RelayRenderContext | undefined,
   slot: ManagedExitSidecarSlot,
 ): string {
   const ext = slot === "hy2" || slot === "hy2b" ? "yaml" : "json";
@@ -190,10 +190,20 @@ ${restartBlocks}
 }
 
 export function allSidecarUnitNames(
-  renderCtx: RelayRenderContext,
+  renderCtx: RelayRenderContext | undefined,
   includeVision: boolean,
   includeExitXray: boolean,
 ): string[] {
+  if (!renderCtx) {
+    const units = [
+      exitSidecarSystemdUnit(undefined, "hy2"),
+      exitSidecarSystemdUnit(undefined, "hy2b"),
+      exitSidecarSystemdUnit(undefined, "tuic"),
+    ];
+    if (includeVision) units.push(exitSidecarSystemdUnit(undefined, "vision"));
+    if (includeExitXray) units.push(exitSidecarSystemdUnit(undefined, "xrayExit"));
+    return units;
+  }
   const sd = renderCtx.exit.systemd;
   const units = [sd.sidecarHy2, sd.sidecarHy2b, sd.sidecarTuic];
   if (includeVision) units.push(sd.sidecarVision);
@@ -205,7 +215,7 @@ export async function applyPairExitSidecarReload(opts: {
   db: Database;
   config: RelayPairConfig;
   secrets: RelayPairSecrets;
-  renderCtx: RelayRenderContext;
+  renderCtx: RelayRenderContext | undefined;
   exitTarget: ProfileSshTarget;
   exitConn: {
     host: string;
@@ -225,7 +235,9 @@ export async function applyPairExitSidecarReload(opts: {
   changedPaths?: Set<string>;
 }): Promise<PairExitSidecarApplyResult> {
   const sftpUpload = opts.sftpUpload ?? defaultSftpUpload;
-  const reloadScriptPath = sidecarReloadScriptPath(opts.renderCtx);
+  const reloadScriptPath = opts.renderCtx
+    ? sidecarReloadScriptPath(opts.renderCtx)
+    : "/usr/local/sbin/vpn-relay-reload-sidecars.sh";
   const buildExitSubs = opts.runSubsBuild
     ? `
   if [ -x /usr/local/bin/vpn-subs-build-exit ]; then
@@ -297,7 +309,7 @@ export async function applyPairExitSidecarReload(opts: {
     );
     const slot: ManagedExitSidecarSlot | "selfsteal" =
       managedSlot ??
-      (plan.unit === opts.renderCtx.exit.systemd.sidecarSelfsteal ? "selfsteal" : null);
+      (plan.unit === exitSidecarSystemdUnit(opts.renderCtx, "selfsteal") ? "selfsteal" : null);
     if (!slot) {
       throw new Error(`relay sidecar reload: unknown unit ${plan.unit}`);
     }

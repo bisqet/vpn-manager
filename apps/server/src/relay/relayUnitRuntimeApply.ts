@@ -208,11 +208,17 @@ export function exitSidecarUnitsExcludedFromPhaseRestart(renderCtx: RelayRenderC
 
 export function runtimeInputPathsForExitSidecarUnit(
   slot: ManagedExitSidecarSlot | "selfsteal",
-  renderCtx: RelayRenderContext,
+  renderCtx: RelayRenderContext | undefined,
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
   pathKeys: Iterable<string>,
 ): string[] {
+  if (!renderCtx) {
+    if (slot === "selfsteal") {
+      return runtimeInputPathsForLegacyExitSidecarUnit("selfsteal", pathKeys);
+    }
+    return runtimeInputPathsForLegacyExitSidecarUnit(slot, pathKeys);
+  }
   const unit = exitSidecarSystemdUnit(renderCtx, slot);
   const keys = [...pathKeys];
   const paths: string[] = [`${SYSTEMD_DIR}/${unit}`, ...systemdDropInPathsFromKeys(unit, keys)];
@@ -224,7 +230,7 @@ export function runtimeInputPathsForExitSidecarUnit(
   }
   paths.push(...binaryPathsForSidecarSlot(slot));
   if (slot === "hy2" || slot === "hy2b" || slot === "selfsteal") {
-    paths.push(sidecarInstallScriptPath(renderCtx));
+    paths.push(sidecarInstallScriptPathForContext(renderCtx));
   }
   try {
     const { certPath, keyPath } = requireTuicTlsPaths(secrets, config, renderCtx);
@@ -484,7 +490,7 @@ export type UnitRuntimeReloadTarget = {
 };
 
 export function collectExitSidecarReloadSlots(
-  renderCtx: RelayRenderContext,
+  renderCtx: RelayRenderContext | undefined,
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
   materialKeys: Iterable<string>,
@@ -502,7 +508,7 @@ export function collectExitSidecarReloadSlots(
 }
 
 export function planExitSidecarUnitReloads(opts: {
-  renderCtx: RelayRenderContext;
+  renderCtx: RelayRenderContext | undefined;
   config: RelayPairConfig;
   secrets: RelayPairSecrets;
   digestByPath: Record<string, string | null>;
@@ -528,7 +534,7 @@ export function planExitSidecarUnitReloads(opts: {
     const touched =
       opts.changedPaths &&
       (inputPaths.some((p) => opts.changedPaths!.has(p)) ||
-        (opts.changedPaths!.has(sidecarInstallScriptPath(opts.renderCtx)) &&
+        (opts.changedPaths!.has(sidecarInstallScriptPathForContext(opts.renderCtx)) &&
           (slot === "hy2" || slot === "hy2b" || slot === "selfsteal")));
     if (touched || remote !== fingerprint) {
       targets.push({ unit, fingerprint, stampPath });
@@ -540,7 +546,7 @@ export function planExitSidecarUnitReloads(opts: {
 export async function planExitSidecarUnitReloadsFromRemote(opts: {
   sshExec: SshExecFn;
   exitTarget: ProfileSshTarget;
-  renderCtx: RelayRenderContext;
+  renderCtx: RelayRenderContext | undefined;
   config: RelayPairConfig;
   secrets: RelayPairSecrets;
   pathKeys: Iterable<string>;
