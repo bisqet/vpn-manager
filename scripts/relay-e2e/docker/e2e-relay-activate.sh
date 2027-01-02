@@ -285,7 +285,29 @@ if [ "$ROLE" = "exit" ]; then
       pgrep -x xray >/dev/null || break
       sleep 0.25
     done
-    start_bg xray xray run -c /usr/local/etc/xray/e2e-config.json
+    xray_cfg=/usr/local/etc/xray/e2e-config.json
+    run_cfg="$xray_cfg"
+    vision_sidecar_cfg=false
+    if [ -f /opt/vpn-manager/test-vless-vision/config.json ]; then
+      vision_sidecar_cfg=true
+    else
+      for _vc in /opt/vpn-manager/sidecars/*/vless-vision/config.json; do
+        if [ -f "$_vc" ]; then vision_sidecar_cfg=true; break; fi
+      done
+    fi
+    if [ "$vision_sidecar_cfg" = true ]; then
+      run_cfg=/tmp/e2e-xray-no-relay-vision.json
+      python3 - <<'PY'
+import json
+
+src = "/usr/local/etc/xray/e2e-config.json"
+dst = "/tmp/e2e-xray-no-relay-vision.json"
+c = json.load(open(src))
+c["inbounds"] = [i for i in c.get("inbounds", []) if i.get("tag") != "relay-vision"]
+json.dump(c, open(dst, "w"))
+PY
+    fi
+    start_bg xray xray run -c "$run_cfg"
     for _ in $(seq 1 45); do
       pgrep -x xray >/dev/null && ss -tlnp 2>/dev/null | grep -qE ':42801\s' && break
       sleep 1
