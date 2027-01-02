@@ -12,6 +12,9 @@ import {
 } from "./sni443ListenPorts";
 import { syncConfigAllocatedFromDb } from "./sniAllocator";
 import { legacyDirectRealitySni } from "./resolveSni";
+import { generateRelayPairSecrets } from "../keys";
+import { buildRelayRenderContext } from "../relayRenderContext";
+import { renderEntryRelayFiles, renderExitRelayFiles } from "../renderRelayBundle";
 
 describe("sni443 sing-box listen port allocations", () => {
   test("prefers pair-scoped port and picks another when preferred exit port is taken", async () => {
@@ -96,5 +99,31 @@ describe("sni443 sing-box listen port allocations", () => {
 
     const legacy = legacyDirectRealitySni(base, "vision");
     expect(allocatedSnis.vision).not.toBe(legacy);
+
+    const dockerConfig = relayPairConfigSchema.parse({
+      ...config,
+      relayE2eDockerMode: true,
+    });
+    const secrets = await generateRelayPairSecrets();
+    const ctx = buildRelayRenderContext({
+      pairId,
+      entryProfileId,
+      exitProfileId,
+      config: dockerConfig,
+    });
+    const serverToml =
+      renderEntryRelayFiles(dockerConfig, secrets, undefined, undefined, ctx, {
+        pairId,
+        entryProfileId,
+        exitProfileId,
+      }).files["/etc/vpn-relay/rathole-server.toml"];
+    const clientToml =
+      renderExitRelayFiles(dockerConfig, secrets, undefined, ctx, {
+        pairId,
+        entryProfileId,
+        exitProfileId,
+      }).files["/etc/vpn-relay/rathole-client.v4.toml"];
+    expect(serverToml).toContain("[server.services.vision_sni443]");
+    expect(clientToml).toContain("[client.services.vision_sni443]");
   });
 });
