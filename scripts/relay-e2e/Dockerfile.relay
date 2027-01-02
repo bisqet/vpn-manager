@@ -29,6 +29,8 @@ COPY scripts/relay-e2e/docker/e2e-sidecar-systemctl /docker/e2e-sidecar-systemct
 COPY scripts/relay-e2e/docker/e2e-restart-sidecar-unit.sh /docker/e2e-restart-sidecar-unit.sh
 COPY scripts/relay-e2e/docker/e2e-journalctl-stub /usr/local/bin/journalctl
 COPY scripts/relay-e2e/docker/stub-marker-http.py /docker/stub-marker-http.py
+COPY scripts/relay-e2e/docker/stub-egress-sink.py /docker/stub-egress-sink.py
+COPY scripts/relay-e2e/docker/stub-dns-sink.py /docker/stub-dns-sink.py
 COPY scripts/relay-e2e/docker/seed-adopted-panel-db.py /docker/seed-adopted-panel-db.py
 COPY scripts/relay-e2e/docker/adopted-panel-stub.py /docker/adopted-panel-stub.py
 COPY scripts/relay-e2e/docker/hy2-proof-client.sh /docker/hy2-proof-client.sh
@@ -40,7 +42,7 @@ COPY scripts/relay-e2e/docker/early-terminate-force-tier.sh /docker/early-termin
 COPY scripts/relay-e2e/docker/early-terminate-drop-backbone.sh /docker/early-terminate-drop-backbone.sh
 COPY scripts/relay-e2e/docker/entry-termination-health.sh /docker/entry-termination-health.sh
 COPY scripts/relay-e2e/docker/xray-patch-reality-outbound.py /docker/xray-patch-reality-outbound.py
-RUN chmod +x /docker/*.sh /docker/seventh-pass-seed.sh /docker/stub-marker-http.py /docker/seed-adopted-panel-db.py /docker/adopted-panel-stub.py /start-relay.sh /docker/e2e-relay-activate.sh /docker/e2e-sidecar-systemctl /docker/e2e-restart-sidecar-unit.sh /usr/local/bin/journalctl \
+RUN chmod +x /docker/*.sh /docker/seventh-pass-seed.sh /docker/stub-marker-http.py /docker/stub-egress-sink.py /docker/stub-dns-sink.py /docker/seed-adopted-panel-db.py /docker/adopted-panel-stub.py /start-relay.sh /docker/e2e-relay-activate.sh /docker/e2e-sidecar-systemctl /docker/e2e-restart-sidecar-unit.sh /usr/local/bin/journalctl \
   && mkdir -p /var/run/sshd /docker \
   && touch /docker/e2e-mode \
   && sed -i 's/#PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config \

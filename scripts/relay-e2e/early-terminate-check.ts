@@ -50,16 +50,63 @@ function deriveBackboneStateDir(entryEtc: string): string {
   return "/var/lib/vpn-backbone";
 }
 
-function hy2ProofClient(opts: { server: string; hy2User: string; hy2Pass: string; obfs: string }) {
+function hy2ProofClient(opts: {
+  server: string;
+  hy2User: string;
+  hy2Pass: string;
+  obfs: string;
+  markerUrl?: string;
+  expectMarker?: string;
+}) {
   const auth = `${opts.hy2User}:${opts.hy2Pass}`.replace(/'/g, "'\\''");
+  const markerUrl = opts.markerUrl ?? "http://172.30.0.20:18881/";
+  const expectMarker = opts.expectMarker ?? "EXIT_FOREIGN_MARKER";
   sh(
-    `${docker} exec ${exitC} env HY2_REQUIRE_LOCAL_SERVER=0 HY2_SERVER='${opts.server}' HY2_AUTH='${auth}' HY2_OBFS='${opts.obfs}' bash /docker/hy2-proof-client.sh`,
+    `${docker} exec ${exitC} env HY2_REQUIRE_LOCAL_SERVER=0 HY2_SERVER='${opts.server}' HY2_AUTH='${auth}' HY2_OBFS='${opts.obfs}' HY2_MARKER_URL='${markerUrl}' HY2_EXPECT_MARKER='${expectMarker}' bash /docker/hy2-proof-client.sh`,
   );
+}
+
+function sinkJson(entry: boolean, path: string): { count: number; queries?: string[]; paths?: string[] } {
+  const c = entry ? entryC : exitC;
+  const raw = sh(
+    `${docker} exec ${c} bash -lc 'curl -fsS --max-time 3 ${path} 2>/dev/null || echo "{\\"count\\":-1}"'`,
+  );
+  return JSON.parse(raw) as { count: number; queries?: string[]; paths?: string[] };
+}
+
+function resetSinks() {
+  sh(`${docker} exec ${entry} bash -lc 'curl -fsS --max-time 2 http://127.0.0.1:19981/reset >/dev/null 2>&1 || true'`);
+  sh(`${docker} exec ${entry} bash -lc 'curl -fsS --max-time 2 http://127.0.0.1:19982/dns-probe/reset >/dev/null 2>&1 || true'`);
+}
+
+function findEntrySidecar(relPath: string): string {
+  return sh(
+    `${docker} exec ${entry} bash -c 'find /opt/vpn-manager/sidecars -path "*/entry/${relPath}" 2>/dev/null | head -1'`,
+  );
+}
+
+function parseTuicListenPort(configPathOnEntry: string): string {
+  const raw = sh(`${docker} exec ${entry} cat ${configPathOnEntry}`);
+  const cfg = JSON.parse(raw) as { inbounds?: { type?: string; listen_port?: number }[] };
+  const tuic = cfg.inbounds?.find((i) => i.type === "tuic");
+  if (!tuic?.listen_port) throw new Error("early_terminate: could not parse entry tuic listen_port");
+  return String(tuic.listen_port);
+}
+
+function parseVisionTcpPort(configPathOnEntry: string): string {
+  const raw = sh(`${docker} exec ${entry} cat ${configPathOnEntry}`);
+  const cfg = JSON.parse(raw) as { inbounds?: { type?: string; listen_port?: number }[] };
+  const vis = cfg.inbounds?.find(
+    (i) => i.type === "vless" && (i as { tls?: { reality?: unknown } }).tls?.reality,
+  );
+  if (!vis?.listen_port) throw new Error("early_terminate: could not parse entry vision listen_port");
+  return String(vis.listen_port);
 }
 
 console.log("early-terminate-check: verifying early_terminate artifacts");
 
-readFileSync(HARNESS_STATE, "utf8");
+const harness = JSON.parse(readFileSync(HARNESS_STATE, "utf8")) as { token: string };
+const harnessToken = harness.token;
 
 const statePath = sh(
   `${docker} exec ${entry} bash -c 'find /opt/vpn-manager/sidecars -path "*/entry/state.json" 2>/dev/null | head -1'`,
@@ -90,6 +137,45 @@ const hy2Creds = parseHy2Userpass(hy2Yaml);
 
 const hy2Listeners = sh(`${docker} exec ${entry} ss -lunpH 2>/dev/null || true`);
 assertIncludes(hy2Listeners, `:${hy2Port}`, `entry hy2 UDP listen :${hy2Port}`);
+
+console.log("early-terminate-check: entry hy2 per-protocol handshake");
+hy2ProofClient({
+  server: `172.30.0.10:${hy2Port}`,
+  hy2User: hy2Creds.user,
+  hy2Pass: hy2Creds.pass,
+  obfs: hy2Obfs,
+});
+console.log("early-terminate-check: entry hy2 protocol proof ok");
+
+const tuicCfg = findEntrySidecar("tuic/config.json");
+if (tuicCfg) {
+  const tuicPort = parseTuicListenPort(tuicCfg);
+  sh(
+    `${docker} exec ${exitC} env TUIC_TOKEN='${harnessToken}' TUIC_ENTRY=172.30.0.10 TUIC_PORT='${tuicPort}' TUIC_SERVER_CONFIG='${tuicCfg}' bash /docker/tuic-proof-client.sh`,
+  );
+  console.log(`early-terminate-check: entry tuic protocol proof ok (port ${tuicPort})`);
+}
+
+const visionCfg = findEntrySidecar("vless-vision/config.json");
+if (visionCfg) {
+  const visionPort = parseVisionTcpPort(visionCfg);
+  sh(
+    `${docker} exec ${exitC} env XRAY_PROOF_TOKEN='${harnessToken}' XRAY_ENTRY_TCP='172.30.0.10:${visionPort}' XRAY_ENTRY_HTTPS='https://172.30.0.10:8443' XRAY_PORT_WAIT_LOOPS=30 bash /docker/xray-vision-proof.sh`,
+  );
+  console.log(`early-terminate-check: entry vision/REALITY protocol proof ok (tcp ${visionPort})`);
+}
+
+const xrayCfg = findEntrySidecar("xray/config.json");
+if (xrayCfg) {
+  const xrayRaw = sh(`${docker} exec ${entry} cat ${xrayCfg}`);
+  const xrayJson = JSON.parse(xrayRaw) as { inbounds?: { tag?: string; port?: number }[] };
+  const xhttpIn = xrayJson.inbounds?.find((i) => /xhttp/i.test(i.tag ?? ""));
+  const xhttpPort = xhttpIn?.port ? String(xhttpIn.port) : "42801";
+  sh(
+    `${docker} exec ${exitC} env XRAY_PROOF_TOKEN='${harnessToken}' XRAY_XHTTP_ENTRY_TCP='172.30.0.10:${xhttpPort}' XRAY_ENTRY_HTTPS='https://172.30.0.10:8443' bash /docker/xray-xhttp-proof.sh`,
+  );
+  console.log(`early-terminate-check: entry xHTTP/XREALITY protocol proof ok (tcp ${xhttpPort})`);
+}
 
 if (process.env.RELAY_E2E_LOCAL_XRAY === "1") {
   const hy2Proc = sh(
@@ -180,24 +266,37 @@ try {
   if (!sink.includes("EXIT_FOREIGN_MARKER")) {
     throw new Error("early_terminate: exit sink marker missing while checking fail-closed");
   }
+  resetSinks();
   sh(
     `${docker} exec ${entry} bash -lc 'grep -q early-term-probe.test /etc/hosts || echo "172.30.0.10 early-term-probe.test" >> /etc/hosts'`,
   );
   sh(
+    `${docker} exec ${entry} bash -lc 'grep -q early-term-leak.test /etc/hosts || echo "172.30.0.10 early-term-leak.test" >> /etc/hosts'`,
+  );
+  sh(
     `${docker} exec ${exitC} env HY2_REQUIRE_LOCAL_SERVER=0 HY2_SERVER='${hy2Server}' HY2_AUTH='${`${hy2Creds.user}:${hy2Creds.pass}`.replace(/'/g, "'\\''")}' HY2_OBFS='${hy2Obfs}' HY2_MARKER_URL='http://early-term-probe.test:18880/' HY2_EXPECT_MARKER='RU_ENTRY_MARKER' bash /docker/hy2-proof-client.sh`,
   );
-  const entrySinkProbe = sh(
-    `${docker} exec ${entry} bash -lc 'curl -fsS --max-time 2 http://127.0.0.1:19981/ 2>/dev/null || echo ENTRY_FOREIGN_SINK_EMPTY'`,
+  console.log("early-terminate-check: direct-rule probe (early-term-probe.test) ok");
+  sh(
+    `${docker} exec ${exitC} bash -lc 'curl -fsS --max-time 8 -x socks5h://127.0.0.1:11082 http://early-term-leak.test:19981/ 2>/dev/null || true'`,
   );
-  console.log(
-    `early-terminate-check: fail-closed entry egress sink: ${entrySinkProbe.includes("ENTRY_FOREIGN_SINK_EMPTY") || entrySinkProbe.trim() === "" ? "empty" : entrySinkProbe}`,
+  const egressSink = sinkJson(true, "http://127.0.0.1:19981/");
+  if (egressSink.count !== 0) {
+    throw new Error(
+      `early_terminate: fail-closed entry egress sink saw ${egressSink.count} hit(s): ${(egressSink.paths ?? []).join(", ")}`,
+    );
+  }
+  console.log("early-terminate-check: fail-closed entry egress sink: empty (0 hits)");
+  sh(
+    `${docker} exec ${exitC} bash -lc 'curl -fsS --max-time 8 -x socks5h://127.0.0.1:11082 http://nomatch-dns-leak.test/ 2>/dev/null || true'`,
   );
-  const dnsSinkProbe = sh(
-    `${docker} exec ${entry} bash -lc 'curl -fsS --max-time 2 http://127.0.0.1:19982/dns-probe 2>/dev/null || echo DNS_SINK_EMPTY'`,
-  );
-  console.log(
-    `early-terminate-check: DNS sink (non-matching domain path): ${dnsSinkProbe.includes("DNS_SINK_EMPTY") ? "empty" : dnsSinkProbe}`,
-  );
+  const dnsSink = sinkJson(true, "http://127.0.0.1:19982/dns-probe");
+  if (dnsSink.count !== 0) {
+    throw new Error(
+      `early_terminate: entry DNS sink saw ${dnsSink.count} queries: ${(dnsSink.queries ?? []).join(", ")}`,
+    );
+  }
+  console.log("early-terminate-check: DNS sink (non-matching domain path): empty (0 queries)");
   console.log("early-terminate-check: fail-closed and direct-rule ok");
 } finally {
   sh(`${docker} exec ${entry} bash /docker/early-terminate-drop-backbone.sh restore 172.30.0.20`);
