@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { buildXrayConfig, findXrayExecutable, parseVlessUri } from "../vless-test";
 import { loadEnv } from "../../apps/server/src/env";
 import { PROFILE_LABELS } from "../../apps/server/src/relay/relayProfileNames";
+import { getRelaySubscriberRowByPairAndToken } from "../../apps/server/src/db/relaySubscriberSecrets";
 import { openE2eDatabase } from "./e2eDb";
 
 const ROOT = join(import.meta.dir, "../..");
@@ -41,7 +42,7 @@ function decodeSubLinks(body: string): string[] {
   return text.split("\n").map((l) => l.trim()).filter((l) => l.startsWith("vless://"));
 }
 
-function loadVlessLinksFromE2eDb(token: string): string[] | null {
+function loadVlessLinksFromE2eDb(pairId: number, token: string): string[] | null {
   const dbPath = join(ROOT, "scripts/relay-e2e/.tmp/e2e-api.db");
   if (!existsSync(dbPath)) return null;
   const envPath = join(ROOT, "apps/server/.env");
@@ -59,12 +60,8 @@ function loadVlessLinksFromE2eDb(token: string): string[] | null {
   const env = loadEnv();
   const db = openE2eDatabase(dbPath, env.masterKey);
   try {
-    const row = db
-      .query<{ links_b64_lines: string }, [string]>(
-        "SELECT links_b64_lines FROM relay_subscribers WHERE token = ? LIMIT 1",
-      )
-      .get(token);
-    if (!row?.links_b64_lines) return null;
+    const row = getRelaySubscriberRowByPairAndToken(db, pairId, token);
+    if (!row?.links_b64_lines?.trim()) return null;
     return decodeSubLinks(row.links_b64_lines);
   } finally {
     db.close();
@@ -190,7 +187,7 @@ async function main() {
   if (!existsSync(STATE_PATH)) {
     throw new Error(`missing harness state: ${STATE_PATH}`);
   }
-  const state = JSON.parse(readFileSync(STATE_PATH, "utf8")) as { token: string };
+  const state = JSON.parse(readFileSync(STATE_PATH, "utf8")) as { pairId: number; token: string };
   const subRes = spawnSync(
     D,
     [
@@ -206,7 +203,7 @@ async function main() {
   );
   let links = subRes.status === 0 ? decodeSubLinks(subRes.stdout) : null;
   if (!links?.length) {
-    links = loadVlessLinksFromE2eDb(state.token);
+    links = loadVlessLinksFromE2eDb(state.pairId, state.token);
     if (links?.length) {
       console.log("sni443-real-binary-handshake: loaded vless links from e2e-api.db");
     }
