@@ -161,6 +161,11 @@ if [ "$ROLE" = entry ]; then
   nginx -t
   nginx -s reload 2>/dev/null || nginx || true
   record_unit_active_ts vpn-relay.service
+  shopt -s nullglob
+  for uf in /etc/systemd/system/vpn-relay-p*-entry.service; do
+    record_unit_active_ts "$(basename "$uf")"
+  done
+  shopt -u nullglob
   exit 0
 fi
 
@@ -344,6 +349,12 @@ if [ "$ROLE" = "exit" ]; then
   python3 /docker/stub-marker-http.py EXIT_FOREIGN_MARKER 18881 0.0.0.0 >>/tmp/exit-marker.log 2>&1 &
   record_unit_active_ts vpn-relay.service
   record_unit_active_ts vpn-backbone-watch.service
+  shopt -s nullglob
+  for uf in /etc/systemd/system/vpn-relay-p*-exit.service /etc/systemd/system/vpn-backbone-watch-*.service; do
+    [ -f "$uf" ] || continue
+    record_unit_active_ts "$(basename "$uf")"
+  done
+  shopt -u nullglob
   exit 0
 fi
 

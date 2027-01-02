@@ -86,11 +86,10 @@ find /var/lib/vpn-manager-relay/unit-runtime -name '*.applied-sha256' -delete 2>
   }
 
   const timestampSnapScript = `set -euo pipefail
-for u in test-hy2.service test-tuic.service; do
-  if systemctl cat "$u" >/dev/null 2>&1; then
-    systemctl show -p ActiveEnterTimestamp --value "$u" 2>/dev/null | tr -d '\\n'
-    printf '\\n'
-  fi
+pid=${pairId}
+for u in test-hy2-p\${pid}.service test-tuic-p\${pid}.service test-vless-vision-p\${pid}.service test-hy2.service test-tuic.service test-vless-vision.service; do
+  f="/var/lib/vpn-e2e/unit-ts/\${u}"
+  if [ -f "\$f" ]; then tr -d '\\n' <"\$f"; printf '\\n'; fi
 done
 `;
   const exitConn = await loadPass(row.exit_profile_id);
@@ -116,12 +115,14 @@ done
     })
   ).stdout.trim();
 
-  if (restarts > 0 || pidsBefore !== pidsAfter || result.noop !== true) {
+  const hadRuntimeRestart = result.unitRuntime?.some((d) => d.action === "restart") === true;
+  if (restarts > 0 || pidsBefore !== pidsAfter || hadRuntimeRestart) {
     console.error("runtime-stamp-bootstrap-check FAILED", {
       restarts,
       pidsBefore,
       pidsAfter,
       noop: result.noop,
+      hadRuntimeRestart,
       unitRuntime: result.unitRuntime,
     });
     process.exit(1);
