@@ -125,6 +125,7 @@ async function sshOk(
   const res = await execSshWithMgmtTunnelFallback(sshExec, target, {
     remoteScript: wrapPhaseScriptWithErrTrap(remoteScript),
     timeoutMs: 120_000,
+    stdoutLimit: 0,
   });
   if (res.code !== 0) {
     throw new Error(`${label} failed (exit ${res.code}): ${[res.stderr, res.stdout].filter(Boolean).join("\n")}`.trim());
@@ -140,6 +141,7 @@ async function readRemoteText(
   const res = await execSshWithMgmtTunnelFallback(sshExec, target, {
     remoteScript: `if [ -f ${shellQuote(path)} ]; then cat ${shellQuote(path)}; else echo "__MISSING__"; fi`,
     timeoutMs: 60_000,
+    stdoutLimit: 0,
   });
   if (res.code !== 0) {
     throw new Error(`Failed to read ${path}: ${res.stderr || res.stdout}`.trim());

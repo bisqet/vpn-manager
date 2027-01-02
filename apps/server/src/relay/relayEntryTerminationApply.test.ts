@@ -103,31 +103,40 @@ function makeRemote(opts?: { failValidate?: boolean; entryState?: string }) {
   const scripts: string[] = [];
   const uploads: { host: string; path: string }[] = [];
 
-  const sshExec: SshExecFn = async ({ host, remoteScript }) => {
+  const sshExec: SshExecFn = async ({ host, remoteScript, stdoutLimit }) => {
     scripts.push(`${host}:${remoteScript}`);
     const fs = host.includes("entry") ? entry : exit;
+    const captureLimit = stdoutLimit === 0 ? null : (stdoutLimit ?? 16_384);
+    const finish = (result: { code: number; stdout: string; stderr: string }) => {
+      if (captureLimit !== null && result.stdout.length > captureLimit) {
+        throw new Error(
+          `SSH stdout exceeded capture limit (${captureLimit} bytes); raise stdoutLimit or use SFTP for large payloads`,
+        );
+      }
+      return result;
+    };
     if (remoteScript.includes("xray") && remoteScript.includes("run -test") && opts?.failValidate) {
       return { code: 1, stdout: "", stderr: "invalid config" };
     }
     const cat = remoteScript.match(/base64 -w0 '([^']+)'/);
     if (cat) {
       const body = fs[cat[1]!];
-      if (body == null) return { code: 1, stdout: "", stderr: `missing ${cat[1]}` };
-      return { code: 0, stdout: Buffer.from(body, "utf8").toString("base64"), stderr: "" };
+      if (body == null) return finish({ code: 1, stdout: "", stderr: `missing ${cat[1]}` });
+      return finish({ code: 0, stdout: Buffer.from(body, "utf8").toString("base64"), stderr: "" });
     }
     const read = remoteScript.match(/if \[ -f '([^']+)' \]; then cat '([^']+)'; else echo "__MISSING__"; fi/);
     if (read) {
       const body = fs[read[1]!];
-      if (body == null) return { code: 0, stdout: "__MISSING__", stderr: "" };
-      return { code: 0, stdout: body, stderr: "" };
+      if (body == null) return finish({ code: 0, stdout: "__MISSING__", stderr: "" });
+      return finish({ code: 0, stdout: body, stderr: "" });
     }
     if (remoteScript.includes("ENTRY_TERMINATION_HEALTH_OK")) {
-      return { code: 0, stdout: "ENTRY_TERMINATION_HEALTH_OK\n", stderr: "" };
+      return finish({ code: 0, stdout: "ENTRY_TERMINATION_HEALTH_OK\n", stderr: "" });
     }
     if (remoteScript.includes("sha256sum") && remoteScript.includes(".vpnmgr-tmp-")) {
-      return { code: 0, stdout: "", stderr: "" };
+      return finish({ code: 0, stdout: "", stderr: "" });
     }
-    return { code: 0, stdout: "", stderr: "" };
+    return finish({ code: 0, stdout: "", stderr: "" });
   };
 
   const sftpUpload = async (
