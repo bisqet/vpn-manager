@@ -343,6 +343,31 @@ if [ "$ROLE" = entry ]; then
       "$XRAY_BIN" run -c "$cfg" >>/tmp/entry-xray-backbone.log 2>&1 &
     fi
     echo "started entry backbone xray pid=$! config=${cfg}"
+    for _ in $(seq 1 40); do
+      pgrep -f "xray run -c ${dir}/backbone.json" >/dev/null && break
+      sleep 0.25
+    done
+    if ! pgrep -f "xray run -c ${dir}/backbone.json" >/dev/null; then
+      echo "entry backbone xray failed to stay running for ${cfg}" >&2
+      tail -40 /tmp/entry-xray-backbone.log 2>/dev/null >&2 || true
+      exit 1
+    fi
+    chain_socks_port="$(python3 -c 'import json,sys; cfg=json.load(open(sys.argv[1])); print(next((i.get("port") for i in cfg.get("inbounds") or [] if i.get("tag")=="chain-socks-in"), ""))' "$cfg" 2>/dev/null || true)"
+    if [ -n "$chain_socks_port" ]; then
+      chain_socks_up=0
+      for _ in $(seq 1 40); do
+        if ss -ltnH 2>/dev/null | grep -qE ":${chain_socks_port}([[:space:]]|$)"; then
+          chain_socks_up=1
+          break
+        fi
+        sleep 0.25
+      done
+      if [ "$chain_socks_up" != "1" ]; then
+        echo "entry chain socks did not bind TCP :${chain_socks_port}" >&2
+        tail -40 /tmp/entry-xray-backbone.log 2>/dev/null >&2 || true
+        exit 1
+      fi
+    fi
   done
   while IFS= read -r xraycfg; do
     [ -n "$xraycfg" ] || continue
@@ -442,6 +467,15 @@ if [ "$ROLE" = "exit" ]; then
       kill_ "xray run -c ${gwcfg}"
       "$XRAY_BIN" run -c "$gwcfg" >>/tmp/exit-chain-gw.log 2>&1 &
       echo "started exit chain-gw xray pid=$! config=${gwcfg}"
+      for _ in $(seq 1 30); do
+        pgrep -f "xray run -c ${gwcfg}" >/dev/null && break
+        sleep 0.2
+      done
+      if ! pgrep -f "xray run -c ${gwcfg}" >/dev/null; then
+        echo "exit chain gateway failed to stay running for ${gwcfg}" >&2
+        tail -40 /tmp/exit-chain-gw.log 2>/dev/null >&2 || true
+        exit 1
+      fi
     done < <(find /opt/vpn-manager/sidecars -path '*/chain-gw/config.json' 2>/dev/null || true)
   else
     pkill -x rathole 2>/dev/null || true
@@ -569,13 +603,11 @@ if [ "$ROLE" = "exit" ]; then
         echo "retrying e2e xray start (attempt ${attempt})" >&2
         continue
       fi
-      start_bg xray sh -c '"$0" run -c /usr/local/etc/xray/e2e-config.json >>/tmp/e2e-monolith-xray.log 2>&1' "$XRAY_BIN"
+      "$XRAY_BIN" run -c /usr/local/etc/xray/e2e-config.json >>/tmp/e2e-monolith-xray.log 2>&1 &
+      echo "started xray pid=$!"
       for _ in $(seq 1 20); do
         if e2e_xray_ready; then
           e2e_xray_up=1
-          break
-        fi
-        if ! pgrep -f "xray run -c /usr/local/etc/xray/e2e-config.json" >/dev/null; then
           break
         fi
         sleep 0.5
@@ -588,6 +620,8 @@ if [ "$ROLE" = "exit" ]; then
     done
     if [ "$e2e_xray_up" != "1" ]; then
       echo "xray failed to stay running after activate; recent log:" >&2
+      ls -l /tmp/e2e-monolith-xray.log >&2 || true
+      pgrep -af "xray run -c" >&2 || true
       ss -tlnp 2>/dev/null | grep -E ':51468\s' >&2 || true
       tail -40 /tmp/e2e-monolith-xray.log 2>/dev/null >&2 || true
       journalctl -u xray --no-pager -n 20 2>/dev/null || true

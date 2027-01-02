@@ -83,6 +83,21 @@ is_active_unit() {
     vpn-backbone-watch-p*.service|vpn-backbone-watch.service)
       return 0
       ;;
+    vpn-backbone-xray-exit-*.service)
+      local bb_ns="${unit#vpn-backbone-xray-exit-}"
+      bb_ns="${bb_ns%.service}"
+      pgrep -f "/etc/vpn-relay/${bb_ns}-exit/backbone.json" >/dev/null
+      ;;
+    vpn-backbone-bb-*.service)
+      local bb_ns="${unit#vpn-backbone-}"
+      bb_ns="${bb_ns%.service}"
+      pgrep -f "/etc/vpn-relay/${bb_ns}-entry/backbone.json" >/dev/null
+      ;;
+    exit-chain-gw-p*.service)
+      local pair_ns="${unit#exit-chain-gw-}"
+      pair_ns="${pair_ns%.service}"
+      pgrep -f "/opt/vpn-manager/sidecars/${pair_ns}/chain-gw/config.json" >/dev/null
+      ;;
     *) return 1 ;;
   esac
 }

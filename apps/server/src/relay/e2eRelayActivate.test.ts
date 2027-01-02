@@ -25,12 +25,13 @@ describe("docker e2e exit activate", () => {
 
   test("legacy e2e xray uses pinned XRAY_BIN when present", () => {
     expect(activateScript).toContain('"$XRAY_BIN" run -test -format json -c /usr/local/etc/xray/e2e-config.json');
-    expect(activateScript).toContain('start_bg xray sh -c');
+    expect(activateScript).toContain('"$XRAY_BIN" run -c /usr/local/etc/xray/e2e-config.json >>/tmp/e2e-monolith-xray.log');
+    expect(activateScript).not.toContain("start_bg xray sh -c");
     expect(activateScript).toContain("/tmp/e2e-monolith-xray.log");
   });
 
   test("e2e xray start waits until yahoo port 51468 is free", () => {
-    const start = activateScript.indexOf('start_bg xray sh -c');
+    const start = activateScript.indexOf('"$XRAY_BIN" run -c /usr/local/etc/xray/e2e-config.json >>/tmp/e2e-monolith-xray.log');
     expect(start).toBeGreaterThan(0);
     const beforeStart = activateScript.slice(0, start);
     expect(beforeStart).toContain("tcp_port_held 51468");
@@ -38,7 +39,7 @@ describe("docker e2e exit activate", () => {
   });
 
   test("e2e xray start retries when yahoo bind fails", () => {
-    const start = activateScript.indexOf('start_bg xray sh -c');
+    const start = activateScript.indexOf('"$XRAY_BIN" run -c /usr/local/etc/xray/e2e-config.json >>/tmp/e2e-monolith-xray.log');
     expect(start).toBeGreaterThan(0);
     const aroundStart = activateScript.slice(Math.max(0, start - 800), start + 900);
     expect(aroundStart).toContain("retrying e2e xray start");
@@ -46,7 +47,7 @@ describe("docker e2e exit activate", () => {
   });
 
   test("e2e xray readiness accepts a config that does not listen on 42801", () => {
-    const start = activateScript.indexOf('start_bg xray sh -c');
+    const start = activateScript.indexOf('"$XRAY_BIN" run -c /usr/local/etc/xray/e2e-config.json >>/tmp/e2e-monolith-xray.log');
     expect(start).toBeGreaterThan(0);
     const ready = activateScript.slice(start, start + 700);
     expect(ready).toContain("e2e_xray_ready");
@@ -62,7 +63,7 @@ describe("docker e2e exit activate", () => {
     expect(heldFn).toContain("ss -tln");
     expect(heldFn).not.toContain("sock.bind");
     expect(activateScript).toContain("free_tcp_port 51468");
-    const start = activateScript.indexOf('start_bg xray sh -c');
+    const start = activateScript.indexOf('"$XRAY_BIN" run -c /usr/local/etc/xray/e2e-config.json >>/tmp/e2e-monolith-xray.log');
     const beforeStart = activateScript.slice(0, start);
     expect(beforeStart).toContain("free_tcp_port 51468");
 
@@ -151,6 +152,20 @@ describe("docker e2e entry activate", () => {
     );
     expect(entryRole).toContain("entry/tuic/config.json");
     expect(entryRole).toContain("started entry tuic");
+  });
+
+  test("entry activate waits for backbone xray and chain socks", () => {
+    const entryRole = activateScript.slice(
+      activateScript.indexOf('if [ "$ROLE" = entry ]; then'),
+      activateScript.indexOf('if [ "$ROLE" = "exit" ]; then'),
+    );
+    expect(entryRole).toContain("entry backbone xray failed to stay running");
+    expect(entryRole).toContain("chain-socks-in");
+  });
+
+  test("exit activate waits for the chain gateway process", () => {
+    const exitRole = activateScript.slice(activateScript.indexOf('if [ "$ROLE" = "exit" ]; then'));
+    expect(exitRole).toContain("exit chain gateway failed to stay running");
   });
 
   test("entry activate starts entry vision and xray terminators", () => {
@@ -259,6 +274,41 @@ describe("docker e2e systemctl stop", () => {
     } finally {
       dummy.kill();
       Bun.spawnSync(["pkill", "-f", cfg]);
+    }
+  });
+
+  test("is-active sees backbone and chain gateway processes", async () => {
+    const cases = [
+      {
+        unit: "vpn-backbone-bb-1-2.service",
+        marker: "xray run -c /etc/vpn-relay/bb-1-2-entry/backbone.json",
+      },
+      {
+        unit: "vpn-backbone-xray-exit-bb-1-2.service",
+        marker: "xray run -c /etc/vpn-relay/bb-1-2-exit/backbone.json",
+      },
+      {
+        unit: "exit-chain-gw-p1.service",
+        marker: "xray run -c /opt/vpn-manager/sidecars/p1/chain-gw/config.json",
+      },
+    ];
+    for (const row of cases) {
+      const dummy = Bun.spawn(["bash", "-lc", `exec -a ${JSON.stringify(row.marker)} sleep 30`], {
+        stdout: "ignore",
+        stderr: "ignore",
+      });
+      try {
+        for (let i = 0; i < 20; i++) {
+          if (Bun.spawnSync(["pgrep", "-f", row.marker]).exitCode === 0) break;
+          await Bun.sleep(50);
+        }
+        const active = Bun.spawnSync(["bash", shim, "is-active", row.unit]);
+        expect(active.stdout.toString().trim()).toBe("active");
+        expect(active.exitCode).toBe(0);
+      } finally {
+        dummy.kill();
+        Bun.spawnSync(["pkill", "-f", row.marker]);
+      }
     }
   });
 
