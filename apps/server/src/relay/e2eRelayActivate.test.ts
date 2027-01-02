@@ -124,6 +124,14 @@ describe("docker e2e sidecar unit restart", () => {
     expect(restartScript).toContain("entry-hy2-p*.service");
   });
 
+  test("entry vision unit restart waits for TCP listen without exit monolith stop", () => {
+    expect(restartScript).toContain("restart_entry_vless_vision_cfg");
+    expect(restartScript).toContain("wait_singbox_vless_tcp_listen");
+    expect(restartScript).not.toMatch(
+      /entry-vless-vision-p\*\.service[\s\S]*restart_vision_singbox_cfg/,
+    );
+  });
+
   test("tiered backbone and watch units avoid full exit activate on rollback", () => {
     expect(restartScript).toContain("restart_exit_backbone_xray_unit");
     expect(restartScript).not.toMatch(

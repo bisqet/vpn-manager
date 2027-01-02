@@ -61,7 +61,18 @@ is_active_unit() {
       ;;
     entry-vless-vision-p*.service)
       local pair_ns="${unit#entry-vless-vision-}"; pair_ns="${pair_ns%.service}"
-      pgrep -f "sing-box run -c /opt/vpn-manager/sidecars/${pair_ns}/entry/vless-vision/config.json" >/dev/null
+      local vision_cfg="/opt/vpn-manager/sidecars/${pair_ns}/entry/vless-vision/config.json"
+      pgrep -f "sing-box run -c ${vision_cfg}" >/dev/null || return 1
+      local vision_port=""
+      vision_port=$(python3 -c 'import json,sys
+c=json.load(open(sys.argv[1]))
+ibs=[i for i in c.get("inbounds") or [] if i.get("type")=="vless"]
+print(ibs[0].get("listen_port","") if ibs else "")' "$vision_cfg" 2>/dev/null || true)
+      if [ -n "$vision_port" ]; then
+        ss -ltnpH 2>/dev/null | grep -qE ":${vision_port}\\b"
+      else
+        return 0
+      fi
       ;;
     entry-xray-p*.service)
       local pair_ns="${unit#entry-xray-}"; pair_ns="${pair_ns%.service}"

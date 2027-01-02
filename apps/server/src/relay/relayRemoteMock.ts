@@ -72,12 +72,25 @@ function ensureSidecarReloadStampDirs(scriptBody: string): void {
   }
 }
 
-function writeSidecarReloadHelperStubs(binDir: string): void {
+function listenPortsFromSidecarReloadScript(scriptBody: string): string[] {
+  const ports = new Set<string>();
+  for (const m of scriptBody.matchAll(/grep -qE ':([0-9]+)\(\[\[:space:\]\]\|\$\)'/g)) {
+    ports.add(m[1]!);
+  }
+  return [...ports];
+}
+
+function writeSidecarReloadHelperStubs(binDir: string, scriptBody: string): void {
+  const listenPorts = listenPortsFromSidecarReloadScript(scriptBody);
+  const ssLines =
+    listenPorts.length > 0
+      ? listenPorts.map((p) => `  printf '0.0.0.0:${p}\\n'`).join("\n")
+      : "  printf ':443\\n'";
   const stubs: Record<string, string> = {
     systemctl: renderStubSystemctlForSidecarReload(),
     ss: `#!/bin/bash
 if [[ " $* " == *" -ltnH "* ]] || [[ " $* " == *" -lunH "* ]]; then
-  printf ':443\\n'
+${ssLines}
 fi
 exit 0
 `,
@@ -107,8 +120,8 @@ export function runSidecarReloadScriptContent(content: string): {
   mkdirSync(fakeRoot, { recursive: true });
   const binDir = join(dir, "bin");
   mkdirSync(binDir, { recursive: true });
-  writeSidecarReloadHelperStubs(binDir);
   const patched = remapSidecarReloadPathsToFakeRoot(content, fakeRoot);
+  writeSidecarReloadHelperStubs(binDir, patched);
   ensureSidecarReloadStampDirs(patched);
   const scriptPath = join(dir, "reload-seq.sh");
   writeFileSync(scriptPath, patched);

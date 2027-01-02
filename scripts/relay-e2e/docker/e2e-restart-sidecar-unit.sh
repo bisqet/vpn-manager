@@ -67,10 +67,38 @@ ensure_tuic_tls_in_dir() {
     -days 1 -subj "/CN=relay-tuic" 2>/dev/null
 }
 
+singbox_vless_listen_port() {
+  local cfg="$1"
+  python3 -c 'import json,sys
+cfg=json.load(open(sys.argv[1]))
+ibs=[i for i in cfg.get("inbounds") or [] if i.get("type")=="vless"]
+print(ibs[0].get("listen_port","") if ibs else "")' "$cfg" 2>/dev/null || true
+}
+
+wait_singbox_vless_tcp_listen() {
+  local cfg="$1"
+  local port log_tag
+  port="$(singbox_vless_listen_port "$cfg")"
+  log_tag="$(basename "$(dirname "$(dirname "$cfg")")")"
+  for _try in $(seq 1 40); do
+    pgrep -f "sing-box run -c $cfg" >/dev/null || {
+      echo "sing-box exited before listen check for $cfg" >&2
+      tail -30 "/tmp/entry-vision-${log_tag}.log" 2>/dev/null >&2 || tail -30 /tmp/tuic-server.log 2>/dev/null >&2 || true
+      return 1
+    }
+    if [ -z "$port" ]; then return 0; fi
+    if ss -ltnpH 2>/dev/null | grep -qE ":${port}\\b"; then return 0; fi
+    sleep 0.25
+  done
+  echo "sing-box did not bind TCP :${port} for $cfg" >&2
+  tail -30 "/tmp/entry-vision-${log_tag}.log" 2>/dev/null >&2 || tail -30 /tmp/tuic-server.log 2>/dev/null >&2 || true
+  return 1
+}
+
 restart_singbox_cfg() {
   local cfg="$1"
   ensure_tuic_tls_in_dir "${cfg%/*}"
-  kill_ "sing-box run -c ${cfg%/*}"
+  kill_ "sing-box run -c ${cfg}"
   sing-box run -c "$cfg" >>/tmp/tuic-server.log 2>&1 &
   for _try in $(seq 1 30); do
     pgrep -f "sing-box run -c $cfg" >/dev/null && return 0
@@ -79,6 +107,15 @@ restart_singbox_cfg() {
   echo "sing-box failed to stay running for $cfg" >&2
   tail -30 /tmp/tuic-server.log 2>/dev/null >&2 || true
   return 1
+}
+
+restart_entry_vless_vision_cfg() {
+  local cfg="$1"
+  local log_tag
+  log_tag="$(basename "$(dirname "$(dirname "$cfg")")")"
+  kill_ "sing-box run -c ${cfg}"
+  sing-box run -c "$cfg" >>"/tmp/entry-vision-${log_tag}.log" 2>&1 &
+  wait_singbox_vless_tcp_listen "$cfg"
 }
 
 restart_caddy_cfg() {
@@ -301,7 +338,7 @@ case "$unit" in
     pair_ns="${unit#entry-vless-vision-}"
     pair_ns="${pair_ns%.service}"
     cfg="/opt/vpn-manager/sidecars/${pair_ns}/entry/vless-vision/config.json"
-    if [ -f "$cfg" ]; then restart_vision_singbox_cfg "$cfg"; fi
+    if [ -f "$cfg" ]; then restart_entry_vless_vision_cfg "$cfg"; fi
     ;;
   entry-xray-p*.service)
     pair_ns="${unit#entry-xray-}"
