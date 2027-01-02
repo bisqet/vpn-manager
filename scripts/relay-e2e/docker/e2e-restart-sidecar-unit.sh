@@ -6,6 +6,20 @@ mkdir -p /var/lib/vpn-e2e/unit-ts
 tsfile="/var/lib/vpn-e2e/unit-ts/${unit}"
 kill_() { pkill -f "$1" 2>/dev/null || true; }
 
+stop_legacy_e2e_monolith_xray() {
+  pkill -f "xray run -c /usr/local/etc/xray/e2e-config.json" 2>/dev/null || true
+  for _ in $(seq 1 40); do
+    pgrep -f "xray run -c /usr/local/etc/xray/e2e-config.json" >/dev/null || break
+    sleep 0.25
+  done
+}
+
+restart_vision_singbox_cfg() {
+  local cfg="$1"
+  stop_legacy_e2e_monolith_xray
+  restart_singbox_cfg "$cfg"
+}
+
 restart_hy2_cfg() {
   local cfg="$1"
   local listen_port=""
@@ -54,6 +68,13 @@ restart_singbox_cfg() {
   ensure_tuic_tls_in_dir "${cfg%/*}"
   kill_ "sing-box run -c ${cfg%/*}"
   sing-box run -c "$cfg" >>/tmp/tuic-server.log 2>&1 &
+  for _try in $(seq 1 30); do
+    pgrep -f "sing-box run -c $cfg" >/dev/null && return 0
+    sleep 0.2
+  done
+  echo "sing-box failed to stay running for $cfg" >&2
+  tail -30 /tmp/tuic-server.log 2>/dev/null >&2 || true
+  return 1
 }
 
 restart_caddy_cfg() {
@@ -70,10 +91,21 @@ restart_caddy_cfg() {
 
 restart_xray_cfg() {
   local cfg="$1"
-  pkill -x xray 2>/dev/null || true
   kill_ "xray run -c ${cfg%/*}"
+  pkill -f "xray run -c $cfg" 2>/dev/null || true
+  for _try in $(seq 1 25); do
+    pgrep -f "xray run -c $cfg" >/dev/null || break
+    sleep 0.2
+  done
   if [ -f "$cfg" ] && command -v xray >/dev/null 2>&1; then
     xray run -c "$cfg" >>/tmp/xray-exit.log 2>&1 &
+    for _try in $(seq 1 30); do
+      pgrep -f "xray run -c $cfg" >/dev/null && return 0
+      sleep 0.2
+    done
+    echo "xray failed to stay running for $cfg" >&2
+    tail -30 /tmp/xray-exit.log 2>/dev/null >&2 || true
+    return 1
   fi
 }
 
@@ -99,7 +131,7 @@ case "$unit" in
     pair_ns="${unit#test-vless-vision-}"
     pair_ns="${pair_ns%.service}"
     cfg="/opt/vpn-manager/sidecars/${pair_ns}/vless-vision/config.json"
-    if [ -f "$cfg" ]; then restart_singbox_cfg "$cfg"; fi
+    if [ -f "$cfg" ]; then restart_vision_singbox_cfg "$cfg"; fi
     ;;
   test-selfsteal-caddy-p*.service)
     pair_ns="${unit#test-selfsteal-caddy-}"
@@ -125,7 +157,13 @@ case "$unit" in
     ;;
   test-vless-vision.service)
     if [ -f /opt/vpn-manager/test-vless-vision/config.json ]; then
-      restart_singbox_cfg /opt/vpn-manager/test-vless-vision/config.json
+      restart_vision_singbox_cfg /opt/vpn-manager/test-vless-vision/config.json
+    fi
+    ;;
+  test-xray-exit.service)
+    if [ -f /opt/vpn-manager/test-xray-exit/config.json ]; then
+      stop_legacy_e2e_monolith_xray
+      restart_xray_cfg /opt/vpn-manager/test-xray-exit/config.json
     fi
     ;;
   test-selfsteal-caddy.service)

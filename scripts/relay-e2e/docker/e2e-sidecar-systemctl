@@ -21,6 +21,7 @@ is_active_unit() {
     test-hy2-b.service) pgrep -f "/opt/vpn-manager/test-hy2-b/config.yaml" >/dev/null ;;
     test-tuic.service) pgrep -f "/opt/vpn-manager/test-tuic/config.json" >/dev/null ;;
     test-vless-vision.service) pgrep -f "sing-box run -c /opt/vpn-manager/test-vless-vision" >/dev/null ;;
+    test-xray-exit.service) pgrep -f "xray run -c /opt/vpn-manager/test-xray-exit/config.json" >/dev/null ;;
     test-selfsteal-caddy.service) pgrep -f "/opt/vpn-manager/test-selfsteal/Caddyfile" >/dev/null ;;
     test-hy2-p*.service)
       local pair_ns="${unit#test-hy2-}"; pair_ns="${pair_ns%.service}"
@@ -156,6 +157,7 @@ stop_unit() {
     test-hy2-b.service) stop_matching "/opt/vpn-manager/test-hy2-b/config.yaml" ;;
     test-tuic.service) stop_matching "/opt/vpn-manager/test-tuic/config.json" ;;
     test-vless-vision.service) stop_matching "/opt/vpn-manager/test-vless-vision" ;;
+    test-xray-exit.service) stop_matching "/opt/vpn-manager/test-xray-exit/config.json" ;;
     *) ;;
   esac
 }
@@ -167,7 +169,7 @@ case "$cmd" in
     f="/etc/systemd/system/${unit}"
     if [ -f "$f" ]; then cat "$f"; exit 0; fi
     case "$unit" in
-      test-hy2.service|test-hy2-b.service|test-tuic.service|test-vless-vision.service|test-selfsteal-caddy.service)
+      test-hy2.service|test-hy2-b.service|test-tuic.service|test-vless-vision.service|test-xray-exit.service|test-selfsteal-caddy.service)
         printf '[Unit]\nDescription=e2e legacy %s\n[Service]\nType=simple\n' "$unit"
         exit 0
         ;;

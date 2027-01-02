@@ -56,6 +56,14 @@ describe("docker e2e exit activate", () => {
     const beforeStart = activateScript.slice(0, start);
     expect(beforeStart).toContain("free_tcp_port 51468");
   });
+
+  test("legacy e2e xray is skipped when vision sidecar config is installed", () => {
+    expect(activateScript).toContain(
+      '[ ! -f /opt/vpn-manager/test-vless-vision/config.json ]',
+    );
+    expect(activateScript).toContain("/docker/e2e-restart-sidecar-unit.sh test-vless-vision.service");
+    expect(activateScript).toContain("/docker/e2e-restart-sidecar-unit.sh test-xray-exit.service");
+  });
 });
 
 describe("docker e2e fail-closed backbone drop", () => {
@@ -87,6 +95,17 @@ describe("docker e2e entry activate", () => {
     );
     expect(entryRole).not.toContain("rm -rf \"$_tier_bb\"");
     expect(entryRole).toContain("/etc/vpn-relay/bb-*-entry/backbone.json");
+  });
+});
+
+describe("docker e2e sidecar reload vision", () => {
+  test("sidecar reload leaves vision on the local xray inbound", () => {
+    const script = readFileSync(
+      join(import.meta.dir, "../../../../scripts/relay-e2e/sidecar-reload-check.ts"),
+      "utf8",
+    );
+    expect(script).toContain('process.env.RELAY_E2E_LOCAL_XRAY = "1"');
+    expect(script).not.toContain('process.env.RELAY_E2E_DOCKER_VISION = "1"');
   });
 });
 
