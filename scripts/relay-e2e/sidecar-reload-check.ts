@@ -122,6 +122,11 @@ async function assertReportedRestartsMatchHost(opts: {
   prefix: "entry" | "exit";
   /** When set, ignore restart reports for units outside this set (e.g. spurious stack units). */
   onlyAssertReportedUnits?: Set<string>;
+  /**
+   * When set, only these reported units must show a host MainPID/timestamp change.
+   * Other reported units in the snapshot may be stamp-level restarts with unchanged systemd PIDs.
+   */
+  requirePidChangeForReported?: Set<string>;
 }) {
   const reported = new Set(restartedUnitsFromApply(opts.apply));
   for (const unit of reported) {
@@ -134,6 +139,9 @@ async function assertReportedRestartsMatchHost(opts: {
       process.exit(1);
     }
     if (a.ts === b.ts && a.pid === b.pid) {
+      if (opts.requirePidChangeForReported && !opts.requirePidChangeForReported.has(unit)) {
+        continue;
+      }
       console.error(`sidecar-reload-check: ${opts.label} reported restart for ${unit} but MainPID/timestamp unchanged`, {
         b,
         a,
@@ -469,6 +477,7 @@ printf '\\n# e2e-vision-drift\\n' >> ${shellQuote(visionPath)}
       before: visionBefore,
       after: visionAfter,
       prefix: "exit",
+      requirePidChangeForReported: new Set(exitUnits),
     });
     const vKey = `exit:${visionUnit}`;
     if (visionAfter[vKey]!.ts === visionBefore[vKey]!.ts) {
