@@ -143,8 +143,6 @@ async function loadConn(db: ReturnType<typeof openE2eDatabase>, env: ReturnType<
 
 async function runZeroDowntimeSidecarSuite(opts: {
   label: string;
-  /** When false, skip noop apply (isolated pairs share entry; backbone reconcile may run on noop). */
-  exerciseNoop?: boolean;
   pairId: number;
   db: ReturnType<typeof openE2eDatabase>;
   env: ReturnType<typeof loadEnv>;
@@ -163,39 +161,35 @@ async function runZeroDowntimeSidecarSuite(opts: {
   const tuicUnit = exitSidecarSystemdUnit(renderCtx, "tuic");
   const hy2Path = exitSidecarConfigPath(renderCtx, "hy2", "yaml");
 
-  if (opts.exerciseNoop !== false) {
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const settled = await applyRelayPair({
-        db: opts.db,
-        masterKey: opts.env.masterKey,
-        relayPairId: opts.pairId,
-        sshExec: opts.base,
-      });
-      if (settled.noop === true) break;
-      if (attempt === 4) {
-        console.error(`sidecar-reload-check: ${opts.label} did not settle to noop before noop test`, settled);
-        process.exit(1);
-      }
-    }
-  }
-
-  let stampBaseline = await readAllUnitTimestamps(opts.base, opts.entryConn, opts.exitConn, entryUnits, exitUnits);
-
-  if (opts.exerciseNoop !== false) {
-    const noop = await applyRelayPair({
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const settled = await applyRelayPair({
       db: opts.db,
       masterKey: opts.env.masterKey,
       relayPairId: opts.pairId,
       sshExec: opts.base,
     });
-    const afterNoop = await readAllUnitTimestamps(opts.base, opts.entryConn, opts.exitConn, entryUnits, exitUnits);
-    assertTimestampsUnchanged(stampBaseline, afterNoop, `${opts.label} noop apply`);
-    if (noop.noop !== true) {
-      console.error(`sidecar-reload-check: ${opts.label} expected noop apply`, noop);
+    if (settled.noop === true) break;
+    if (attempt === 4) {
+      console.error(`sidecar-reload-check: ${opts.label} did not settle to noop before noop test`, settled);
       process.exit(1);
     }
-    stampBaseline = afterNoop;
   }
+
+  let stampBaseline = await readAllUnitTimestamps(opts.base, opts.entryConn, opts.exitConn, entryUnits, exitUnits);
+
+  const noop = await applyRelayPair({
+    db: opts.db,
+    masterKey: opts.env.masterKey,
+    relayPairId: opts.pairId,
+    sshExec: opts.base,
+  });
+  const afterNoop = await readAllUnitTimestamps(opts.base, opts.entryConn, opts.exitConn, entryUnits, exitUnits);
+  assertTimestampsUnchanged(stampBaseline, afterNoop, `${opts.label} noop apply`);
+  if (noop.noop !== true) {
+    console.error(`sidecar-reload-check: ${opts.label} expected noop apply`, noop);
+    process.exit(1);
+  }
+  stampBaseline = afterNoop;
 
   await sshExec(
     opts.base,
@@ -380,8 +374,6 @@ async function main() {
   const isolatedExitConn = await loadConn(db, env, isolated.exitProfileId);
   await runZeroDowntimeSidecarSuite({
     label: "isolated",
-    // Second isolated pair shares the harness entry profile; entry-side drift prevents stable noop.
-    exerciseNoop: false,
     pairId: isolated.pairId,
     db,
     env,

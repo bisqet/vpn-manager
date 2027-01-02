@@ -186,6 +186,80 @@ function uploadFilesFromRendered(files: Record<string, string>): SftpUploadFile[
   }));
 }
 
+function buildEarlyTerminateFileMaps(opts: {
+  config: RelayPairConfig;
+  secrets: RelayPairSecrets;
+  renderCtx: RelayRenderContext;
+  chainRouting: ReturnType<typeof loadChainRouting>;
+  terminationPlan: ReturnType<typeof planEntryTermination>;
+  subs: { token: string; disabled: boolean }[];
+  entryRendered: Record<string, string>;
+  exitRendered: Record<string, string>;
+}): { entryUpload: Record<string, string>; exitUpload: Record<string, string> } {
+  const entrySidecars = renderEntrySidecarAuthFiles({
+    config: opts.config,
+    secrets: opts.secrets,
+    subscribers: opts.subs,
+    ctx: opts.renderCtx,
+    chainRouting: opts.chainRouting,
+    plan: opts.terminationPlan,
+  });
+  const gatewayRouting = compileExitGatewayRouting(opts.chainRouting);
+  const gatewayFiles: Record<string, string> = {
+    [exitChainGatewayConfigPath(opts.renderCtx)]: renderExitChainGatewayConfig({
+      syncKey: opts.secrets.subscriptionSyncKey,
+      ctx: opts.renderCtx,
+      gatewayRouting,
+    }),
+    [`/etc/systemd/system/${opts.renderCtx.exit.systemd.exitChainGw}`]: renderExitChainGatewaySystemdUnit(
+      opts.renderCtx,
+      relayXrayBinFor(opts.config),
+    ),
+  };
+  return {
+    entryUpload: { ...opts.entryRendered, ...entrySidecars },
+    exitUpload: { ...opts.exitRendered, ...gatewayFiles },
+  };
+}
+
+function remoteStateShowsEarlyTerminate(remoteState: string | null): boolean {
+  if (!remoteState?.trim()) return false;
+  try {
+    const doc = JSON.parse(remoteState) as { mode?: string };
+    return doc.mode === "early_terminate";
+  } catch {
+    return remoteState.includes("early_terminate");
+  }
+}
+
+async function remoteEarlyTerminateArtifactsMatch(opts: {
+  sshExec: SshExecFn;
+  renderCtx: RelayRenderContext;
+  entryTarget: ProfileSshTarget;
+  exitTarget: ProfileSshTarget;
+  statePath: string;
+  entryUpload: Record<string, string>;
+  exitUpload: Record<string, string>;
+}): Promise<boolean> {
+  const remoteState = await readRemoteText(opts.sshExec, opts.entryTarget, opts.statePath);
+  if (!remoteStateShowsEarlyTerminate(remoteState)) return false;
+
+  for (const [path, content] of Object.entries(opts.entryUpload)) {
+    if (path === opts.statePath) continue;
+    const remote = await readRemoteText(opts.sshExec, opts.entryTarget, path);
+    if (remote === null || remote.trim() !== content.trim()) return false;
+  }
+  for (const [path, content] of Object.entries(opts.exitUpload)) {
+    const remote = await readRemoteText(opts.sshExec, opts.exitTarget, path);
+    if (remote === null || remote.trim() !== content.trim()) return false;
+  }
+
+  const tlsDir = entrySidecarTlsDir(opts.renderCtx);
+  if ((await readRemoteText(opts.sshExec, opts.entryTarget, `${tlsDir}/tls.crt`)) === null) return false;
+  if ((await readRemoteText(opts.sshExec, opts.entryTarget, `${tlsDir}/tls.key`)) === null) return false;
+  return true;
+}
+
 function persistAllocatedPorts(db: Database, pairId: number, config: RelayPairConfig): RelayPairConfig {
   db.query("UPDATE relay_pairs SET config_json = ? WHERE id = ?").run(JSON.stringify(config), pairId);
   return config;
@@ -398,6 +472,32 @@ export async function applyEntryTermination(opts: {
   ];
   const exitUnits = [layout.xrayExitUnit, renderCtx.exit.systemd.exitChainGw];
 
+  const earlyTerminateMaps = buildEarlyTerminateFileMaps({
+    config,
+    secrets,
+    renderCtx,
+    chainRouting,
+    terminationPlan,
+    subs,
+    entryRendered,
+    exitRendered,
+  });
+
+  if (desiredMode === "early_terminate" && remoteMode === "early_terminate") {
+    const remoteMatches = await remoteEarlyTerminateArtifactsMatch({
+      sshExec: opts.sshExec,
+      renderCtx,
+      entryTarget,
+      exitTarget,
+      statePath,
+      entryUpload: earlyTerminateMaps.entryUpload,
+      exitUpload: earlyTerminateMaps.exitUpload,
+    });
+    if (remoteMatches) {
+      return { mode: "early_terminate", changed: false, restartedUnits: [] };
+    }
+  }
+
   const rollback = async () => {
     try {
       await sshOk(
@@ -569,36 +669,21 @@ ${renderPinnedXrayInstallBlock()}
     );
   }
 
-  const entrySidecars = renderEntrySidecarAuthFiles({
+  const { entryUpload: earlyMapsEntry, exitUpload: earlyMapsExit } = buildEarlyTerminateFileMaps({
     config: opts.config,
     secrets: opts.secrets,
-    subscribers: opts.subs,
-    ctx: opts.renderCtx,
+    renderCtx: opts.renderCtx,
     chainRouting: opts.chainRouting,
-    plan: opts.terminationPlan,
+    terminationPlan: opts.terminationPlan,
+    subs: opts.subs,
+    entryRendered: opts.entryRendered,
+    exitRendered: opts.exitRendered,
   });
-  const gatewayRouting = compileExitGatewayRouting(opts.chainRouting);
-  const gatewayFiles: Record<string, string> = {
-    [exitChainGatewayConfigPath(opts.renderCtx)]: renderExitChainGatewayConfig({
-      syncKey: opts.secrets.subscriptionSyncKey,
-      ctx: opts.renderCtx,
-      gatewayRouting,
-    }),
-    [`/etc/systemd/system/${opts.renderCtx.exit.systemd.exitChainGw}`]: renderExitChainGatewaySystemdUnit(
-      opts.renderCtx,
-      relayXrayBinFor(opts.config),
-    ),
-  };
-
   const entryUpload = {
-    ...opts.entryRendered,
-    ...entrySidecars,
+    ...earlyMapsEntry,
     [opts.statePath]: `${JSON.stringify({ mode: "early_terminate", appliedAt: new Date().toISOString() }, null, 2)}\n`,
   };
-  const exitUpload = {
-    ...opts.exitRendered,
-    ...gatewayFiles,
-  };
+  const exitUpload = earlyMapsExit;
 
   await opts.sftpUpload(connFromTarget(opts.entryTarget), uploadFilesFromRendered(entryUpload), opts.sshExec);
   await opts.sftpUpload(connFromTarget(opts.exitTarget), uploadFilesFromRendered(exitUpload), opts.sshExec);

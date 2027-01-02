@@ -224,6 +224,33 @@ describe("applyEntryTermination transactional routing apply", () => {
     expect(remote.uploads).toEqual([]);
   });
 
+  test("repeated early_terminate apply is noop when remote artifacts already match", async () => {
+    const { db, chainId } = await prepareDb("early_terminate");
+    const remote = makeRemote();
+    const first = await applyEntryTermination({
+      db,
+      masterKey: DEFAULT_TEST_MASTER_KEY,
+      chainId,
+      sshExec: remote.sshExec,
+      sftpUpload: remote.sftpUpload,
+    });
+    expect(first.changed).toBe(true);
+    const backupScriptsAfterFirst = remote.scripts.filter((s) => s.includes("/var/backups/vpn-manager-relay")).length;
+
+    const second = await applyEntryTermination({
+      db,
+      masterKey: DEFAULT_TEST_MASTER_KEY,
+      chainId,
+      sshExec: remote.sshExec,
+      sftpUpload: remote.sftpUpload,
+    });
+    expect(second.mode).toBe("early_terminate");
+    expect(second.changed).toBe(false);
+    expect(second.restartedUnits).toEqual([]);
+    const backupScriptsAfterSecond = remote.scripts.filter((s) => s.includes("/var/backups/vpn-manager-relay")).length;
+    expect(backupScriptsAfterSecond).toBe(backupScriptsAfterFirst);
+  });
+
   test("revert to exit_only stops entry units and restores forwarding", async () => {
     const { db, chainId } = await prepareDb("early_terminate");
     const remote = makeRemote();

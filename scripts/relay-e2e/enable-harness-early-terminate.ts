@@ -92,6 +92,31 @@ async function main() {
     throw new Error("enable-harness-early-terminate: routing apply did not deploy entry hy2 sidecar");
   }
 
+  console.log("enable-harness-early-terminate: routing apply noop check (second apply, no DB change)");
+  const noopApply = await fetch(`${base}/routing/${entryRoutingProfileId}/apply?sync=1`, {
+    method: "POST",
+    headers: { cookie },
+  });
+  const noopText = await noopApply.text();
+  if (!noopApply.ok) throw new Error(`routing noop apply: ${noopText}`);
+  const noopJson = JSON.parse(noopText) as {
+    entryTermination?: { restartedUnits?: string[]; changed?: boolean };
+    reloadedUnits?: string[];
+  };
+  const entryRestarted = noopJson.entryTermination?.restartedUnits ?? [];
+  if (entryRestarted.length > 0) {
+    throw new Error(
+      `routing noop apply restarted entry units: ${entryRestarted.join(", ")} (body: ${noopText})`,
+    );
+  }
+  if (noopJson.entryTermination?.changed) {
+    throw new Error(`routing noop apply reported entryTermination.changed=true (body: ${noopText})`);
+  }
+  const exitReloaded = noopJson.reloadedUnits ?? [];
+  if (exitReloaded.length > 0) {
+    throw new Error(`routing noop apply reloaded exit units: ${exitReloaded.join(", ")} (body: ${noopText})`);
+  }
+
   console.log("enable-harness-early-terminate: ok");
 }
 
