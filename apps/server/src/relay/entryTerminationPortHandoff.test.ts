@@ -16,6 +16,8 @@ describe("buildTerminatedPublicPortsWaitShell", () => {
     expect(shell).toContain("wait_terminated_port 25443 udp");
     expect(shell).toContain("wait_terminated_port 9443 tcp");
     expect(shell).toContain("still held after entry backbone restart");
+    expect(shell).toContain("pkill -x rathole");
+    expect(shell).toContain("/docker/e2e-mode");
   });
 
   test("noop when not early", () => {

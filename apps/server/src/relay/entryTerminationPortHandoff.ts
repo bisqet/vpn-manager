@@ -23,18 +23,47 @@ export function buildTerminatedPublicPortsWaitShell(
   if (waits.length === 0) return "true";
 
   return `set -euo pipefail
-wait_terminated_port() {
+terminated_port_listening() {
   local port="$1"
   local proto="$2"
   local ss_args="-ltnH"
   [ "$proto" = "udp" ] && ss_args="-lunH"
-  local pattern=":\${port}([[:space:]]|$)"
+  ss $ss_args 2>/dev/null | grep -qE ":\${port}([[:space:]]|$)"
+}
+terminated_port_holder() {
+  local port="$1"
+  local proto="$2"
+  ss -lntupH 2>/dev/null | grep -E ":\${port}([[:space:]]|$)" | head -1 || true
+}
+wait_terminated_port_once() {
+  local port="$1"
+  local proto="$2"
   for _ in $(seq 1 120); do
-    ss $ss_args 2>/dev/null | grep -qE "$pattern" || return 0
+    terminated_port_listening "$port" "$proto" || return 0
     sleep 0.25
   done
-  echo "terminated public port :\${port}/\${proto} still held after entry backbone restart" >&2
-  ss -lntupH 2>/dev/null >&2 || true
+  return 1
+}
+wait_terminated_port() {
+  local port="$1"
+  local proto="$2"
+  local holder=""
+  if wait_terminated_port_once "$port" "$proto"; then return 0; fi
+  holder="$(terminated_port_holder "$port" "$proto")"
+  if [ -f /docker/e2e-mode ]; then
+    # Docker exit_only still forwards these public ports with rathole-server.
+    # Production drops the matching fwd-* by restarting entry backbone xray.
+    if printf '%s' "$holder" | grep -q rathole; then
+      pkill -x rathole 2>/dev/null || true
+      for _ in $(seq 1 25); do
+        pgrep -x rathole >/dev/null || break
+        sleep 0.2
+      done
+    fi
+    if wait_terminated_port_once "$port" "$proto"; then return 0; fi
+    holder="$(terminated_port_holder "$port" "$proto")"
+  fi
+  echo "terminated public port :\${port}/\${proto} still held after entry backbone restart\${holder:+: \$holder}" >&2
   return 1
 }
 ${waits.join("\n")}
