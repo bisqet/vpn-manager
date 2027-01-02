@@ -321,6 +321,22 @@ async function main() {
   if (!(await hy2ProofViaEntry(state.pairId, state.token, obfs)))
     throw new Error("original subscriber lost access after delete");
 
+  const pairNs = pairNamespace(state.pairId);
+  const entrySync = await dockerExecOn(
+    ENTRY,
+    `set -euo pipefail
+mkdir -p /var/lib/vpn-subs/${pairNs}/incoming /var/lib/vpn-subs/${pairNs}/releases
+for bin in /usr/local/bin/vpn-subs-sync-${pairNs} /usr/local/bin/vpn-subs-sync; do
+  if [ -x "$bin" ]; then exec "$bin"; fi
+done
+echo "no entry subs sync script" >&2
+exit 1
+`,
+  );
+  if (entrySync.code !== 0) {
+    throw new Error(`entry subs sync after lifecycle failed: ${entrySync.stderr || entrySync.stdout}`);
+  }
+
   console.log("subscriber-lifecycle-check OK");
 }
 

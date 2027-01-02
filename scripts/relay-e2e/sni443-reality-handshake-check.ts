@@ -208,13 +208,13 @@ async function runEntrySubsSync(pairId: number): Promise<void> {
 pair_ns=p${pairId}
 json="/root/vpn-subs/\${pair_ns}/subs-users.json"
 key_file="/root/vpn-subs/\${pair_ns}/synckey"
-if [ -f "\$json" ] && python3 -c "import json,sys; d=json.load(open(sys.argv[1])); u=d if isinstance(d,list) else d.get('users') or []; sys.exit(0 if u else 1)" "\$json"; then
+if [ ! -f /root/vpn-subs/subs-users.json ] && [ -f "\$json" ]; then
   cp "\$json" /root/vpn-subs/subs-users.json
 fi
-/usr/local/bin/vpn-subs-build-exit
-test -s /root/vpn-subs/bundle.tar.gz
+/usr/local/bin/vpn-subs-build-exit || { echo "vpn-subs-build-exit failed" >&2; exit 1; }
+test -s /root/vpn-subs/bundle.tar.gz || { echo "missing bundle.tar.gz" >&2; exit 1; }
 [ -f "\$key_file" ] || key_file=/root/vpn-subs/synckey
-test -s "\$key_file"
+test -s "\$key_file" || { echo "missing sync key \$key_file" >&2; exit 1; }
 listen_port="$(grep -oE 'ThreadingHTTPServer\\(\\([^,]+,[[:space:]]*[0-9]+' /usr/local/lib/vpn-subs/exit-bundle-http.py | grep -oE '[0-9]+$' | head -1)"
 listen_port="\${listen_port:-8445}"
 pkill -f exit-bundle-http.py 2>/dev/null || true
@@ -235,7 +235,9 @@ exit 1
     { encoding: "utf8" },
   );
   if (build.status !== 0) {
-    throw new Error(`exit subs bundle build failed: ${build.stderr || build.stdout}`);
+    throw new Error(
+      `exit subs bundle build failed (code=${build.status}): ${build.stderr || build.stdout || "(no output)"}`,
+    );
   }
   const pairNs = `p${pairId}`;
   const res = spawnSync(
