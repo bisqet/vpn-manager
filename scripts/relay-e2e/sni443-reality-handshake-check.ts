@@ -175,7 +175,7 @@ function visionSingboxConfigPath(pairId: number): string {
   return `/opt/vpn-manager/sidecars/${pairNamespace(pairId)}/vless-vision/config.json`;
 }
 
-function syncPort443LinkFromExitSingbox(link: string, pairId: number, inboundTag: string): string {
+function syncVisionLinkFromExitSingbox(link: string, pairId: number, inboundTag: string): string {
   const cfg = visionSingboxConfigPath(pairId);
   const py = `
 import json, re, subprocess, sys, urllib.parse
@@ -188,6 +188,7 @@ if not ib:
 tls = ib.get("tls") or {}
 reality = tls.get("reality") or {}
 sni = tls.get("server_name") or ""
+listen_port = ib.get("listen_port")
 short_ids = reality.get("short_id") or []
 sid = short_ids[0] if short_ids else ""
 pbk = ""
@@ -201,7 +202,12 @@ if priv:
   except Exception:
     pass
 base, _, frag = link.partition("#")
-auth, _, qs = base.partition("?")
+scheme, rest = base.split("://", 1)
+user_host, _, qs = rest.partition("?")
+user, _, host_port = user_host.rpartition("@")
+host, _, old_port = host_port.rpartition(":")
+port = str(listen_port) if listen_port else old_port
+auth = f"{scheme}://{user}@{host}:{port}"
 params = urllib.parse.parse_qs(qs, keep_blank_values=True)
 if sni:
   params["sni"] = [sni]
@@ -239,7 +245,26 @@ for ib in doc.get("inbounds", []):
   return Number.parseInt(res.stdout.trim(), 10);
 }
 
+async function waitForExitInboundListen(pairId: number, inboundTag: string): Promise<void> {
+  const listenPort = await sni443AlternateListenPort(pairId, inboundTag);
+  if (!Number.isFinite(listenPort) || listenPort <= 0) {
+    throw new Error(`missing ${inboundTag} listen_port in ${visionSingboxConfigPath(pairId)}`);
+  }
+  const portPat = `:${listenPort}([[:space:]]|$)`;
+  for (let i = 0; i < 45; i++) {
+    const ex = spawnSync(
+      D,
+      ["exec", EXIT, "bash", "-lc", `ss -tln 2>/dev/null | grep -E '${portPat}' || true`],
+      { encoding: "utf8" },
+    );
+    if (ex.stdout.includes(String(listenPort))) return;
+    await Bun.sleep(1_000);
+  }
+  throw new Error(`exit sing-box inbound ${inboundTag} not listening on :${listenPort}`);
+}
+
 async function waitForSni443RatholeAndInbound(pairId: number): Promise<void> {
+  await waitForExitInboundListen(pairId, "vless-vision-in");
   const listenPort = await sni443AlternateListenPort(pairId, "vless-vision-sni443-in");
   if (!Number.isFinite(listenPort) || listenPort <= 0) {
     throw new Error(`missing vless-vision-sni443-in listen_port in ${visionSingboxConfigPath(pairId)}`);
@@ -377,23 +402,24 @@ async function main() {
   const tcp443 = links.find((l) => isTcpRealityLink(l) && parseVlessUri(l).port === 443);
   const tcpHigh = links.find((l) => isTcpRealityLink(l) && parseVlessUri(l).port !== 443);
 
-  const port443Cases: { link: string | undefined; tag: string; sni443Inbound?: string }[] = [
-    { link: visionHigh, tag: "vision-high-port" },
-    { link: vision443, tag: "vision-443", sni443Inbound: "vless-vision-sni443-in" },
-    { link: tcpHigh, tag: "tcp-reality-high-port" },
-    { link: tcp443, tag: "tcp-reality-443", sni443Inbound: "tcp-reality-sni443-in" },
+  const port443Cases: {
+    link: string | undefined;
+    tag: string;
+    singboxInbound: string;
+  }[] = [
+    { link: visionHigh, tag: "vision-high-port", singboxInbound: "vless-vision-in" },
+    { link: vision443, tag: "vision-443", singboxInbound: "vless-vision-sni443-in" },
+    { link: tcpHigh, tag: "tcp-reality-high-port", singboxInbound: "tcp-reality-in" },
+    { link: tcp443, tag: "tcp-reality-443", singboxInbound: "tcp-reality-sni443-in" },
   ];
-  for (const { link: rawLink, tag, sni443Inbound } of port443Cases) {
+  for (const { link: rawLink, tag, singboxInbound } of port443Cases) {
     if (!rawLink) throw new Error(`missing subscription link for ${tag}`);
-    let link = rawLink;
-    if (sni443Inbound && parseVlessUri(rawLink).port === 443) {
-      link = syncPort443LinkFromExitSingbox(rawLink, state.pairId, sni443Inbound);
-    }
+    const link = syncVisionLinkFromExitSingbox(rawLink, state.pairId, singboxInbound);
     await xrayHandshake(link, { logTag: tag });
   }
 
   const vision443Synced = vision443
-    ? syncPort443LinkFromExitSingbox(vision443, state.pairId, "vless-vision-sni443-in")
+    ? syncVisionLinkFromExitSingbox(vision443, state.pairId, "vless-vision-sni443-in")
     : null;
   const swapLink = vision443Synced ? swapSniInLink(vision443Synced) : null;
   if (!swapLink) throw new Error("missing vision :443 link for swapped-SNI negative test");
