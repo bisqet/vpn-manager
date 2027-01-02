@@ -76,7 +76,13 @@ echo "$_hp_out" | grep -qE 'CONNECTED|Cipher is|SSL-Session'
 `,
     )
     .join("");
-  return [streamChecks, highChecks].filter(Boolean).join("\n");
+  return [
+    "touch /var/log/nginx/vpn-manager-sni443.log 2>/dev/null || true",
+    streamChecks,
+    highChecks,
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 const unit = spawnSync("bun", ["test", "apps/server/src/relay/sni443"], {
@@ -258,6 +264,7 @@ for sni in ${SUBS_SNI} ${SITE_SNI} ${PANEL_SNI}; do
   code=$(curl -k -o /dev/null -s -w '%{http_code}' --max-time 8 --resolve "$sni:443:127.0.0.1" "https://$sni/" || echo "000")
   test "$code" = "200" || { echo "unexpected status $code for $sni" >&2; exit 1; }
 done
+touch /var/log/nginx/vpn-manager-sni443.log 2>/dev/null || true
 _log_off=$(wc -c < /var/log/nginx/vpn-manager-sni443.log 2>/dev/null | tr -d ' ' || echo 0)
 ${renderProbePostEnableChecks()}
 `);
