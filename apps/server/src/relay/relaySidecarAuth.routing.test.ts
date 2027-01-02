@@ -5,7 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { withDefaultRelayConfig } from "./defaults";
 import { generateRelayPairSecrets } from "./keys";
-import { compileEffectiveExitRouting, type EffectiveExitRouting } from "./chainRoutingCompile";
+import {
+  compileEffectiveEntryRouting,
+  compileEffectiveExitRouting,
+  type EffectiveExitRouting,
+} from "./chainRoutingCompile";
 import {
   renderExitSidecarAuthFiles,
   renderExitXraySidecarConfig,
@@ -385,5 +389,40 @@ describe("relaySidecarAuth exit routing", () => {
     expect(yaml).not.toContain("direct(suffix:.exit.test)");
     expect(yaml).toContain("reject(192.0.2.0/24)");
     expect(yaml.indexOf("direct(suffix:exit.test)")).toBeLessThan(yaml.indexOf("ruexit(suffix:ru)"));
+  });
+
+  test("entry sing-box configs omit route.domain_strategy so sing-box 1.11 can load them", () => {
+    const entryRouting = compileEffectiveEntryRouting({
+      entry: {
+        terminationMode: "early_terminate",
+        defaultAction: "use_chain",
+        rules: [{ matchKind: "domain", matchValue: ".direct.test", action: "direct" }],
+      },
+      exit: null,
+    });
+    const tuic = JSON.parse(
+      renderTuicSingboxConfig({
+        listenPort: 15831,
+        tlsName: "entry.test",
+        certPath: "/tmp/cert.crt",
+        keyPath: "/tmp/key.key",
+        subscribers: [{ token: "e".repeat(32), disabled: false }],
+        entryRouting,
+        chainSocksPort: 11080,
+      }),
+    ) as { route: { domain_strategy?: string } };
+    const vision = JSON.parse(
+      renderVlessVisionSingboxConfig({
+        listenPort: 9443,
+        sni: "yahoo.com",
+        privateKeyB64: "a".repeat(43),
+        shortIds: ["abcd1234"],
+        subscribers: [{ token: "f".repeat(32), disabled: false }],
+        entryRouting,
+        chainSocksPort: 11080,
+      }),
+    ) as { route: { domain_strategy?: string } };
+    expect(tuic.route.domain_strategy).toBeUndefined();
+    expect(vision.route.domain_strategy).toBeUndefined();
   });
 });

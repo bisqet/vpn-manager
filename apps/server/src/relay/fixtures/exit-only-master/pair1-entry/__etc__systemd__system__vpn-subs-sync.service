@@ -1,0 +1,8 @@
+[Unit]
+Description=vpn-subs sync (adopted)
+After=network-online.target vpn-relay.service
+Wants=network-online.target vpn-relay.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/vpn-subs-sync

@@ -1,0 +1,611 @@
+{
+  "log": {
+    "loglevel": "warning",
+    "access": "",
+    "error": ""
+  },
+  "inbounds": [
+    {
+      "tag": "tier1-reality-in",
+      "listen": "0.0.0.0",
+      "port": 28280,
+      "protocol": "vless",
+      "settings": {
+        "clients": [
+          {
+            "id": "d64be206-730e-7f40-1372-6b546869306a",
+            "email": "backbone@entry"
+          }
+        ],
+        "decryption": "none"
+      },
+      "streamSettings": {
+        "network": "tcp",
+        "security": "reality",
+        "realitySettings": {
+          "dest": "de.mirror.debcached.net:443",
+          "serverNames": [
+            "de.mirror.debcached.net"
+          ],
+          "privateKey": "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+          "shortIds": [
+            "9abc"
+          ]
+        }
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": [
+          "http",
+          "tls"
+        ],
+        "routeOnly": true
+      }
+    },
+    {
+      "tag": "ru-hub",
+      "listen": "127.0.0.1",
+      "port": 10900,
+      "protocol": "socks",
+      "settings": {
+        "auth": "noauth",
+        "udp": true
+      }
+    },
+    {
+      "tag": "tier2-xhttp-in",
+      "listen": "127.0.0.1",
+      "port": 26800,
+      "protocol": "vless",
+      "settings": {
+        "clients": [
+          {
+            "id": "d64be206-730e-7f40-1372-6b546869306a",
+            "email": "backbone-xhttp@entry"
+          }
+        ],
+        "decryption": "none"
+      },
+      "streamSettings": {
+        "network": "xhttp",
+        "security": "none",
+        "xhttpSettings": {
+          "path": "/cdn-cgi/trace",
+          "mode": "auto"
+        }
+      }
+    }
+  ],
+  "outbounds": [
+    {
+      "tag": "tier5-reverse-dial-1",
+      "protocol": "vless",
+      "settings": {
+        "address": "203.0.113.10",
+        "port": 32612,
+        "id": "d64be206-730e-7f40-1372-6b546869306a",
+        "encryption": "none",
+        "reverse": {
+          "tag": "tier5-reverse-tunnel"
+        }
+      },
+      "streamSettings": {
+        "network": "tcp",
+        "security": "reality",
+        "realitySettings": {
+          "serverName": "de.mirror.debcached.net",
+          "publicKey": "jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj",
+          "shortId": "9abc",
+          "fingerprint": "chrome"
+        },
+        "sockopt": {
+          "tcpKeepAliveIdle": 2,
+          "tcpKeepAliveInterval": 1,
+          "tcpUserTimeout": 3000,
+          "tcpNoDelay": true
+        }
+      }
+    },
+    {
+      "tag": "tier5-reverse-dial-2",
+      "protocol": "vless",
+      "settings": {
+        "address": "203.0.113.10",
+        "port": 32612,
+        "id": "d64be206-730e-7f40-1372-6b546869306a",
+        "encryption": "none",
+        "reverse": {
+          "tag": "tier5-reverse-tunnel"
+        }
+      },
+      "streamSettings": {
+        "network": "tcp",
+        "security": "reality",
+        "realitySettings": {
+          "serverName": "de.mirror.debcached.net",
+          "publicKey": "jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj",
+          "shortId": "9abc",
+          "fingerprint": "chrome"
+        },
+        "sockopt": {
+          "tcpKeepAliveIdle": 2,
+          "tcpKeepAliveInterval": 1,
+          "tcpUserTimeout": 3000,
+          "tcpNoDelay": true
+        }
+      }
+    },
+    {
+      "tag": "tier5-reverse-dial-3",
+      "protocol": "vless",
+      "settings": {
+        "address": "203.0.113.10",
+        "port": 32612,
+        "id": "d64be206-730e-7f40-1372-6b546869306a",
+        "encryption": "none",
+        "reverse": {
+          "tag": "tier5-reverse-tunnel"
+        }
+      },
+      "streamSettings": {
+        "network": "tcp",
+        "security": "reality",
+        "realitySettings": {
+          "serverName": "de.mirror.debcached.net",
+          "publicKey": "jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj",
+          "shortId": "9abc",
+          "fingerprint": "chrome"
+        },
+        "sockopt": {
+          "tcpKeepAliveIdle": 2,
+          "tcpKeepAliveInterval": 1,
+          "tcpUserTimeout": 3000,
+          "tcpNoDelay": true
+        }
+      }
+    },
+    {
+      "tag": "ru-exit",
+      "protocol": "vless",
+      "settings": {
+        "address": "203.0.113.10",
+        "port": 32612,
+        "id": "0c97f4a4-8ed1-5a42-3016-7f7e9eae5d54",
+        "encryption": "none"
+      },
+      "streamSettings": {
+        "network": "tcp",
+        "security": "reality",
+        "realitySettings": {
+          "serverName": "de.mirror.debcached.net",
+          "publicKey": "jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj",
+          "shortId": "9abc",
+          "fingerprint": "chrome"
+        },
+        "sockopt": {
+          "tcpKeepAliveIdle": 2,
+          "tcpKeepAliveInterval": 1,
+          "tcpUserTimeout": 3000,
+          "tcpNoDelay": true
+        }
+      }
+    },
+    {
+      "tag": "direct",
+      "protocol": "freedom",
+      "settings": {
+        "finalRules": [
+          {
+            "action": "allow"
+          }
+        ],
+        "domainStrategy": "UseIPv4"
+      }
+    },
+    {
+      "tag": "local-hy2",
+      "protocol": "freedom",
+      "settings": {
+        "finalRules": [
+          {
+            "action": "allow"
+          }
+        ],
+        "redirect": "127.0.0.1:12027"
+      }
+    },
+    {
+      "tag": "local-hy2b",
+      "protocol": "freedom",
+      "settings": {
+        "finalRules": [
+          {
+            "action": "allow"
+          }
+        ],
+        "redirect": "127.0.0.1:59515"
+      }
+    },
+    {
+      "tag": "local-h3",
+      "protocol": "freedom",
+      "settings": {
+        "finalRules": [
+          {
+            "action": "allow"
+          }
+        ],
+        "redirect": "127.0.0.1:46965"
+      }
+    },
+    {
+      "tag": "local-awg",
+      "protocol": "freedom",
+      "settings": {
+        "finalRules": [
+          {
+            "action": "allow"
+          }
+        ],
+        "redirect": "127.0.0.1:33226"
+      }
+    },
+    {
+      "tag": "local-tuic",
+      "protocol": "freedom",
+      "settings": {
+        "finalRules": [
+          {
+            "action": "allow"
+          }
+        ],
+        "redirect": "127.0.0.1:49812"
+      }
+    },
+    {
+      "tag": "local-xreality",
+      "protocol": "freedom",
+      "settings": {
+        "finalRules": [
+          {
+            "action": "allow"
+          }
+        ],
+        "redirect": "127.0.0.1:13419"
+      }
+    },
+    {
+      "tag": "local-vision",
+      "protocol": "freedom",
+      "settings": {
+        "finalRules": [
+          {
+            "action": "allow"
+          }
+        ],
+        "redirect": "127.0.0.1:17662"
+      }
+    },
+    {
+      "tag": "local-selfsteal",
+      "protocol": "freedom",
+      "settings": {
+        "finalRules": [
+          {
+            "action": "allow"
+          }
+        ],
+        "redirect": "127.0.0.1:27840"
+      }
+    },
+    {
+      "tag": "local-yahoo",
+      "protocol": "freedom",
+      "settings": {
+        "finalRules": [
+          {
+            "action": "allow"
+          }
+        ],
+        "redirect": "127.0.0.1:48364"
+      }
+    },
+    {
+      "tag": "local-yahoo_slitok",
+      "protocol": "freedom",
+      "settings": {
+        "finalRules": [
+          {
+            "action": "allow"
+          }
+        ],
+        "redirect": "127.0.0.1:49921"
+      }
+    },
+    {
+      "tag": "block",
+      "protocol": "blackhole",
+      "settings": {}
+    }
+  ],
+  "routing": {
+    "domainStrategy": "AsIs",
+    "balancers": [
+      {
+        "tag": "tier5-reverse-balancer",
+        "selector": [
+          "tier5-reverse-dial-1",
+          "tier5-reverse-dial-2",
+          "tier5-reverse-dial-3"
+        ],
+        "strategy": {
+          "type": "random"
+        }
+      }
+    ],
+    "rules": [
+      {
+        "type": "field",
+        "inboundTag": [
+          "ru-hub"
+        ],
+        "outboundTag": "ru-exit"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "tier5-reverse-tunnel"
+        ],
+        "domain": [
+          "full:vpn-backbone-tier5-bb-6-5.internal"
+        ],
+        "balancerTag": "tier5-reverse-balancer"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "tier5-reverse-tunnel"
+        ],
+        "ip": [
+          "127.0.0.1"
+        ],
+        "port": 12027,
+        "outboundTag": "local-hy2"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "tier5-reverse-tunnel"
+        ],
+        "ip": [
+          "127.0.0.1"
+        ],
+        "port": 59515,
+        "outboundTag": "local-hy2b"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "tier5-reverse-tunnel"
+        ],
+        "ip": [
+          "127.0.0.1"
+        ],
+        "port": 46965,
+        "outboundTag": "local-h3"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "tier5-reverse-tunnel"
+        ],
+        "ip": [
+          "127.0.0.1"
+        ],
+        "port": 33226,
+        "outboundTag": "local-awg"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "tier5-reverse-tunnel"
+        ],
+        "ip": [
+          "127.0.0.1"
+        ],
+        "port": 49812,
+        "outboundTag": "local-tuic"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "tier5-reverse-tunnel"
+        ],
+        "ip": [
+          "127.0.0.1"
+        ],
+        "port": 13419,
+        "outboundTag": "local-xreality"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "tier5-reverse-tunnel"
+        ],
+        "ip": [
+          "127.0.0.1"
+        ],
+        "port": 17662,
+        "outboundTag": "local-vision"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "tier5-reverse-tunnel"
+        ],
+        "ip": [
+          "127.0.0.1"
+        ],
+        "port": 27840,
+        "outboundTag": "local-selfsteal"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "tier5-reverse-tunnel"
+        ],
+        "ip": [
+          "127.0.0.1"
+        ],
+        "port": 48364,
+        "outboundTag": "local-yahoo"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "tier5-reverse-tunnel"
+        ],
+        "ip": [
+          "127.0.0.1"
+        ],
+        "port": 49921,
+        "outboundTag": "local-yahoo_slitok"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "tier1-reality-in",
+          "tier2-xhttp-in"
+        ],
+        "ip": [
+          "127.0.0.1"
+        ],
+        "port": 12027,
+        "outboundTag": "local-hy2"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "tier1-reality-in",
+          "tier2-xhttp-in"
+        ],
+        "ip": [
+          "127.0.0.1"
+        ],
+        "port": 59515,
+        "outboundTag": "local-hy2b"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "tier1-reality-in",
+          "tier2-xhttp-in"
+        ],
+        "ip": [
+          "127.0.0.1"
+        ],
+        "port": 46965,
+        "outboundTag": "local-h3"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "tier1-reality-in",
+          "tier2-xhttp-in"
+        ],
+        "ip": [
+          "127.0.0.1"
+        ],
+        "port": 33226,
+        "outboundTag": "local-awg"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "tier1-reality-in",
+          "tier2-xhttp-in"
+        ],
+        "ip": [
+          "127.0.0.1"
+        ],
+        "port": 49812,
+        "outboundTag": "local-tuic"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "tier1-reality-in",
+          "tier2-xhttp-in"
+        ],
+        "ip": [
+          "127.0.0.1"
+        ],
+        "port": 13419,
+        "outboundTag": "local-xreality"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "tier1-reality-in",
+          "tier2-xhttp-in"
+        ],
+        "ip": [
+          "127.0.0.1"
+        ],
+        "port": 17662,
+        "outboundTag": "local-vision"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "tier1-reality-in",
+          "tier2-xhttp-in"
+        ],
+        "ip": [
+          "127.0.0.1"
+        ],
+        "port": 27840,
+        "outboundTag": "local-selfsteal"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "tier1-reality-in",
+          "tier2-xhttp-in"
+        ],
+        "ip": [
+          "127.0.0.1"
+        ],
+        "port": 48364,
+        "outboundTag": "local-yahoo"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "tier1-reality-in",
+          "tier2-xhttp-in"
+        ],
+        "ip": [
+          "127.0.0.1"
+        ],
+        "port": 49921,
+        "outboundTag": "local-yahoo_slitok"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "tier5-reverse-tunnel"
+        ],
+        "outboundTag": "direct"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "tier1-reality-in",
+          "tier2-xhttp-in"
+        ],
+        "outboundTag": "direct"
+      }
+    ]
+  }
+}

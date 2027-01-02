@@ -1,0 +1,12 @@
+[Unit]
+Description=vpn-manager sing-box UDP bridge for backbone tiers 3/4
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/sing-box run -c /etc/vpn-relay/bb-6-5-entry/backbone-udp-bridge.json
+Restart=on-failure
+RestartSec=3
+[Install]
+WantedBy=multi-user.target

@@ -47,6 +47,8 @@ if [ "$ROLE" = entry ]; then
     done
   fi
   python3 /docker/stub-marker-http.py RU_ENTRY_MARKER 18880 "$entry_stub_ip" &
+  python3 /docker/stub-egress-sink.py 19981 0.0.0.0 &
+  python3 /docker/stub-dns-sink.py 5353 19982 &
 else
   install_all_fixtures
   if [ ! -f /etc/vpn-relay/rathole-client.v4.toml ]; then

@@ -1,0 +1,21 @@
+{
+  "tiers": [
+    "tier5-reverse",
+    "tier3-hy2",
+    "tier2-xhttp-tls",
+    "tier1-reality",
+    "tier4-tuic"
+  ],
+  "forwardInboundTags": [
+    "fwd-hy2",
+    "fwd-hy2b",
+    "fwd-h3",
+    "fwd-awg",
+    "fwd-tuic",
+    "fwd-xreality",
+    "fwd-vision",
+    "fwd-selfsteal",
+    "fwd-yahoo",
+    "fwd-yahoo_slitok"
+  ]
+}

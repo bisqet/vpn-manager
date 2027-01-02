@@ -1,0 +1,22 @@
+[Unit]
+Description=vpn-manager passive backbone tier watchdog
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=ETC_DIR=/etc/vpn-relay/bb-6-5-entry
+Environment=VPN_BACKBONE_ETC=/etc/vpn-relay/bb-6-5-entry
+Environment=STATE_DIR=/var/lib/vpn-backbone/bb-6-5-entry
+Environment=VPN_BACKBONE_STATE_DIR=/var/lib/vpn-backbone/bb-6-5-entry
+Environment=XRAY_API_SERVER=127.0.0.1:10100
+Environment=BACKBONE_ACTIVE_PROBE_PORT=18100
+Environment=BACKBONE_TIER_PROBE_BASE=18200
+Environment=BACKBONE_UNIT=vpn-backbone-bb-6-5.service
+Environment=WATCHDOG_TIER5_GRACE_S=20
+Environment=XRAY_BIN=/usr/local/lib/vpn-manager/xray/26.11.9/xray
+ExecStart=/usr/bin/python3 /usr/local/lib/vpn-backbone/watchdog.py
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=multi-user.target

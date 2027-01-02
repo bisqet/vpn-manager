@@ -1,0 +1,54 @@
+{
+  "experimental": {
+    "clash_api": {
+      "external_controller": "127.0.0.1:20003",
+      "secret": "Y154VIIefpCMFqLFYX-yd5sb9GVv9ClI"
+    },
+    "v2ray_api": {
+      "listen": "127.0.0.1:20006",
+      "stats": {
+        "enabled": true,
+        "users": [
+          "_vpnmgr_locked"
+        ]
+      }
+    }
+  },
+  "inbounds": [
+    {
+      "type": "tuic",
+      "tag": "tuic-in",
+      "listen": "::",
+      "listen_port": 49812,
+      "users": [
+        {
+          "name": "_vpnmgr_locked",
+          "uuid": "b80179a2-6dea-44bf-b339-230bd7cb0bfc",
+          "password": "K_jfPheXM4N_WewVHqNtX0tB1ImOTdiM"
+        }
+      ],
+      "tls": {
+        "enabled": true,
+        "server_name": "relay.test",
+        "alpn": [
+          "h3"
+        ],
+        "certificate_path": "/opt/vpn-manager/sidecars/p2/tuic/tuic.crt",
+        "key_path": "/opt/vpn-manager/sidecars/p2/tuic/tuic.key"
+      }
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
+  ],
+  "route": {
+    "final": "direct"
+  },
+  "log": {
+    "level": "warn",
+    "timestamp": true
+  }
+}

@@ -1,0 +1,31 @@
+listen: :59515
+quic:
+  maxIdleTimeout: 60s
+  disablePathMTUDiscovery: true
+obfs:
+  type: salamander
+  salamander:
+    password: obfs-password-beta
+auth:
+  type: userpass
+  userpass:
+    _vpnmgr_locked: sJEaZL50tKnffFtmX5KkQxMMTr9bMrNc
+trafficStats:
+  listen: 127.0.0.1:20001
+  secret: Y154VIIefpCMFqLFYX-yd5sb9GVv9ClI
+
+outbounds:
+  - name: ruexit
+    type: socks5
+    socks5:
+      addr: 127.0.0.1:10900
+  - name: direct
+    type: direct
+acl:
+  inline:
+    - ruexit(suffix:ru)
+    - ruexit(suffix:rf)
+    - direct(all)
+tls:
+  cert: /opt/vpn-manager/sidecars/p2/tuic/tuic.crt
+  key: /opt/vpn-manager/sidecars/p2/tuic/tuic.key

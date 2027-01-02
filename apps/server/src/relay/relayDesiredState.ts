@@ -5,6 +5,7 @@ import { isIsolatedRelayPair, isTieredIsolatedPair } from "./isolatedRelay";
 import { backboneLayout } from "./relayBackboneLayout";
 import { buildRelayRenderContext } from "./relayRenderContext";
 import { loadChainRoutingForRelayPair } from "./chainRoutingCompile";
+import { planEntryTermination } from "./relayEntryTermination";
 import { renderExitSidecarAuthFiles } from "./relaySidecarAuth";
 import { fetchRemoteFiles } from "./relayRemote";
 import type { SshExecFn } from "../vpn/sshExec";
@@ -103,6 +104,11 @@ export async function buildRelayRenderedDesiredFiles(opts: {
   );
   const subsRows = listRelaySubscribers(opts.db, opts.relayPairId);
   const sidecarSubs = subsRows.map((s) => ({ token: s.token, disabled: s.disabled === 1 }));
+  const chainRouting = loadChainRoutingForRelayPair(opts.db, opts.relayPairId);
+  const terminationPlan = planEntryTermination(chainRouting, opts.config, secrets);
+  const relayRenderOpts = terminationPlan.early
+    ? { effectiveBackboneMode, chainRouting, terminationPlan }
+    : { effectiveBackboneMode, terminationPlan };
   let exitSubsRemotePaths: string[] | undefined;
   let e2eXrayJson: string | undefined;
   if (dockerE2e) {
@@ -156,8 +162,11 @@ export async function buildRelayRenderedDesiredFiles(opts: {
       sidecarSubs,
       renderCtx,
       pairIds,
-      effectiveBackboneMode,
-      { persistedActiveTier },
+      {
+        ...relayRenderOpts,
+        effectiveBackboneMode: relayRenderOpts?.effectiveBackboneMode ?? effectiveBackboneMode,
+        persistedActiveTier,
+      },
     ).files,
   };
   let exitDesired = {
@@ -167,7 +176,7 @@ export async function buildRelayRenderedDesiredFiles(opts: {
       { skipVisionSidecar: isolatedPair ? false : exitHasWorkingPanel },
       renderCtx,
       pairIds,
-      effectiveBackboneMode,
+      relayRenderOpts,
     ).files,
   };
   if (e2eXrayJson) exitDesired[e2eXrayPath] = e2eXrayJson;
@@ -182,7 +191,6 @@ export async function buildRelayRenderedDesiredFiles(opts: {
         persistSubscriberArtifacts: opts.persistSubscriberArtifacts,
       });
     }
-    const chainRouting = loadChainRoutingForRelayPair(opts.db, opts.relayPairId);
     const sidecarFiles = renderExitSidecarAuthFiles({
       config: opts.config,
       secrets,
@@ -191,6 +199,7 @@ export async function buildRelayRenderedDesiredFiles(opts: {
       ctx: renderCtx,
       entryRouting: chainRouting.entry,
       exitRouting: chainRouting.exit,
+      entryLocalTermination: terminationPlan.early,
     });
     exitDesired = { ...exitDesired, ...sidecarFiles };
     appendCdnFallbackExitFiles(exitDesired, opts.config, secrets, sidecarSubs);

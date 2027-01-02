@@ -21,6 +21,7 @@ is_active_unit() {
     test-hy2-b.service) pgrep -f "/opt/vpn-manager/test-hy2-b/config.yaml" >/dev/null ;;
     test-tuic.service) pgrep -f "/opt/vpn-manager/test-tuic/config.json" >/dev/null ;;
     test-vless-vision.service) pgrep -f "sing-box run -c /opt/vpn-manager/test-vless-vision" >/dev/null ;;
+    test-xray-exit.service) pgrep -f "xray run -c /opt/vpn-manager/test-xray-exit/config.json" >/dev/null ;;
     test-selfsteal-caddy.service) pgrep -f "/opt/vpn-manager/test-selfsteal/Caddyfile" >/dev/null ;;
     test-hy2-p*.service)
       local pair_ns="${unit#test-hy2-}"; pair_ns="${pair_ns%.service}"
@@ -46,6 +47,37 @@ is_active_unit() {
       local pair_ns="${unit#test-xray-exit-}"; pair_ns="${pair_ns%.service}"
       pgrep -f "xray run -c /opt/vpn-manager/sidecars/${pair_ns}/xray-exit" >/dev/null
       ;;
+    entry-tuic-p*.service)
+      local pair_ns="${unit#entry-tuic-}"; pair_ns="${pair_ns%.service}"
+      pgrep -f "/opt/vpn-manager/sidecars/${pair_ns}/entry/tuic/config.json" >/dev/null
+      ;;
+    entry-hy2-p*.service)
+      local pair_ns="${unit#entry-hy2-}"; pair_ns="${pair_ns%.service}"
+      pgrep -f "/opt/vpn-manager/sidecars/${pair_ns}/entry/hy2/config.yaml" >/dev/null
+      ;;
+    entry-hy2-b-p*.service)
+      local pair_ns="${unit#entry-hy2-b-}"; pair_ns="${pair_ns%.service}"
+      pgrep -f "/opt/vpn-manager/sidecars/${pair_ns}/entry/hy2-b/config.yaml" >/dev/null
+      ;;
+    entry-vless-vision-p*.service)
+      local pair_ns="${unit#entry-vless-vision-}"; pair_ns="${pair_ns%.service}"
+      local vision_cfg="/opt/vpn-manager/sidecars/${pair_ns}/entry/vless-vision/config.json"
+      pgrep -f "sing-box run -c ${vision_cfg}" >/dev/null || return 1
+      local vision_port=""
+      vision_port=$(python3 -c 'import json,sys
+c=json.load(open(sys.argv[1]))
+ibs=[i for i in c.get("inbounds") or [] if i.get("type")=="vless"]
+print(ibs[0].get("listen_port","") if ibs else "")' "$vision_cfg" 2>/dev/null || true)
+      if [ -n "$vision_port" ]; then
+        ss -ltnpH 2>/dev/null | grep -qE ":${vision_port}\\b"
+      else
+        return 0
+      fi
+      ;;
+    entry-xray-p*.service)
+      local pair_ns="${unit#entry-xray-}"; pair_ns="${pair_ns%.service}"
+      pgrep -f "/opt/vpn-manager/sidecars/${pair_ns}/entry/xray/config.json" >/dev/null
+      ;;
     vpn-relay-p*-entry.service)
       pgrep -x rathole >/dev/null && ss -tlnp 2>/dev/null | grep -qE ':24680[[:space:]]'
       ;;
@@ -62,7 +94,134 @@ is_active_unit() {
     vpn-backbone-watch-p*.service|vpn-backbone-watch.service)
       return 0
       ;;
+    vpn-backbone-xray-exit-*.service)
+      local bb_ns="${unit#vpn-backbone-xray-exit-}"
+      bb_ns="${bb_ns%.service}"
+      if [ ! -f "/etc/vpn-relay/${bb_ns}-exit/backbone.json" ]; then
+        return 0
+      fi
+      pgrep -f "/etc/vpn-relay/${bb_ns}-exit/backbone.json" >/dev/null
+      ;;
+    vpn-backbone-bb-*.service)
+      local bb_ns="${unit#vpn-backbone-}"
+      bb_ns="${bb_ns%.service}"
+      local entry_dir="/etc/vpn-relay/${bb_ns}-entry"
+      if [ ! -f "${entry_dir}/backbone.json" ]; then
+        return 0
+      fi
+      pgrep -f "/etc/vpn-relay/${bb_ns}-entry/backbone.json" >/dev/null || return 1
+      chain_socks_port="$(python3 - "$entry_dir" <<'PY'
+import json, os, sys
+entry_dir = sys.argv[1]
+port = None
+for name in ("backbone.json", "backbone-active-routing.json"):
+    path = os.path.join(entry_dir, name)
+    if not os.path.isfile(path):
+        continue
+    with open(path) as f:
+        cfg = json.load(f)
+    for ib in cfg.get("inbounds") or []:
+        if ib.get("tag") == "chain-socks-in":
+            port = ib.get("port")
+if port is not None:
+    print(port)
+PY
+)" || true
+      if [ -n "$chain_socks_port" ]; then
+        ss -ltnH 2>/dev/null | grep -qE ":${chain_socks_port}([[:space:]]|$)"
+      else
+        return 0
+      fi
+      ;;
+    exit-chain-gw-p*.service)
+      local pair_ns="${unit#exit-chain-gw-}"
+      pair_ns="${pair_ns%.service}"
+      pgrep -f "/opt/vpn-manager/sidecars/${pair_ns}/chain-gw/config.json" >/dev/null
+      ;;
     *) return 1 ;;
+  esac
+}
+
+stop_matching() {
+  local pattern="$1"
+  pkill -f "$pattern" 2>/dev/null || true
+  for _ in $(seq 1 20); do
+    pgrep -f "$pattern" >/dev/null || return 0
+    sleep 0.1
+  done
+  pkill -9 -f "$pattern" 2>/dev/null || true
+}
+
+stop_unit() {
+  local unit="$1"
+  local pair_ns=""
+  case "$unit" in
+    entry-hy2-b-p*.service)
+      pair_ns="${unit#entry-hy2-b-}"
+      pair_ns="${pair_ns%.service}"
+      stop_matching "/opt/vpn-manager/sidecars/${pair_ns}/entry/hy2-b/config.yaml"
+      ;;
+    entry-hy2-p*.service)
+      pair_ns="${unit#entry-hy2-}"
+      pair_ns="${pair_ns%.service}"
+      stop_matching "/opt/vpn-manager/sidecars/${pair_ns}/entry/hy2/config.yaml"
+      ;;
+    entry-tuic-p*.service)
+      pair_ns="${unit#entry-tuic-}"
+      pair_ns="${pair_ns%.service}"
+      stop_matching "/opt/vpn-manager/sidecars/${pair_ns}/entry/tuic/config.json"
+      ;;
+    entry-vless-vision-p*.service)
+      pair_ns="${unit#entry-vless-vision-}"
+      pair_ns="${pair_ns%.service}"
+      stop_matching "/opt/vpn-manager/sidecars/${pair_ns}/entry/vless-vision/config.json"
+      ;;
+    entry-xray-p*.service)
+      pair_ns="${unit#entry-xray-}"
+      pair_ns="${pair_ns%.service}"
+      stop_matching "/opt/vpn-manager/sidecars/${pair_ns}/entry/xray/config.json"
+      ;;
+    entry-selfsteal-caddy-p*.service)
+      pair_ns="${unit#entry-selfsteal-caddy-}"
+      pair_ns="${pair_ns%.service}"
+      stop_matching "/opt/vpn-manager/sidecars/${pair_ns}/entry/selfsteal/Caddyfile"
+      ;;
+    exit-chain-gw-p*.service)
+      pair_ns="${unit#exit-chain-gw-}"
+      pair_ns="${pair_ns%.service}"
+      stop_matching "/opt/vpn-manager/sidecars/${pair_ns}/chain-gw/config.json"
+      ;;
+    test-hy2-b-p*.service)
+      pair_ns="${unit#test-hy2-b-}"
+      pair_ns="${pair_ns%.service}"
+      stop_matching "/opt/vpn-manager/sidecars/${pair_ns}/hy2-b/config.yaml"
+      ;;
+    test-hy2-p*.service)
+      pair_ns="${unit#test-hy2-}"
+      pair_ns="${pair_ns%.service}"
+      stop_matching "/opt/vpn-manager/sidecars/${pair_ns}/hy2/config.yaml"
+      ;;
+    test-tuic-p*.service)
+      pair_ns="${unit#test-tuic-}"
+      pair_ns="${pair_ns%.service}"
+      stop_matching "/opt/vpn-manager/sidecars/${pair_ns}/tuic/config.json"
+      ;;
+    test-vless-vision-p*.service)
+      pair_ns="${unit#test-vless-vision-}"
+      pair_ns="${pair_ns%.service}"
+      stop_matching "/opt/vpn-manager/sidecars/${pair_ns}/vless-vision/config.json"
+      ;;
+    test-xray-exit-p*.service)
+      pair_ns="${unit#test-xray-exit-}"
+      pair_ns="${pair_ns%.service}"
+      stop_matching "/opt/vpn-manager/sidecars/${pair_ns}/xray-exit/config.json"
+      ;;
+    test-hy2.service) stop_matching "/opt/vpn-manager/test-hy2/config.yaml" ;;
+    test-hy2-b.service) stop_matching "/opt/vpn-manager/test-hy2-b/config.yaml" ;;
+    test-tuic.service) stop_matching "/opt/vpn-manager/test-tuic/config.json" ;;
+    test-vless-vision.service) stop_matching "/opt/vpn-manager/test-vless-vision" ;;
+    test-xray-exit.service) stop_matching "/opt/vpn-manager/test-xray-exit/config.json" ;;
+    *) ;;
   esac
 }
 
@@ -73,7 +232,7 @@ case "$cmd" in
     f="/etc/systemd/system/${unit}"
     if [ -f "$f" ]; then cat "$f"; exit 0; fi
     case "$unit" in
-      test-hy2.service|test-hy2-b.service|test-tuic.service|test-vless-vision.service|test-selfsteal-caddy.service)
+      test-hy2.service|test-hy2-b.service|test-tuic.service|test-vless-vision.service|test-xray-exit.service|test-selfsteal-caddy.service)
         printf '[Unit]\nDescription=e2e legacy %s\n[Service]\nType=simple\n' "$unit"
         exit 0
         ;;
@@ -87,6 +246,11 @@ case "$cmd" in
   try-reload-or-restart|restart)
     unit="$(next_unit_arg "$@")" || exit 1
     /docker/e2e-restart-sidecar-unit.sh "$unit"
+    ;;
+  stop)
+    unit="$(next_unit_arg "$@")" || exit 1
+    stop_unit "$unit"
+    exit 0
     ;;
   is-active)
     unit="$(next_unit_arg "$@")" || exit 1

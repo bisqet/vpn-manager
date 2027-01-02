@@ -168,6 +168,9 @@ else
   TOKEN=$(tr -d '[:space:]' < "$ROOT/fixtures/e2e-subscriber-token.txt")
 fi
 
+if [ "${RELAY_E2E_LOCAL_XRAY:-}" = "1" ] && [ "${RELAY_E2E_DOCKER_VISION:-}" != "1" ]; then
+  echo "== subscriber VLESS reality handshake: skipped (RELAY_E2E_LOCAL_XRAY=1; see early-terminate-check) =="
+else
 echo "== subscriber VLESS reality handshake (xray on exit must accept via entry rathole) =="
 $D exec "$EXIT" bash -ce "
 set -euo pipefail
@@ -195,5 +198,6 @@ PY
 fi
 echo vision_reality_handshake_ok
 "
+fi
 
 echo "DOCKER_E2E_OK"

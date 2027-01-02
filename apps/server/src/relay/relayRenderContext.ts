@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { allocatePortsForPair } from "./portAllocator";
+import { loadEntryHopWantsEarlyTermination } from "./chainRoutingCompile";
 import {
   backboneLinkKey,
   backboneNamespace,
@@ -80,6 +81,13 @@ export function buildLegacyRelayRenderContext(config: RelayPairConfig): RelayRen
     sidecarSelfsteal: "test-selfsteal-caddy.service",
     sidecarXrayExit: "test-xray-exit.service",
     backboneXrayExit: "vpn-backbone-xray-exit.service",
+    entrySidecarHy2: "entry-hy2.service",
+    entrySidecarHy2b: "entry-hy2-b.service",
+    entrySidecarTuic: "entry-tuic.service",
+    entrySidecarVision: "entry-vless-vision.service",
+    entrySidecarXray: "entry-xray.service",
+    entrySidecarSelfsteal: "entry-selfsteal-caddy.service",
+    exitChainGw: "exit-chain-gw.service",
   } satisfies IsolatedPaths["systemd"];
 
   const legacyEtc: IsolatedPaths = {
@@ -398,6 +406,7 @@ export function prepareConfigForRender(
       yahooEnabled: args.yahooEnabled,
       yahooSlitokEnabled: args.yahooSlitokEnabled,
       cdnFallbackEnabled: args.cdnFallbackEnabled,
+      chainGatewayPorts: loadEntryHopWantsEarlyTermination(db, args.pairId),
     });
   }
   const config: RelayPairConfig = {

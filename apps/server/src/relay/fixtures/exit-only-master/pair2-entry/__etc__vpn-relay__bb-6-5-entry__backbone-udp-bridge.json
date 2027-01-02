@@ -1,0 +1,76 @@
+{
+  "log": {
+    "level": "warn",
+    "timestamp": true
+  },
+  "inbounds": [
+    {
+      "type": "socks",
+      "tag": "bridge-hy2-in",
+      "listen": "127.0.0.1",
+      "listen_port": 11000
+    },
+    {
+      "type": "socks",
+      "tag": "bridge-tuic-in",
+      "listen": "127.0.0.1",
+      "listen_port": 11500
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "hysteria2",
+      "tag": "hy2-out",
+      "server": "203.0.113.20",
+      "server_port": 25010,
+      "password": "d64be206-730e-7f40-1372-6b546869306a",
+      "obfs": {
+        "type": "salamander",
+        "password": "obfs-password-alpha"
+      },
+      "tls": {
+        "enabled": true,
+        "server_name": "relay.test",
+        "insecure": true
+      }
+    },
+    {
+      "type": "tuic",
+      "tag": "tuic-out",
+      "server": "203.0.113.20",
+      "server_port": 40586,
+      "uuid": "d64be206-730e-7f40-1372-6b546869306a",
+      "password": "d64be206-730e-7f40-1372-6b546869306a",
+      "heartbeat": "10s",
+      "zero_rtt_handshake": true,
+      "tls": {
+        "enabled": true,
+        "server_name": "relay.test",
+        "insecure": true,
+        "alpn": [
+          "h3"
+        ]
+      }
+    },
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "inbound": [
+          "bridge-hy2-in"
+        ],
+        "outbound": "hy2-out"
+      },
+      {
+        "inbound": [
+          "bridge-tuic-in"
+        ],
+        "outbound": "tuic-out"
+      }
+    ]
+  }
+}

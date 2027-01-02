@@ -1,0 +1,14 @@
+/etc/systemd/system/vpn-backbone-bb-6-5.service
+/etc/systemd/system/vpn-backbone-udp-bridge-bb-6-5.service
+/etc/systemd/system/vpn-backbone-watchdog-bb-6-5.service
+/etc/systemd/system/vpn-relay-fw-p2-entry.service
+/etc/vpn-relay/bb-6-5-entry/backbone-active-routing.json
+/etc/vpn-relay/bb-6-5-entry/backbone-ladder.json
+/etc/vpn-relay/bb-6-5-entry/backbone-udp-bridge.json
+/etc/vpn-relay/bb-6-5-entry/backbone.active-tier
+/etc/vpn-relay/bb-6-5-entry/backbone.json
+/usr/local/lib/vpn-backbone/auto_regime.py
+/usr/local/lib/vpn-backbone/stability.py
+/usr/local/lib/vpn-backbone/watchdog.py
+/usr/local/sbin/vpn-relay-fw-p2-entry.sh
+/var/lib/vpn-backbone/bb-6-5-entry/.keep

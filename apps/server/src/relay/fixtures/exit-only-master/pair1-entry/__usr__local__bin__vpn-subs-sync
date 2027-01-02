@@ -1,0 +1,6 @@
+#!/bin/bash
+set -euo pipefail
+KEY=$(cat /etc/vpn-subs/synckey)
+BUNDLE_HOST=127.0.0.1
+curl -fsSL "http://${BUNDLE_HOST}:8445/$KEY/bundle.tar.gz" | tar -xzf - -C /var/lib/vpn-subs/incoming
+/usr/local/bin/vpn-subs-promote

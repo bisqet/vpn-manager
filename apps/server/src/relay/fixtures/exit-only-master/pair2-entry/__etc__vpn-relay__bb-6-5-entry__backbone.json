@@ -1,0 +1,502 @@
+{
+  "log": {
+    "loglevel": "warning",
+    "access": "",
+    "error": ""
+  },
+  "api": {
+    "tag": "api",
+    "listen": "127.0.0.1:10100",
+    "services": [
+      "RoutingService",
+      "HandlerService"
+    ]
+  },
+  "inbounds": [
+    {
+      "tag": "api-in",
+      "listen": "127.0.0.1",
+      "port": 10300,
+      "protocol": "dokodemo-door",
+      "settings": {
+        "address": "127.0.0.1"
+      }
+    },
+    {
+      "tag": "tier5-portal-in",
+      "listen": "127.0.0.1",
+      "port": 10500,
+      "protocol": "tunnel"
+    },
+    {
+      "tag": "tier5-reverse-accept-in",
+      "listen": "0.0.0.0",
+      "port": 32612,
+      "protocol": "vless",
+      "settings": {
+        "clients": [
+          {
+            "id": "d64be206-730e-7f40-1372-6b546869306a",
+            "email": "backbone-reverse@exit",
+            "reverse": {
+              "tag": "tier5-reverse"
+            }
+          },
+          {
+            "id": "0c97f4a4-8ed1-5a42-3016-7f7e9eae5d54",
+            "email": "ru-exit@exit"
+          }
+        ],
+        "decryption": "none"
+      },
+      "streamSettings": {
+        "network": "tcp",
+        "security": "reality",
+        "realitySettings": {
+          "dest": "de.mirror.debcached.net:443",
+          "serverNames": [
+            "de.mirror.debcached.net"
+          ],
+          "privateKey": "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii",
+          "shortIds": [
+            "9abc"
+          ]
+        },
+        "sockopt": {
+          "tcpKeepAliveIdle": 25,
+          "tcpKeepAliveInterval": 10,
+          "tcpUserTimeout": 5000,
+          "tcpNoDelay": true
+        }
+      }
+    },
+    {
+      "tag": "active-probe-in",
+      "listen": "127.0.0.1",
+      "port": 18100,
+      "protocol": "socks",
+      "settings": {
+        "auth": "noauth",
+        "udp": true
+      }
+    },
+    {
+      "tag": "probe-tier5-in",
+      "listen": "127.0.0.1",
+      "port": 18204,
+      "protocol": "socks",
+      "settings": {
+        "auth": "noauth",
+        "udp": true
+      }
+    },
+    {
+      "tag": "probe-tier3-in",
+      "listen": "127.0.0.1",
+      "port": 18202,
+      "protocol": "socks",
+      "settings": {
+        "auth": "noauth",
+        "udp": true
+      }
+    },
+    {
+      "tag": "probe-tier2-in",
+      "listen": "127.0.0.1",
+      "port": 18201,
+      "protocol": "socks",
+      "settings": {
+        "auth": "noauth",
+        "udp": true
+      }
+    },
+    {
+      "tag": "probe-tier1-in",
+      "listen": "127.0.0.1",
+      "port": 18200,
+      "protocol": "socks",
+      "settings": {
+        "auth": "noauth",
+        "udp": true
+      }
+    },
+    {
+      "tag": "probe-tier4-in",
+      "listen": "127.0.0.1",
+      "port": 18203,
+      "protocol": "socks",
+      "settings": {
+        "auth": "noauth",
+        "udp": true
+      }
+    },
+    {
+      "tag": "fwd-hy2",
+      "listen": "0.0.0.0",
+      "port": 29851,
+      "protocol": "dokodemo-door",
+      "settings": {
+        "network": "udp",
+        "address": "127.0.0.1",
+        "port": 12027,
+        "followRedirect": false
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": [
+          "http",
+          "tls"
+        ],
+        "routeOnly": true
+      }
+    },
+    {
+      "tag": "fwd-hy2b",
+      "listen": "0.0.0.0",
+      "port": 59530,
+      "protocol": "dokodemo-door",
+      "settings": {
+        "network": "udp",
+        "address": "127.0.0.1",
+        "port": 59515,
+        "followRedirect": false
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": [
+          "http",
+          "tls"
+        ],
+        "routeOnly": true
+      }
+    },
+    {
+      "tag": "fwd-h3",
+      "listen": "0.0.0.0",
+      "port": 44805,
+      "protocol": "dokodemo-door",
+      "settings": {
+        "network": "udp",
+        "address": "127.0.0.1",
+        "port": 46965,
+        "followRedirect": false
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": [
+          "http",
+          "tls"
+        ],
+        "routeOnly": true
+      }
+    },
+    {
+      "tag": "fwd-awg",
+      "listen": "0.0.0.0",
+      "port": 54704,
+      "protocol": "dokodemo-door",
+      "settings": {
+        "network": "udp",
+        "address": "127.0.0.1",
+        "port": 33226,
+        "followRedirect": false
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": [
+          "http",
+          "tls"
+        ],
+        "routeOnly": true
+      }
+    },
+    {
+      "tag": "fwd-tuic",
+      "listen": "0.0.0.0",
+      "port": 27809,
+      "protocol": "dokodemo-door",
+      "settings": {
+        "network": "udp",
+        "address": "127.0.0.1",
+        "port": 49812,
+        "followRedirect": false
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": [
+          "http",
+          "tls"
+        ],
+        "routeOnly": true
+      }
+    },
+    {
+      "tag": "fwd-xreality",
+      "listen": "0.0.0.0",
+      "port": 24693,
+      "protocol": "dokodemo-door",
+      "settings": {
+        "network": "tcp",
+        "address": "127.0.0.1",
+        "port": 13419,
+        "followRedirect": false
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": [
+          "http",
+          "tls"
+        ],
+        "routeOnly": true
+      }
+    },
+    {
+      "tag": "fwd-vision",
+      "listen": "0.0.0.0",
+      "port": 17676,
+      "protocol": "dokodemo-door",
+      "settings": {
+        "network": "tcp",
+        "address": "127.0.0.1",
+        "port": 17662,
+        "followRedirect": false
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": [
+          "http",
+          "tls"
+        ],
+        "routeOnly": true
+      }
+    },
+    {
+      "tag": "fwd-selfsteal",
+      "listen": "0.0.0.0",
+      "port": 48769,
+      "protocol": "dokodemo-door",
+      "settings": {
+        "network": "tcp",
+        "address": "127.0.0.1",
+        "port": 27840,
+        "followRedirect": false
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": [
+          "http",
+          "tls"
+        ],
+        "routeOnly": true
+      }
+    },
+    {
+      "tag": "fwd-yahoo",
+      "listen": "0.0.0.0",
+      "port": 27036,
+      "protocol": "dokodemo-door",
+      "settings": {
+        "network": "tcp",
+        "address": "127.0.0.1",
+        "port": 48364,
+        "followRedirect": false
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": [
+          "http",
+          "tls"
+        ],
+        "routeOnly": true
+      }
+    },
+    {
+      "tag": "fwd-yahoo_slitok",
+      "listen": "0.0.0.0",
+      "port": 38699,
+      "protocol": "dokodemo-door",
+      "settings": {
+        "network": "tcp",
+        "address": "127.0.0.1",
+        "port": 49921,
+        "followRedirect": false
+      },
+      "sniffing": {
+        "enabled": true,
+        "destOverride": [
+          "http",
+          "tls"
+        ],
+        "routeOnly": true
+      }
+    }
+  ],
+  "outbounds": [
+    {
+      "tag": "tier1-reality",
+      "protocol": "vless",
+      "settings": {
+        "address": "203.0.113.20",
+        "port": 28280,
+        "id": "d64be206-730e-7f40-1372-6b546869306a",
+        "encryption": "none"
+      },
+      "streamSettings": {
+        "network": "tcp",
+        "security": "reality",
+        "realitySettings": {
+          "serverName": "de.mirror.debcached.net",
+          "publicKey": "jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj",
+          "shortId": "9abc",
+          "fingerprint": "chrome"
+        },
+        "sockopt": {
+          "tcpKeepAliveIdle": 25,
+          "tcpKeepAliveInterval": 10,
+          "tcpUserTimeout": 5000,
+          "tcpNoDelay": true
+        }
+      }
+    },
+    {
+      "tag": "tier2-xhttp-tls",
+      "protocol": "vless",
+      "settings": {
+        "address": "203.0.113.20",
+        "port": 36987,
+        "id": "d64be206-730e-7f40-1372-6b546869306a",
+        "encryption": "none"
+      },
+      "streamSettings": {
+        "network": "xhttp",
+        "security": "tls",
+        "tlsSettings": {
+          "serverName": "relay.test",
+          "alpn": [
+            "h2"
+          ],
+          "allowInsecure": false
+        },
+        "xhttpSettings": {
+          "path": "/cdn-cgi/trace",
+          "mode": "auto",
+          "extra": {
+            "xmux": {
+              "hKeepAlivePeriod": 20,
+              "hMaxReusableSecs": 55
+            }
+          }
+        },
+        "sockopt": {
+          "tcpKeepAliveIdle": 25,
+          "tcpKeepAliveInterval": 10,
+          "tcpUserTimeout": 5000,
+          "tcpNoDelay": true
+        }
+      }
+    },
+    {
+      "tag": "tier3-hy2",
+      "protocol": "socks",
+      "settings": {
+        "address": "127.0.0.1",
+        "port": 11000
+      }
+    },
+    {
+      "tag": "tier4-tuic",
+      "protocol": "socks",
+      "settings": {
+        "address": "127.0.0.1",
+        "port": 11500
+      }
+    },
+    {
+      "tag": "direct",
+      "protocol": "freedom",
+      "settings": {
+        "finalRules": [
+          {
+            "action": "allow"
+          }
+        ]
+      }
+    },
+    {
+      "tag": "block",
+      "protocol": "blackhole",
+      "settings": {}
+    }
+  ],
+  "routing": {
+    "domainStrategy": "AsIs",
+    "rules": [
+      {
+        "type": "field",
+        "inboundTag": [
+          "api-in"
+        ],
+        "outboundTag": "api"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "probe-tier5-in"
+        ],
+        "outboundTag": "tier5-reverse",
+        "ruleTag": "probe-tier5"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "probe-tier3-in"
+        ],
+        "outboundTag": "tier3-hy2",
+        "ruleTag": "probe-tier3"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "probe-tier2-in"
+        ],
+        "outboundTag": "tier2-xhttp-tls",
+        "ruleTag": "probe-tier2"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "probe-tier1-in"
+        ],
+        "outboundTag": "tier1-reality",
+        "ruleTag": "probe-tier1"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "probe-tier4-in"
+        ],
+        "outboundTag": "tier4-tuic",
+        "ruleTag": "probe-tier4"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "tier5-reverse-accept-in"
+        ],
+        "user": [
+          "ru-exit@exit"
+        ],
+        "outboundTag": "direct",
+        "ruleTag": "ru-exit-direct"
+      },
+      {
+        "type": "field",
+        "inboundTag": [
+          "tier5-portal-in"
+        ],
+        "outboundTag": "tier5-reverse",
+        "ruleTag": "tier5-portal-route"
+      }
+    ]
+  }
+}

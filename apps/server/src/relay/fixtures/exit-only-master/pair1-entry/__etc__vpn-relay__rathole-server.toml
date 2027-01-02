@@ -1,0 +1,60 @@
+[server]
+bind_addr = "[::]:24680"
+default_token = "aaaaaaaaaaaaaaaaaaaaaaaa"
+heartbeat_interval = 30
+
+[server.transport]
+type = "noise"
+
+[server.transport.tcp]
+nodelay = true
+keepalive_secs = 20
+keepalive_interval = 8
+
+[server.transport.noise]
+pattern = "Noise_NK_25519_ChaChaPoly_BLAKE2s"
+local_private_key = "noisePrivKeyBase64=="
+
+[server.services.subs]
+type = "tcp"
+bind_addr = "127.0.0.1:8445"
+
+[server.services.hy2]
+type = "udp"
+bind_addr = "0.0.0.0:25443"
+
+[server.services.hy2b]
+type = "udp"
+bind_addr = "0.0.0.0:16443"
+
+[server.services.h3]
+type = "udp"
+bind_addr = "0.0.0.0:17443"
+
+[server.services.awg]
+type = "udp"
+bind_addr = "0.0.0.0:14723"
+
+[server.services.tuic]
+type = "udp"
+bind_addr = "0.0.0.0:15831"
+
+[server.services.xreality]
+type = "tcp"
+bind_addr = "0.0.0.0:2083"
+
+[server.services.vision]
+type = "tcp"
+bind_addr = "0.0.0.0:9443"
+
+[server.services.selfsteal]
+type = "tcp"
+bind_addr = "0.0.0.0:12043"
+
+[server.services.yahoo]
+type = "tcp"
+bind_addr = "0.0.0.0:51468"
+
+[server.services.yahoo_slitok]
+type = "tcp"
+bind_addr = "0.0.0.0:42801"

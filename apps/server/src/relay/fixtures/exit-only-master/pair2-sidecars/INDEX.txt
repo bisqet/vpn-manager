@@ -1,0 +1,6 @@
+/opt/vpn-manager/sidecars/p2/hy2-b/config.yaml
+/opt/vpn-manager/sidecars/p2/hy2/config.yaml
+/opt/vpn-manager/sidecars/p2/tuic/config.json
+/opt/vpn-manager/sidecars/p2/vless-vision/config.json
+/opt/vpn-manager/sidecars/p2/xray-exit/config.json
+/usr/local/sbin/vpn-relay-reload-sidecars-p2.sh

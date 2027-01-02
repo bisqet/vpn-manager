@@ -1,11 +1,14 @@
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { Hono } from "hono";
-import { loadChainRouting } from "../relay/chainRoutingCompile";
+import { entryHopWantsEarlyTermination, loadChainRouting } from "../relay/chainRoutingCompile";
 import {
   applyRoutingProfileToExitSidecars,
   assessRoutingExitApplyScope,
 } from "../relay/relayRoutingExitApply";
+import { applyEntryTermination } from "../relay/relayEntryTerminationApply";
+import { withRelayPairMutationLock } from "../relay/relayPairMutationLock";
+import { findRelayPairForChain } from "../users/userProvisioning";
 import {
   beginRoutingApplyJob,
   failRoutingApplyJob,
@@ -322,6 +325,21 @@ export function routingRoutes(
 
     const terminal = isTerminalRoutingProfile(db, routingProfileId);
     const nextTerminationMode = parsed.value.terminationMode ?? existing.terminationMode;
+    const nextDefaultAction = parsed.value.defaultAction ?? existing.defaultAction;
+
+    if (
+      !terminal &&
+      nextTerminationMode === "early_terminate" &&
+      nextDefaultAction === "direct"
+    ) {
+      return c.json(
+        {
+          error:
+            "early_terminate on the entry hop cannot use defaultAction direct; use use_chain and add explicit direct rules for local probes.",
+        },
+        400,
+      );
+    }
 
     if (parsed.value.defaultAction === "use_chain" && terminal) {
       return c.json(
@@ -407,14 +425,45 @@ export function routingRoutes(
     }
 
     const compiled = loadChainRouting(db, profile.chainId);
+    const pairForLock = findRelayPairForChain(db, profile.chainId);
+    const entryTerminationFirst =
+      compiled.entry?.terminationMode === "early_terminate" ||
+      entryHopWantsEarlyTermination({
+        entry: compiled.entry,
+        exit: compiled.exit,
+      });
     const runApply = () =>
-      applyRoutingProfileToExitSidecars({
-        db,
-        masterKey,
-        chainId: profile.chainId,
-        entryRouting: compiled.entry,
-        exitRouting: compiled.exit,
-        sshExec: opts?.sshExec,
+      withRelayPairMutationLock(pairForLock?.pair_id ?? 0, async () => {
+        const applyExit = () =>
+          applyRoutingProfileToExitSidecars({
+            db,
+            masterKey,
+            chainId: profile.chainId,
+            entryRouting: compiled.entry,
+            exitRouting: compiled.exit,
+            sshExec: opts?.sshExec,
+          });
+        const applyEntry = () =>
+          pairForLock
+            ? applyEntryTermination({
+                db,
+                masterKey,
+                chainId: profile.chainId,
+                sshExec: opts?.sshExec,
+              })
+            : Promise.resolve({
+                mode: "exit_only" as const,
+                changed: false,
+                restartedUnits: [] as string[],
+              });
+        if (entryTerminationFirst) {
+          const entryResult = await applyEntry();
+          const exitResult = await applyExit();
+          return { ...exitResult, entryTermination: entryResult };
+        }
+        const exitResult = await applyExit();
+        const entryResult = await applyEntry();
+        return { ...exitResult, entryTermination: entryResult };
       });
 
     if (sync) {

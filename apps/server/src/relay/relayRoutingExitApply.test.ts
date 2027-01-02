@@ -6,12 +6,15 @@ import { tmpdir } from "node:os";
 import { buildProfileSshTarget } from "../vpn/mgmtTunnelTransport";
 import type { SshExecFn } from "../vpn/sshExec";
 import { parseSidecarReloadScriptMarkers, renderSidecarReloadScript } from "./relaySidecarAuth";
+import { sha256Hex } from "../vpn/sshSftp";
 import {
   buildExitSidecarConfigUploadFiles,
   exitSidecarAppliedStampPath,
   planExitSidecarRoutingReload,
+  exitSidecarRoutingReloadRemoteScript,
   readRemoteAppliedStampByConfigPath,
 } from "./relayRoutingExitApply";
+import { renderExitSidecarReloadScriptForDesiredState } from "./relaySidecarReloadPlan";
 
 describe("relayRoutingExitApply", () => {
   test("buildExitSidecarConfigUploadFiles assigns numeric SFTP modes, never functions", () => {
@@ -52,11 +55,11 @@ describe("relayRoutingExitApply", () => {
     expect(script).not.toContain("systemctl");
   });
 
-  test("planExitSidecarRoutingReload skips upload but restarts when applied stamp is stale", () => {
+  test("planExitSidecarRoutingReload skips upload and restart when only applied stamp is stale", () => {
     const hy2Path = "/opt/vpn-manager/test-hy2/config.yaml";
     const localSha = "abc123";
     const uploadFiles = [{ remotePath: hy2Path, content: "listen: 443\n" }];
-    const { filesToUpload, reloadTargets } = planExitSidecarRoutingReload({
+    const { filesToUpload, reloadTargets, stampOnlyTargets } = planExitSidecarRoutingReload({
       uploadFiles,
       localDigestByPath: { [hy2Path]: localSha },
       remoteConfigDigestByPath: { [hy2Path]: localSha },
@@ -66,9 +69,10 @@ describe("relayRoutingExitApply", () => {
       includeExitXray: false,
     });
     expect(filesToUpload).toHaveLength(0);
-    expect(reloadTargets).toHaveLength(1);
-    expect(reloadTargets[0]?.unit).toBe("test-hy2.service");
-    expect(reloadTargets[0]?.configSha256).toBe(localSha);
+    expect(reloadTargets).toHaveLength(0);
+    expect(stampOnlyTargets).toHaveLength(1);
+    expect(stampOnlyTargets[0]?.unit).toBe("test-hy2.service");
+    expect(stampOnlyTargets[0]?.configSha256).toBe(localSha);
   });
 
   test("planExitSidecarRoutingReload skips upload and restart when config and stamp match", () => {
@@ -132,6 +136,30 @@ describe("relayRoutingExitApply", () => {
     });
   });
 
+  test("renderExitSidecarReloadScriptForDesiredState matches routing reloadTargets digests", () => {
+    const hy2Path = "/opt/vpn-manager/test-hy2/config.yaml";
+    const content = "listen: 443\n";
+    const localSha = sha256Hex(content);
+    const script = renderExitSidecarReloadScriptForDesiredState({
+      rendered: { [hy2Path]: content },
+      renderCtx: undefined,
+      includeVision: false,
+      includeExitXray: false,
+    });
+    const { reloadTargets } = planExitSidecarRoutingReload({
+      uploadFiles: [{ remotePath: hy2Path, content }],
+      localDigestByPath: { [hy2Path]: localSha },
+      remoteConfigDigestByPath: {},
+      remoteAppliedStampByConfigPath: {},
+      renderCtx: undefined,
+      includeVision: false,
+      includeExitXray: false,
+    });
+    expect(reloadTargets[0]?.configSha256).toBe(localSha);
+    expect(script).toContain(localSha);
+    expect(script).toContain("test-hy2.service");
+  });
+
   test("parseSidecarReloadScriptMarkers splits restarted and skipped units", () => {
     const parsed = parseSidecarReloadScriptMarkers(
       "noise\nRESTARTED test-hy2.service\nSKIPPED_MISSING test-tuic.service\n",
@@ -180,6 +208,14 @@ ${script.replace("#!/bin/bash\n", "")}`;
     } finally {
       rmSync(runDir, { recursive: true, force: true });
     }
+  });
+
+  test("routing exit reload runs the stamp-writing script instead of docker activate", () => {
+    const script = exitSidecarRoutingReloadRemoteScript(
+      "/usr/local/sbin/vpn-relay-reload-sidecars-p1.sh",
+    );
+    expect(script).toContain("/usr/local/sbin/vpn-relay-reload-sidecars-p1.sh");
+    expect(script).not.toContain("e2e-relay-activate.sh");
   });
 
   test("renderSidecarReloadScript with reloadTargets writes stamp and does not swallow systemctl failures", () => {

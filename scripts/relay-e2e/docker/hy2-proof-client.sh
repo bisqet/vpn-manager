@@ -16,7 +16,9 @@ fi
 MARKER_URL="${HY2_MARKER_URL:-http://172.30.0.20:18881/}"
 SOCKS_PORT="${HY2_SOCKS_PORT:-11082}"
 
-pgrep -f 'hysteria server' >/dev/null
+if [ "${HY2_REQUIRE_LOCAL_SERVER:-1}" != "0" ]; then
+  pgrep -f 'hysteria server' >/dev/null
+fi
 
 cat > /tmp/hy2-client.yaml <<EOF
 logLevel: info
@@ -37,4 +39,5 @@ pkill -f 'hysteria client -c /tmp/hy2-client.yaml' 2>/dev/null || true
 : > /tmp/hy2-client.log
 /usr/local/bin/hysteria client -c /tmp/hy2-client.yaml >>/tmp/hy2-client.log 2>&1 &
 sleep 3
-curl -fsS --max-time 20 -x "socks5h://127.0.0.1:${SOCKS_PORT}" "${MARKER_URL}" | grep -q EXIT_FOREIGN_MARKER
+EXPECT_MARKER="${HY2_EXPECT_MARKER:-EXIT_FOREIGN_MARKER}"
+curl -fsS --max-time 20 -x "socks5h://127.0.0.1:${SOCKS_PORT}" "${MARKER_URL}" | grep -q "${EXPECT_MARKER}"

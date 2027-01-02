@@ -81,7 +81,7 @@ import { loadChainRoutingForRelayPair } from "./chainRoutingCompile";
 import { relayPairConfigSchema } from "./types";
 import { writeRelayPairConfigOnly } from "./cdnFallback/routePersist";
 import { buildRelayRenderedDesiredFiles } from "./relayDesiredState";
-import { mockSidecarReloadExecResponse } from "./relayRemoteMock";
+import { mockRemoteFetchStdout, mockSidecarReloadExecResponse } from "./relayRemoteMock";
 import { refreshRelaySubscriberArtifactsInDb } from "./relaySubscriberSync";
 import { backboneLinkKey, backboneNamespace } from "./isolation";
 import { ensureRelayPairPortsOnApply, renderExitPortProbeScript } from "./relayPairPortsPreApply";
@@ -410,11 +410,16 @@ function tryHandoverSshMock(script: string, sim: HandoverSimState): { code: numb
   return null;
 }
 
-function mockRelaySshStdout(script: string): string {
+function mockRelaySshStdout(script: string, tier2NginxBody: string): string {
   const fetchPaths = [...script.matchAll(/echo "___FILE___([^"]+)___"/g)].map((m) => m[1]!);
   const lines: string[] = [];
   for (const p of fetchPaths) {
-    lines.push(`___FILE___${p}___`, "___BYTES___0___", "___END___");
+    if (p === "/etc/vpn-relay/tier2-nginx.conf") {
+      const bytes = Buffer.byteLength(tier2NginxBody, "utf8");
+      lines.push(`___FILE___${p}___`, `___BYTES___${bytes}___`, tier2NginxBody, "___END___");
+    } else {
+      lines.push(`___FILE___${p}___`, "___BYTES___0___", "___END___");
+    }
   }
   const checked = [
     ...script.matchAll(/if \[ -f '([^']+)' \]/g),
@@ -437,7 +442,7 @@ function buildConversionSshMock(opts: {
 }): import("../vpn/sshExec").SshExecFn {
   const nginx = sampleLegacyTier2NginxConf(opts.domain);
   const handoverSim = opts.handoverSim ?? createHandoverSim();
-  const useLocalXray = opts.useLocalXrayApply === true || process.env.RELAY_E2E_LOCAL_XRAY === "1";
+  const useLocalXray = opts.useLocalXrayApply === true;
   return async (a: unknown, b?: { remoteScript: string }) => {
     const args = b ?? (a as { remoteScript: string });
     const script = args.remoteScript ?? "";
@@ -454,6 +459,13 @@ function buildConversionSshMock(opts: {
     }
     if (script.includes("SIDECAR_CERT_SHA256=")) {
       return { code: 0, stdout: "SIDECAR_CERT_SHA256=abcd1234\n", stderr: "" };
+    }
+    if (script.includes("___FETCH_DONE___") && script.includes("echo \"___FILE___")) {
+      return {
+        code: 0,
+        stdout: mockRemoteFetchStdout(script, { "/etc/vpn-relay/tier2-nginx.conf": nginx }),
+        stderr: "",
+      };
     }
     if (script.includes("___FILE___/etc/vpn-relay/tier2-nginx.conf")) {
       return { code: 0, stdout: tier2NginxFetchStdout(nginx), stderr: "" };
@@ -482,7 +494,7 @@ function buildConversionSshMock(opts: {
         handoverSim.isolatedMainPid = 13001;
         handoverSim.listenerPid = 13001;
       }
-      return { code: 0, stdout: mockRelaySshStdout(script), stderr: "" };
+      return { code: 0, stdout: mockRelaySshStdout(script, nginx), stderr: "" };
     }
     if (script.includes("ss -H")) {
       return { code: 0, stdout: "", stderr: "" };

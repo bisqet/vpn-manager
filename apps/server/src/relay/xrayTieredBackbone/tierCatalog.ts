@@ -57,7 +57,10 @@ const CENSORED_LADDER_HEAD: BackboneTierId[] = [
   "tier4-tuic",
 ];
 
-export function backbonePurposesForMode(mode: EffectiveBackboneNetworkMode): Set<string> {
+export function backbonePurposesForMode(
+  mode: EffectiveBackboneNetworkMode,
+  opts?: { includeChainGateway?: boolean },
+): Set<string> {
   const purposes = new Set<string>();
   const always = [
     "bb_tier3_hy2",
@@ -70,6 +73,10 @@ export function backbonePurposesForMode(mode: EffectiveBackboneNetworkMode): Set
     "bb_xray_api_in",
   ];
   for (const p of always) purposes.add(p);
+
+  if (opts?.includeChainGateway) {
+    for (const p of ["bb_chain_socks", "bb_chain_dial_local", "bb_chain_gw"]) purposes.add(p);
+  }
 
   const censoredOnly = [
     "bb_tier1_reality",

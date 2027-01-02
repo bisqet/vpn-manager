@@ -72,20 +72,36 @@ function ensureSidecarReloadStampDirs(scriptBody: string): void {
   }
 }
 
-function writeSidecarReloadHelperStubs(binDir: string): void {
+function listenPortsFromSidecarReloadScript(scriptBody: string): string[] {
+  const ports = new Set<string>();
+  for (const m of scriptBody.matchAll(/grep -qE ':([0-9]+)\(\[\[:space:\]\]\|\$\)'/g)) {
+    ports.add(m[1]!);
+  }
+  return [...ports];
+}
+
+function writeSidecarReloadHelperStubs(binDir: string, scriptBody: string): void {
+  const listenPorts = listenPortsFromSidecarReloadScript(scriptBody);
+  const ssLines =
+    listenPorts.length > 0
+      ? listenPorts.map((p) => `  printf '0.0.0.0:${p}\\n'`).join("\n")
+      : "  printf ':443\\n'";
   const stubs: Record<string, string> = {
     systemctl: renderStubSystemctlForSidecarReload(),
     ss: `#!/bin/bash
 if [[ " $* " == *" -ltnH "* ]] || [[ " $* " == *" -lunH "* ]]; then
-  printf ':443\\n'
+${ssLines}
 fi
 exit 0
 `,
     journalctl: "#!/bin/bash\nexit 0\n",
     seq: "#!/bin/bash\nexec /usr/bin/seq \"$@\"\n",
-    sleep: "#!/bin/bash\nexit 0\n",
+    sleep: "#!/bin/bash\n/usr/bin/sleep 0.001\n",
     grep: `#!/bin/bash
-if [[ " $* " == *" -q"* ]]; then exit 0; fi
+if [[ " $* " == *" -q"* ]]; then
+  cat >/dev/null
+  exit 0
+fi
 exec /usr/bin/grep "$@"
 `,
   };
@@ -107,8 +123,8 @@ export function runSidecarReloadScriptContent(content: string): {
   mkdirSync(fakeRoot, { recursive: true });
   const binDir = join(dir, "bin");
   mkdirSync(binDir, { recursive: true });
-  writeSidecarReloadHelperStubs(binDir);
   const patched = remapSidecarReloadPathsToFakeRoot(content, fakeRoot);
+  writeSidecarReloadHelperStubs(binDir, patched);
   ensureSidecarReloadStampDirs(patched);
   const scriptPath = join(dir, "reload-seq.sh");
   writeFileSync(scriptPath, patched);
@@ -129,6 +145,21 @@ function parseBashSidecarReloadPath(remoteScript: string): string | null {
   return path;
 }
 
+function resolveSidecarReloadSeqPath(
+  remoteScript: string,
+  uploadedFiles: Record<string, string>,
+): string | null {
+  const parsed = parseBashSidecarReloadPath(remoteScript);
+  if (parsed && uploadedFiles[parsed]) return parsed;
+  if (!remoteScript.includes("sidecar-reload-seq.sh")) return parsed;
+  const seqKeys = Object.keys(uploadedFiles).filter((k) => k.includes("sidecar-reload-seq.sh"));
+  if (seqKeys.length === 1) return seqKeys[0]!;
+  for (const key of seqKeys) {
+    if (remoteScript.includes(key)) return key;
+  }
+  return parsed;
+}
+
 /**
  * When apply SSH runs bash on the seq reload script, execute the uploaded script body with a stub systemctl.
  */
@@ -142,13 +173,20 @@ export function executeSidecarReloadRemoteScript(
   if (remoteScript.includes("/docker/e2e-relay-activate.sh")) {
     return { code: 0, stdout: "", stderr: "" };
   }
-  const seqPath = parseBashSidecarReloadPath(remoteScript);
+  const seqPath = resolveSidecarReloadSeqPath(remoteScript, uploadedFiles);
   if (seqPath) {
     const body = uploadedFiles[seqPath];
     if (!body) {
       return { code: 1, stdout: "", stderr: `missing sidecar reload script ${seqPath}\n` };
     }
     return runSidecarReloadScriptContent(body);
+  }
+  if (remoteScript.includes("sidecar-reload-seq.sh")) {
+    return {
+      code: 1,
+      stdout: "",
+      stderr: `could not resolve sidecar reload script path (uploaded: ${Object.keys(uploadedFiles).join(", ")})\n`,
+    };
   }
   if (
     remoteScript.includes("vpn-relay-reload-sidecars.sh") &&

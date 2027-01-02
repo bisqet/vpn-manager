@@ -1,0 +1,17 @@
+[Unit]
+Description=vpn-subs HTTP
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/vpn-subs
+ExecStart=/usr/bin/python3 /usr/local/lib/vpn-subs/server.py
+Restart=always
+[Install]
+WantedBy=multi-user.target

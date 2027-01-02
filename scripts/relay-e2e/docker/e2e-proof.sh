@@ -9,7 +9,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 STATE="$ROOT/fixtures/e2e-harness-state.json"
 test -f "$STATE"
 TOKEN=$(python3 -c "import json; print(json.load(open('$STATE'))['token'])")
-ENTRY_HTTPS="https://172.30.0.10:8443"
+ENTRY_HTTPS=$(python3 -c "import json; s=json.load(open('$STATE')); print(s.get('entryHttps','https://172.30.0.10:8443'))")
+SUBS_PATH=$(python3 -c "import json; s=json.load(open('$STATE')); print(s.get('subsUrlPath','/sub/'))")
+SUB_URL="${ENTRY_HTTPS%/}${SUBS_PATH}${TOKEN}"
 
 mark_stub_http() {
   echo "e2e-proof: waiting for RU/foreign HTTP stubs from start-relay.sh"
@@ -36,7 +38,7 @@ mark_stub_http() {
 echo "== subscription fetch + parse (entry nginx :8443) =="
 fetch_sub() {
   local ua="$1"
-  curl -fsSk --max-time 20 -A "$ua" "${ENTRY_HTTPS}/sub/${TOKEN}" -D - -o "/tmp/sub-${ua//\//_}.out"
+  curl -fsSk --max-time 20 -A "$ua" "$SUB_URL" -D - -o "/tmp/sub-${ua//\//_}.out"
 }
 fetch_sub "v2rayN/6.42"
 fetch_sub "sing-box/1.11 SFA/1"
@@ -69,37 +71,77 @@ PY
 mark_stub_http
 
 echo "== hysteria2 client auth (must handshake) =="
-OBFS=$($D exec "$EXIT" bash -c "awk '/^obfs:/{o=1} o&&/password:/{print \$2; exit}' /opt/vpn-manager/test-hy2/config.yaml")
-test -n "$OBFS"
+RELAY_E2E_EARLY=0
+if $D exec "$ENTRY" bash -lc 'find /opt/vpn-manager/sidecars -path "*/entry/hy2/config.yaml" 2>/dev/null | head -1 | grep -q .'; then
+  RELAY_E2E_EARLY=1
+fi
+
+HY2_ENTRY_SERVER="172.30.0.10:25443"
+HY2_LOCAL_SERVER_CHECK=1
+HY2_USER_CFG="/opt/vpn-manager/test-hy2/config.yaml"
+HY2_USER_CFG_HOST=exit
+
+if [ "$RELAY_E2E_EARLY" = "1" ]; then
+  echo "e2e-proof: early_terminate entry hy2 (no rathole :25443)"
+  HY2_CFG=$($D exec "$ENTRY" bash -lc 'find /opt/vpn-manager/sidecars -path "*/entry/hy2/config.yaml" 2>/dev/null | head -1')
+  test -n "$HY2_CFG"
+  OBFS=$($D exec "$ENTRY" bash -c "awk '/^obfs:/{o=1} o&&/password:/{print \$2; exit}' '$HY2_CFG'")
+  HY2_UDP_PORT=$($D exec "$ENTRY" bash -c "awk '/^listen:/{gsub(/:/,\"\",\$2); print \$2; exit}' '$HY2_CFG'")
+  test -n "$OBFS"
+  test -n "$HY2_UDP_PORT"
+  HY2_ENTRY_SERVER="172.30.0.10:${HY2_UDP_PORT}"
+  HY2_LOCAL_SERVER_CHECK=0
+  HY2_USER_CFG="$HY2_CFG"
+  HY2_USER_CFG_HOST=entry
+else
+  OBFS=$($D exec "$EXIT" bash -c "awk '/^obfs:/{o=1} o&&/password:/{print \$2; exit}' /opt/vpn-manager/test-hy2/config.yaml")
+  test -n "$OBFS"
+fi
 echo "e2e-proof: hy2 obfs loaded (${#OBFS} chars)"
-$D exec "$EXIT" grep -q "${TOKEN}" /opt/vpn-manager/test-hy2/config.yaml
-echo "e2e-proof: synchronizing exit relay stack before client checks (entry rathole left from apply)"
+if [ "$HY2_USER_CFG_HOST" = entry ]; then
+  $D exec "$ENTRY" grep -q "${TOKEN}" "$HY2_USER_CFG"
+else
+  $D exec "$EXIT" grep -q "${TOKEN}" "$HY2_USER_CFG"
+fi
+echo "e2e-proof: synchronizing exit relay stack before client checks"
 $D exec "$EXIT" bash -lc '/docker/e2e-relay-activate.sh exit'
 sleep 8
+hy2_wait_port="${HY2_UDP_PORT:-25443}"
 for _ in $(seq 1 60); do
-  if $D exec "$ENTRY" bash -lc 'ss -ulnp | grep -qE ":25443\\s"'; then break; fi
+  if $D exec "$ENTRY" bash -lc "ss -ulnp | grep -qE \":${hy2_wait_port}\\\\s\""; then break; fi
   sleep 1
 done
-$D exec "$ENTRY" bash -lc 'ss -ulnp | grep -E ":25443\\s" || { echo "entry missing UDP 25443"; ss -ulnp; exit 1; }'
-$D exec "$EXIT" bash -lc 'pgrep -a rathole || { echo "exit rathole client not running"; exit 1; }'
-$D exec "$EXIT" bash -lc 'pgrep -f "hysteria server" >/dev/null && ss -ulnp | grep -qE ":443\\s" || { echo "exit hysteria not on UDP :443"; cat /tmp/hy2.log 2>/dev/null; exit 1; }'
+$D exec "$ENTRY" bash -lc "ss -ulnp | grep -E \":${hy2_wait_port}\\\\s\" || { echo \"entry missing UDP ${hy2_wait_port}\"; ss -ulnp; exit 1; }"
+if [ "$RELAY_E2E_EARLY" != "1" ]; then
+  $D exec "$EXIT" bash -lc 'pgrep -a rathole || { echo "exit rathole client not running"; exit 1; }'
+  $D exec "$EXIT" bash -lc 'pgrep -f "hysteria server" >/dev/null && ss -ulnp | grep -qE ":443\\s" || { echo "exit hysteria not on UDP :443"; cat /tmp/hy2.log 2>/dev/null; exit 1; }'
+fi
 
 hy2_run_client() {
   local server_addr="$1"
   $D exec "$EXIT" env \
+    HY2_REQUIRE_LOCAL_SERVER="$HY2_LOCAL_SERVER_CHECK" \
     HY2_SERVER="$server_addr" \
     HY2_TOKEN="$TOKEN" \
     HY2_OBFS="$OBFS" \
     bash /docker/hy2-proof-client.sh
 }
 
-echo "== hysteria2 server auth (exit loopback :443) =="
-hy2_run_client "127.0.0.1:443"
-echo hy2_server_auth_ok
+if [ "$RELAY_E2E_EARLY" != "1" ]; then
+  echo "== hysteria2 server auth (exit loopback :443) =="
+  hy2_run_client "127.0.0.1:443"
+  echo hy2_server_auth_ok
+else
+  ENTRY_ETC=$($D exec "$ENTRY" bash -lc 'dirname "$(find /etc/vpn-relay -name backbone-ladder.json 2>/dev/null | head -1)"')
+  STATE_DIR=$($D exec "$ENTRY" bash -lc 'dirname "$(find /var/lib/vpn-backbone -name state.json 2>/dev/null | head -1)"')
+  if [ -n "$ENTRY_ETC" ] && [ -n "$STATE_DIR" ] && [ "$ENTRY_ETC" != "." ] && [ "$STATE_DIR" != "." ]; then
+    $D exec "$ENTRY" bash /docker/early-terminate-force-tier.sh tier5-reverse "$ENTRY_ETC" "$STATE_DIR"
+  fi
+fi
 
 hy2_ok=false
 for attempt in $(seq 1 45); do
-  if hy2_run_client "172.30.0.10:25443"; then
+  if hy2_run_client "$HY2_ENTRY_SERVER"; then
     hy2_ok=true
     break
   fi
@@ -115,7 +157,7 @@ for attempt in $(seq 1 45); do
 done
 if [ "$hy2_ok" != true ]; then
   echo "hysteria2 handshake failed after retries"
-  $D exec "$ENTRY" bash -lc 'ss -ulnp | grep -E "25443|rathole" || ss -ulnp' || true
+  $D exec "$ENTRY" bash -lc 'ss -ulnp' || true
   $D exec "$EXIT" bash -lc 'ss -ulnp; pgrep -a rathole || true; pgrep -a hysteria || true; echo "--- /tmp/hy2-client.log ---"; cat /tmp/hy2-client.log 2>/dev/null | tail -40 || true; echo "--- /tmp/hy2.log ---"; cat /tmp/hy2.log 2>/dev/null | tail -40 || true' || true
   exit 1
 fi
@@ -171,11 +213,18 @@ python3 -c "import json,sys; d=json.load(open('$PATCH_OUT')); sys.exit(0 if d.ge
 rm -f "$PATCH_OUT"
 $D exec "$EXIT" bash -lc '/docker/e2e-relay-activate.sh exit'
 sleep 5
-$D exec "$EXIT" bash -c "! grep -q '${TOKEN}' /opt/vpn-manager/test-hy2/config.yaml" \
-  || { echo "disabled token still present in hy2 config"; $D exec "$EXIT" cat /opt/vpn-manager/test-hy2/config.yaml; exit 1; }
-$D exec "$ENTRY" bash -lc '/usr/local/bin/vpn-subs-sync'
+if [ "$HY2_USER_CFG_HOST" = entry ]; then
+  $D exec "$ENTRY" bash -c "! grep -q '${TOKEN}' '$HY2_USER_CFG'" \
+    || { echo "disabled token still present in entry hy2 config"; $D exec "$ENTRY" cat "$HY2_USER_CFG"; exit 1; }
+else
+  $D exec "$EXIT" bash -c "! grep -q '${TOKEN}' /opt/vpn-manager/test-hy2/config.yaml" \
+    || { echo "disabled token still present in hy2 config"; $D exec "$EXIT" cat /opt/vpn-manager/test-hy2/config.yaml; exit 1; }
+fi
+if [ "$RELAY_E2E_EARLY" != "1" ]; then
+  $D exec "$ENTRY" bash -lc '/usr/local/bin/vpn-subs-sync'
+fi
 
-if ! $D exec "$EXIT" env HY2_SERVER="172.30.0.10:25443" HY2_TOKEN="$TOKEN" HY2_OBFS="$OBFS" \
+if ! $D exec "$EXIT" env HY2_REQUIRE_LOCAL_SERVER="$HY2_LOCAL_SERVER_CHECK" HY2_SERVER="$HY2_ENTRY_SERVER" HY2_TOKEN="$TOKEN" HY2_OBFS="$OBFS" \
   bash /docker/hy2-proof-expect-fail.sh; then
   echo "disable assertion failed"
   exit 1
