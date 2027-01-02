@@ -371,9 +371,14 @@ function dockerAwareRestartScript(role: "entry" | "exit", units: string[], start
         `systemctl enable ${shellQuote(u)}\nif ! systemctl restart ${shellQuote(u)}; then systemctl start ${shellQuote(u)}; fi`,
     )
     .join("\n");
+  const dockerUnits = [...new Set([...units, ...startUnits])];
+  const dockerRestarts = dockerUnits
+    .map((u) => `/docker/e2e-restart-sidecar-unit.sh ${shellQuote(u)}`)
+    .join("\n");
   return `set -euo pipefail
 if [ -f /docker/e2e-mode ]; then
-  /docker/e2e-relay-activate.sh ${role}
+  export ROLE=${role}
+${dockerRestarts}
 else
   systemctl daemon-reload
   ${restart}
@@ -669,7 +674,7 @@ export async function applyEntryTermination(opts: {
           },
         )}
 ${buildTerminatorActiveRestoreShell(stamp)}
-if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh entry; else systemctl restart ${shellQuote(layout.backboneUnit)}; fi
+if [ -f /docker/e2e-mode ]; then :; else systemctl restart ${shellQuote(layout.backboneUnit)}; fi
 `,
         "entry rollback",
       );
@@ -689,7 +694,7 @@ if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh entry; else syste
             unitNames: exitUnits,
           },
         )}
-if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh exit; else systemctl restart ${shellQuote(renderCtx.exit.systemd.backboneXrayExit)}; fi
+if [ -f /docker/e2e-mode ]; then :; else systemctl restart ${shellQuote(renderCtx.exit.systemd.backboneXrayExit)}; fi
 `,
         "exit rollback",
       );

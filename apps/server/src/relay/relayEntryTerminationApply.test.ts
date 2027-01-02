@@ -194,6 +194,15 @@ describe("applyEntryTermination rollback backup paths", () => {
     expect(block).toContain("entrySidecarXray");
   });
 
+  test("docker e2e restart uses sidecar unit shim instead of full activate", () => {
+    const src = readFileSync(join(import.meta.dir, "relayEntryTerminationApply.ts"), "utf8");
+    const fn = src.slice(src.indexOf("function dockerAwareRestartScript"), src.indexOf("function buildTerminatorActiveSnapshotShell"));
+    expect(fn).toContain("/docker/e2e-restart-sidecar-unit.sh");
+    expect(fn).not.toContain("/docker/e2e-relay-activate.sh");
+    expect(src).not.toContain("if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh entry");
+    expect(src).not.toContain("if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh exit");
+  });
+
   test("staged entry xray validate keeps a json extension", async () => {
     const { db, chainId } = await prepareDb("early_terminate", true);
     const remote = makeRemote();
