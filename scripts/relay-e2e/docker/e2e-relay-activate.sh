@@ -47,6 +47,23 @@ wait_tcp_port_free() {
   return 1
 }
 
+e2e_xray_ready() {
+  pgrep -f "xray run -c /usr/local/etc/xray/e2e-config.json" >/dev/null || return 1
+  local port
+  while IFS= read -r port; do
+    [ -n "$port" ] || continue
+    if ss -tlnp 2>/dev/null | grep -qE ":${port}[[:space:]]"; then
+      return 0
+    fi
+  done < <(python3 -c 'import json
+cfg=json.load(open("/usr/local/etc/xray/e2e-config.json"))
+for inbound in cfg.get("inbounds") or []:
+    port=inbound.get("port")
+    if isinstance(port, int):
+        print(port)')
+  return 1
+}
+
 free_tcp_port() {
   local port="$1"
   local pid cmd
@@ -467,7 +484,7 @@ if [ "$ROLE" = "exit" ]; then
       fi
       start_bg xray xray run -c /usr/local/etc/xray/e2e-config.json
       for _ in $(seq 1 20); do
-        if pgrep -f "xray run -c /usr/local/etc/xray/e2e-config.json" >/dev/null && ss -tlnp 2>/dev/null | grep -qE ':42801\s'; then
+        if e2e_xray_ready; then
           e2e_xray_up=1
           break
         fi

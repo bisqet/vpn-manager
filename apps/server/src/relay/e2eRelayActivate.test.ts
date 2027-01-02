@@ -39,6 +39,15 @@ describe("docker e2e exit activate", () => {
     expect(aroundStart).toContain("51468");
   });
 
+  test("e2e xray readiness accepts a config that does not listen on 42801", () => {
+    const start = activateScript.indexOf("start_bg xray xray run -c /usr/local/etc/xray/e2e-config.json");
+    expect(start).toBeGreaterThan(0);
+    const ready = activateScript.slice(start, start + 700);
+    expect(ready).toContain("e2e_xray_ready");
+    expect(activateScript).toContain('cfg.get("inbounds")');
+    expect(ready).not.toMatch(/ss -tlnp[^\n]*42801/);
+  });
+
   test("yahoo port check probes bind and frees a leftover listener", () => {
     expect(activateScript).toContain('sock.bind(("0.0.0.0", port))');
     expect(activateScript).toContain("free_tcp_port 51468");
