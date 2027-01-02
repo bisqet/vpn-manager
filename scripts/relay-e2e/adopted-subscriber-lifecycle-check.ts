@@ -632,6 +632,12 @@ async function deployExitSubsTreeFromDb(
 }
 
 async function assertVisionSubsMatchesExitE2e() {
+  if (process.env.RELAY_E2E_DOCKER_VISION === "1") {
+    phaseLog(
+      "skip vision subs vs e2e-config preflight (RELAY_E2E_DOCKER_VISION: exit vision is sing-box sidecar, not relay-vision inbound)",
+    );
+    return;
+  }
   const r = await dockerExecTimed(
     EXIT_C,
     `python3 - <<'PY'
