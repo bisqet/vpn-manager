@@ -303,9 +303,9 @@ export async function applyPairExitSidecarReload(opts: {
     configRemotePaths.length > 0
       ? await readRemoteSha256HexByPath(opts.sshExec, opts.exitTarget, configRemotePaths)
       : {};
+  const legacyHy2Path = "/opt/vpn-manager/test-hy2/config.yaml";
   const dockerLegacySubscriberHy2Restart =
     opts.dockerE2e && opts.subscriberApply === true && !opts.renderCtx;
-  const legacyHy2Path = "/opt/vpn-manager/test-hy2/config.yaml";
   const filesToUpload = uploadFiles.filter((f) => {
     const localSha = localDigestByPath[f.remotePath]!;
     const remoteSha = remoteConfigDigestByPath[f.remotePath] ?? null;
@@ -317,6 +317,10 @@ export async function applyPairExitSidecarReload(opts: {
       filesToUpload.push(legacyUpload);
     }
   }
+  const dockerLegacyHy2Restart =
+    opts.dockerE2e &&
+    !opts.renderCtx &&
+    filesToUpload.some((f) => f.remotePath === legacyHy2Path);
 
   if (filesToUpload.length > 0) {
     await sftpUpload(opts.exitConn, filesToUpload, opts.sshExec, { parallelVerify: true });
@@ -362,7 +366,7 @@ export async function applyPairExitSidecarReload(opts: {
     };
   });
 
-  if (dockerLegacySubscriberHy2Restart) {
+  if (dockerLegacySubscriberHy2Restart || dockerLegacyHy2Restart) {
     const legacyUnit = exitSidecarSystemdUnit(undefined, "hy2");
     if (!withListen.some((t) => t.unit === legacyUnit)) {
       const legacyContent =
@@ -407,7 +411,8 @@ fi${subsBlock}${dockerBackfill}
     withListen.length > 0 ||
     opts.runSubsBuild ||
     legacyHy2Uploaded ||
-    dockerLegacySubscriberHy2Restart
+    dockerLegacySubscriberHy2Restart ||
+    dockerLegacyHy2Restart
   ) {
     const reload = await execSshWithMgmtTunnelFallback(opts.sshExec, opts.exitTarget, {
       remoteScript: reloadRemoteScript,
