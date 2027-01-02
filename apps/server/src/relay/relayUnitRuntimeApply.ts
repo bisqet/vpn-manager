@@ -419,9 +419,14 @@ active=$(systemctl show -p ActiveState --value "$unit" 2>/dev/null || echo inact
 if [ "$active" != "active" ]; then
   printf '%s\\trestart\\tinactive\\n' "$unit"
 else
-  start_raw=$(systemctl show -p ActiveEnterTimestamp --value "$unit" 2>/dev/null || true)
+  start_raw=$(systemctl show -p ActiveEnterTimestamp --value "$unit" 2>/dev/null | tr -d '\\n' || true)
+  case "$start_raw" in
+    ""|n/a|0)
+      printf '%s\\trestart\\tactive-no-start-ts\\n' "$unit"
+      ;;
+    *)
   start_epoch=$(date -d "$start_raw" +%s 2>/dev/null || echo 0)
-  if [ "$start_epoch" = "0" ]; then
+  if [ -z "$start_epoch" ] || [ "$start_epoch" = "0" ]; then
     printf '%s\\trestart\\tactive-no-start-ts\\n' "$unit"
   else
     newer=0
@@ -436,11 +441,27 @@ else
       printf '%s\\tadopt\\tok\\n' "$unit"
     fi
   fi
+    ;;
+  esac
 fi`;
   });
   return `set -euo pipefail
 ${blocks.join("\n")}
 `;
+}
+
+export function parseUnitRuntimeStampBootstrapProbeStdout(
+  stdout: string,
+): Record<string, { action: "adopt" | "restart"; reason: string }> {
+  const out: Record<string, { action: "adopt" | "restart"; reason: string }> = {};
+  for (const line of stdout.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const [unit, action, reason] = trimmed.split("\t");
+    if (!unit || (action !== "adopt" && action !== "restart")) continue;
+    out[unit] = { action, reason: reason ?? "" };
+  }
+  return out;
 }
 
 /** Probe units missing stamps — validates process start vs config mtimes for bootstrap adoption. */
@@ -460,15 +481,7 @@ export async function readRemoteUnitRuntimeBootstrapDecisions(
       `Failed to probe unit runtime bootstrap (exit ${res.code}): ${res.stderr || res.stdout}`.trim(),
     );
   }
-  const out: Record<string, { action: "adopt" | "restart"; reason: string }> = {};
-  for (const line of res.stdout.split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const [unit, action, reason] = trimmed.split("\t");
-    if (!unit || (action !== "adopt" && action !== "restart")) continue;
-    out[unit] = { action, reason: reason ?? "" };
-  }
-  return out;
+  return parseUnitRuntimeStampBootstrapProbeStdout(res.stdout);
 }
 
 /** Write systemd unit files on the host (docker e2e harness — matches prod paths before stamp bootstrap). */
