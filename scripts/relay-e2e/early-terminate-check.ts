@@ -211,7 +211,7 @@ if (xrayCfg) {
 
 if (process.env.RELAY_E2E_LOCAL_XRAY === "1") {
   const hy2Proc = sh(
-    `${docker} exec ${entry} bash -c 'pgrep -af "hysteria server" 2>/dev/null | grep -F entry/hy2 || true'`,
+    `${docker} exec ${entry} bash -c 'pgrep -a hysteria 2>/dev/null | grep -E "/opt/vpn-manager/sidecars/.*/entry/hy2(-b)?/config.yaml" || true'`,
   );
   assertIncludes(hy2Proc, "entry/hy2", "entry hy2 hysteria process");
 } else {
@@ -289,7 +289,7 @@ print(",".join(sorted(ports, key=int)))'`,
 
 console.log("early-terminate-check: drop backbone tiers; entry hysteria must stay up");
 const hy2StillUp = () =>
-  sh(`${docker} exec ${entry} bash -c 'pgrep -af "hysteria server" 2>/dev/null | grep -F entry/hy2 || true'`);
+  sh(`${docker} exec ${entry} bash -c 'pgrep -a hysteria 2>/dev/null | grep -E "/opt/vpn-manager/sidecars/.*/entry/hy2(-b)?/config.yaml" || true'`);
 const exitBackbonePorts = publicBackbonePorts(exitC);
 const entryBackbonePorts = publicBackbonePorts(entry);
 if (!exitBackbonePorts && !entryBackbonePorts) {

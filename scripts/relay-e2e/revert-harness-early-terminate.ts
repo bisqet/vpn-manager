@@ -67,10 +67,10 @@ async function main() {
     throw new Error(`revert-harness-early-terminate: entry hy2 config still present: ${leftover}`);
   }
   const hy2Proc = sh(
-    `${docker} exec relay-e2e-entry-1 bash -lc 'pgrep -af "hysteria server" 2>/dev/null | grep -F entry/hy2 || true'`,
+    `${docker} exec relay-e2e-entry-1 bash -lc 'pgrep -a hysteria 2>/dev/null | grep -E "/opt/vpn-manager/sidecars/.*/entry/hy2(-b)?/config.yaml" || true'`,
   );
-  if (hy2Proc.includes("entry/hy2")) {
-    throw new Error("revert-harness-early-terminate: entry hysteria still running");
+  if (hy2Proc.includes("/entry/hy2")) {
+    throw new Error(`revert-harness-early-terminate: entry hysteria still running: ${hy2Proc}`);
   }
   const ladder = sh(
     `${docker} exec relay-e2e-entry-1 bash -lc 'cat "$(find /etc/vpn-relay -name backbone-ladder.json | head -1)"'`,

@@ -71,6 +71,24 @@ describe("docker e2e entry activate", () => {
   });
 });
 
+describe("docker e2e revert hysteria probe", () => {
+  test("process check does not match the checker shell itself", () => {
+    const probe = Bun.spawnSync([
+      "bash",
+      "-lc",
+      'pgrep -a hysteria 2>/dev/null | grep -E "/opt/vpn-manager/sidecars/.*/entry/hy2(-b)?/config.yaml" || true',
+    ]);
+    expect(probe.stdout.toString()).not.toContain("entry/hy2");
+
+    const revert = readFileSync(
+      join(import.meta.dir, "../../../../scripts/relay-e2e/revert-harness-early-terminate.ts"),
+      "utf8",
+    );
+    expect(revert).toContain("pgrep -a hysteria");
+    expect(revert).not.toContain('pgrep -af "hysteria server"');
+  });
+});
+
 describe("docker e2e systemctl stop", () => {
   const shim = join(import.meta.dir, "../../../../scripts/relay-e2e/docker/e2e-sidecar-systemctl");
 
