@@ -40,10 +40,17 @@ import { wrapPhaseScriptWithErrTrap } from "./relayApplyErrors";
 import { effectiveRelaySftpFileMode } from "./relayRemoteFileMeta";
 import { requireTuicTlsPaths } from "./relayRenderGuards";
 import { relayXrayBinFor, renderPinnedXrayInstallBlock } from "./relayXrayBinary";
+import { renderPinnedSingBoxInstallBlock } from "./relaySingBoxInstall";
+import { fetchRemoteSha256Digests, remoteArtifactDigestsMatch, desiredFileSha256 } from "./relayRemoteSha256";
 import { isIsolatedRelayPair } from "./isolatedRelay";
 import { isRelayPairStopped } from "./relayPairStopGuards";
+import { backboneStatePath } from "./relayRenderContext";
 import type { RelayRenderContext } from "./relayRenderContext";
 import type { SftpUploadFn } from "./relayApply";
+import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
+import { resolvePersistedHealthyActiveTier } from "./xrayTieredBackbone/backboneRouting";
+import { buildDefaultBackboneLadder } from "./xrayTieredBackbone/ladder";
+import { backboneTlsLadderOpts } from "./xrayTieredBackbone/isolatedBackboneTls";
 
 const defaultSftpUpload = buildSftpUploadFn();
 
@@ -51,6 +58,11 @@ export type EntryTerminationApplyResult = {
   mode: TerminationMode;
   changed: boolean;
   restartedUnits: string[];
+  ok?: boolean;
+  failed?: boolean;
+  rollbackIncomplete?: boolean;
+  error?: string;
+  rollbackErrors?: string[];
 };
 
 function shellQuote(value: string): string {
@@ -155,12 +167,15 @@ async function fetchRemoteBase64(
   target: ProfileSshTarget,
   path: string,
 ): Promise<string> {
-  const stdout = await sshOk(
-    sshExec,
-    target,
-    `base64 -w0 ${shellQuote(path)}`,
-    `read ${path}`,
-  );
+  const res = await execSshWithMgmtTunnelFallback(sshExec, target, {
+    remoteScript: wrapPhaseScriptWithErrTrap(`base64 -w0 ${shellQuote(path)}`),
+    timeoutMs: 120_000,
+    stdoutLimit: 0,
+  });
+  if (res.code !== 0) {
+    throw new Error(`read ${path} failed (exit ${res.code}): ${res.stderr || res.stdout}`.trim());
+  }
+  const stdout = res.stdout ?? "";
   return Buffer.from(stdout.trim(), "base64").toString("utf8");
 }
 
@@ -246,19 +261,19 @@ async function remoteEarlyTerminateArtifactsMatch(opts: {
   const remoteState = await readRemoteText(opts.sshExec, opts.entryTarget, opts.statePath);
   if (!remoteStateShowsEarlyTerminate(remoteState)) return false;
 
-  for (const [path, content] of Object.entries(opts.entryUpload)) {
-    if (path === opts.statePath) continue;
-    const remote = await readRemoteText(opts.sshExec, opts.entryTarget, path);
-    if (remote === null || remote.trim() !== content.trim()) return false;
-  }
-  for (const [path, content] of Object.entries(opts.exitUpload)) {
-    const remote = await readRemoteText(opts.sshExec, opts.exitTarget, path);
-    if (remote === null || remote.trim() !== content.trim()) return false;
-  }
-
+  const skipState = new Set([opts.statePath]);
+  const entryPaths = Object.keys(opts.entryUpload).filter((p) => !skipState.has(p));
+  const exitPaths = Object.keys(opts.exitUpload);
   const tlsDir = entrySidecarTlsDir(opts.renderCtx);
-  if ((await readRemoteText(opts.sshExec, opts.entryTarget, `${tlsDir}/tls.crt`)) === null) return false;
-  if ((await readRemoteText(opts.sshExec, opts.entryTarget, `${tlsDir}/tls.key`)) === null) return false;
+  const tlsPaths = [`${tlsDir}/tls.crt`, `${tlsDir}/tls.key`];
+  const [entryDigests, exitDigests, tlsDigests] = await Promise.all([
+    fetchRemoteSha256Digests(opts.sshExec, opts.entryTarget, entryPaths),
+    fetchRemoteSha256Digests(opts.sshExec, opts.exitTarget, exitPaths),
+    fetchRemoteSha256Digests(opts.sshExec, opts.entryTarget, tlsPaths),
+  ]);
+  if (!remoteArtifactDigestsMatch(opts.entryUpload, entryDigests, { skipPaths: skipState })) return false;
+  if (!remoteArtifactDigestsMatch(opts.exitUpload, exitDigests)) return false;
+  if (tlsDigests[tlsPaths[0]!] == null || tlsDigests[tlsPaths[1]!] == null) return false;
   return true;
 }
 
@@ -268,31 +283,75 @@ function persistAllocatedPorts(db: Database, pairId: number, config: RelayPairCo
 }
 
 function dockerAwareRestartScript(role: "entry" | "exit", units: string[], startUnits: string[]): string {
-  const restart = units.map((u) => `systemctl restart ${shellQuote(u)} || true`).join("\n");
+  const restart = units.map((u) => `systemctl restart ${shellQuote(u)}`).join("\n");
   const enable = startUnits
-    .map((u) => `systemctl enable ${shellQuote(u)} || true\nsystemctl restart ${shellQuote(u)} || systemctl start ${shellQuote(u)}`)
+    .map(
+      (u) =>
+        `systemctl enable ${shellQuote(u)}\nif ! systemctl restart ${shellQuote(u)}; then systemctl start ${shellQuote(u)}; fi`,
+    )
     .join("\n");
   return `set -euo pipefail
 if [ -f /docker/e2e-mode ]; then
   /docker/e2e-relay-activate.sh ${role}
 else
-  systemctl daemon-reload || true
+  systemctl daemon-reload
   ${restart}
   ${enable}
 fi
 `;
 }
 
+function buildTerminatorActiveSnapshotShell(stamp: string, units: string[]): string {
+  if (units.length === 0) return "";
+  const ulist = units.map((u) => shellQuote(u)).join(" ");
+  return `base="/var/backups/vpn-manager-relay/${stamp}"
+active="$base/terminator-active.txt"
+: > "$active"
+for u in ${ulist}; do
+  a=$(systemctl is-active "$u" 2>/dev/null || echo inactive)
+  echo "$u $a" >> "$active"
+done
+`;
+}
+
+function buildTerminatorActiveRestoreShell(stamp: string): string {
+  return `base="/var/backups/vpn-manager-relay/${stamp}"
+active="$base/terminator-active.txt"
+if [ -f "$active" ]; then
+  while read -r u state; do
+    [ -n "$u" ] || continue
+    case "$state" in
+      active)
+        systemctl enable "$u" 2>/dev/null || true
+        systemctl restart "$u" || systemctl start "$u"
+        ;;
+      *)
+        systemctl stop "$u" 2>/dev/null || true
+        systemctl disable "$u" 2>/dev/null || true
+        ;;
+    esac
+  done < "$active"
+fi
+`;
+}
+
 function healthProbeScript(opts: {
   mode: TerminationMode;
-  ctx: RelayRenderContext;
-  hy2Port: number | undefined;
+  terminatorUnits: string[];
 }): string {
-  const hy2 = opts.hy2Port ?? 0;
+  const unitChecks = opts.terminatorUnits
+    .map((u) => `systemctl is-active --quiet ${shellQuote(u)} || { echo "terminator not active: ${u}" >&2; exit 1; }`)
+    .join("\n");
   if (opts.mode === "early_terminate") {
     return `set -euo pipefail
-sleep 1
-ss -lunpH 2>/dev/null | grep -qE ":${hy2}\\\\b" || ss -lunp 2>/dev/null | grep -qE ":${hy2}\\\\b"
+if [ -f /docker/e2e-mode ] && [ -x /docker/entry-termination-health.sh ]; then
+  /docker/entry-termination-health.sh
+elif [ -f /docker/e2e-mode ]; then
+  sleep 1
+else
+  sleep 1
+${unitChecks}
+fi
 echo ENTRY_TERMINATION_HEALTH_OK
 `;
   }
@@ -421,9 +480,20 @@ export async function applyEntryTermination(opts: {
     entryProfileId,
     exitProfileId,
   };
-  const relayRenderOpts: EntryRelayRenderOpts = terminationPlan.early
-    ? { chainRouting, terminationPlan }
-    : { terminationPlan };
+  let persistedActiveTier: string | null | undefined;
+  if (usesXrayTieredBackbone(config)) {
+    const activeTierContent = await readRemoteText(opts.sshExec, entryTarget, layout.activeTierPath);
+    const stateJson = await readRemoteText(opts.sshExec, entryTarget, backboneStatePath(renderCtx));
+    const ladder = buildDefaultBackboneLadder(config, backboneTlsLadderOpts(config));
+    persistedActiveTier = resolvePersistedHealthyActiveTier(ladder, {
+      activeTierFileContent: activeTierContent ?? undefined,
+      stateJson: stateJson ?? undefined,
+    });
+  }
+  const relayRenderOpts: EntryRelayRenderOpts = {
+    ...(terminationPlan.early ? { chainRouting, terminationPlan } : { terminationPlan }),
+    persistedActiveTier,
+  };
   const subs = listRelaySubscribers(opts.db, pair.pair_id).map((s) => ({
     token: s.token,
     disabled: s.disabled === 1,
@@ -455,6 +525,8 @@ export async function applyEntryTermination(opts: {
     `${entrySidecarsRoot(renderCtx)}/hy2/config.yaml`,
     `${entrySidecarsRoot(renderCtx)}/hy2-b/config.yaml`,
     `${entrySidecarsRoot(renderCtx)}/tuic/config.json`,
+    `${entrySidecarsRoot(renderCtx)}/vless-vision/config.json`,
+    `${entrySidecarsRoot(renderCtx)}/xray/config.json`,
     `${entrySidecarTlsDir(renderCtx)}/tls.crt`,
     `${entrySidecarTlsDir(renderCtx)}/tls.key`,
     ...entryTerminatorUnits(renderCtx, {}).map((u) => `/etc/systemd/system/${u}`),
@@ -500,7 +572,13 @@ export async function applyEntryTermination(opts: {
     }
   }
 
-  const rollback = async () => {
+  const terminatorUnitsForBackup = entryTerminatorUnits(renderCtx, {
+    [`/etc/systemd/system/${renderCtx.entry.systemd.entrySidecarVision}`]: "1",
+    [`/etc/systemd/system/${renderCtx.entry.systemd.entrySidecarXray}`]: "1",
+  });
+
+  const rollback = async (): Promise<string[]> => {
+    const errors: string[] = [];
     try {
       await sshOk(
         opts.sshExec!,
@@ -509,13 +587,13 @@ export async function applyEntryTermination(opts: {
           createdPaths: entryBackupPaths,
           unitNames: entryUnits,
         })}
-${buildStopDisableUnitsShell(entryTerminatorUnits(renderCtx, entryRendered))}
-if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh entry; else systemctl restart ${shellQuote(layout.backboneUnit)} || true; fi
+${buildTerminatorActiveRestoreShell(stamp)}
+if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh entry; else systemctl restart ${shellQuote(layout.backboneUnit)}; fi
 `,
         "entry rollback",
       );
-    } catch {
-      /* best-effort */
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : String(error));
     }
     try {
       await sshOk(
@@ -525,20 +603,22 @@ if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh entry; else syste
           createdPaths: exitBackupPaths,
           unitNames: exitUnits,
         })}
-if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh exit; else systemctl restart ${shellQuote(renderCtx.exit.systemd.backboneXrayExit)} || true; fi
+if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh exit; else systemctl restart ${shellQuote(renderCtx.exit.systemd.backboneXrayExit)}; fi
 `,
         "exit rollback",
       );
-    } catch {
-      /* best-effort */
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : String(error));
     }
+    return errors;
   };
 
   try {
     await sshOk(
       opts.sshExec,
       entryTarget,
-      buildBackupScript(stamp, entryBackupPaths, entryUnits),
+      `${buildBackupScript(stamp, entryBackupPaths, entryUnits)}
+${buildTerminatorActiveSnapshotShell(stamp, terminatorUnitsForBackup)}`,
       "entry backup",
     );
     await sshOk(
@@ -582,7 +662,15 @@ if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh exit; else system
       statePath,
     });
   } catch (error) {
-    await rollback();
+    const rollbackErrors = await rollback();
+    const message = error instanceof Error ? error.message : String(error);
+    if (rollbackErrors.length > 0) {
+      throw Object.assign(new Error(`${message}; rollback incomplete: ${rollbackErrors.join("; ")}`), {
+        entryTerminationFailed: true,
+        rollbackIncomplete: true,
+        rollbackErrors,
+      });
+    }
     throw error;
   } finally {
     if (prevTiered === undefined) delete process.env.RELAY_E2E_XRAY_TIERED_BACKBONE;
@@ -608,17 +696,6 @@ async function enableEarlyTerminate(opts: {
   installPath: string;
   statePath: string;
 }): Promise<EntryTerminationApplyResult> {
-  const remoteEntryBackbone = await readRemoteText(
-    opts.sshExec,
-    opts.entryTarget,
-    opts.layout.xrayConfigPath,
-  );
-  const remoteExitBackbone = await readRemoteText(
-    opts.sshExec,
-    opts.exitTarget,
-    opts.layout.xrayExitConfigPath,
-  );
-
   const installScript = renderEntrySidecarInstallScript();
   await opts.sftpUpload(
     connFromTarget(opts.entryTarget),
@@ -634,8 +711,9 @@ async function enableEarlyTerminate(opts: {
   const pinnedInstall = `set -euo pipefail
 arch=$(uname -m)
 ${renderPinnedXrayInstallBlock()}
+${renderPinnedSingBoxInstallBlock()}
 `;
-  await sshOk(opts.sshExec, opts.entryTarget, pinnedInstall, "entry pinned xray install");
+  await sshOk(opts.sshExec, opts.entryTarget, pinnedInstall, "entry pinned xray and sing-box install");
   await sshOk(opts.sshExec, opts.exitTarget, pinnedInstall, "exit pinned xray install");
 
   const entryCertOverride = opts.config.sidecarTls?.entryCertPath?.trim();
@@ -687,6 +765,19 @@ ${renderPinnedXrayInstallBlock()}
   };
   const exitUpload = earlyMapsExit;
 
+  const desiredEntryBackbone = entryUpload[opts.layout.xrayConfigPath] ?? "";
+  const desiredExitBackbone = exitUpload[opts.layout.xrayExitConfigPath] ?? "";
+  const [entryDigestBefore, exitDigestBefore] = await Promise.all([
+    fetchRemoteSha256Digests(opts.sshExec, opts.entryTarget, [opts.layout.xrayConfigPath]),
+    fetchRemoteSha256Digests(opts.sshExec, opts.exitTarget, [opts.layout.xrayExitConfigPath]),
+  ]);
+  const entryBackboneChanged =
+    !desiredEntryBackbone ||
+    entryDigestBefore[opts.layout.xrayConfigPath] !== desiredFileSha256(desiredEntryBackbone);
+  const exitBackboneChanged =
+    !desiredExitBackbone ||
+    exitDigestBefore[opts.layout.xrayExitConfigPath] !== desiredFileSha256(desiredExitBackbone);
+
   await opts.sftpUpload(connFromTarget(opts.entryTarget), uploadFilesFromRendered(entryUpload), opts.sshExec);
   await opts.sftpUpload(connFromTarget(opts.exitTarget), uploadFilesFromRendered(exitUpload), opts.sshExec);
 
@@ -716,16 +807,31 @@ ${xrayTest(exitChainGatewayConfigPath(opts.renderCtx))}`,
     "validate exit backbone and chain gateway",
   );
 
+  const entryTuicCfg = entryUpload[`${entrySidecarsRoot(opts.renderCtx)}/tuic/config.json`];
+  const entryVisionCfg = entryUpload[`${entrySidecarsRoot(opts.renderCtx)}/vless-vision/config.json`];
+  const entryHy2Cfg = entryUpload[`${entrySidecarsRoot(opts.renderCtx)}/hy2/config.yaml`];
+  const validateLines: string[] = ["set -euo pipefail"];
+  if (entryTuicCfg) {
+    validateLines.push(
+      `/usr/local/bin/sing-box check -c ${shellQuote(`${entrySidecarsRoot(opts.renderCtx)}/tuic/config.json`)}`,
+    );
+  }
+  if (entryVisionCfg) {
+    validateLines.push(
+      `/usr/local/bin/sing-box check -c ${shellQuote(`${entrySidecarsRoot(opts.renderCtx)}/vless-vision/config.json`)}`,
+    );
+  }
+  if (entryHy2Cfg) {
+    validateLines.push(
+      `timeout 10 /usr/local/bin/hysteria server -c ${shellQuote(`${entrySidecarsRoot(opts.renderCtx)}/hy2/config.yaml`)} </dev/null &\n_hy2pid=$!\nsleep 1\nkill $_hy2pid 2>/dev/null\nwait $_hy2pid 2>/dev/null || true`,
+    );
+  }
+  if (validateLines.length > 1) {
+    await sshOk(opts.sshExec, opts.entryTarget, validateLines.join("\n"), "validate entry sidecar configs");
+  }
+
   const restartedUnits: string[] = [];
   const terminatorUnits = entryTerminatorUnits(opts.renderCtx, entryUpload);
-  const desiredExitBackbone = exitUpload[opts.layout.xrayExitConfigPath] ?? "";
-  const exitBackboneChanged =
-    remoteExitBackbone === null ||
-    remoteExitBackbone.trim() !== desiredExitBackbone.trim();
-  const desiredEntryBackbone = entryUpload[opts.layout.xrayConfigPath] ?? "";
-  const entryBackboneChanged =
-    remoteEntryBackbone === null ||
-    remoteEntryBackbone.trim() !== desiredEntryBackbone.trim();
 
   const exitRestart = exitBackboneChanged ? [opts.renderCtx.exit.systemd.backboneXrayExit] : [];
   const exitStart = [opts.renderCtx.exit.systemd.exitChainGw];
@@ -750,7 +856,7 @@ ${xrayTest(exitChainGatewayConfigPath(opts.renderCtx))}`,
   await sshOk(
     opts.sshExec,
     opts.entryTarget,
-    healthProbeScript({ mode: "early_terminate", ctx: opts.renderCtx, hy2Port }),
+    healthProbeScript({ mode: "early_terminate", terminatorUnits }),
     "entry termination health probe",
   );
 
@@ -804,30 +910,58 @@ mkdir -p ${shellQuote(entrySidecarsRoot(opts.renderCtx))}
     "validate reverted entry backbone",
   );
 
-  await sshOk(
-    opts.sshExec,
-    opts.exitTarget,
-    `systemctl stop ${shellQuote(opts.renderCtx.exit.systemd.exitChainGw)} 2>/dev/null || true
+  const desiredEntryBackbone = opts.entryRendered[opts.layout.xrayConfigPath] ?? "";
+  const desiredExitBackbone = opts.exitRendered[opts.layout.xrayExitConfigPath] ?? "";
+  const [entryDigBefore, exitDigBefore] = await Promise.all([
+    fetchRemoteSha256Digests(opts.sshExec, opts.entryTarget, [opts.layout.xrayConfigPath]),
+    fetchRemoteSha256Digests(opts.sshExec, opts.exitTarget, [opts.layout.xrayExitConfigPath]),
+  ]);
+  const entryBackboneChanged =
+    !desiredEntryBackbone ||
+    entryDigBefore[opts.layout.xrayConfigPath] !== desiredFileSha256(desiredEntryBackbone);
+  const exitBackboneChanged =
+    !desiredExitBackbone ||
+    exitDigBefore[opts.layout.xrayExitConfigPath] !== desiredFileSha256(desiredExitBackbone);
+
+  const restartedUnits: string[] = [...terminatorUnits];
+  if (exitBackboneChanged) {
+    await sshOk(
+      opts.sshExec,
+      opts.exitTarget,
+      `systemctl stop ${shellQuote(opts.renderCtx.exit.systemd.exitChainGw)} 2>/dev/null || true
 systemctl disable ${shellQuote(opts.renderCtx.exit.systemd.exitChainGw)} 2>/dev/null || true
 ${dockerAwareRestartScript("exit", [opts.renderCtx.exit.systemd.backboneXrayExit], [])}`,
-    "stop exit chain gateway",
-  );
+      "stop exit chain gateway and restart exit backbone",
+    );
+    restartedUnits.push(opts.renderCtx.exit.systemd.backboneXrayExit);
+  } else {
+    await sshOk(
+      opts.sshExec,
+      opts.exitTarget,
+      `systemctl stop ${shellQuote(opts.renderCtx.exit.systemd.exitChainGw)} 2>/dev/null || true
+systemctl disable ${shellQuote(opts.renderCtx.exit.systemd.exitChainGw)} 2>/dev/null || true`,
+      "stop exit chain gateway",
+    );
+  }
+  if (entryBackboneChanged) {
+    await sshOk(
+      opts.sshExec,
+      opts.entryTarget,
+      dockerAwareRestartScript("entry", [opts.layout.backboneUnit], []),
+      "restart entry backbone after revert",
+    );
+    restartedUnits.push(opts.layout.backboneUnit);
+  }
   await sshOk(
     opts.sshExec,
     opts.entryTarget,
-    dockerAwareRestartScript("entry", [opts.layout.backboneUnit], []),
-    "restart entry backbone after revert",
-  );
-  await sshOk(
-    opts.sshExec,
-    opts.entryTarget,
-    healthProbeScript({ mode: "exit_only", ctx: opts.renderCtx, hy2Port: undefined }),
+    healthProbeScript({ mode: "exit_only", terminatorUnits: [] }),
     "exit_only health probe",
   );
 
   return {
     mode: "exit_only",
     changed: true,
-    restartedUnits: [opts.layout.backboneUnit, opts.renderCtx.exit.systemd.backboneXrayExit, ...terminatorUnits],
+    restartedUnits,
   };
 }

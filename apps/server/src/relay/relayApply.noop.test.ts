@@ -7,7 +7,11 @@ import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle
 import { encryptRelaySecrets } from "./relaySecretsCrypto";
 import { withDefaultRelayConfig } from "./defaults";
 import { applyRelayPair } from "./relayApply";
-import { mockRemoteFetchStdout, mockSidecarStampProbeResponse } from "./relayRemoteMock";
+import {
+  mockRemoteFetchStdout,
+  mockSidecarReloadExecResponse,
+  mockSidecarStampProbeResponse,
+} from "./relayRemoteMock";
 import type { SshExecFn } from "../vpn/sshExec";
 
 const masterKey = crypto.getRandomValues(new Uint8Array(32));
@@ -31,6 +35,8 @@ describe("applyRelayPair idempotent", () => {
       }
       const sidecarProbe = mockSidecarStampProbeResponse(remoteScript);
       if (sidecarProbe) return sidecarProbe;
+      const sidecarReload = mockSidecarReloadExecResponse(remoteScript);
+      if (sidecarReload) return sidecarReload;
       if (remoteScript.includes("sha256sum") && remoteScript.includes(".vpnmgr-tmp-")) {
         uploadCount += 1;
         return { code: 0, stdout: "", stderr: "" };
@@ -85,6 +91,8 @@ describe("applyRelayPair idempotent", () => {
       }
       const sidecarProbe = mockSidecarStampProbeResponse(remoteScript);
       if (sidecarProbe) return sidecarProbe;
+      const sidecarReload = mockSidecarReloadExecResponse(remoteScript);
+      if (sidecarReload) return sidecarReload;
       if (remoteScript.includes("sha256sum") && remoteScript.includes(".vpnmgr-tmp-")) {
         uploadCount += 1;
         return { code: 0, stdout: "", stderr: "" };

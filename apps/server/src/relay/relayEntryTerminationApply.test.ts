@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { desiredFileSha256 } from "./relayRemoteSha256";
 import { Database } from "bun:sqlite";
 import { encryptVpnPassword } from "../crypto/vpnSecret";
 import { DEFAULT_TEST_MASTER_KEY, prepareProtectedDb } from "../testHelpers/protectedSeed";
@@ -135,6 +136,19 @@ function makeRemote(opts?: { failValidate?: boolean; entryState?: string }) {
     }
     if (remoteScript.includes("sha256sum") && remoteScript.includes(".vpnmgr-tmp-")) {
       return finish({ code: 0, stdout: "", stderr: "" });
+    }
+    if (remoteScript.includes("DIGEST_BEGIN_")) {
+      const lines: string[] = [];
+      const pathRe = /if \[ -f '([^']+)' \]; then echo "DIGEST_BEGIN_(\d+)"/g;
+      let m: RegExpExecArray | null;
+      while ((m = pathRe.exec(remoteScript)) !== null) {
+        const path = m[1]!;
+        const idx = m[2]!;
+        const body = fs[path];
+        lines.push(`DIGEST_BEGIN_${idx}`);
+        lines.push(body == null ? "__MISSING__" : desiredFileSha256(body));
+      }
+      return finish({ code: 0, stdout: `${lines.join("\n")}\n`, stderr: "" });
     }
     return finish({ code: 0, stdout: "", stderr: "" });
   };

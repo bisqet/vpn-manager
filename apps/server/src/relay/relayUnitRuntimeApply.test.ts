@@ -1,4 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
 import { Database } from "bun:sqlite";
 import { migrate } from "../db/migrate";
 import { sha256Hex } from "../vpn/sshSftp";
@@ -25,6 +29,8 @@ import {
   systemdUnitFromUnitFilePath,
   renderEnsureUnitFilesOnHostShell,
   renderRuntimeStampWriteShellForUnits,
+  renderUnitRuntimeStampBootstrapProbeScript,
+  parseUnitRuntimeStampBootstrapProbeStdout,
   unitRuntimeStampPath,
 } from "./relayUnitRuntimeApply";
 import { WATCHDOG_SCRIPT_PATH } from "./xrayTieredBackbone/constants";
@@ -77,6 +83,105 @@ function digestMapForMaterial(paths: string[], material: Record<string, string>)
     out[p] = material[p] !== undefined ? sha256Hex(material[p]) : null;
   }
   return out;
+}
+
+function sandboxHostPath(sandboxRoot: string, hostPath: string): string {
+  return join(sandboxRoot, hostPath.replace(/^\//, ""));
+}
+
+function writeHostPathFile(sandboxRoot: string, hostPath: string, body: string): void {
+  const p = sandboxHostPath(sandboxRoot, hostPath);
+  mkdirSync(dirname(p), { recursive: true });
+  writeFileSync(p, body);
+}
+
+function installBootstrapProbeStatStub(binDir: string): void {
+  writeFileSync(
+    join(binDir, "stat"),
+    `#!/bin/bash
+set -euo pipefail
+if [ "$1" = "-c" ] && [ "$2" = "%Y" ]; then
+  host="$3"
+  mapped="$SANDBOX_ROOT/\${host#/}"
+  if [ -f "$mapped" ]; then
+    /usr/bin/stat -c %Y "$mapped"
+  else
+    echo 0
+  fi
+  exit 0
+fi
+exec /usr/bin/stat "$@"
+`,
+  );
+  chmodSync(join(binDir, "stat"), 0o755);
+}
+
+function installBootstrapProbeSystemctlStub(
+  binDir: string,
+  opts: { activeState: "active" | "inactive"; activeEnterTimestamp: string },
+): void {
+  const tsLiteral = opts.activeEnterTimestamp.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  writeFileSync(
+    join(binDir, "systemctl"),
+    `#!/bin/bash
+set -euo pipefail
+if [ "$1" != "show" ]; then exit 1; fi
+unit=""
+prop=""
+shift
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -p) prop="$2"; shift 2 ;;
+    *) unit="$1"; shift ;;
+  esac
+done
+if [ "$prop" = "ActiveState" ]; then
+  echo "${opts.activeState}"
+  exit 0
+fi
+if [ "$prop" = "ActiveEnterTimestamp" ]; then
+  printf '%s' "${tsLiteral}"
+  exit 0
+fi
+exit 1
+`,
+  );
+  chmodSync(join(binDir, "systemctl"), 0o755);
+}
+
+function runBootstrapProbeScript(
+  script: string,
+  binDir: string,
+  sandboxRoot: string,
+): { code: number | null; stdout: string } {
+  const r = spawnSync("bash", ["-c", script], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      SANDBOX_ROOT: sandboxRoot,
+      PATH: `${binDir}:${process.env.PATH ?? ""}`,
+    },
+  });
+  return { code: r.status, stdout: r.stdout ?? "" };
+}
+
+function probeBootstrapDecisions(opts: {
+  unit: string;
+  paths: string[];
+  binDir: string;
+  sandboxRoot: string;
+  activeState: "active" | "inactive";
+  activeEnterTimestamp: string;
+}): Record<string, { action: "adopt" | "restart"; reason: string }> {
+  installBootstrapProbeStatStub(opts.binDir);
+  installBootstrapProbeSystemctlStub(opts.binDir, {
+    activeState: opts.activeState,
+    activeEnterTimestamp: opts.activeEnterTimestamp,
+  });
+  const script = renderUnitRuntimeStampBootstrapProbeScript([{ unit: opts.unit, paths: opts.paths }]);
+  const ran = runBootstrapProbeScript(script, opts.binDir, opts.sandboxRoot);
+  expect(ran.code).toBe(0);
+  return parseUnitRuntimeStampBootstrapProbeStdout(ran.stdout);
 }
 
 describe("relayUnitRuntimeApply", () => {
@@ -214,18 +319,36 @@ describe("relayUnitRuntimeApply", () => {
     const hy2Cfg = exitSidecarConfigPath(ctx, "hy2", "yaml");
     const unit = ctx.exit.systemd.sidecarHy2;
     const pathKeys = [hy2Cfg];
-    const digestByPath: Record<string, string | null> = { [hy2Cfg]: sha256Hex("cfg-bytes") };
-    const plans = planExitSidecarUnitReloads({
-      renderCtx: ctx,
-      config,
-      secrets,
-      digestByPath,
-      remoteStampByPath: {},
-      pathKeys,
-      bootstrapByUnit: { [unit]: { action: "adopt", reason: "ok" } },
-    });
-    expect(plans.adopt).toHaveLength(0);
-    expect(plans.restart.map((p) => p.unit)).toContain(unit);
+    const cfgBody = "cfg-bytes";
+    const digestByPath: Record<string, string | null> = { [hy2Cfg]: sha256Hex(cfgBody) };
+    const sandboxRoot = mkdtempSync(join(tmpdir(), "bootstrap-probe-root-"));
+    const binDir = mkdtempSync(join(tmpdir(), "bootstrap-probe-bin-"));
+    try {
+      writeHostPathFile(sandboxRoot, hy2Cfg, cfgBody);
+      const bootstrapByUnit = probeBootstrapDecisions({
+        unit,
+        paths: [hy2Cfg],
+        binDir,
+        sandboxRoot,
+        activeState: "inactive",
+        activeEnterTimestamp: "",
+      });
+      expect(bootstrapByUnit[unit]).toEqual({ action: "restart", reason: "inactive" });
+
+      const plans = planExitSidecarUnitReloads({
+        renderCtx: ctx,
+        config,
+        secrets,
+        digestByPath,
+        remoteStampByPath: {},
+        pathKeys,
+        bootstrapByUnit,
+      });
+      expect(plans.adopt).toHaveLength(0);
+      expect(plans.restart.map((p) => p.unit)).toContain(unit);
+    } finally {
+      rmSync(sandboxRoot, { recursive: true, force: true });
+    }
   });
 
   test("sidecar stamp bootstrap: unparseable ActiveEnterTimestamp restarts", async () => {
@@ -235,21 +358,44 @@ describe("relayUnitRuntimeApply", () => {
     const unit = ctx.exit.systemd.sidecarHy2;
     const unitFile = `/etc/systemd/system/${unit}`;
     const pathKeys = [hy2Cfg, unitFile];
+    const cfgBody = "cfg";
+    const unitBody = "unit";
     const digestByPath: Record<string, string | null> = {
-      [hy2Cfg]: sha256Hex("cfg"),
-      [unitFile]: sha256Hex("unit"),
+      [hy2Cfg]: sha256Hex(cfgBody),
+      [unitFile]: sha256Hex(unitBody),
     };
-    const plans = planExitSidecarUnitReloads({
-      renderCtx: ctx,
-      config,
-      secrets,
-      digestByPath,
-      remoteStampByPath: {},
-      pathKeys,
-      bootstrapByUnit: { [unit]: { action: "restart", reason: "active-no-start-ts" } },
-    });
-    expect(plans.adopt).toHaveLength(0);
-    expect(plans.restart.map((p) => p.unit)).toContain(unit);
+    const sandboxRoot = mkdtempSync(join(tmpdir(), "bootstrap-probe-root-"));
+    const binDir = mkdtempSync(join(tmpdir(), "bootstrap-probe-bin-"));
+    try {
+      writeHostPathFile(sandboxRoot, hy2Cfg, cfgBody);
+      writeHostPathFile(sandboxRoot, unitFile, unitBody);
+
+      for (const activeEnterTimestamp of ["", "n/a", "0"] as const) {
+        const bootstrapByUnit = probeBootstrapDecisions({
+          unit,
+          paths: [hy2Cfg, unitFile],
+          binDir,
+          sandboxRoot,
+          activeState: "active",
+          activeEnterTimestamp,
+        });
+        expect(bootstrapByUnit[unit]).toEqual({ action: "restart", reason: "active-no-start-ts" });
+
+        const plans = planExitSidecarUnitReloads({
+          renderCtx: ctx,
+          config,
+          secrets,
+          digestByPath,
+          remoteStampByPath: {},
+          pathKeys,
+          bootstrapByUnit,
+        });
+        expect(plans.adopt).toHaveLength(0);
+        expect(plans.restart.map((p) => p.unit)).toContain(unit);
+      }
+    } finally {
+      rmSync(sandboxRoot, { recursive: true, force: true });
+    }
   });
 
   test("sidecar stamp bootstrap: input newer than ActiveEnterTimestamp restarts", async () => {

@@ -74,7 +74,7 @@ export function renderExitChainGatewayConfig(input: {
 
   if (withRouting && input.gatewayRouting) {
     doc.routing = {
-      domainStrategy: "IPIfNonMatch",
+      domainStrategy: "AsIs",
       rules: gatewayXrayRules(input.gatewayRouting),
     };
   }

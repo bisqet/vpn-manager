@@ -453,6 +453,29 @@ describe("routingRoutes", () => {
     expect(patched.terminationMode).toBe("early_terminate");
   });
 
+  test("PATCH rejects early_terminate with defaultAction direct on entry hop", async () => {
+    const app = createApp(db, env);
+    const vpnProfileId0 = seedVpnProfile();
+    const vpnProfileId1 = seedVpnProfile();
+    const chainId = seedChain();
+    const hop0 = seedHop(chainId, 0, vpnProfileId0);
+    seedHop(chainId, 1, vpnProfileId1);
+    const entryRoutingProfileId = seedRoutingProfileForHop(hop0);
+
+    const res = await app.request(`/api/routing/${entryRoutingProfileId}`, {
+      method: "PATCH",
+      headers: authHeaders(true),
+      body: JSON.stringify({
+        defaultAction: "direct",
+        terminationMode: "early_terminate",
+        rules: [{ matchKind: "domain", matchValue: ".probe.test", action: "direct" }],
+      }),
+    });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toContain("defaultAction direct");
+  });
+
   test("PATCH rejects early_terminate on terminal hop", async () => {
     const app = createApp(db, env);
     const vpnProfileId0 = seedVpnProfile();

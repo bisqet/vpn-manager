@@ -10,10 +10,6 @@ import { renderBackboneWatchdogPy } from "./xrayTieredBackbone/renderWatchdog";
 import type { PairAllocatedPorts, RelayPairSecrets } from "./types";
 
 const GOLDEN_ROOT = join(import.meta.dir, "fixtures/exit-only-master");
-const PR142_WATCHDOG_PATHS = new Set([
-  "/usr/local/lib/vpn-backbone/watchdog.py",
-]);
-
 function loadGoldenBundle(name: string): Record<string, string> {
   const dir = join(GOLDEN_ROOT, name);
   const index = readFileSync(join(dir, "INDEX.txt"), "utf8")
@@ -27,18 +23,11 @@ function loadGoldenBundle(name: string): Record<string, string> {
   return files;
 }
 
-function assertByteIdentical(
-  actual: Record<string, string>,
-  golden: Record<string, string>,
-  opts?: { allowPr142Watchdog?: boolean },
-) {
+function assertByteIdentical(actual: Record<string, string>, golden: Record<string, string>) {
   const actualPaths = Object.keys(actual).sort();
   const goldenPaths = Object.keys(golden).sort();
   expect(actualPaths).toEqual(goldenPaths);
   for (const path of goldenPaths) {
-    if (opts?.allowPr142Watchdog && (PR142_WATCHDOG_PATHS.has(path) || path.includes("vpn-backbone-watchdog"))) {
-      continue;
-    }
     expect(actual[path], path).toBe(golden[path]);
   }
 }
@@ -138,7 +127,7 @@ describe("exit_only render is byte-identical to master", () => {
     });
 
     const goldenEntry = loadGoldenBundle("pair2-entry");
-    assertByteIdentical(entry, goldenEntry, { allowPr142Watchdog: true });
+    assertByteIdentical(entry, goldenEntry);
     assertByteIdentical(exit, loadGoldenBundle("pair2-exit"));
     assertByteIdentical(sidecars, loadGoldenBundle("pair2-sidecars"));
     assertNoStage2Paths(entry);

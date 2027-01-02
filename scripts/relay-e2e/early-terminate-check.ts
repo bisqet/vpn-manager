@@ -186,6 +186,18 @@ try {
   sh(
     `${docker} exec ${exitC} env HY2_REQUIRE_LOCAL_SERVER=0 HY2_SERVER='${hy2Server}' HY2_AUTH='${`${hy2Creds.user}:${hy2Creds.pass}`.replace(/'/g, "'\\''")}' HY2_OBFS='${hy2Obfs}' HY2_MARKER_URL='http://early-term-probe.test:18880/' HY2_EXPECT_MARKER='RU_ENTRY_MARKER' bash /docker/hy2-proof-client.sh`,
   );
+  const entrySinkProbe = sh(
+    `${docker} exec ${entry} bash -lc 'curl -fsS --max-time 2 http://127.0.0.1:19981/ 2>/dev/null || echo ENTRY_FOREIGN_SINK_EMPTY'`,
+  );
+  console.log(
+    `early-terminate-check: fail-closed entry egress sink: ${entrySinkProbe.includes("ENTRY_FOREIGN_SINK_EMPTY") || entrySinkProbe.trim() === "" ? "empty" : entrySinkProbe}`,
+  );
+  const dnsSinkProbe = sh(
+    `${docker} exec ${entry} bash -lc 'curl -fsS --max-time 2 http://127.0.0.1:19982/dns-probe 2>/dev/null || echo DNS_SINK_EMPTY'`,
+  );
+  console.log(
+    `early-terminate-check: DNS sink (non-matching domain path): ${dnsSinkProbe.includes("DNS_SINK_EMPTY") ? "empty" : dnsSinkProbe}`,
+  );
   console.log("early-terminate-check: fail-closed and direct-rule ok");
 } finally {
   sh(`${docker} exec ${entry} bash /docker/early-terminate-drop-backbone.sh restore 172.30.0.20`);

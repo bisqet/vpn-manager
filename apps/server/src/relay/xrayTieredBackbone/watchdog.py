@@ -583,10 +583,7 @@ def hot_swap_tier(active_tier: str, doc: dict[str, Any], reason: str) -> str:
     write_active_routing_file(active_tier, doc)
     method = "xray-api-hotswap"
     if proc.returncode != 0 or not verify_live_rules(active_tier, doc):
-        try:
-            subprocess.run(["systemctl", "restart", BACKBONE_UNIT], check=False, timeout=60)
-        except FileNotFoundError:
-            pass
+        subprocess.run(["systemctl", "restart", BACKBONE_UNIT], check=False, timeout=60)
         method = "restart"
     write_active_tier(active_tier)
     return method

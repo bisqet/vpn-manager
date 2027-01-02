@@ -503,7 +503,10 @@ export function renderTuicSingboxConfig(input: {
     outbounds: entryMode
       ? entrySingboxOutbounds(input.chainSocksPort!)
       : singboxOutboundsForEffective(input.exitRouting, input.ruSocksPort),
-    route: routeRules.length > 0 ? { rules: routeRules, final: routeFinal } : { final: routeFinal },
+    route:
+      routeRules.length > 0
+        ? { rules: routeRules, final: routeFinal, ...(entryMode ? { domain_strategy: "asis" } : {}) }
+        : { final: routeFinal, ...(entryMode ? { domain_strategy: "asis" } : {}) },
   });
   return JSON.stringify(doc, null, 2);
 }
@@ -516,7 +519,8 @@ export function shouldRenderVisionSidecar(
   opts?: { skipVisionSidecar?: boolean },
 ): boolean {
   if (opts?.skipVisionSidecar) return false;
-  if (process.env.RELAY_E2E_LOCAL_XRAY === "1" || config.relayE2eDockerMode === true) return false;
+  if (process.env.RELAY_E2E_LOCAL_XRAY === "1") return false;
+  if (config.relayE2eDockerMode === true && process.env.RELAY_E2E_DOCKER_VISION !== "1") return false;
   if (config.adoption) return false;
   const vision = secrets.panelRealityByTag?.["relay-vision"];
   return Boolean(vision?.privateKeyB64 && vision.publicKeyB64 && vision.shortIds[0]);
@@ -632,7 +636,10 @@ export function renderVlessVisionSingboxConfig(input: {
     outbounds: entryMode
       ? entrySingboxOutbounds(input.chainSocksPort!)
       : singboxOutboundsForEffective(input.exitRouting, input.ruSocksPort),
-    route: routeRules.length > 0 ? { rules: routeRules, final: routeFinal } : { final: routeFinal },
+    route:
+      routeRules.length > 0
+        ? { rules: routeRules, final: routeFinal, ...(entryMode ? { domain_strategy: "asis" } : {}) }
+        : { final: routeFinal, ...(entryMode ? { domain_strategy: "asis" } : {}) },
   });
   return JSON.stringify(doc, null, 2);
 }
@@ -832,7 +839,7 @@ export function renderExitXraySidecarConfig(input: {
       },
     ];
     baseDoc.routing = {
-      domainStrategy: "IPIfNonMatch",
+      domainStrategy: "AsIs",
       rules: entryXrayRoutingRules(input.entryRouting),
     };
   } else if (withExitRouting) {

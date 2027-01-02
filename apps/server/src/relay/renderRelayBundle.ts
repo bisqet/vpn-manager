@@ -94,6 +94,7 @@ export type EntryRelayRenderOpts = {
   effectiveBackboneMode?: EffectiveBackboneNetworkMode;
   terminationPlan?: EntryTerminationPlan;
   chainRouting?: CompiledChainRouting;
+  persistedActiveTier?: string | null;
 };
 
 export function renderEntryRelayFiles(
@@ -129,6 +130,7 @@ export function renderEntryRelayFiles(
           terminationPlan,
           chainRouting: renderOpts?.chainRouting,
           subscribers,
+          persistedActiveTier: renderOpts?.persistedActiveTier,
         }),
       ),
     );

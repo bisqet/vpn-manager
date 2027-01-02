@@ -325,6 +325,21 @@ export function routingRoutes(
 
     const terminal = isTerminalRoutingProfile(db, routingProfileId);
     const nextTerminationMode = parsed.value.terminationMode ?? existing.terminationMode;
+    const nextDefaultAction = parsed.value.defaultAction ?? existing.defaultAction;
+
+    if (
+      !terminal &&
+      nextTerminationMode === "early_terminate" &&
+      nextDefaultAction === "direct"
+    ) {
+      return c.json(
+        {
+          error:
+            "early_terminate on the entry hop cannot use defaultAction direct; use use_chain and add explicit direct rules for local probes.",
+        },
+        400,
+      );
+    }
 
     if (parsed.value.defaultAction === "use_chain" && terminal) {
       return c.json(

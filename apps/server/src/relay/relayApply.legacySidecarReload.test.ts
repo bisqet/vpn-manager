@@ -6,7 +6,11 @@ import { buildAdoptExistingPairFixture } from "./adoptExistingPairFixture";
 import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle";
 import { encryptRelaySecrets } from "./relaySecretsCrypto";
 import { applyRelayPair } from "./relayApply";
-import { mockRemoteFetchStdout, mockSidecarStampProbeResponse } from "./relayRemoteMock";
+import {
+  mockRemoteFetchStdout,
+  mockSidecarReloadExecResponse,
+  mockSidecarStampProbeResponse,
+} from "./relayRemoteMock";
 import type { SshExecFn } from "../vpn/sshExec";
 
 const masterKey = crypto.getRandomValues(new Uint8Array(32));
@@ -73,6 +77,8 @@ describe("applyRelayPair legacy exit sidecar reload", () => {
       if (remoteScript.includes("owner.json")) return { code: 0, stdout: "{}", stderr: "" };
       const sidecarProbe = mockSidecarStampProbeResponse(remoteScript);
       if (sidecarProbe) return sidecarProbe;
+      const sidecarReload = mockSidecarReloadExecResponse(remoteScript);
+      if (sidecarReload) return sidecarReload;
       if (remoteScript.includes("sha256sum") && remoteScript.includes(".vpnmgr-tmp-")) {
         return { code: 0, stdout: "", stderr: "" };
       }

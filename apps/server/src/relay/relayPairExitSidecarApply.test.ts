@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { listenChecksForSidecarConfig, renderSequentialSidecarReloadScript } from "./relayPairExitSidecarApply";
+import {
+  listenChecksForSidecarConfig,
+  renderSequentialSidecarReloadScript,
+  sidecarUnitRequiresHardRestart,
+} from "./relayPairExitSidecarApply";
 import { planExitSidecarRoutingReload } from "./relayRoutingExitApply";
 import { entryRestartUnitsForChangedPaths, exitRestartUnitsForChangedPaths } from "./relayApplyPaths";
 import { isExitSidecarMainConfigPath } from "./relayUnitRuntimeApply";
@@ -72,6 +76,21 @@ describe("relayPairExitSidecarApply", () => {
     expect(script).toContain("applied-sha256");
     expect(script).toContain("ss -lunH");
     expect(script).not.toMatch(/systemctl restart[^\n]*\|\| true/);
+    expect(script).toContain('echo "RESTARTED test-hy2.service"');
+  });
+
+  test("renderSequentialSidecarReloadScript hard-restarts sing-box vision units", () => {
+    expect(sidecarUnitRequiresHardRestart("test-vless-vision-p2.service")).toBe(true);
+    const script = renderSequentialSidecarReloadScript([
+      {
+        unit: "test-vless-vision-p2.service",
+        configPath: "/opt/vpn-manager/sidecars/p2/vless-vision/config.json",
+        configSha256: "abc",
+      },
+    ]);
+    expect(script).toContain("systemctl restart 'test-vless-vision-p2.service'");
+    expect(script).not.toContain("try-reload-or-restart 'test-vless-vision-p2.service'");
+    expect(script).toContain('echo "RESTARTED test-vless-vision-p2.service"');
   });
 
   test("renderSequentialSidecarReloadScript no-op when nothing to restart", () => {

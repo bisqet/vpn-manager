@@ -3,6 +3,7 @@ import {
   type CompiledChainRouting,
 } from "./chainRoutingCompile";
 import { renderDownloadSidecarBlock } from "./relaySidecarInstall";
+import { renderPinnedSingBoxInstallBlock } from "./relaySingBoxInstall";
 import type { RelayRenderContext } from "./relayRenderContext";
 import { portOnSide, portOnSideOptional } from "./relayRenderContext";
 import { deriveRelayStatsSecret, RELAY_ENTRY_STATS_PORTS } from "./relayStatsConfig";
@@ -52,7 +53,9 @@ export function renderEntrySelfstealCaddyfile(tlsName: string): string {
 export function renderEntrySidecarInstallScript(): string {
   return `#!/bin/bash
 set -euo pipefail
+arch=$(uname -m)
 ${renderDownloadSidecarBlock(HYSTERIA_PIN)}
+${renderPinnedSingBoxInstallBlock()}
 `;
 }
 
