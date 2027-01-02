@@ -96,6 +96,7 @@ export function renderEntryRelayFiles(
   ctx?: RelayRenderContext,
   pairIds?: Partial<RelayRenderPairIds>,
   effectiveBackboneMode?: EffectiveBackboneNetworkMode,
+  tierRenderOpts?: { persistedActiveTier?: string | null },
 ): RelayRenderedBundle {
   void entryLists;
   const backbone = bb(config);
@@ -113,7 +114,10 @@ export function renderEntryRelayFiles(
       files,
       filterSkippedPaths(
         config,
-        renderXrayTieredEntryFiles(config, secrets, renderCtx, { effectiveBackboneMode }),
+        renderXrayTieredEntryFiles(config, secrets, renderCtx, {
+          effectiveBackboneMode,
+          persistedActiveTier: tierRenderOpts?.persistedActiveTier,
+        }),
       ),
     );
     if (!skipPerPairSubs) {

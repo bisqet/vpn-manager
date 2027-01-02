@@ -39,6 +39,7 @@ $D run -d --name relay-e2e-entry-1 \
 sleep 12
 $D run -d --name relay-e2e-exit-1 \
   --network "$NET" --ip 172.30.0.20 --ip6 fd90::20 \
+  --tmpfs /run/vpn-manager:noexec,nosuid,nodev,size=32m \
   -p 127.0.0.1:10023:22 \
   --cap-add NET_ADMIN --device /dev/net/tun \
   --sysctl net.ipv4.ip_forward=1 \

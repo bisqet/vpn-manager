@@ -20,7 +20,7 @@ import type { SftpUploadFile } from "../vpn/sshSftp";
 import type { SshExecFn } from "../vpn/sshExec";
 import { buildRelayApplyHealthGateScript } from "./healthProbe";
 import { finalizeRelayApplyErrorMessage } from "./relayApplyErrors";
-import { mockSidecarStampProbeResponse } from "./relayRemoteMock";
+import { mockSidecarReloadExecResponse, mockSidecarStampProbeResponse } from "./relayRemoteMock";
 
 const masterKey = crypto.getRandomValues(new Uint8Array(32));
 
@@ -103,6 +103,7 @@ type MockSshOpts = {
   failFetch?: boolean;
   recorded: string[];
   onTls?: () => void;
+  sidecarUploads?: Record<string, string>;
 };
 
 function buildMockSsh(opts: MockSshOpts): SshExecFn {
@@ -110,6 +111,8 @@ function buildMockSsh(opts: MockSshOpts): SshExecFn {
     opts.recorded.push(remoteScript);
     const stampProbe = mockSidecarStampProbeResponse(remoteScript);
     if (stampProbe) return stampProbe;
+    const sidecarReload = mockSidecarReloadExecResponse(remoteScript, opts.sidecarUploads ?? {});
+    if (sidecarReload) return sidecarReload;
     if (opts.failFetch && /if \[ -f |___FILE___|___MISSING___/.test(remoteScript)) {
       throw new Error(`remote fetch failed ${opts.secrets.subscriptionSyncKey}`);
     }
@@ -181,9 +184,11 @@ describe("isolated relay fix-6c", () => {
     const recorded: string[] = [];
     let tlsProvisioned = false;
     const uploads: SftpUploadFile[][] = [];
+    const sidecarUploads: Record<string, string> = {};
     const sshExec = buildMockSsh({
       secrets,
       recorded,
+      sidecarUploads,
       onTls: () => {
         tlsProvisioned = true;
       },
@@ -193,6 +198,7 @@ describe("isolated relay fix-6c", () => {
       files: SftpUploadFile[],
     ) => {
       uploads.push(files);
+      for (const f of files) sidecarUploads[f.remotePath] = f.content;
     };
 
     const result = await applyRelayPair({

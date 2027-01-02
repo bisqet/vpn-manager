@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { listenChecksForSidecarConfig, renderSequentialSidecarReloadScript } from "./relayPairExitSidecarApply";
+import {
+  listenChecksForSidecarConfig,
+  renderSequentialSidecarReloadScript,
+  sidecarUnitRequiresHardRestart,
+} from "./relayPairExitSidecarApply";
 import { planExitSidecarRoutingReload } from "./relayRoutingExitApply";
 import { entryRestartUnitsForChangedPaths, exitRestartUnitsForChangedPaths } from "./relayApplyPaths";
 import { isExitSidecarMainConfigPath } from "./relayUnitRuntimeApply";
@@ -15,6 +19,7 @@ import { Database } from "bun:sqlite";
 import { migrate } from "../db/migrate";
 import { backboneLayout } from "./relayBackboneLayout";
 import { generateRelayPairSecrets } from "./keys";
+import { runSidecarReloadScriptContent } from "./relayRemoteMock";
 
 describe("relayPairExitSidecarApply", () => {
   test("sequential reload driver is not part of desired-state sidecar reload script path", async () => {
@@ -72,6 +77,34 @@ describe("relayPairExitSidecarApply", () => {
     expect(script).toContain("applied-sha256");
     expect(script).toContain("ss -lunH");
     expect(script).not.toMatch(/systemctl restart[^\n]*\|\| true/);
+    expect(script).toContain('echo "RESTARTED test-hy2.service"');
+  });
+
+  test("renderSequentialSidecarReloadScript hard-restarts sing-box vision units", () => {
+    expect(sidecarUnitRequiresHardRestart("test-vless-vision-p2.service")).toBe(true);
+    const script = renderSequentialSidecarReloadScript([
+      {
+        unit: "test-vless-vision-p2.service",
+        configPath: "/opt/vpn-manager/sidecars/p2/vless-vision/config.json",
+        configSha256: "abc",
+      },
+    ]);
+    expect(script).toContain("systemctl restart 'test-vless-vision-p2.service'");
+    expect(script).not.toContain("try-reload-or-restart 'test-vless-vision-p2.service'");
+    expect(script).toContain('echo "RESTARTED test-vless-vision-p2.service"');
+  });
+
+  test("sequential reload script executes under bash and emits RESTARTED markers", () => {
+    const script = renderSequentialSidecarReloadScript([
+      {
+        unit: "test-vless-vision-p2.service",
+        configPath: "/opt/vpn-manager/sidecars/p2/vless-vision/config.json",
+        configSha256: "abc",
+      },
+    ]);
+    const r = runSidecarReloadScriptContent(script);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("RESTARTED test-vless-vision-p2.service");
   });
 
   test("renderSequentialSidecarReloadScript no-op when nothing to restart", () => {

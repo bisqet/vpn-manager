@@ -74,6 +74,42 @@ export function resolveRenderedActiveTier(
   return primary;
 }
 
+/** Keep watchdog's current tier on render when it is still healthy (avoid noop apply backbone restarts). */
+export function resolvePersistedHealthyActiveTier(
+  ladder: BackboneTierId[],
+  opts: { activeTierFileContent?: string | null; stateJson?: string | null },
+): BackboneTierId | null {
+  const fromFile = opts.activeTierFileContent?.trim();
+  if (!fromFile || !ladder.includes(fromFile as BackboneTierId)) {
+    return null;
+  }
+  const tier = fromFile as BackboneTierId;
+  const raw = opts.stateJson?.trim();
+  if (!raw) {
+    return null;
+  }
+  try {
+    const state = JSON.parse(raw) as {
+      open_outage_started_at?: string | null;
+      active_tier?: string;
+      consecutive_active_failures?: number;
+    };
+    if (state.open_outage_started_at) {
+      return null;
+    }
+    const active = state.active_tier?.trim();
+    if (!active || active !== tier) {
+      return null;
+    }
+    if (Number(state.consecutive_active_failures ?? 0) > 0) {
+      return null;
+    }
+    return tier;
+  } catch {
+    return null;
+  }
+}
+
 export function probeableTiersFromDoc(doc: BackboneLadderDoc): string[] {
   return doc.tiers.filter((t) => !isCdnBackboneTier(t as BackboneTierId));
 }

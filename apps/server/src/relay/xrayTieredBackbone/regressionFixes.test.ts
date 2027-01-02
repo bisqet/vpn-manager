@@ -18,6 +18,7 @@ import { parseBackboneLadderDoc } from "./ladder";
 import { TIER5_REVERSE_BRIDGE_INBOUND_TAG } from "./constants";
 import { backboneTier6CdnVlessUuid, backboneVlessUuidFromSyncKey } from "./vlessUuid";
 import { renderXrayTieredEntryFiles } from "./renderBundle";
+import { resolvePersistedHealthyActiveTier, resolveRenderedActiveTier } from "./backboneRouting";
 import { buildLegacyRelayRenderContext } from "../relayRenderContext";
 import { exitSidecarForwardRoutingRule } from "./renderBackboneXray";
 import { renderBackboneWatchdogPy } from "./renderWatchdog";
@@ -271,5 +272,45 @@ describe("xray tiered backbone regression (post PR #82)", () => {
     expect(files[XRAY_BACKBONE_ACTIVE_ROUTING_PATH]).toContain('"outboundTag": "tier2-xhttp-tls"');
     const entryJson = JSON.parse(files["/etc/vpn-relay/backbone.json"]!);
     expect(entryJson.routing.rules.some((r: { ruleTag?: string }) => r.ruleTag === "active-backbone")).toBe(false);
+  });
+
+  test("healthy tier4 on host renders without switching backbone to tier5", async () => {
+    const ladder = ["tier5-reverse", "tier4-tuic", "tier3-hy2"] as const;
+    const tier = resolvePersistedHealthyActiveTier([...ladder], {
+      activeTierFileContent: "tier4-tuic\n",
+      stateJson: JSON.stringify({
+        active_tier: "tier4-tuic",
+        consecutive_active_failures: 0,
+        tier_stats: {
+          "tier4-tuic": { probe_ok: 10, probe_fail: 0, active_failures: 0.25 },
+        },
+      }),
+    });
+    expect(tier).toBe("tier4-tuic");
+    expect(resolveRenderedActiveTier([...ladder], { persistedActiveTier: tier })).toBe("tier4-tuic");
+    const config = withDefaultRelayConfig({
+      name: "lab",
+      entryAddresses: { ipv4: ENTRY_IP },
+      exitAddresses: { ipv4: EXIT_IP },
+    });
+    const secrets = await generateRelayPairSecrets();
+    const files = renderXrayTieredEntryFiles(
+      config,
+      secrets,
+      buildLegacyRelayRenderContext(config),
+      { persistedActiveTier: tier },
+    );
+    expect(files[XRAY_BACKBONE_ACTIVE_ROUTING_PATH]).toContain('"outboundTag": "tier4-tuic"');
+    expect(files["/etc/vpn-relay/backbone.active-tier"]!.trim()).toBe("tier4-tuic");
+  });
+
+  test("resolvePersistedHealthyActiveTier drops tier under outage", () => {
+    const ladder = ["tier5-reverse", "tier4-tuic"] as const;
+    expect(
+      resolvePersistedHealthyActiveTier([...ladder], {
+        activeTierFileContent: "tier4-tuic",
+        stateJson: JSON.stringify({ open_outage_started_at: "2026-01-01T00:00:00Z" }),
+      }),
+    ).toBeNull();
   });
 });

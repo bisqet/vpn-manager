@@ -28,6 +28,7 @@ import {
 import {
   exitSidecarConfigPath,
   exitSidecarDir,
+  parseSidecarReloadScriptMarkers,
   renderExitSidecarAuthFiles,
   shouldRenderExitXraySidecar,
   shouldRenderVisionSidecar,
@@ -111,6 +112,11 @@ function mainConfigPathForSlot(
   return exitSidecarConfigPath(renderCtx, slot, ext);
 }
 
+/** sing-box sidecars do not honor reload-only via try-reload-or-restart on production hosts. */
+export function sidecarUnitRequiresHardRestart(unit: string): boolean {
+  return /tuic|vision|vless-vision/.test(unit);
+}
+
 export function renderSequentialSidecarReloadScript(
   reloadTargets: (SidecarReloadTarget & {
     listen?: SidecarListenCheck;
@@ -173,14 +179,21 @@ exit 0
           ? `mkdir -p $(dirname ${shellQuoteSingle(target.unitStampPath)})
     printf '%s\\n' ${shellQuoteSingle(target.unitFingerprint)} > ${shellQuoteSingle(target.unitStampPath)}`
           : "";
+      const restartCmd = sidecarUnitRequiresHardRestart(target.unit)
+        ? `systemctl restart ${unitQ}`
+        : `systemctl try-reload-or-restart ${unitQ} || systemctl restart ${unitQ}`;
       return `if systemctl cat ${unitQ} >/dev/null 2>&1; then
-  if systemctl try-reload-or-restart ${unitQ} || systemctl restart ${unitQ}; then
+  if ${restartCmd}; then
     ${wait}
     printf '%s\\n' ${shaQ} > ${stampQ}${unitStampLines ? `\n    ${unitStampLines}` : ""}
+    echo "RESTARTED ${target.unit}"
   else
     echo "systemctl reload failed for ${target.unit}" >&2
     exit 1
   fi
+else
+  echo "SKIPPED_MISSING ${target.unit}" >&2
+  exit 1
 fi`;
     })
     .join("\n");
@@ -385,10 +398,18 @@ if [ -f /docker/e2e-mode ]; then
 fi`
       : "";
   const subsBlock = opts.runSubsBuild ? buildExitSubs : "";
+  const runtimeQ = shellQuoteSingle(runtimeReloadPath);
+  const seqReloadBlock =
+    withListen.length > 0
+      ? `if [ ! -f ${runtimeQ} ]; then
+  echo "missing sidecar reload script ${runtimeReloadPath}" >&2
+  exit 1
+fi
+bash ${runtimeQ}
+`
+      : "";
   const reloadRemoteScript = wrapPhaseScriptWithErrTrap(`set -euo pipefail
-if [ -x ${runtimeReloadPath} ]; then
-  ${runtimeReloadPath}
-fi${subsBlock}${dockerBackfill}
+${seqReloadBlock}${subsBlock}${dockerBackfill}
 `);
   if (
     withListen.length > 0 ||
@@ -405,12 +426,25 @@ fi${subsBlock}${dockerBackfill}
         `Exit sidecar reload failed (exit ${reload.code}): ${reload.stderr || reload.stdout}`.trim(),
       );
     }
+    const markers = parseSidecarReloadScriptMarkers(`${reload.stdout}\n${reload.stderr}`);
+    const planned = new Set(withListen.map((t) => t.unit));
+    for (const unit of planned) {
+      if (!markers.restartedUnits.includes(unit)) {
+        throw new Error(
+          `Exit sidecar reload planned restart for ${unit} but no RESTARTED marker (stdout: ${reload.stdout.trim()})`,
+        );
+      }
+    }
+    return {
+      reloadedUnits: markers.restartedUnits.filter((u) => planned.has(u)),
+      skippedUnits: [...markers.skippedUnits, ...allUnits.filter((u) => !markers.restartedUnits.includes(u))],
+      ranSubsBuild: opts.runSubsBuild && (withListen.length > 0 || legacyHy2Uploaded),
+    };
   }
 
-  const reloadedSet = new Set(withListen.map((t) => t.unit));
   return {
-    reloadedUnits: withListen.map((t) => t.unit),
-    skippedUnits: allUnits.filter((u) => !reloadedSet.has(u)),
-    ranSubsBuild: opts.runSubsBuild && (withListen.length > 0 || legacyHy2Uploaded),
+    reloadedUnits: [],
+    skippedUnits: allUnits,
+    ranSubsBuild: false,
   };
 }

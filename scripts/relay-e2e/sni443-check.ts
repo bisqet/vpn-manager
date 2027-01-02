@@ -210,7 +210,7 @@ ${shaSumScript()} > /tmp/sni443-pre-enable.sha
   if (enable.code !== 0) {
     console.error("sni443-check: enable failed");
     console.error(enable.stderr || enable.stdout || "(no output)");
-    const diag = dockerExec(`tail -n 30 /var/log/nginx/vpn-manager-sni443.log 2>/dev/null || true
+    const diag = dockerExec(`tail -n 30 /var/log/vpn-manager-sni443.log 2>/dev/null || true
 nginx -t 2>&1 || true
 ls -la /etc/nginx/vpn-manager-sni443 2>/dev/null || true
 `);
