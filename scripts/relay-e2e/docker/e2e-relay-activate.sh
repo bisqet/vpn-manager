@@ -56,11 +56,25 @@ if [ "$ROLE" = entry ]; then
   exit 0
 fi
 
+sidecar_cfg() {
+  local subdir="$1"
+  local ext="$2"
+  local legacy="$3"
+  local p
+  for p in /opt/vpn-manager/sidecars/*/"$subdir"/config."$ext"; do
+    if [ -f "$p" ]; then
+      echo "$p"
+      return 0
+    fi
+  done
+  echo "$legacy"
+}
+
 if [ "$ROLE" = exit ]; then
   kill_ "rathole -c ${RELAY_ETC}/rathole-client.toml"
   kill_ "sing-box run -c ${RELAY_ETC}/fast.json"
   kill_ "hysteria server"
-  kill_ "sing-box run -c /opt/vpn-manager/test-tuic"
+  pkill -f 'sing-box run -c /opt/vpn-manager' 2>/dev/null || true
   pkill -x xray 2>/dev/null || true
   sleep 1
   kill_ "exit-bundle-http.py"
@@ -78,31 +92,44 @@ if [ "$ROLE" = exit ]; then
   sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
   chmod +x /usr/local/sbin/vpn-backbone-watch.sh 2>/dev/null || true
   chmod +x /usr/local/sbin/vpn-fast-nat.sh 2>/dev/null || true
-  if [ -f /opt/vpn-manager/test-hy2/config.yaml ]; then
-    if [ ! -f /opt/vpn-manager/test-hy2/tls.crt ]; then
+  HY2_CFG="$(sidecar_cfg hy2 yaml /opt/vpn-manager/test-hy2/config.yaml)"
+  TUIC_CFG="$(sidecar_cfg tuic json /opt/vpn-manager/test-tuic/config.json)"
+  VISION_CFG="$(sidecar_cfg vless-vision json "")"
+  HY2_DIR="$(dirname "$HY2_CFG")"
+  if [ -f "$HY2_CFG" ]; then
+    if [ ! -f "${HY2_DIR}/tls.crt" ]; then
       openssl req -x509 -nodes -newkey rsa:2048 \
-        -keyout /opt/vpn-manager/test-hy2/tls.key \
-        -out /opt/vpn-manager/test-hy2/tls.crt \
+        -keyout "${HY2_DIR}/tls.key" \
+        -out "${HY2_DIR}/tls.crt" \
         -days 1 -subj "/CN=relay" 2>/dev/null
     fi
-    if ! grep -q '^tls:' /opt/vpn-manager/test-hy2/config.yaml; then
-      printf '\ntls:\n  cert: /opt/vpn-manager/test-hy2/tls.crt\n  key: /opt/vpn-manager/test-hy2/tls.key\n' \
-        >> /opt/vpn-manager/test-hy2/config.yaml
+    if ! grep -q '^tls:' "$HY2_CFG"; then
+      printf '\ntls:\n  cert: %s/tls.crt\n  key: %s/tls.key\n' "$HY2_DIR" "$HY2_DIR" \
+        >> "$HY2_CFG"
     fi
   fi
-  mkdir -p /opt/vpn-manager/test-tuic
-  if [ ! -f /opt/vpn-manager/test-tuic/tuic.crt ]; then
+  TUIC_DIR="$(dirname "$TUIC_CFG")"
+  mkdir -p "$TUIC_DIR"
+  if [ ! -f "${TUIC_DIR}/tuic.crt" ]; then
     openssl req -x509 -nodes -newkey rsa:2048 \
-      -keyout /opt/vpn-manager/test-tuic/tuic.key \
-      -out /opt/vpn-manager/test-tuic/tuic.crt \
+      -keyout "${TUIC_DIR}/tuic.key" \
+      -out "${TUIC_DIR}/tuic.crt" \
       -days 1 -subj "/CN=relay-tuic" 2>/dev/null
   fi
-  /usr/local/sbin/vpn-relay-reload-sidecars.sh 2>/dev/null || true
+  for s in /usr/local/sbin/vpn-relay-reload-sidecars-*.sh; do
+    if [ -x "$s" ]; then
+      "$s" 2>/dev/null || true
+      break
+    fi
+  done
+  if [ -x /usr/local/sbin/vpn-relay-reload-sidecars.sh ]; then
+    /usr/local/sbin/vpn-relay-reload-sidecars.sh 2>/dev/null || true
+  fi
   start_bg rathole rathole -c "${RELAY_ETC}/rathole-client.toml"
   if [ -f "${RELAY_ETC}/fast.json" ]; then
     start_bg sing-box-wg sing-box run -c "${RELAY_ETC}/fast.json"
   fi
-  hysteria server -c /opt/vpn-manager/test-hy2/config.yaml >>/tmp/hy2.log 2>&1 &
+  hysteria server -c "$HY2_CFG" >>/tmp/hy2.log 2>&1 &
   echo "started hy2 pid=$!"
   for _ in $(seq 1 45); do
     ss -ulnp 2>/dev/null | grep -qE ':443\s' && break
@@ -110,11 +137,14 @@ if [ "$ROLE" = exit ]; then
   done
   if ! ss -ulnp 2>/dev/null | grep -qE ':443\s'; then
     echo "hysteria did not bind UDP :443; config and log:" >&2
-    cat /opt/vpn-manager/test-hy2/config.yaml >&2 || true
+    cat "$HY2_CFG" >&2 || true
     cat /tmp/hy2.log >&2 || true
     exit 1
   fi
-  start_bg tuic sh -c 'sing-box run -c /opt/vpn-manager/test-tuic/config.json >>/tmp/tuic-server.log 2>&1'
+  start_bg tuic sh -c "sing-box run -c ${TUIC_CFG} >>/tmp/tuic-server.log 2>&1"
+  if [ -n "$VISION_CFG" ]; then
+    start_bg vision-sni443 sh -c "sing-box run -c ${VISION_CFG} >>/tmp/vision-sni443.log 2>&1"
+  fi
   if [ -f /usr/local/etc/xray/e2e-config.json ]; then
     start_bg xray xray run -c /usr/local/etc/xray/e2e-config.json
   fi

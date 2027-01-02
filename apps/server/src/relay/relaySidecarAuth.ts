@@ -906,9 +906,11 @@ export function renderExitSidecarAuthFiles(input: {
         }
       : {}),
   });
-  const includeVision = shouldRenderVisionSidecar(input.config, input.secrets, {
-    skipVisionSidecar: input.skipVisionSidecar,
-  });
+  const sni443SingboxAlt = singboxSni443AlternateRenderInput(input.config, input.ctx);
+  const includeVision =
+    shouldRenderVisionSidecar(input.config, input.secrets, {
+      skipVisionSidecar: input.skipVisionSidecar,
+    }) || Boolean(sni443SingboxAlt?.vision || sni443SingboxAlt?.tcpReality);
   const includeExitXray = shouldRenderExitXraySidecar(input.config, input.secrets, {
     skipVisionSidecar: input.skipVisionSidecar,
   });

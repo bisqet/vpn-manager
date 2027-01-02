@@ -179,6 +179,18 @@ function swapSniInLink(link: string): string {
   return `${base.slice(0, qIdx)}?${params.toString()}${hash !== undefined ? `#${hash}` : ""}`;
 }
 
+function stabilizeDockerRelayStack(): void {
+  for (const container of ["relay-e2e-entry-1", "relay-e2e-exit-1"]) {
+    const role = container.includes("entry") ? "entry" : "exit";
+    const r = spawnSync(D, ["exec", container, "bash", "/docker/e2e-relay-activate.sh", role], {
+      encoding: "utf8",
+    });
+    if (r.status !== 0) {
+      throw new Error(`e2e-relay-activate ${role} failed: ${r.stderr || r.stdout}`);
+    }
+  }
+}
+
 async function main() {
   if (process.env.RELAY_E2E_SNI443 !== "1") {
     console.log("sni443-real-binary-handshake: skipped (RELAY_E2E_SNI443 not set)");
@@ -187,6 +199,9 @@ async function main() {
   if (!existsSync(STATE_PATH)) {
     throw new Error(`missing harness state: ${STATE_PATH}`);
   }
+  console.log("sni443-real-binary-handshake: stabilizing entry/exit docker stacks");
+  stabilizeDockerRelayStack();
+  await Bun.sleep(8_000);
   const state = JSON.parse(readFileSync(STATE_PATH, "utf8")) as { pairId: number; token: string };
   const subRes = spawnSync(
     D,

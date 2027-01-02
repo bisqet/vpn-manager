@@ -230,6 +230,9 @@ export async function ensureRelaySecretsForRender(
     if (usesXrayTieredBackbone(config)) {
       next = await ensureBackboneRealityMaterial(next);
     }
+  } else if (dockerE2e && config.sni443?.enabled) {
+    next = await ensureVisionRealityMaterial(next);
+    next = await ensureExitXrayMaterials(next);
   }
   if (isIsolatedRelayPair(config)) {
     const awg = await ensureAwgServerKeys({
