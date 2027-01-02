@@ -20,8 +20,11 @@ const ROOT = join(import.meta.dir, "../..");
 const STATE_PATH = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
 const MARKER_URL = "http://127.0.0.1:18881/";
 const MARKER_URLS = ["http://127.0.0.1:18881/", "http://172.30.0.20:18881/"];
+const ENTRY_SUB_ORIGIN = "https://172.30.0.10:8443";
+const HARNESS_SUB_ORIGIN = process.env.RELAY_E2E_HARNESS_URL ?? "http://127.0.0.1:3099";
 const D = process.env.DOCKER ?? "docker";
 const EXIT = "relay-e2e-exit-1";
+const SUBSCRIBER_UA = "v2rayN/6.42";
 
 async function reserveLocalPort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -44,30 +47,105 @@ function decodeSubLinks(body: string): string[] {
   return text.split("\n").map((l) => l.trim()).filter((l) => l.startsWith("vless://"));
 }
 
-function loadVlessLinksFromE2eDb(pairId: number, token: string): string[] | null {
+function loadHarnessDotenv(): void {
+  const envPath = join(ROOT, "apps/server/.env");
+  if (!existsSync(envPath)) return;
+  for (const line of readFileSync(envPath, "utf8").split("\n")) {
+    const t = line.trim();
+    if (!t || t.startsWith("#")) continue;
+    const eq = t.indexOf("=");
+    if (eq < 1) continue;
+    const key = t.slice(0, eq).trim();
+    const val = t.slice(eq + 1).trim();
+    if (process.env[key] === undefined) process.env[key] = val;
+  }
+}
+
+function withE2eSubscriberRow<T>(
+  pairId: number,
+  token: string,
+  fn: (row: NonNullable<ReturnType<typeof getRelaySubscriberRowByPairAndToken>>) => T | null,
+): T | null {
   const dbPath = join(ROOT, "scripts/relay-e2e/.tmp/e2e-api.db");
   if (!existsSync(dbPath)) return null;
-  const envPath = join(ROOT, "apps/server/.env");
-  if (existsSync(envPath)) {
-    for (const line of readFileSync(envPath, "utf8").split("\n")) {
-      const t = line.trim();
-      if (!t || t.startsWith("#")) continue;
-      const eq = t.indexOf("=");
-      if (eq < 1) continue;
-      const key = t.slice(0, eq).trim();
-      const val = t.slice(eq + 1).trim();
-      if (process.env[key] === undefined) process.env[key] = val;
-    }
-  }
+  loadHarnessDotenv();
   const env = loadEnv();
   const db = openE2eDatabase(dbPath, env.masterKey);
   try {
     const row = getRelaySubscriberRowByPairAndToken(db, pairId, token);
-    if (!row?.links_b64_lines?.trim()) return null;
-    return decodeSubLinks(row.links_b64_lines);
+    if (!row) return null;
+    return fn(row);
   } finally {
     db.close();
   }
+}
+
+function loadVlessLinksFromE2eDb(pairId: number, token: string): string[] | null {
+  return withE2eSubscriberRow(pairId, token, (row) => {
+    if (!row.links_b64_lines?.trim()) return null;
+    return decodeSubLinks(row.links_b64_lines);
+  });
+}
+
+function loadXrayJsonFromE2eDb(pairId: number, token: string): string | null {
+  return withE2eSubscriberRow(pairId, token, (row) => {
+    const xray = row.xray_json?.trim();
+    return xray ? xray : null;
+  });
+}
+
+function curlSubscriptionFromExit(url: string): string | null {
+  const res = spawnSync(
+    D,
+    ["exec", EXIT, "curl", "-fsSk", "-A", SUBSCRIBER_UA, "--max-time", "15", url],
+    { encoding: "utf8" },
+  );
+  return res.status === 0 && res.stdout.trim() ? res.stdout : null;
+}
+
+function curlSubscriptionFromHost(url: string): string | null {
+  const res = spawnSync(
+    "curl",
+    ["-fsS", "-A", SUBSCRIBER_UA, "--max-time", "15", url],
+    { encoding: "utf8" },
+  );
+  return res.status === 0 && res.stdout.trim() ? res.stdout : null;
+}
+
+function resolveVlessSubscriptionLinks(
+  pairId: number,
+  token: string,
+): { links: string[]; source: string } | null {
+  const path = `/sub/${encodeURIComponent(token)}`;
+  const tryBodies: { body: string | null; source: string }[] = [
+    { body: curlSubscriptionFromExit(`${ENTRY_SUB_ORIGIN}${path}`), source: "entry :8443 subscription" },
+    { body: curlSubscriptionFromHost(`${HARNESS_SUB_ORIGIN}${path}`), source: "api-harness subscription" },
+  ];
+  for (const { body, source } of tryBodies) {
+    if (!body) continue;
+    const decoded = decodeSubLinks(body);
+    if (decoded.length) return { links: decoded, source };
+  }
+  const fromDb = loadVlessLinksFromE2eDb(pairId, token);
+  if (fromDb?.length) return { links: fromDb, source: "e2e-api.db" };
+  return null;
+}
+
+function resolveXraySubscriptionJson(
+  pairId: number,
+  token: string,
+): { body: string; source: string } {
+  const path = `/sub/${encodeURIComponent(token)}/json`;
+  const tryBodies: { body: string | null; source: string }[] = [
+    { body: curlSubscriptionFromExit(`${ENTRY_SUB_ORIGIN}${path}`), source: "entry :8443 xray subscription" },
+    { body: curlSubscriptionFromHost(`${HARNESS_SUB_ORIGIN}${path}`), source: "api-harness xray subscription" },
+  ];
+  for (const { body, source } of tryBodies) {
+    if (body) return { body, source };
+  }
+  const fromDb = loadXrayJsonFromE2eDb(pairId, token);
+  if (fromDb) return { body: fromDb, source: "e2e-api.db" };
+  throw new Error("xray subscription unavailable (entry :8443, api-harness, and e2e-api.db)");
 }
 
 function linkLabel(link: string): string {
@@ -183,12 +261,23 @@ async function xrayHandshake(link: string, opts: { expectFail?: boolean; logTag:
 }
 
 function writeXrayClientFromSubOnExit(input: {
+  pairId: number;
   token: string;
   outboundTag: string;
   socksPort: number;
   remoteCfg: string;
   realitySniOverride?: string;
 }): void {
+  const { body: subBody, source } = resolveXraySubscriptionJson(input.pairId, input.token);
+  console.log(`sni443-real-binary-handshake: xray subscription for ${input.outboundTag} from ${source}`);
+  const writeSub = spawnSync(
+    D,
+    ["exec", "-i", EXIT, "bash", "-lc", "cat > /tmp/sni443-handshake-sub.json"],
+    { input: subBody, encoding: "utf8" },
+  );
+  if (writeSub.status !== 0) {
+    throw new Error(writeSub.stderr || "failed to stage xray subscription json on exit");
+  }
   const sniOverridePy = input.realitySniOverride
     ? `
 rs = (out[0].get("streamSettings") or {}).get("realitySettings") or {}
@@ -214,7 +303,6 @@ json.dump(client, open(${JSON.stringify(input.remoteCfg)}, "w"))
 `;
   const shell = `
 set -euo pipefail
-curl -fsSk -A v2rayN/6.42 "https://172.30.0.10:8443/sub/${input.token}/json" -o /tmp/sni443-handshake-sub.json
 python3 -c ${JSON.stringify(buildPy)}
 if ! python3 -c "
 import json
@@ -238,6 +326,7 @@ xray run -c '${input.remoteCfg}' -test
 }
 
 async function xrayHandshakeFromSubOutbound(
+  pairId: number,
   token: string,
   outboundTag: string,
   opts: { expectFail?: boolean; logTag: string; realitySniOverride?: string },
@@ -246,6 +335,7 @@ async function xrayHandshakeFromSubOutbound(
   const socksPort = await reserveLocalPort();
   const remoteCfg = `/tmp/sni443-handshake-sub-${socksPort}.json`;
   writeXrayClientFromSubOnExit({
+    pairId,
     token,
     outboundTag,
     socksPort,
@@ -447,43 +537,20 @@ async function main() {
   const state = JSON.parse(readFileSync(STATE_PATH, "utf8")) as { pairId: number; token: string };
   await waitForSni443RatholeAndInbound(state.pairId);
   let links: string[] | null = null;
-  let subErr = "";
-  for (let i = 0; i < 30; i++) {
-    const subRes = spawnSync(
-      D,
-      [
-        "exec",
-        EXIT,
-        "curl",
-        "-fsSk",
-        "--max-time",
-        "15",
-        `https://172.30.0.10:8443/sub/${state.token}`,
-      ],
-      { encoding: "utf8" },
-    );
-    if (subRes.status === 0) {
-      const decoded = decodeSubLinks(subRes.stdout);
-      if (decoded.length) {
-        links = decoded;
-        console.log("sni443-real-binary-handshake: loaded vless links from live subscription");
-        break;
-      }
-      subErr = "empty subscription body";
-    } else {
-      subErr = subRes.stderr || subRes.stdout || `curl exit ${subRes.status}`;
+  let linksSource = "";
+  for (let i = 0; i < 8; i++) {
+    const resolved = resolveVlessSubscriptionLinks(state.pairId, state.token);
+    if (resolved) {
+      links = resolved.links;
+      linksSource = resolved.source;
+      break;
     }
     await Bun.sleep(2_000);
   }
   if (!links?.length) {
-    links = loadVlessLinksFromE2eDb(state.pairId, state.token);
-    if (links?.length) {
-      console.log(`sni443-real-binary-handshake: loaded vless links from e2e-api.db (${subErr})`);
-    }
+    throw new Error("subscription fetch failed (entry :8443, api-harness, and e2e-api.db)");
   }
-  if (!links?.length) {
-    throw new Error(`subscription fetch failed: ${subErr}`);
-  }
+  console.log(`sni443-real-binary-handshake: loaded vless links from ${linksSource}`);
   const tcp443 = links.find((l) => isTcpRealityLink(l) && parseVlessUri(l).port === 443);
   const tcpHigh = links.find((l) => isTcpRealityLink(l) && parseVlessUri(l).port !== 443);
 
@@ -499,7 +566,7 @@ async function main() {
   ];
   for (const c of cases) {
     if (c.kind === "sub") {
-      await xrayHandshakeFromSubOutbound(state.token, c.outboundTag, { logTag: c.tag });
+      await xrayHandshakeFromSubOutbound(state.pairId, state.token, c.outboundTag, { logTag: c.tag });
       continue;
     }
     if (!c.link) throw new Error(`missing subscription link for ${c.tag}`);
@@ -507,7 +574,7 @@ async function main() {
     await xrayHandshake(link, { logTag: c.tag });
   }
 
-  await xrayHandshakeFromSubOutbound(state.token, "vision-443", {
+  await xrayHandshakeFromSubOutbound(state.pairId, state.token, "vision-443", {
     expectFail: true,
     logTag: "swapped-sni-vision-443",
     realitySniOverride: "wrong-sni443-swapped.example.test",
