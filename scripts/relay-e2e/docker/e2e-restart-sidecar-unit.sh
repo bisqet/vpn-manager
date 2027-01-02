@@ -140,7 +140,7 @@ case "$unit" in
   vpn-relay-p*-exit.service|vpn-fast-p*-exit.service)
     /docker/e2e-relay-activate.sh exit
     ;;
-  vpn-backbone-watch-p*.service|vpn-backbone-watch.service)
+  vpn-backbone-watch*.service)
     /docker/e2e-relay-activate.sh exit
     ;;
   *)

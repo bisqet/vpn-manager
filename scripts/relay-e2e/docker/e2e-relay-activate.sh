@@ -107,6 +107,46 @@ UNIT_EOF
   shopt -u nullglob
 }
 
+ensure_relay_backbone_unit_files() {
+  mkdir -p /etc/systemd/system
+  shopt -s nullglob
+  for pair_dir in /opt/vpn-manager/sidecars/p*; do
+    [ -d "$pair_dir" ] || continue
+    pns=$(basename "$pair_dir")
+    for role_suffix in entry exit; do
+      unit="vpn-relay-${pns}-${role_suffix}.service"
+      f="/etc/systemd/system/${unit}"
+      [ -f "$f" ] || cat >"$f" <<UNIT_EOF
+[Unit]
+Description=vpn-manager e2e relay ${role_suffix} ${pns}
+[Service]
+Type=simple
+ExecStart=/docker/e2e-relay-activate.sh ${role_suffix}
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+UNIT_EOF
+    done
+  done
+  for bb_entry in /var/lib/vpn-backbone/bb-*-entry; do
+    bbns=$(basename "$bb_entry")
+    bbns="${bbns%-entry}"
+    unit="vpn-backbone-watch-${bbns}.service"
+    f="/etc/systemd/system/${unit}"
+    [ -f "$f" ] || cat >"$f" <<UNIT_EOF
+[Unit]
+Description=vpn-manager e2e backbone watch ${bbns}
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/vpn-backbone-watch.sh
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+UNIT_EOF
+  done
+  shopt -u nullglob
+}
+
 sidecar_cfg() {
   local subdir="$1"
   local ext="$2"
@@ -122,6 +162,8 @@ sidecar_cfg() {
 }
 
 if [ "$ROLE" = entry ]; then
+  ensure_isolated_sidecar_unit_files
+  ensure_relay_backbone_unit_files
   pkill -x rathole 2>/dev/null || true
   kill_ "sing-box run -c ${RELAY_ETC}/fast.json"
   kill_ "nginx:"
@@ -171,6 +213,7 @@ fi
 
 if [ "$ROLE" = "exit" ]; then
   ensure_isolated_sidecar_unit_files
+  ensure_relay_backbone_unit_files
   kill_ "rathole -c ${RELAY_ETC}/rathole-client.toml"
   kill_ "sing-box run -c ${RELAY_ETC}/fast.json"
   kill_ "hysteria server"
