@@ -486,10 +486,7 @@ printf '\\n# e2e-vision-drift\\n' >> ${shellQuote(visionPath)}
       after: visionAfter,
       prefix: "exit",
       requirePidChangeForReported: new Set(exitUnits),
-      coupledUnreportedPeers: [
-        { unit: hy2bUnit, peer: hy2Unit },
-        { unit: tuicUnit, peer: hy2Unit },
-      ],
+      coupledUnreportedPeers: [{ unit: hy2bUnit, peer: hy2Unit }],
     });
     const vKey = `exit:${visionUnit}`;
     if (visionAfter[vKey]!.ts === visionBefore[vKey]!.ts) {
