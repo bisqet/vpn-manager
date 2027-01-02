@@ -104,6 +104,18 @@ describe("docker e2e adopted lifecycle rathole handoff", () => {
   });
 });
 
+describe("entry termination health probe", () => {
+  test("health shell exports ENTRY_HEALTH env and probes backbone on exit_only", () => {
+    const src = readFileSync(
+      join(import.meta.dir, "entryTerminationHealthProbe.ts"),
+      "utf8",
+    );
+    expect(src).toContain("ENTRY_HEALTH_HY2_SERVER");
+    expect(src).toContain("probe_entry_backbone_active");
+    expect(src).toContain("probe_entry_hy2_local");
+  });
+});
+
 describe("docker e2e revert hysteria probe", () => {
   test("process check does not match the checker shell itself", () => {
     const probe = Bun.spawnSync([

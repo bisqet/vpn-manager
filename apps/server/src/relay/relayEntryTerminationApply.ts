@@ -57,6 +57,7 @@ import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
 import { resolvePersistedHealthyActiveTier } from "./xrayTieredBackbone/backboneRouting";
 import { buildDefaultBackboneLadder } from "./xrayTieredBackbone/ladder";
 import { backboneTlsLadderOpts } from "./xrayTieredBackbone/isolatedBackboneTls";
+import { buildEntryTerminationHealthProbeShell } from "./entryTerminationHealthProbe";
 
 const defaultSftpUpload = buildSftpUploadFn();
 
@@ -351,32 +352,6 @@ if [ -f "$active" ]; then
     esac
   done < "$active"
 fi
-`;
-}
-
-function healthProbeScript(opts: {
-  mode: TerminationMode;
-  terminatorUnits: string[];
-}): string {
-  const unitChecks = opts.terminatorUnits
-    .map((u) => `systemctl is-active --quiet ${shellQuote(u)} || { echo "terminator not active: ${u}" >&2; exit 1; }`)
-    .join("\n");
-  if (opts.mode === "early_terminate") {
-    return `set -euo pipefail
-if [ -f /docker/e2e-mode ] && [ -x /docker/entry-termination-health.sh ]; then
-  /docker/entry-termination-health.sh
-elif [ -f /docker/e2e-mode ]; then
-  sleep 1
-else
-  sleep 1
-${unitChecks}
-fi
-echo ENTRY_TERMINATION_HEALTH_OK
-`;
-  }
-  return `set -euo pipefail
-sleep 1
-echo ENTRY_TERMINATION_HEALTH_OK
 `;
 }
 
@@ -908,11 +883,14 @@ fi`);
   );
   restartedUnits.push(...entryRestart, ...terminatorUnits);
 
-  const hy2Port = opts.config.allocatedPorts?.entry?.hy2?.port;
   await sshOk(
     opts.sshExec,
     opts.entryTarget,
-    healthProbeScript({ mode: "early_terminate", terminatorUnits }),
+    buildEntryTerminationHealthProbeShell({
+      mode: "early_terminate",
+      terminatorUnits,
+      renderCtx: opts.renderCtx,
+    }),
     "entry termination health probe",
   );
 
@@ -1011,7 +989,11 @@ systemctl disable ${shellQuote(opts.renderCtx.exit.systemd.exitChainGw)} 2>/dev/
   await sshOk(
     opts.sshExec,
     opts.entryTarget,
-    healthProbeScript({ mode: "exit_only", terminatorUnits: [] }),
+    buildEntryTerminationHealthProbeShell({
+      mode: "exit_only",
+      terminatorUnits: [],
+      renderCtx: opts.renderCtx,
+    }),
     "exit_only health probe",
   );
 
