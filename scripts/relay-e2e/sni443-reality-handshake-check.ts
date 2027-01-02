@@ -40,7 +40,10 @@ const DOCKER_ENTRY_HOST = "172.30.0.10";
 const D = process.env.DOCKER ?? "docker";
 const EXIT = "relay-e2e-exit-1";
 const ENTRY = "relay-e2e-entry-1";
-const SUBSCRIBER_UA = "v2rayN/6.42";
+/** v2rayN-class clients receive xray.json on the bare subscription URL (see subscriptionServerPy UA_RULES). */
+const XRAY_JSON_SUB_UA = "v2rayN/6.42";
+/** Nekoray/NekoBox-class clients receive base64 sub.txt on the bare subscription URL. */
+const B64_VLESS_SUB_UA = "NEKOBOX/1.0";
 
 function loadServerDotenv() {
   const envPath = join(ROOT, "apps/server/.env");
@@ -77,10 +80,13 @@ function decodeSubLinks(body: string): string[] {
   return text.split("\n").map((l) => l.trim()).filter((l) => l.startsWith("vless://"));
 }
 
-function curlSubscriptionFromExit(url: string): { ok: boolean; body: string; err: string } {
+function curlSubscriptionFromExit(
+  url: string,
+  userAgent: string,
+): { ok: boolean; body: string; err: string } {
   const res = spawnSync(
     D,
-    ["exec", EXIT, "curl", "-fsSk", "-A", SUBSCRIBER_UA, "--max-time", "20", url],
+    ["exec", EXIT, "curl", "-fsSk", "-A", userAgent, "--max-time", "20", url],
     { encoding: "utf8" },
   );
   if (res.status === 0 && res.stdout.trim()) {
@@ -88,7 +94,7 @@ function curlSubscriptionFromExit(url: string): { ok: boolean; body: string; err
   }
   const errRes = spawnSync(
     D,
-    ["exec", EXIT, "curl", "-sSk", "-A", SUBSCRIBER_UA, "--max-time", "20", url],
+    ["exec", EXIT, "curl", "-sSk", "-A", userAgent, "--max-time", "20", url],
     { encoding: "utf8" },
   );
   return {
@@ -409,8 +415,8 @@ async function waitForEntrySubscriptionEndpoint(
       ["exec", ENTRY, "bash", "-lc", "pgrep -af 'vpn-subs/server.py' || true"],
       { encoding: "utf8" },
     );
-    const sub = curlSubscriptionFromExit(subUrl);
-    const json = curlSubscriptionFromExit(jsonUrl);
+    const sub = curlSubscriptionFromExit(subUrl, B64_VLESS_SUB_UA);
+    const json = curlSubscriptionFromExit(jsonUrl, XRAY_JSON_SUB_UA);
     if (sub.ok && decodeSubLinks(sub.body).length && json.ok) {
       return;
     }
@@ -469,7 +475,7 @@ function requireSubscriptionFromEntry(
 ): { links: string[]; xrayJson: string } {
   const pathPrefix = subsUrlPath.endsWith("/") ? subsUrlPath : `${subsUrlPath}/`;
   const subPath = `${pathPrefix}${encodeURIComponent(token)}`;
-  const sub = curlSubscriptionFromExit(`${ENTRY_SUB_ORIGIN}${subPath}`);
+  const sub = curlSubscriptionFromExit(`${ENTRY_SUB_ORIGIN}${subPath}`, B64_VLESS_SUB_UA);
   if (!sub.ok) {
     throw new Error(`entry :8443 subscription fetch failed: ${sub.err}`);
   }
@@ -477,7 +483,7 @@ function requireSubscriptionFromEntry(
   if (!links.length) {
     throw new Error("entry :8443 subscription returned no vless links");
   }
-  const json = curlSubscriptionFromExit(`${ENTRY_SUB_ORIGIN}${subPath}/json`);
+  const json = curlSubscriptionFromExit(`${ENTRY_SUB_ORIGIN}${subPath}/json`, XRAY_JSON_SUB_UA);
   if (!json.ok) {
     throw new Error(`entry :8443 xray subscription fetch failed: ${json.err}`);
   }
