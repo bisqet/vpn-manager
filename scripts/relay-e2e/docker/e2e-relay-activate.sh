@@ -739,6 +739,7 @@ if [ "$ROLE" = "exit" ]; then
     fi
     e2e_xray_up=0
     for attempt in 1 2 3 4 5; do
+      stop_legacy_e2e_monolith_xray
       free_e2e_xray_listeners
       if ! wait_e2e_xray_ports_free; then
         echo "e2e xray inbound ports still held before start" >&2
@@ -789,6 +790,7 @@ if [ "$ROLE" = "exit" ]; then
         break
       fi
       echo "retrying e2e xray start (attempt ${attempt})" >&2
+      stop_legacy_e2e_monolith_xray
       free_e2e_xray_listeners
     done
     if [ "$e2e_xray_up" != "1" ]; then

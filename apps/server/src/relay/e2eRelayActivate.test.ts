@@ -44,6 +44,7 @@ describe("docker e2e exit activate", () => {
     const aroundStart = activateScript.slice(Math.max(0, start - 800), start + 900);
     expect(aroundStart).toContain("retrying e2e xray start");
     expect(aroundStart).toContain("51468");
+    expect(aroundStart).toContain("stop_legacy_e2e_monolith_xray");
   });
 
   test("e2e xray readiness accepts a config that does not listen on 42801", () => {
