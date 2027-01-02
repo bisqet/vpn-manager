@@ -404,6 +404,10 @@ export async function buildExitSubsSftpFiles(input: {
     if (awg) files[`${base}/amneziawg.conf`] = awg + (awg.endsWith("\n") ? "" : "\n");
   }
 
-  files["/root/vpn-subs/subs-users.json"] = renderExitSubsUsersJson(input.config, users);
+  const subsUsersJson = renderExitSubsUsersJson(input.config, users);
+  files["/root/vpn-subs/subs-users.json"] = subsUsersJson;
+  if (input.renderCtx) {
+    files[`/root/vpn-subs/${input.renderCtx.pairNs}/subs-users.json`] = subsUsersJson;
+  }
   return files;
 }

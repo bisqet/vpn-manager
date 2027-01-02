@@ -208,7 +208,7 @@ async function runEntrySubsSync(pairId: number): Promise<void> {
 pair_ns=p${pairId}
 json="/root/vpn-subs/\${pair_ns}/subs-users.json"
 key_file="/root/vpn-subs/\${pair_ns}/synckey"
-if [ -f "\$json" ]; then
+if [ -f "\$json" ] && python3 -c "import json,sys; d=json.load(open(sys.argv[1])); u=d if isinstance(d,list) else d.get('users') or []; sys.exit(0 if u else 1)" "\$json"; then
   cp "\$json" /root/vpn-subs/subs-users.json
 fi
 /usr/local/bin/vpn-subs-build-exit
