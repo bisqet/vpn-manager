@@ -7,6 +7,7 @@ import { withDefaultRelayConfig } from "./defaults";
 import { allocatePortsForPair } from "./portAllocator";
 import { generateRelayPairSecrets } from "./keys";
 import { encryptRelaySecrets } from "./relaySecretsCrypto";
+import { insertRelaySubscriber } from "../db/relaySubscriberSecrets";
 import { applyEntryTermination } from "./relayEntryTerminationApply";
 import type { SftpUploadFile } from "../vpn/sshSftp";
 import type { SshExecFn } from "../vpn/sshExec";
@@ -171,6 +172,16 @@ function makeRemote(opts?: { failValidate?: boolean; entryState?: string }) {
 describe("applyEntryTermination transactional routing apply", () => {
   test("enable early_terminate allocates chain ports, runs install preflight, copies TLS, and restarts changed units", async () => {
     const { db, chainId } = await prepareDb("early_terminate");
+    insertRelaySubscriber(db, {
+      relayPairId: 2,
+      displayName: "E2E-Proof",
+      token: "22222222-2222-4222-8222-222222222222",
+      linksB64Lines: "",
+      xrayJson: "{}",
+      singboxJson: "{}",
+      clashJson: null,
+      disabled: 0,
+    });
     const remote = makeRemote();
     const prevDocker = process.env.RELAY_E2E_LOCAL_XRAY;
     const prevTiered = process.env.RELAY_E2E_XRAY_TIERED_BACKBONE;
@@ -212,6 +223,9 @@ describe("applyEntryTermination transactional routing apply", () => {
     expect(remote.scripts.some((s) => s.includes("hy2 already listening"))).toBe(true);
     expect(remote.scripts.some((s) => s.includes("/var/backups/vpn-manager-relay"))).toBe(true);
     expect(remote.entry["/opt/vpn-manager/sidecars/p2/entry/hy2/config.yaml"]).toContain("early-term-probe.test");
+    expect(remote.entry["/opt/vpn-manager/sidecars/p2/entry/hy2/config.yaml"]).toContain(
+      "22222222-2222-4222-8222-222222222222",
+    );
     const exitHy2 = remote.exit["/opt/vpn-manager/sidecars/p2/hy2/config.yaml"] ?? "";
     expect(exitHy2).toContain("direct(all)");
     expect(exitHy2).not.toContain("ruexit");
@@ -219,6 +233,42 @@ describe("applyEntryTermination transactional routing apply", () => {
     expect(remote.entry["/opt/vpn-manager/sidecars/p2/entry/tls/tls.key"]).toBe("EXITKEY");
     expect(remote.exit["/opt/vpn-manager/sidecars/p2/chain-gw/config.json"]).toBeDefined();
     expect(remote.uploads.some((u) => u.path.includes("/entry/hy2/config.yaml"))).toBe(true);
+  });
+
+  test("enable early_terminate omits a disabled subscriber from entry hy2", async () => {
+    const { db, chainId } = await prepareDb("early_terminate");
+    insertRelaySubscriber(db, {
+      relayPairId: 2,
+      displayName: "E2E-Proof",
+      token: "22222222-2222-4222-8222-222222222222",
+      linksB64Lines: "",
+      xrayJson: "{}",
+      singboxJson: "{}",
+      clashJson: null,
+      disabled: 1,
+    });
+    const remote = makeRemote();
+    const prevDocker = process.env.RELAY_E2E_LOCAL_XRAY;
+    const prevTiered = process.env.RELAY_E2E_XRAY_TIERED_BACKBONE;
+    process.env.RELAY_E2E_LOCAL_XRAY = "1";
+    process.env.RELAY_E2E_XRAY_TIERED_BACKBONE = "1";
+    try {
+      await applyEntryTermination({
+        db,
+        masterKey: DEFAULT_TEST_MASTER_KEY,
+        chainId,
+        sshExec: remote.sshExec,
+        sftpUpload: remote.sftpUpload,
+      });
+    } finally {
+      if (prevDocker === undefined) delete process.env.RELAY_E2E_LOCAL_XRAY;
+      else process.env.RELAY_E2E_LOCAL_XRAY = prevDocker;
+      if (prevTiered === undefined) delete process.env.RELAY_E2E_XRAY_TIERED_BACKBONE;
+      else process.env.RELAY_E2E_XRAY_TIERED_BACKBONE = prevTiered;
+    }
+    const hy2 = remote.entry["/opt/vpn-manager/sidecars/p2/entry/hy2/config.yaml"] ?? "";
+    expect(hy2).not.toContain("22222222-2222-4222-8222-222222222222");
+    expect(hy2).toContain("_vpnmgr_locked:");
   });
 
   test("enable early_terminate allocates ports when the docker pair has none yet", async () => {

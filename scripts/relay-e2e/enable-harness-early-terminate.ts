@@ -30,7 +30,7 @@ async function main() {
   process.env.RELAY_E2E_LOCAL_XRAY = "1";
   process.env.RELAY_E2E_XRAY_TIERED_BACKBONE = "1";
   process.env.VPN_SSH_ENABLED = "1";
-  const state = JSON.parse(readFileSync(statePath, "utf8")) as { pairId: number };
+  const state = JSON.parse(readFileSync(statePath, "utf8")) as { pairId: number; subId: number };
   const cookie = readFileSync(join(ROOT, "scripts/relay-e2e/.tmp/e2e-cookie.txt"), "utf8").trim();
   const base = "http://127.0.0.1:3099/api";
   const dbPath = join(ROOT, "scripts/relay-e2e/.tmp/e2e-api.db");
@@ -46,6 +46,15 @@ async function main() {
   console.log(
     `enable-harness-early-terminate: profile ${entryRoutingProfileId} on pair ${state.pairId}`,
   );
+  // e2e-proof.sh disables the harness subscriber before this step.
+  const reenable = await fetch(`${base}/relay-pairs/${state.pairId}/subscribers/${state.subId}`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json", cookie },
+    body: JSON.stringify({ disabled: false }),
+  });
+  const reenableText = await reenable.text();
+  if (!reenable.ok) throw new Error(`re-enable harness subscriber: ${reenableText}`);
+
   const patch = await fetch(`${base}/routing/${entryRoutingProfileId}`, {
     method: "PATCH",
     headers: { "content-type": "application/json", cookie },
