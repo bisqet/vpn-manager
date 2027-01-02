@@ -2,6 +2,10 @@
 # Restarts one sidecar unit in docker e2e (legacy or isolated per-pair names).
 set -euo pipefail
 unit="${1:?unit}"
+XRAY_BIN=/usr/local/bin/xray
+if [ -x /usr/local/lib/vpn-manager/xray/26.11.9/xray ]; then
+  XRAY_BIN=/usr/local/lib/vpn-manager/xray/26.11.9/xray
+fi
 mkdir -p /var/lib/vpn-e2e/unit-ts
 tsfile="/var/lib/vpn-e2e/unit-ts/${unit}"
 kill_() { pkill -f "$1" 2>/dev/null || true; }
@@ -91,22 +95,32 @@ restart_caddy_cfg() {
 
 restart_xray_cfg() {
   local cfg="$1"
+  local pair_dir="${cfg%/xray-exit/config.json}"
+  if [ -d "${pair_dir}/tuic" ]; then
+    ensure_tuic_tls_in_dir "${pair_dir}/tuic"
+  elif [ -d /opt/vpn-manager/test-xray-exit ]; then
+    ensure_tuic_tls_in_dir /opt/vpn-manager/test-tuic
+  fi
   kill_ "xray run -c ${cfg%/*}"
-  pkill -f "xray run -c $cfg" 2>/dev/null || true
+  pkill -f "run -c $cfg" 2>/dev/null || true
   for _try in $(seq 1 25); do
-    pgrep -f "xray run -c $cfg" >/dev/null || break
+    pgrep -f "run -c $cfg" >/dev/null || break
     sleep 0.2
   done
-  if [ -f "$cfg" ] && command -v xray >/dev/null 2>&1; then
-    xray run -c "$cfg" >>/tmp/xray-exit.log 2>&1 &
-    for _try in $(seq 1 30); do
-      pgrep -f "xray run -c $cfg" >/dev/null && return 0
-      sleep 0.2
-    done
-    echo "xray failed to stay running for $cfg" >&2
-    tail -30 /tmp/xray-exit.log 2>/dev/null >&2 || true
+  if [ ! -f "$cfg" ]; then return 0; fi
+  if ! "$XRAY_BIN" run -test -format json -c "$cfg" >>/tmp/xray-exit.log 2>&1; then
+    echo "xray run -test failed for $cfg" >&2
+    tail -40 /tmp/xray-exit.log 2>/dev/null >&2 || true
     return 1
   fi
+  "$XRAY_BIN" run -c "$cfg" >>/tmp/xray-exit.log 2>&1 &
+  for _try in $(seq 1 30); do
+    pgrep -f "run -c $cfg" >/dev/null && return 0
+    sleep 0.2
+  done
+  echo "xray failed to stay running for $cfg" >&2
+  tail -40 /tmp/xray-exit.log 2>/dev/null >&2 || true
+  return 1
 }
 
 # Isolated units: test-<slot>-p<id>.service (matches resolveIsolatedPaths naming).
