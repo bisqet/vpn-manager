@@ -188,7 +188,6 @@ if not ib:
 tls = ib.get("tls") or {}
 reality = tls.get("reality") or {}
 sni = tls.get("server_name") or ""
-listen_port = ib.get("listen_port")
 short_ids = reality.get("short_id") or []
 sid = short_ids[0] if short_ids else ""
 pbk = ""
@@ -202,12 +201,7 @@ if priv:
   except Exception:
     pass
 base, _, frag = link.partition("#")
-scheme, rest = base.split("://", 1)
-user_host, _, qs = rest.partition("?")
-user, _, host_port = user_host.rpartition("@")
-host, _, old_port = host_port.rpartition(":")
-port = str(listen_port) if listen_port else old_port
-auth = f"{scheme}://{user}@{host}:{port}"
+auth, _, qs = base.partition("?")
 params = urllib.parse.parse_qs(qs, keep_blank_values=True)
 if sni:
   params["sni"] = [sni]
