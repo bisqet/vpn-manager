@@ -288,12 +288,8 @@ if [ "$ROLE" = "exit" ]; then
     xray_cfg=/usr/local/etc/xray/e2e-config.json
     run_cfg="$xray_cfg"
     vision_sidecar_cfg=false
-    if [ -f /opt/vpn-manager/test-vless-vision/config.json ]; then
+    if ss -tlnp 2>/dev/null | grep -qE ':9443[[:space:]]' && pgrep -af 'sing-box run -c .*vless-vision' >/dev/null 2>&1; then
       vision_sidecar_cfg=true
-    else
-      for _vc in /opt/vpn-manager/sidecars/*/vless-vision/config.json; do
-        if [ -f "$_vc" ]; then vision_sidecar_cfg=true; break; fi
-      done
     fi
     if [ "$vision_sidecar_cfg" = true ]; then
       run_cfg=/tmp/e2e-xray-no-relay-vision.json

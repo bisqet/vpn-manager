@@ -1047,9 +1047,17 @@ async function main() {
   }
   await assertVisionSubsMatchesExitE2e();
   phaseLog("reactivate exit xray before vision baseline");
+  if (process.env.RELAY_E2E_DOCKER_VISION === "1") {
+    await dockerExecTimed(
+      EXIT_C,
+      `bash -lc 'pkill -f "sing-box run -c /opt/vpn-manager/test-vless-vision" 2>/dev/null || true; shopt -s nullglob; for cfg in /opt/vpn-manager/sidecars/*/vless-vision/config.json; do pkill -f "$cfg" 2>/dev/null || true; done; sleep 1'`,
+      30_000,
+      "stop harness sing-box vision before adopted xray proof",
+    );
+  }
   await activateRelayStack("entry");
   await activateRelayStack("exit");
-  await waitForExitVisionListener();
+  await waitForExitXrayVisionInbound();
   await xrayVisionProof(importedSub.token, "before lifecycle");
   phaseLog("baseline vision proof ok");
 
