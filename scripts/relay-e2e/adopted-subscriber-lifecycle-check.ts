@@ -756,6 +756,10 @@ async function waitImportPathsReady(sshExec: SshExecFn) {
 
 async function main() {
   loadServerDotenv();
+  const dockerVisionMarker = join(ROOT, "scripts/relay-e2e/.tmp/docker-vision-e2e.marker");
+  if (existsSync(dockerVisionMarker)) {
+    process.env.RELAY_E2E_DOCKER_VISION = "1";
+  }
   process.env.RELAY_E2E_LOCAL_XRAY = "1";
   process.env.RELAY_E2E_ADOPTED_FORCE_XRAY = "1";
   process.env.VPN_SSH_ENABLED = "1";

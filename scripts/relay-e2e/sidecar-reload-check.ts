@@ -2,7 +2,7 @@
 /**
  * Docker e2e: sidecar reload behavior for isolated (allocated ports) and legacy pairs.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openE2eDatabase } from "./e2eDb";
 import { encryptVpnPassword } from "../../apps/server/src/crypto/vpnSecret";
@@ -602,6 +602,9 @@ async function main() {
     },
   });
 
+  const markerDir = join(ROOT, "scripts/relay-e2e/.tmp");
+  mkdirSync(markerDir, { recursive: true });
+  writeFileSync(join(markerDir, "docker-vision-e2e.marker"), "1\n");
   db.close();
   console.log("sidecar-reload-check OK");
 }
