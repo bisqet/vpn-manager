@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { desiredFileSha256 } from "./relayRemoteSha256";
 import { Database } from "bun:sqlite";
@@ -179,6 +181,18 @@ function makeRemote(opts?: { failValidate?: boolean; entryState?: string }) {
 
   return { entry, exit, scripts, uploads, sshExec, sftpUpload };
 }
+
+describe("applyEntryTermination rollback backup paths", () => {
+  test("entry backup includes vision and xray systemd unit paths", () => {
+    const src = readFileSync(join(import.meta.dir, "relayEntryTerminationApply.ts"), "utf8");
+    const block = src.slice(
+      src.indexOf("const entryBackupPaths"),
+      src.indexOf("const exitBackupPaths"),
+    );
+    expect(block).toContain("entrySidecarVision");
+    expect(block).toContain("entrySidecarXray");
+  });
+});
 
 describe("applyEntryTermination transactional routing apply", () => {
   test("enable early_terminate allocates chain ports, runs install preflight, copies TLS, and restarts changed units", async () => {
