@@ -12,6 +12,7 @@ import {
   subsPromoteScriptPath,
   subsSyncKeyPath,
   subsSyncScriptPath,
+  configWithSyncedRatholePorts,
   type RelayRenderContext,
 } from "./relayRenderContext";
 import { legacyDirectRealitySni } from "./sni443/resolveSni";
@@ -74,7 +75,9 @@ server {
 }
 
 function subsExitBundleListenPort(config: RelayPairConfig, ctx?: RelayRenderContext): number {
-  const fromRathole = (config.ratholeServices ?? []).find((s) => s.name === "subs")?.exitLocalPort;
+  const configForSubs =
+    ctx && isIsolatedRelayPair(config) ? configWithSyncedRatholePorts(ctx, config) : config;
+  const fromRathole = (configForSubs.ratholeServices ?? []).find((s) => s.name === "subs")?.exitLocalPort;
   if (fromRathole != null) return fromRathole;
   return ctx ? subsBundleTunnelPort(ctx) : 8445;
 }
