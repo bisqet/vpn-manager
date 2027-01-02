@@ -72,10 +72,35 @@ function curlSubscriptionFromExit(url: string): { ok: boolean; body: string; err
   };
 }
 
-async function waitForEntrySubscriptionEndpoint(token: string): Promise<void> {
+function runEntrySubsSync(pairId: number): void {
+  const pairNs = `p${pairId}`;
+  const res = spawnSync(
+    D,
+    [
+      "exec",
+      ENTRY,
+      "bash",
+      "-lc",
+      `set -euo pipefail
+for bin in /usr/local/bin/vpn-subs-sync-${pairNs} /usr/local/bin/vpn-subs-sync; do
+  if [ -x "$bin" ]; then exec "$bin"; fi
+done
+echo "no vpn-subs-sync script on entry" >&2
+exit 1
+`,
+    ],
+    { encoding: "utf8" },
+  );
+  if (res.status !== 0) {
+    throw new Error(`entry subs sync failed: ${res.stderr || res.stdout}`);
+  }
+}
+
+async function waitForEntrySubscriptionEndpoint(token: string, pairId: number): Promise<void> {
   const subUrl = `${ENTRY_SUB_ORIGIN}/sub/${encodeURIComponent(token)}`;
   const jsonUrl = `${subUrl}/json`;
   let lastDiag = "";
+  let syncedFor404 = false;
   for (let i = 0; i < 45; i++) {
     if (i === 15 && !entryListeningOn8443()) {
       activateEntryRelayStack();
@@ -94,6 +119,15 @@ async function waitForEntrySubscriptionEndpoint(token: string): Promise<void> {
     const json = curlSubscriptionFromExit(jsonUrl);
     if (sub.ok && decodeSubLinks(sub.body).length && json.ok) {
       return;
+    }
+    if (
+      !syncedFor404 &&
+      entryListeningOn8443() &&
+      (sub.err.includes("404") || json.err.includes("404"))
+    ) {
+      runEntrySubsSync(pairId);
+      syncedFor404 = true;
+      continue;
     }
     lastDiag = [
       `attempt=${i + 1}`,
@@ -605,7 +639,7 @@ async function main() {
   console.log("sni443-real-binary-handshake: stabilizing entry/exit docker stacks");
   stabilizeDockerRelayStack();
   const state = JSON.parse(readFileSync(STATE_PATH, "utf8")) as { pairId: number; token: string };
-  await waitForEntrySubscriptionEndpoint(state.token);
+  await waitForEntrySubscriptionEndpoint(state.token, state.pairId);
   const markerProbe = spawnSync(D, ["exec", EXIT, "curl", "-fsS", "--max-time", "5", MARKER_URL], {
     encoding: "utf8",
   });
