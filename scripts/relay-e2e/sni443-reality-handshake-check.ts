@@ -201,7 +201,23 @@ async function main() {
   }
   console.log("sni443-real-binary-handshake: stabilizing entry/exit docker stacks");
   stabilizeDockerRelayStack();
-  await Bun.sleep(8_000);
+  const markerProbe = spawnSync(D, ["exec", EXIT, "curl", "-fsS", "--max-time", "5", MARKER_URL], {
+    encoding: "utf8",
+  });
+  if (markerProbe.status !== 0 || !markerProbe.stdout.includes("EXIT_FOREIGN_MARKER")) {
+    throw new Error(
+      `exit foreign marker unhealthy before handshake: ${markerProbe.stderr || markerProbe.stdout}`,
+    );
+  }
+  const stream443 = spawnSync(
+    D,
+    ["exec", "relay-e2e-entry-1", "bash", "-lc", "ss -tlnp | grep -E ':443\\s' || true"],
+    { encoding: "utf8" },
+  );
+  if (!stream443.stdout.includes("443")) {
+    throw new Error(`entry is not listening on TCP :443 for sni443 stream front: ${stream443.stdout}`);
+  }
+  await Bun.sleep(4_000);
   const state = JSON.parse(readFileSync(STATE_PATH, "utf8")) as { pairId: number; token: string };
   const subRes = spawnSync(
     D,
