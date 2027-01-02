@@ -41,6 +41,16 @@ export function exitSidecarAppliedStampPath(configPath: string): string {
   return `${configPath}.applied-sha256`;
 }
 
+/** Run the stamp-writing reload script. Docker systemctl is a shim, so activate must not swallow reload failures. */
+export function exitSidecarRoutingReloadRemoteScript(reloadScriptPath: string): string {
+  const quoted = `'${reloadScriptPath.replace(/'/g, "'\\''")}'`;
+  return `set -euo pipefail
+if [ -x ${quoted} ]; then
+  ${quoted}
+fi
+`;
+}
+
 export function planExitSidecarRoutingReload(opts: {
   uploadFiles: { remotePath: string; content: string }[];
   localDigestByPath: Record<string, string>;
@@ -52,9 +62,11 @@ export function planExitSidecarRoutingReload(opts: {
 }): {
   filesToUpload: { remotePath: string; content: string }[];
   reloadTargets: SidecarReloadTarget[];
+  stampOnlyTargets: SidecarReloadTarget[];
 } {
   const filesToUpload: { remotePath: string; content: string }[] = [];
   const reloadConfigPaths: string[] = [];
+  const stampOnlyConfigPaths: string[] = [];
 
   for (const file of opts.uploadFiles) {
     const localSha = opts.localDigestByPath[file.remotePath]!;
@@ -65,8 +77,10 @@ export function planExitSidecarRoutingReload(opts: {
     if (!configMatches) {
       filesToUpload.push(file);
     }
-    if (!configMatches || !stampMatches) {
+    if (!configMatches) {
       reloadConfigPaths.push(file.remotePath);
+    } else if (!stampMatches) {
+      stampOnlyConfigPaths.push(file.remotePath);
     }
   }
 
@@ -81,8 +95,19 @@ export function planExitSidecarRoutingReload(opts: {
     configPath,
     configSha256: opts.localDigestByPath[configPath]!,
   }));
+  const stampUnits = unitsForConfigPaths(
+    stampOnlyConfigPaths,
+    opts.renderCtx,
+    opts.includeVision,
+    opts.includeExitXray,
+  );
+  const stampOnlyTargets: SidecarReloadTarget[] = stampOnlyConfigPaths.map((configPath, index) => ({
+    unit: stampUnits[index]!,
+    configPath,
+    configSha256: opts.localDigestByPath[configPath]!,
+  }));
 
-  return { filesToUpload, reloadTargets };
+  return { filesToUpload, reloadTargets, stampOnlyTargets };
 }
 
 export function buildExitSidecarConfigUploadFiles(
@@ -353,7 +378,7 @@ export async function applyRoutingProfileToExitSidecars(opts: {
     exitTarget,
     configRemotePaths,
   );
-  const { filesToUpload, reloadTargets } = planExitSidecarRoutingReload({
+  const { filesToUpload, reloadTargets, stampOnlyTargets } = planExitSidecarRoutingReload({
     uploadFiles,
     localDigestByPath,
     remoteConfigDigestByPath,
@@ -386,6 +411,18 @@ export async function applyRoutingProfileToExitSidecars(opts: {
     scriptReloadTargets.length > 0 &&
     isIsolatedRelayPair(config);
 
+  if (stampOnlyTargets.length > 0) {
+    await defaultSftpUpload(
+      exitConn,
+      stampOnlyTargets.map((target) => ({
+        remotePath: exitSidecarAppliedStampPath(target.configPath),
+        content: `${target.configSha256}\n`,
+        mode: 0o644,
+      })),
+      opts.sshExec,
+    );
+  }
+
   if (filesToUpload.length === 0 && reloadTargets.length === 0 && !syncReloadScriptOnly) {
     return {
       ok: true,
@@ -404,15 +441,9 @@ export async function applyRoutingProfileToExitSidecars(opts: {
   let reloadStdout = "";
   const shouldRunReload = reloadTargets.length > 0;
   if (shouldRunReload) {
-    const reloadRemoteScript = wrapPhaseScriptWithErrTrap(`set -euo pipefail
-if [ -f /docker/e2e-mode ]; then
-  /docker/e2e-relay-activate.sh exit
-else
-  if [ -x ${reloadScriptPath} ]; then
-    ${reloadScriptPath}
-  fi
-fi
-`);
+    const reloadRemoteScript = wrapPhaseScriptWithErrTrap(
+      exitSidecarRoutingReloadRemoteScript(reloadScriptPath),
+    );
 
     const reload = await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
       remoteScript: reloadRemoteScript,
@@ -424,6 +455,17 @@ fi
       );
     }
     reloadStdout = reload.stdout ?? "";
+    if (reloadTargets.length > 0) {
+      await defaultSftpUpload(
+        exitConn,
+        reloadTargets.map((target) => ({
+          remotePath: exitSidecarAppliedStampPath(target.configPath),
+          content: `${target.configSha256}\n`,
+          mode: 0o644,
+        })),
+        opts.sshExec,
+      );
+    }
   }
 
   const { restartedUnits: reloadedUnits, skippedUnits } = parseSidecarReloadScriptMarkers(reloadStdout);
