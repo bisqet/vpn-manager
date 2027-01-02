@@ -189,14 +189,25 @@ async function republishExitSubsFromE2eDb(pairId: number): Promise<void> {
   }
 }
 
+async function exitHasSubscriberDirs(): Promise<boolean> {
+  const probe = spawnSync(
+    D,
+    [
+      "exec",
+      EXIT,
+      "bash",
+      "-lc",
+      "find /root/vpn-subs/users -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -1",
+    ],
+    { encoding: "utf8" },
+  );
+  return probe.status === 0 && probe.stdout.trim().length > 0;
+}
+
 async function runEntrySubsSync(pairId: number): Promise<void> {
-  const exitPrep = spawnSync(D, ["exec", EXIT, "bash", "/docker/e2e-relay-activate.sh", "exit"], {
-    encoding: "utf8",
-  });
-  if (exitPrep.status !== 0) {
-    throw new Error(`exit activate before subs sync failed: ${exitPrep.stderr || exitPrep.stdout}`);
+  if (!(await exitHasSubscriberDirs())) {
+    await republishExitSubsFromE2eDb(pairId);
   }
-  await republishExitSubsFromE2eDb(pairId);
   const build = spawnSync(
     D,
     [
@@ -218,10 +229,7 @@ test -s "\$key_file" || { echo "missing sync key \$key_file" >&2; exit 1; }
 pkill -f exit-bundle-http.py 2>/dev/null || true
 sleep 0.5
 VPN_SUBS_HTTP_BIND=0.0.0.0 python3 /usr/local/lib/vpn-subs/exit-bundle-http.py >>/tmp/exit-bundle-http.log 2>&1 &
-for _ in $(seq 1 15); do
-  ss -tln 2>/dev/null | grep -qE ':8445([[:space:]]|$)' && break
-  sleep 1
-done
+sleep 2
 `,
     ],
     { encoding: "utf8" },
