@@ -149,6 +149,7 @@ describe("docker e2e sidecar unit restart", () => {
     expect(activateScript).toContain("xray run -test failed for e2e-config.json");
     expect(activateScript).toContain("/tmp/e2e-monolith-xray.log");
     expect(activateScript).toContain("wait_e2e_xray_ports_free");
+    expect(activateScript).toContain("free_e2e_xray_listeners");
     expect(activateScript).not.toContain("2>/dev/null >&2");
   });
 });

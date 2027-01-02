@@ -195,7 +195,17 @@ dump_e2e_xray_listeners() {
   local port
   while IFS= read -r port; do
     [ -n "$port" ] || continue
-    ss -tlnp 2>/dev/null | grep -E ":${port}[[:space:]]" >&2 || true
+    ss -tanp 2>/dev/null | grep -E ":${port}[[:space:]]" >&2 || true
+  done < <(e2e_xray_tcp_ports)
+}
+
+free_e2e_xray_listeners() {
+  local port
+  while IFS= read -r port; do
+    [ -n "$port" ] || continue
+    if tcp_port_held "$port"; then
+      free_tcp_port "$port"
+    fi
   done < <(e2e_xray_tcp_ports)
 }
 
@@ -729,6 +739,7 @@ if [ "$ROLE" = "exit" ]; then
     fi
     e2e_xray_up=0
     for attempt in 1 2 3 4 5; do
+      free_e2e_xray_listeners
       if ! wait_e2e_xray_ports_free; then
         echo "e2e xray inbound ports still held before start" >&2
         dump_e2e_xray_listeners
@@ -737,6 +748,7 @@ if [ "$ROLE" = "exit" ]; then
         else
           pkill -x xray 2>/dev/null || true
         fi
+        free_e2e_xray_listeners
         if [ "$attempt" -eq 5 ]; then exit 1; fi
         echo "retrying e2e xray start (attempt ${attempt})" >&2
         continue
@@ -777,7 +789,7 @@ if [ "$ROLE" = "exit" ]; then
         break
       fi
       echo "retrying e2e xray start (attempt ${attempt})" >&2
-      free_tcp_port 51468
+      free_e2e_xray_listeners
     done
     if [ "$e2e_xray_up" != "1" ]; then
       echo "xray failed to stay running after activate; recent log:" >&2
