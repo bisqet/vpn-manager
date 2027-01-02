@@ -75,23 +75,34 @@ ibs=[i for i in cfg.get("inbounds") or [] if i.get("type")=="vless"]
 print(ibs[0].get("listen_port","") if ibs else "")' "$cfg" 2>/dev/null || true
 }
 
+vision_singbox_log_tail() {
+  local log_tag="$1"
+  tail -30 "/tmp/entry-vision-${log_tag}.log" 2>/dev/null >&2 || tail -30 /tmp/tuic-server.log 2>/dev/null >&2 || true
+}
+
 wait_singbox_vless_tcp_listen() {
   local cfg="$1"
-  local port log_tag
+  local port log_tag seen=0
   port="$(singbox_vless_listen_port "$cfg")"
   log_tag="$(basename "$(dirname "$(dirname "$cfg")")")"
   for _try in $(seq 1 40); do
-    pgrep -f "sing-box run -c $cfg" >/dev/null || {
+    if pgrep -f "sing-box run -c $cfg" >/dev/null; then
+      seen=1
+      if [ -z "$port" ]; then return 0; fi
+      if ss -ltnpH 2>/dev/null | grep -qE ":${port}\\b"; then return 0; fi
+    elif [ "$seen" = 1 ]; then
       echo "sing-box exited before listen check for $cfg" >&2
-      tail -30 "/tmp/entry-vision-${log_tag}.log" 2>/dev/null >&2 || tail -30 /tmp/tuic-server.log 2>/dev/null >&2 || true
+      vision_singbox_log_tail "$log_tag"
       return 1
-    }
-    if [ -z "$port" ]; then return 0; fi
-    if ss -ltnpH 2>/dev/null | grep -qE ":${port}\\b"; then return 0; fi
+    fi
     sleep 0.25
   done
-  echo "sing-box did not bind TCP :${port} for $cfg" >&2
-  tail -30 "/tmp/entry-vision-${log_tag}.log" 2>/dev/null >&2 || tail -30 /tmp/tuic-server.log 2>/dev/null >&2 || true
+  if [ "$seen" = 0 ]; then
+    echo "sing-box failed to start for $cfg" >&2
+  else
+    echo "sing-box did not bind TCP :${port} for $cfg" >&2
+  fi
+  vision_singbox_log_tail "$log_tag"
   return 1
 }
 
@@ -114,6 +125,11 @@ restart_entry_vless_vision_cfg() {
   local log_tag
   log_tag="$(basename "$(dirname "$(dirname "$cfg")")")"
   kill_ "sing-box run -c ${cfg}"
+  if ! sing-box check -c "$cfg" >>"/tmp/entry-vision-${log_tag}.log" 2>&1; then
+    echo "sing-box check failed for $cfg" >&2
+    vision_singbox_log_tail "$log_tag"
+    return 1
+  fi
   sing-box run -c "$cfg" >>"/tmp/entry-vision-${log_tag}.log" 2>&1 &
   wait_singbox_vless_tcp_listen "$cfg"
 }
