@@ -845,8 +845,38 @@ async function applyRelayPairInner(
       if (filtered.units.length > 0) backboneRestartSides += 1;
     }
     backboneReconcile = backboneRestartSides > 0;
-  } else if (dockerE2e && fileDrift) {
-    exitSidecarReconcile = true;
+  } else if (dockerE2e) {
+    const sidecarPlan = await planExitSidecarUnitReloadsFromRemote({
+      sshExec: opts.sshExec,
+      exitTarget,
+      renderCtx: undefined,
+      config: configForRender,
+      secrets,
+      pathKeys: runtimePathKeys,
+      changedPaths: exitChangedSet,
+    });
+    if (sidecarPlan.adopt.length > 0) {
+      await writeAdoptedUnitRuntimeStampsOnHost(opts.sshExec, exitTarget, sidecarPlan.adopt);
+    }
+    exitSidecarReconcile = sidecarPlan.restart.length > 0;
+    for (const t of sidecarPlan.restart) {
+      unitRuntimeDecisions.push({
+        unit: t.unit,
+        action: "restart",
+        fingerprint: t.fingerprint,
+        stampPath: t.stampPath,
+        reason: fileDrift ? "sidecar-stamp" : "sidecar-restart",
+      });
+    }
+    for (const t of sidecarPlan.adopt) {
+      unitRuntimeDecisions.push({
+        unit: t.unit,
+        action: "adopt",
+        fingerprint: t.fingerprint,
+        stampPath: t.stampPath,
+        reason: "bootstrap",
+      });
+    }
   }
   const blockNoopForExitSidecarStamp = renderCtx ? exitSidecarReconcile : false;
   const sidecarOnlyReconcile =
