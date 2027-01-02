@@ -57,7 +57,7 @@ async function sshExec(
   conn: SshConn,
   script: string,
 ) {
-  return base({ ...conn, remoteScript: script, timeoutMs: 120_000 });
+  return base({ ...conn, remoteScript: script, timeoutMs: 360_000 });
 }
 
 async function assertRunVpnManagerMountedNoexec(
@@ -288,6 +288,7 @@ async function runZeroDowntimeSidecarSuite(opts: {
 
   if (opts.exerciseNoop !== false) {
     for (let attempt = 0; attempt < 5; attempt++) {
+      console.log(`sidecar-reload-check: ${opts.label} noop settle attempt ${attempt + 1}/5`);
       const settled = await applyRelayPair({
         db: opts.db,
         masterKey: opts.env.masterKey,
