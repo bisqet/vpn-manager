@@ -52,7 +52,7 @@ function seedEarlyPair(db: Database, mode: "exit_only" | "early_terminate") {
   return { chainId };
 }
 
-async function prepareDb(mode: "exit_only" | "early_terminate") {
+async function prepareDb(mode: "exit_only" | "early_terminate", dockerE2e = false) {
   const db = new Database(":memory:");
   prepareProtectedDb(db, DEFAULT_TEST_MASTER_KEY);
   const sshEnc = await encryptVpnPassword(DEFAULT_TEST_MASTER_KEY, "pw");
@@ -80,6 +80,7 @@ async function prepareDb(mode: "exit_only" | "early_terminate") {
     entryAddresses: { ipv4: "203.0.113.10" },
     exitAddresses: { ipv4: "203.0.113.20", tlsName: "relay.test" },
     allocatedPorts,
+    relayE2eDockerMode: dockerE2e,
     backboneTls: { domain: "relay.test", available: true, checkedAt: "2026-01-01T00:00:00.000Z" },
   });
   const secrets = await generateRelayPairSecrets();
@@ -442,5 +443,41 @@ describe("applyEntryTermination transactional routing apply", () => {
       expect(script).toContain("systemctl restart");
       expect(script).not.toMatch(/\nvpn-backbone[^\n]*\.service\n/);
     }
+  });
+
+  test("docker e2e early_terminate renders vision and xray sidecars without a process-wide vision flag", async () => {
+    const { db, chainId } = await prepareDb("early_terminate", true);
+    insertRelaySubscriber(db, {
+      relayPairId: 2,
+      displayName: "E2E-Proof",
+      token: "22222222-2222-4222-8222-222222222222",
+      linksB64Lines: "",
+      xrayJson: "{}",
+      singboxJson: "{}",
+      clashJson: null,
+      disabled: 0,
+    });
+    const remote = makeRemote();
+    const prevDocker = process.env.RELAY_E2E_LOCAL_XRAY;
+    const prevVision = process.env.RELAY_E2E_DOCKER_VISION;
+    process.env.RELAY_E2E_LOCAL_XRAY = "1";
+    delete process.env.RELAY_E2E_DOCKER_VISION;
+    try {
+      await applyEntryTermination({
+        db,
+        masterKey: DEFAULT_TEST_MASTER_KEY,
+        chainId,
+        sshExec: remote.sshExec,
+        sftpUpload: remote.sftpUpload,
+      });
+    } finally {
+      if (prevDocker === undefined) delete process.env.RELAY_E2E_LOCAL_XRAY;
+      else process.env.RELAY_E2E_LOCAL_XRAY = prevDocker;
+      if (prevVision === undefined) delete process.env.RELAY_E2E_DOCKER_VISION;
+      else process.env.RELAY_E2E_DOCKER_VISION = prevVision;
+    }
+    expect(remote.entry["/opt/vpn-manager/sidecars/p2/entry/vless-vision/config.json"]).toBeTruthy();
+    expect(remote.entry["/opt/vpn-manager/sidecars/p2/entry/xray/config.json"]).toBeTruthy();
+    expect(process.env.RELAY_E2E_DOCKER_VISION).toBeUndefined();
   });
 });

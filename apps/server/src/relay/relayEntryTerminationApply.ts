@@ -519,7 +519,14 @@ export async function applyEntryTermination(opts: {
   if (config.allocatedPorts) {
     process.env.RELAY_E2E_XRAY_TIERED_BACKBONE = "1";
   }
+  // The docker API server is started before RELAY_E2E_DOCKER_VISION is exported.
+  // Turn vision/xray entry sidecars on for this apply only, then restore the process env.
+  const prevDockerVision = process.env.RELAY_E2E_DOCKER_VISION;
+  if (config.relayE2eDockerMode === true && desiredMode === "early_terminate") {
+    process.env.RELAY_E2E_DOCKER_VISION = "1";
+  }
 
+  try {
   const pairIds = {
     pairId: pair.pair_id,
     entryProfileId,
@@ -744,6 +751,10 @@ ${buildTerminatorActiveSnapshotShell(stamp, terminatorUnitsForBackup)}`,
   } finally {
     if (prevTiered === undefined) delete process.env.RELAY_E2E_XRAY_TIERED_BACKBONE;
     else process.env.RELAY_E2E_XRAY_TIERED_BACKBONE = prevTiered;
+  }
+  } finally {
+    if (prevDockerVision === undefined) delete process.env.RELAY_E2E_DOCKER_VISION;
+    else process.env.RELAY_E2E_DOCKER_VISION = prevDockerVision;
   }
 }
 
