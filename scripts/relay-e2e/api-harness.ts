@@ -50,14 +50,14 @@ function dockerE2eUnitStubSeedScript(pairId: number, entryProfileId: number, exi
   return `set -euo pipefail
 mkdir -p /etc/systemd/system /var/lib/vpn-backbone/${bbNs}-entry
 write_unit() {
-  local unit="$1" role="$2"
-  local f="/etc/systemd/system/${unit}"
-  [ -f "$f" ] || cat >"$f" <<UNIT_EOF
+  local unit="\$1" role="\$2"
+  local f="/etc/systemd/system/\${unit}"
+  [ -f "\$f" ] || cat >"\$f" <<UNIT_EOF
 [Unit]
-Description=vpn-manager e2e ${role}
+Description=vpn-manager e2e \${role}
 [Service]
 Type=simple
-ExecStart=/docker/e2e-relay-activate.sh ${role}
+ExecStart=/docker/e2e-relay-activate.sh \${role}
 Restart=on-failure
 [Install]
 WantedBy=multi-user.target
