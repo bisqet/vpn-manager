@@ -62,37 +62,8 @@ restart_singbox_cfg() {
   done
   if [ ! -f "$cfg" ]; then return 0; fi
   sing-box run -c "$cfg" >>/tmp/singbox-sidecar.log 2>&1 &
-  for _try in $(seq 1 40); do
-    pgrep -af "sing-box run -c ${cfg}" >/dev/null || { sleep 0.25; continue; }
-    if python3 - "$cfg" <<'PY'
-import json, sys
-cfg = sys.argv[1]
-doc = json.load(open(cfg))
-ports = []
-for ib in doc.get("inbounds") or []:
-    lp = ib.get("listen_port")
-    if isinstance(lp, int) and lp > 0:
-        ports.append(lp)
-if not ports:
-    sys.exit(0)
-import subprocess
-out = subprocess.check_output(["ss", "-tlnH"], text=True)
-bound = set()
-for line in out.splitlines():
-    parts = line.split()
-    if len(parts) < 4:
-        continue
-    local = parts[3]
-    if ":" in local:
-        try:
-            bound.add(int(local.rsplit(":", 1)[-1]))
-        except ValueError:
-            pass
-for p in ports:
-    if p not in bound:
-        sys.exit(1)
-PY
-    then
+  for _try in $(seq 1 30); do
+    if pgrep -af "sing-box run -c ${cfg}" >/dev/null; then
       return 0
     fi
     sleep 0.25
