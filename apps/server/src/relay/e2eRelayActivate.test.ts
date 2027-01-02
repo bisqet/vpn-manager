@@ -12,7 +12,7 @@ describe("docker e2e exit activate", () => {
     const chainGwStart = activateScript.indexOf("started exit chain-gw xray");
     expect(chainGwStart).toBeGreaterThan(0);
     const afterChainGw = activateScript.slice(chainGwStart);
-    const e2eRestart = afterChainGw.slice(afterChainGw.indexOf("if [ -f /usr/local/etc/xray/e2e-config.json ]"));
+    const e2eRestart = afterChainGw.slice(afterChainGw.indexOf("if docker_e2e_uses_monolith_xray"));
     expect(e2eRestart).toContain('if [ "$tiered_exit" = "1" ]; then');
     expect(e2eRestart).toContain('pkill -f "xray run -c /usr/local/etc/xray/e2e-config.json"');
     expect(e2eRestart).toContain("exit chain gateway died while restarting e2e xray");
@@ -58,10 +58,10 @@ describe("docker e2e exit activate", () => {
   });
 
   test("legacy e2e xray is skipped when vision sidecar config is installed", () => {
-    expect(activateScript).toContain(
-      '[ ! -f /opt/vpn-manager/test-vless-vision/config.json ]',
-    );
+    expect(activateScript).toContain("docker_e2e_uses_monolith_xray");
+    expect(activateScript).toContain("start_docker_e2e_vision_sidecars");
     expect(activateScript).toContain("/docker/e2e-restart-sidecar-unit.sh test-vless-vision.service");
+    expect(activateScript).toContain("test-vless-vision-${pns}.service");
     expect(activateScript).toContain("/docker/e2e-restart-sidecar-unit.sh test-xray-exit.service");
   });
 });

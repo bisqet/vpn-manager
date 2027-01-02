@@ -19,6 +19,48 @@ kill_() {
   pkill -f "$1" 2>/dev/null || true
 }
 
+stop_legacy_e2e_monolith_xray() {
+  pkill -f "xray run -c /usr/local/etc/xray/e2e-config.json" 2>/dev/null || true
+  for _ in $(seq 1 40); do
+    pgrep -f "xray run -c /usr/local/etc/xray/e2e-config.json" >/dev/null || break
+    sleep 0.25
+  done
+}
+
+docker_e2e_uses_monolith_xray() {
+  [ -f /usr/local/etc/xray/e2e-config.json ] || return 1
+  [ -f /opt/vpn-manager/test-vless-vision/config.json ] && return 1
+  [ -f /opt/vpn-manager/test-xray-exit/config.json ] && return 1
+  if find /opt/vpn-manager/sidecars -path '*/vless-vision/config.json' 2>/dev/null | grep -q .; then return 1; fi
+  if find /opt/vpn-manager/sidecars -path '*/xray-exit/config.json' 2>/dev/null | grep -q .; then return 1; fi
+  return 0
+}
+
+start_docker_e2e_vision_sidecars() {
+  [ -x /docker/e2e-restart-sidecar-unit.sh ] || return 0
+  stop_legacy_e2e_monolith_xray
+  if [ -f /opt/vpn-manager/test-vless-vision/config.json ]; then
+    /docker/e2e-restart-sidecar-unit.sh test-vless-vision.service
+    record_unit_active_ts test-vless-vision.service
+  fi
+  if [ -f /opt/vpn-manager/test-xray-exit/config.json ]; then
+    /docker/e2e-restart-sidecar-unit.sh test-xray-exit.service
+    record_unit_active_ts test-xray-exit.service
+  fi
+  shopt -s nullglob
+  for vision_cfg in /opt/vpn-manager/sidecars/p*/vless-vision/config.json; do
+    pns=$(basename "$(dirname "$(dirname "$vision_cfg")")")
+    /docker/e2e-restart-sidecar-unit.sh "test-vless-vision-${pns}.service"
+    record_unit_active_ts "test-vless-vision-${pns}.service"
+  done
+  for xray_cfg in /opt/vpn-manager/sidecars/p*/xray-exit/config.json; do
+    pns=$(basename "$(dirname "$(dirname "$xray_cfg")")")
+    /docker/e2e-restart-sidecar-unit.sh "test-xray-exit-${pns}.service"
+    record_unit_active_ts "test-xray-exit-${pns}.service"
+  done
+  shopt -u nullglob
+}
+
 tcp_port_held() {
   local port="$1"
   if ss -tln 2>/dev/null | grep -qE ":${port}[[:space:]]"; then
@@ -451,7 +493,7 @@ if [ "$ROLE" = "exit" ]; then
     record_unit_active_ts test-hy2-b.service
     record_unit_active_ts test-tuic.service
   fi
-  if [ -f /usr/local/etc/xray/e2e-config.json ] && [ ! -f /opt/vpn-manager/test-vless-vision/config.json ]; then
+  if docker_e2e_uses_monolith_xray; then
     # Tiered early_terminate keeps exit backbone and chain-gw xray processes.
     # Killing every xray here drops the chain path after those units were started.
     if [ "$tiered_exit" = "1" ]; then
@@ -520,18 +562,8 @@ if [ "$ROLE" = "exit" ]; then
         fi
       fi
     fi
-  elif [ -f /opt/vpn-manager/test-vless-vision/config.json ] && [ -x /docker/e2e-restart-sidecar-unit.sh ]; then
-    pkill -f "xray run -c /usr/local/etc/xray/e2e-config.json" 2>/dev/null || true
-    for _ in $(seq 1 40); do
-      pgrep -f "xray run -c /usr/local/etc/xray/e2e-config.json" >/dev/null || break
-      sleep 0.25
-    done
-    /docker/e2e-restart-sidecar-unit.sh test-vless-vision.service
-    record_unit_active_ts test-vless-vision.service
-    if [ -f /opt/vpn-manager/test-xray-exit/config.json ]; then
-      /docker/e2e-restart-sidecar-unit.sh test-xray-exit.service
-      record_unit_active_ts test-xray-exit.service
-    fi
+  else
+    start_docker_e2e_vision_sidecars
   fi
   chmod +x /usr/local/lib/vpn-subs/exit-bundle-http.py 2>/dev/null || true
   VPN_SUBS_HTTP_BIND=0.0.0.0 start_bg subs-bundle python3 /usr/local/lib/vpn-subs/exit-bundle-http.py
