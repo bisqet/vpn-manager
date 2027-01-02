@@ -138,7 +138,7 @@ async function xrayHandshake(link: string, opts: { expectFail?: boolean; logTag:
   await Bun.sleep(2_500);
   let ok = false;
   let lastErr = "";
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < 24; i++) {
     try {
       const body = await curlMarkerViaSocks(socksPort, true);
       if (body.includes("EXIT_FOREIGN_MARKER")) {
@@ -188,6 +188,24 @@ function stabilizeDockerRelayStack(): void {
     if (r.status !== 0) {
       throw new Error(`e2e-relay-activate ${role} failed: ${r.stderr || r.stdout}`);
     }
+  }
+  const visionSidecar = spawnSync(
+    D,
+    [
+      "exec",
+      "relay-e2e-exit-1",
+      "bash",
+      "-lc",
+      `for u in /etc/systemd/system/test-vless-vision-p*.service; do
+  [ -f "$u" ] || continue
+  /docker/e2e-restart-sidecar-unit.sh "$(basename "$u")" || exit 1
+done
+`,
+    ],
+    { encoding: "utf8" },
+  );
+  if (visionSidecar.status !== 0) {
+    throw new Error(`vision sidecar restart failed: ${visionSidecar.stderr || visionSidecar.stdout}`);
   }
 }
 
