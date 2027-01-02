@@ -19,6 +19,7 @@ import { Database } from "bun:sqlite";
 import { migrate } from "../db/migrate";
 import { backboneLayout } from "./relayBackboneLayout";
 import { generateRelayPairSecrets } from "./keys";
+import { runSidecarReloadScriptContent } from "./relayRemoteMock";
 
 describe("relayPairExitSidecarApply", () => {
   test("sequential reload driver is not part of desired-state sidecar reload script path", async () => {
@@ -91,6 +92,19 @@ describe("relayPairExitSidecarApply", () => {
     expect(script).toContain("systemctl restart 'test-vless-vision-p2.service'");
     expect(script).not.toContain("try-reload-or-restart 'test-vless-vision-p2.service'");
     expect(script).toContain('echo "RESTARTED test-vless-vision-p2.service"');
+  });
+
+  test("sequential reload script executes under bash and emits RESTARTED markers", () => {
+    const script = renderSequentialSidecarReloadScript([
+      {
+        unit: "test-vless-vision-p2.service",
+        configPath: "/opt/vpn-manager/sidecars/p2/vless-vision/config.json",
+        configSha256: "abc",
+      },
+    ]);
+    const r = runSidecarReloadScriptContent(script);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("RESTARTED test-vless-vision-p2.service");
   });
 
   test("renderSequentialSidecarReloadScript no-op when nothing to restart", () => {

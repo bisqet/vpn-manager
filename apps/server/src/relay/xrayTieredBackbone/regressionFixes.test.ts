@@ -279,8 +279,10 @@ describe("xray tiered backbone regression (post PR #82)", () => {
     const tier = resolvePersistedHealthyActiveTier([...ladder], {
       activeTierFileContent: "tier4-tuic\n",
       stateJson: JSON.stringify({
+        active_tier: "tier4-tuic",
+        consecutive_active_failures: 0,
         tier_stats: {
-          "tier4-tuic": { probe_ok: 10, probe_fail: 0, active_failures: 0 },
+          "tier4-tuic": { probe_ok: 10, probe_fail: 0, active_failures: 0.25 },
         },
       }),
     });

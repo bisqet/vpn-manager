@@ -37,11 +37,11 @@ const XRAY_DIR = join(import.meta.dir, "../../../../tools/xray");
 const XRAY_BIN = join(XRAY_DIR, "xray");
 const HAS_XRAY_BIN = existsSync(XRAY_BIN);
 
-function mockIsolatedApplySsh(pinHash: string): SshExecFn {
+function mockIsolatedApplySsh(pinHash: string, sidecarUploads: Record<string, string>): SshExecFn {
   return async ({ remoteScript }) => {
     const stampProbe = mockSidecarStampProbeResponse(remoteScript);
     if (stampProbe) return stampProbe;
-    const sidecarReload = mockSidecarReloadExecResponse(remoteScript);
+    const sidecarReload = mockSidecarReloadExecResponse(remoteScript, sidecarUploads);
     if (sidecarReload) return sidecarReload;
     if (remoteScript.includes("sidecar_cert_pin_probe")) {
       return { code: 0, stdout: `SIDECAR_CERT_SHA256=${pinHash}\n`, stderr: "" };
@@ -236,11 +236,14 @@ describe("sidecarCertPin", () => {
       `UPDATE relay_pairs SET config_json = ?, secrets_ciphertext = ?, secrets_nonce = ?, apply_status = 'draft' WHERE id = ?`,
     ).run(JSON.stringify(config), enc.ciphertext, enc.nonce, pairId);
     const pinHash = "c".repeat(64);
-    const sshExec = mockIsolatedApplySsh(pinHash);
+    const sidecarUploads: Record<string, string> = {};
+    const sshExec = mockIsolatedApplySsh(pinHash, sidecarUploads);
     const sftpUpload = async (
       _conn: { host: string; port: number; user: string; password: string },
-      _files: SftpUploadFile[],
-    ) => {};
+      files: SftpUploadFile[],
+    ) => {
+      for (const f of files) sidecarUploads[f.remotePath] = f.content;
+    };
     await applyRelayPair({
       db,
       masterKey,
