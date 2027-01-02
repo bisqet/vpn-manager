@@ -86,8 +86,8 @@ function prepareUseChainHy2(entryEtc: string, stateDir: string): void {
   );
 }
 
-function sinkJson(entry: boolean, path: string): { count: number; queries?: string[]; paths?: string[] } {
-  const c = entry ? entryC : exitC;
+function sinkJson(onEntry: boolean, path: string): { count: number; queries?: string[]; paths?: string[] } {
+  const c = onEntry ? entry : exitC;
   const raw = sh(
     `${docker} exec ${c} bash -lc 'curl -fsS --max-time 3 ${path} 2>/dev/null || echo "{\\"count\\":-1}"'`,
   );
