@@ -35,7 +35,12 @@ import {
 import { buildSftpUploadFn, type SftpUploadFile } from "../vpn/sshSftp";
 import { allocatePortsForPair } from "./portAllocator";
 import { backboneLayout } from "./relayBackboneLayout";
-import { buildBackupScript, buildRollbackScript, buildStopDisableUnitsShell } from "./relayApplyPaths";
+import {
+  buildBackupScript,
+  buildRestartUnitsShell,
+  buildRollbackScript,
+  buildStopDisableUnitsShell,
+} from "./relayApplyPaths";
 import { wrapPhaseScriptWithErrTrap } from "./relayApplyErrors";
 import { effectiveRelaySftpFileMode } from "./relayRemoteFileMeta";
 import { requireTuicTlsPaths } from "./relayRenderGuards";
@@ -583,10 +588,15 @@ export async function applyEntryTermination(opts: {
       await sshOk(
         opts.sshExec!,
         entryTarget,
-        `${buildRollbackScript(stamp, entryBackupPaths, `${layout.backboneUnit}`, {
-          createdPaths: entryBackupPaths,
-          unitNames: entryUnits,
-        })}
+        `${buildRollbackScript(
+          stamp,
+          entryBackupPaths,
+          buildRestartUnitsShell([layout.backboneUnit], { daemonReload: false }),
+          {
+            createdPaths: entryBackupPaths,
+            unitNames: entryUnits,
+          },
+        )}
 ${buildTerminatorActiveRestoreShell(stamp)}
 if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh entry; else systemctl restart ${shellQuote(layout.backboneUnit)}; fi
 `,
@@ -599,10 +609,15 @@ if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh entry; else syste
       await sshOk(
         opts.sshExec!,
         exitTarget,
-        `${buildRollbackScript(stamp, exitBackupPaths, `${renderCtx.exit.systemd.backboneXrayExit}`, {
-          createdPaths: exitBackupPaths,
-          unitNames: exitUnits,
-        })}
+        `${buildRollbackScript(
+          stamp,
+          exitBackupPaths,
+          buildRestartUnitsShell([renderCtx.exit.systemd.backboneXrayExit], { daemonReload: false }),
+          {
+            createdPaths: exitBackupPaths,
+            unitNames: exitUnits,
+          },
+        )}
 if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh exit; else systemctl restart ${shellQuote(renderCtx.exit.systemd.backboneXrayExit)}; fi
 `,
         "exit rollback",

@@ -315,5 +315,11 @@ describe("applyEntryTermination transactional routing apply", () => {
       }),
     ).rejects.toThrow(/invalid config|validate/i);
     expect(remote.scripts.some((s) => s.includes("MANIFEST") || s.includes("vpn-manager-relay"))).toBe(true);
+    const rollbackScripts = remote.scripts.filter((s) => s.includes("missing backup dir"));
+    expect(rollbackScripts.length).toBeGreaterThan(0);
+    for (const script of rollbackScripts) {
+      expect(script).toContain("systemctl restart");
+      expect(script).not.toMatch(/\nvpn-backbone[^\n]*\.service\n/);
+    }
   });
 });

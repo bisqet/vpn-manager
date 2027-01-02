@@ -505,8 +505,8 @@ export function renderTuicSingboxConfig(input: {
       : singboxOutboundsForEffective(input.exitRouting, input.ruSocksPort),
     route:
       routeRules.length > 0
-        ? { rules: routeRules, final: routeFinal, ...(entryMode ? { domain_strategy: "asis" } : {}) }
-        : { final: routeFinal, ...(entryMode ? { domain_strategy: "asis" } : {}) },
+        ? { rules: routeRules, final: routeFinal }
+        : { final: routeFinal },
   });
   return JSON.stringify(doc, null, 2);
 }
@@ -638,8 +638,8 @@ export function renderVlessVisionSingboxConfig(input: {
       : singboxOutboundsForEffective(input.exitRouting, input.ruSocksPort),
     route:
       routeRules.length > 0
-        ? { rules: routeRules, final: routeFinal, ...(entryMode ? { domain_strategy: "asis" } : {}) }
-        : { final: routeFinal, ...(entryMode ? { domain_strategy: "asis" } : {}) },
+        ? { rules: routeRules, final: routeFinal }
+        : { final: routeFinal },
   });
   return JSON.stringify(doc, null, 2);
 }
