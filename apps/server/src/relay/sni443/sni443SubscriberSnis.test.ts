@@ -30,6 +30,12 @@ import { syncConfigAllocatedFromDb } from "./sniAllocator";
 import { renderVlessVisionSingboxConfig } from "../relaySidecarAuth";
 import { PROFILE_LABELS, type RelayProfileKind } from "../relayProfileNames";
 import type { Sni443TcpProtocol } from "./constants";
+import {
+  assertRealityParamsMatch,
+  realityClientParamsFromSingboxInbound,
+  realityClientParamsFromVlessLink,
+  realityClientParamsFromXrayOutbound,
+} from "./subscriptionInboundParity";
 
 function decodeLinks(b64: string): string[] {
   return Buffer.from(b64, "base64").toString("utf8").trim().split("\n").filter(Boolean);
@@ -227,6 +233,12 @@ describe("sni443 :443 subscriber SNIs", () => {
         subscribers: [{ token: input.token, disabled: false }],
         lockSeed: secrets.subscriptionSyncKey,
         sni443Alternate: singboxSni443AlternateRenderInput(configOnWithPorts, ctx),
+        tcpReality: {
+          listenPort: configOnWithPorts.allocatedPorts!.exit.yahoo!.port,
+          serverName: legacyDirectRealitySni(configOnWithPorts, "yahoo"),
+          privateKeyB64: secrets.panelRealityByTag!["relay-tcp-reality"]!.privateKeyB64,
+          shortIds: secrets.panelRealityByTag!["relay-tcp-reality"]!.shortIds,
+        },
       });
       const visionDoc = JSON.parse(visionJson) as {
         inbounds: { tag?: string; tls?: { server_name?: unknown } }[];
@@ -255,6 +267,10 @@ describe("sni443 :443 subscriber SNIs", () => {
 
       const links443 = decodeLinks(enrichedOn.linksB64Lines).filter((l) => vlessPort(l) === 443);
       expect(links443.length).toBeGreaterThan(0);
+      const xrayOutbounds = (enrichedOn.xray as { outbounds?: Record<string, unknown>[] }).outbounds ?? [];
+      const visionMaterial = secrets.panelRealityByTag!["relay-vision"]!;
+      const tcpMaterial = secrets.panelRealityByTag!["relay-tcp-reality"]!;
+
       for (const link of links443) {
         const kind = profileKindFromLinkName(linkDisplayName(link));
         const profile = kind ? PROFILE_TO_SNI443[kind] : undefined;
@@ -264,6 +280,51 @@ describe("sni443 :443 subscriber SNIs", () => {
         expect(vlessQueryParam(link, "sni")).toBe(expectedSni);
         expect(byUpstream.get(streamUpstreamNameForPurpose(pairId, purpose))).toBe(expectedSni);
       }
+
+      const visionInbound = visionDoc.inbounds.find((i) => i.tag === "vless-vision-sni443-in");
+      expect(visionInbound).toBeDefined();
+      const visionInboundParams = realityClientParamsFromSingboxInbound(
+        visionInbound as Record<string, unknown>,
+        visionMaterial.publicKeyB64,
+        { flow: "xtls-rprx-vision" },
+      );
+      const vision443Link = links443.find((l) => linkDisplayName(l).includes(PROFILE_LABELS.vision));
+      expect(vision443Link).toBeDefined();
+      assertRealityParamsMatch(
+        "vision :443 share link",
+        realityClientParamsFromVlessLink(vision443Link!),
+        { ...visionInboundParams, port: 443 },
+        { expectFlow: true },
+      );
+      const vision443Ob = xrayOutbounds.find((o) => o.tag === "vision-443");
+      expect(vision443Ob).toBeDefined();
+      assertRealityParamsMatch(
+        "vision-443 xray outbound",
+        realityClientParamsFromXrayOutbound(vision443Ob!),
+        { ...visionInboundParams, port: 443 },
+        { expectFlow: true },
+      );
+
+      const tcpInbound = visionDoc.inbounds.find((i) => i.tag === "tcp-reality-sni443-in");
+      expect(tcpInbound).toBeDefined();
+      const tcpInboundParams = realityClientParamsFromSingboxInbound(
+        tcpInbound as Record<string, unknown>,
+        tcpMaterial.publicKeyB64,
+      );
+      const tcp443Link = links443.find((l) => linkDisplayName(l).includes(PROFILE_LABELS.tcpReality));
+      expect(tcp443Link).toBeDefined();
+      assertRealityParamsMatch(
+        "tcp-reality :443 share link",
+        realityClientParamsFromVlessLink(tcp443Link!),
+        { ...tcpInboundParams, port: 443 },
+      );
+      const tcp443Ob = xrayOutbounds.find((o) => o.tag === "tcp-reality-443");
+      expect(tcp443Ob).toBeDefined();
+      assertRealityParamsMatch(
+        "tcp-reality-443 xray outbound",
+        realityClientParamsFromXrayOutbound(tcp443Ob!),
+        { ...tcpInboundParams, port: 443 },
+      );
 
       // Swapped detection: vision :443 must not use yahoo's stream-map SNI.
       const vision443 = links443.find(

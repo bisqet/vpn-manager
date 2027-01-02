@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
- * Full-path REALITY handshake for sni443: VLESS clients from subscription links
- * through entry :443 stream-front (or high ports) → backbone → exit sing-box.
+ * Full-path REALITY handshake for sni443: clients built only from live entry
+ * subscription (:8443). Params must match exit inbounds (parity asserted first).
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -9,21 +9,25 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import {
+  assertRealityParamsMatch,
+  realityClientParamsFromSingboxInbound,
+  realityClientParamsFromVlessLink,
+  realityClientParamsFromXrayOutbound,
+} from "../../apps/server/src/relay/sni443/subscriptionInboundParity";
 import { buildXrayConfig, findXrayExecutable, parseVlessUri } from "../vless-test";
-import { loadEnv } from "../../apps/server/src/env";
 import { PROFILE_LABELS } from "../../apps/server/src/relay/relayProfileNames";
 import { pairNamespace } from "../../apps/server/src/relay/isolation";
-import { getRelaySubscriberRowByPairAndToken } from "../../apps/server/src/db/relaySubscriberSecrets";
-import { openE2eDatabase } from "./e2eDb";
 
 const ROOT = join(import.meta.dir, "../..");
 const STATE_PATH = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
 const MARKER_URL = "http://127.0.0.1:18881/";
 const MARKER_URLS = ["http://127.0.0.1:18881/", "http://172.30.0.20:18881/"];
 const ENTRY_SUB_ORIGIN = "https://172.30.0.10:8443";
-const HARNESS_SUB_ORIGIN = process.env.RELAY_E2E_HARNESS_URL ?? "http://127.0.0.1:3099";
+const DOCKER_ENTRY_HOST = "172.30.0.10";
 const D = process.env.DOCKER ?? "docker";
 const EXIT = "relay-e2e-exit-1";
+const ENTRY = "relay-e2e-entry-1";
 const SUBSCRIBER_UA = "v2rayN/6.42";
 
 async function reserveLocalPort(): Promise<number> {
@@ -47,105 +51,84 @@ function decodeSubLinks(body: string): string[] {
   return text.split("\n").map((l) => l.trim()).filter((l) => l.startsWith("vless://"));
 }
 
-function loadHarnessDotenv(): void {
-  const envPath = join(ROOT, "apps/server/.env");
-  if (!existsSync(envPath)) return;
-  for (const line of readFileSync(envPath, "utf8").split("\n")) {
-    const t = line.trim();
-    if (!t || t.startsWith("#")) continue;
-    const eq = t.indexOf("=");
-    if (eq < 1) continue;
-    const key = t.slice(0, eq).trim();
-    const val = t.slice(eq + 1).trim();
-    if (process.env[key] === undefined) process.env[key] = val;
-  }
-}
-
-function withE2eSubscriberRow<T>(
-  pairId: number,
-  token: string,
-  fn: (row: NonNullable<ReturnType<typeof getRelaySubscriberRowByPairAndToken>>) => T | null,
-): T | null {
-  const dbPath = join(ROOT, "scripts/relay-e2e/.tmp/e2e-api.db");
-  if (!existsSync(dbPath)) return null;
-  loadHarnessDotenv();
-  const env = loadEnv();
-  const db = openE2eDatabase(dbPath, env.masterKey);
-  try {
-    const row = getRelaySubscriberRowByPairAndToken(db, pairId, token);
-    if (!row) return null;
-    return fn(row);
-  } finally {
-    db.close();
-  }
-}
-
-function loadVlessLinksFromE2eDb(pairId: number, token: string): string[] | null {
-  return withE2eSubscriberRow(pairId, token, (row) => {
-    if (!row.links_b64_lines?.trim()) return null;
-    return decodeSubLinks(row.links_b64_lines);
-  });
-}
-
-function loadXrayJsonFromE2eDb(pairId: number, token: string): string | null {
-  return withE2eSubscriberRow(pairId, token, (row) => {
-    const xray = row.xray_json?.trim();
-    return xray ? xray : null;
-  });
-}
-
-function curlSubscriptionFromExit(url: string): string | null {
+function curlSubscriptionFromExit(url: string): { ok: boolean; body: string; err: string } {
   const res = spawnSync(
     D,
-    ["exec", EXIT, "curl", "-fsSk", "-A", SUBSCRIBER_UA, "--max-time", "15", url],
+    ["exec", EXIT, "curl", "-fsSk", "-A", SUBSCRIBER_UA, "--max-time", "20", url],
     { encoding: "utf8" },
   );
-  return res.status === 0 && res.stdout.trim() ? res.stdout : null;
-}
-
-function curlSubscriptionFromHost(url: string): string | null {
-  const res = spawnSync(
-    "curl",
-    ["-fsS", "-A", SUBSCRIBER_UA, "--max-time", "15", url],
+  if (res.status === 0 && res.stdout.trim()) {
+    return { ok: true, body: res.stdout, err: "" };
+  }
+  const errRes = spawnSync(
+    D,
+    ["exec", EXIT, "curl", "-sSk", "-A", SUBSCRIBER_UA, "--max-time", "20", url],
     { encoding: "utf8" },
   );
-  return res.status === 0 && res.stdout.trim() ? res.stdout : null;
+  return {
+    ok: false,
+    body: errRes.stdout,
+    err: res.stderr || errRes.stderr || `curl exit ${res.status}`,
+  };
 }
 
-function resolveVlessSubscriptionLinks(
-  pairId: number,
-  token: string,
-): { links: string[]; source: string } | null {
-  const path = `/sub/${encodeURIComponent(token)}`;
-  const tryBodies: { body: string | null; source: string }[] = [
-    { body: curlSubscriptionFromExit(`${ENTRY_SUB_ORIGIN}${path}`), source: "entry :8443 subscription" },
-    { body: curlSubscriptionFromHost(`${HARNESS_SUB_ORIGIN}${path}`), source: "api-harness subscription" },
-  ];
-  for (const { body, source } of tryBodies) {
-    if (!body) continue;
-    const decoded = decodeSubLinks(body);
-    if (decoded.length) return { links: decoded, source };
+async function waitForEntrySubscriptionEndpoint(token: string): Promise<void> {
+  const subUrl = `${ENTRY_SUB_ORIGIN}/sub/${encodeURIComponent(token)}`;
+  const jsonUrl = `${subUrl}/json`;
+  let lastDiag = "";
+  for (let i = 0; i < 45; i++) {
+    const listen = spawnSync(
+      D,
+      ["exec", ENTRY, "bash", "-lc", "ss -tln 2>/dev/null | grep -E ':8443\\s' || true"],
+      { encoding: "utf8" },
+    );
+    const subs = spawnSync(
+      D,
+      ["exec", ENTRY, "bash", "-lc", "pgrep -af 'vpn-subs/server.py' || true"],
+      { encoding: "utf8" },
+    );
+    const sub = curlSubscriptionFromExit(subUrl);
+    const json = curlSubscriptionFromExit(jsonUrl);
+    if (sub.ok && decodeSubLinks(sub.body).length && json.ok) {
+      return;
+    }
+    lastDiag = [
+      `attempt=${i + 1}`,
+      `listen_8443=${listen.stdout.trim() || "(none)"}`,
+      `subs_http=${subs.stdout.trim() || "(not running)"}`,
+      `sub_err=${sub.err}`,
+      `json_err=${json.err}`,
+    ].join(" ");
+    await Bun.sleep(1_000);
   }
-  const fromDb = loadVlessLinksFromE2eDb(pairId, token);
-  if (fromDb?.length) return { links: fromDb, source: "e2e-api.db" };
-  return null;
+  throw new Error(`entry :8443 subscription not reachable: ${lastDiag}`);
 }
 
-function resolveXraySubscriptionJson(
-  pairId: number,
-  token: string,
-): { body: string; source: string } {
-  const path = `/sub/${encodeURIComponent(token)}/json`;
-  const tryBodies: { body: string | null; source: string }[] = [
-    { body: curlSubscriptionFromExit(`${ENTRY_SUB_ORIGIN}${path}`), source: "entry :8443 xray subscription" },
-    { body: curlSubscriptionFromHost(`${HARNESS_SUB_ORIGIN}${path}`), source: "api-harness xray subscription" },
-  ];
-  for (const { body, source } of tryBodies) {
-    if (body) return { body, source };
+function requireSubscriptionFromEntry(token: string): { links: string[]; xrayJson: string } {
+  const subPath = `/sub/${encodeURIComponent(token)}`;
+  const sub = curlSubscriptionFromExit(`${ENTRY_SUB_ORIGIN}${subPath}`);
+  if (!sub.ok) {
+    throw new Error(`entry :8443 subscription fetch failed: ${sub.err}`);
   }
-  const fromDb = loadXrayJsonFromE2eDb(pairId, token);
-  if (fromDb) return { body: fromDb, source: "e2e-api.db" };
-  throw new Error("xray subscription unavailable (entry :8443, api-harness, and e2e-api.db)");
+  const links = decodeSubLinks(sub.body);
+  if (!links.length) {
+    throw new Error("entry :8443 subscription returned no vless links");
+  }
+  const json = curlSubscriptionFromExit(`${ENTRY_SUB_ORIGIN}${subPath}/json`);
+  if (!json.ok) {
+    throw new Error(`entry :8443 xray subscription fetch failed: ${json.err}`);
+  }
+  return { links, xrayJson: json.body };
+}
+
+function rewriteVlessEntryHost(link: string, host = DOCKER_ENTRY_HOST): string {
+  const parsed = parseVlessUri(link);
+  const hashIdx = link.indexOf("#");
+  const hash = hashIdx >= 0 ? link.slice(hashIdx) : "";
+  const base = hashIdx >= 0 ? link.slice(0, hashIdx) : link;
+  const qIdx = base.indexOf("?");
+  const query = qIdx >= 0 ? base.slice(qIdx) : "";
+  return `vless://${parsed.uuid}@${host}:${parsed.port}${query}${hash}`;
 }
 
 function linkLabel(link: string): string {
@@ -162,7 +145,84 @@ function isVisionRealityLink(link: string): boolean {
   return label.includes(PROFILE_LABELS.vision) && !label.includes(PROFILE_LABELS.xhttp);
 }
 
-function curlMarkerOnce(socksPort: number, dockerCurl: boolean, markerUrl: string): string {
+function visionSingboxConfigPath(pairId: number): string {
+  return `/opt/vpn-manager/sidecars/${pairNamespace(pairId)}/vless-vision/config.json`;
+}
+
+const SINGBOX_INBOUND_PBK_PY = `
+import json, re, subprocess, sys
+doc = json.load(open(sys.argv[1]))
+tag = sys.argv[2]
+ib = next((i for i in doc.get("inbounds", []) if i.get("tag") == tag), None)
+if not ib:
+    raise SystemExit(f"missing inbound {tag!r}")
+priv = ((ib.get("tls") or {}).get("reality") or {}).get("private_key") or ""
+if not priv:
+    raise SystemExit(f"missing private_key on {tag!r}")
+out = subprocess.check_output(["xray", "x25519", "-i", priv], text=True, stderr=subprocess.STDOUT)
+m = re.search(r"Public key:\\s*(\\S+)", out)
+if not m:
+    raise SystemExit("x25519 public key parse failed")
+print(m.group(1))
+`;
+
+function loadSingboxInboundPublicKey(cfgPath: string, inboundTag: string): string {
+  const res = spawnSync(
+    D,
+    ["exec", EXIT, "python3", "-c", SINGBOX_INBOUND_PBK_PY, cfgPath, inboundTag],
+    { encoding: "utf8" },
+  );
+  if (res.status !== 0 || !res.stdout.trim()) {
+    throw new Error(`failed to derive public key for ${inboundTag}: ${res.stderr || res.stdout}`);
+  }
+  return res.stdout.trim();
+}
+
+function assertSni443SubscriptionParity(
+  pairId: number,
+  links: string[],
+  xrayJsonBody: string,
+): void {
+  const cfg = visionSingboxConfigPath(pairId);
+  const raw = JSON.parse(xrayJsonBody) as Record<string, unknown> | Record<string, unknown>[];
+  const client = Array.isArray(raw) ? raw[0] : raw;
+  const outbounds = (client.outbounds as Record<string, unknown>[] | undefined) ?? [];
+
+  const check = (
+    label: string,
+    link: string | undefined,
+    outboundTag: string,
+    inboundTag: string,
+    opts?: { expectFlow?: boolean },
+  ) => {
+    if (!link) throw new Error(`missing :443 share link for ${label}`);
+    const pk = loadSingboxInboundPublicKey(cfg, inboundTag);
+    const ibRes = spawnSync(
+      D,
+      ["exec", EXIT, "python3", "-c", "import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps(next(i for i in d['inbounds'] if i.get('tag')==sys.argv[2])))", cfg, inboundTag],
+      { encoding: "utf8" },
+    );
+    if (ibRes.status !== 0) {
+      throw new Error(`missing sing-box inbound ${inboundTag}: ${ibRes.stderr}`);
+    }
+    const inbound = JSON.parse(ibRes.stdout) as Record<string, unknown>;
+    const inboundParams = realityClientParamsFromSingboxInbound(inbound, pk, opts?.expectFlow ? { flow: "xtls-rprx-vision" } : undefined);
+    const servedLink = realityClientParamsFromVlessLink(link);
+    assertRealityParamsMatch(`${label} share link`, servedLink, { ...inboundParams, port: 443 }, opts);
+    const ob = outbounds.find((o) => o.tag === outboundTag);
+    if (!ob) throw new Error(`missing xray outbound ${outboundTag} in entry :8443/json`);
+    const servedOb = realityClientParamsFromXrayOutbound(ob);
+    assertRealityParamsMatch(`${label} xray json`, servedOb, { ...inboundParams, port: 443 }, opts);
+  };
+
+  const vision443 = links.find((l) => isVisionRealityLink(l) && parseVlessUri(l).port === 443);
+  const tcp443 = links.find((l) => isTcpRealityLink(l) && parseVlessUri(l).port === 443);
+  check("vision-443", vision443, "vision-443", "vless-vision-sni443-in", { expectFlow: true });
+  check("tcp-reality-443", tcp443, "tcp-reality-443", "tcp-reality-sni443-in");
+  console.log("sni443-real-binary-handshake: subscription parity OK (share links + xray/json vs live inbounds)");
+}
+
+async function curlMarkerOnce(socksPort: number, dockerCurl: boolean, markerUrl: string): Promise<string> {
   const args = [
     "-sS",
     "--http1.0",
@@ -190,7 +250,7 @@ async function curlMarkerViaSocks(socksPort: number, dockerCurl: boolean): Promi
   let lastErr = "";
   for (const url of MARKER_URLS) {
     try {
-      return curlMarkerOnce(socksPort, dockerCurl, url);
+      return await curlMarkerOnce(socksPort, dockerCurl, url);
     } catch (e) {
       lastErr = e instanceof Error ? e.message : String(e);
     }
@@ -266,19 +326,17 @@ async function xrayHandshake(link: string, opts: { expectFail?: boolean; logTag:
 }
 
 function writeXrayClientFromSubOnExit(input: {
-  pairId: number;
-  token: string;
   outboundTag: string;
   socksPort: number;
   remoteCfg: string;
+  xrayJsonBody: string;
   realitySniOverride?: string;
 }): void {
-  const { body: subBody, source } = resolveXraySubscriptionJson(input.pairId, input.token);
-  console.log(`sni443-real-binary-handshake: xray subscription for ${input.outboundTag} from ${source}`);
+  console.log(`sni443-real-binary-handshake: xray subscription for ${input.outboundTag} from entry :8443`);
   const writeSub = spawnSync(
     D,
     ["exec", "-i", EXIT, "bash", "-lc", "cat > /tmp/sni443-handshake-sub.json"],
-    { input: subBody, encoding: "utf8" },
+    { input: input.xrayJsonBody, encoding: "utf8" },
   );
   if (writeSub.status !== 0) {
     throw new Error(writeSub.stderr || "failed to stage xray subscription json on exit");
@@ -298,6 +356,12 @@ out = [o for o in client.get("outbounds", []) if o.get("tag") == tag]
 if not out:
     raise SystemExit(f"missing outbound {tag!r}")
 ${sniOverridePy}
+vnext = (out[0].get("settings") or {}).get("vnext") or []
+if vnext:
+    vnext[0]["address"] = ${JSON.stringify(DOCKER_ENTRY_HOST)}
+rs = (out[0].get("streamSettings") or {}).get("realitySettings") or {}
+if not rs.get("publicKey"):
+    raise SystemExit(f"subscription outbound {tag!r} missing reality publicKey (refuse server-side patch)")
 client = {
     "log": {"loglevel": "info"},
     "inbounds": [{"tag": "socks-in", "port": ${input.socksPort}, "listen": "127.0.0.1", "protocol": "socks"}],
@@ -318,11 +382,6 @@ json.dump(client, open(${JSON.stringify(input.remoteCfg)}, "w"))
   const shell = `
 set -euo pipefail
 python3 '${remoteBuildPy}'
-if ! python3 -c 'import json,sys;c=json.load(open(sys.argv[1]));o=next(x for x in c["outbounds"] if x.get("tag")==sys.argv[2]);rs=(o.get("streamSettings") or {}).get("realitySettings") or {};sys.exit(0 if rs.get("publicKey") else 1)' '${input.remoteCfg}' '${input.outboundTag}' 2>/dev/null; then
-  cp '${input.remoteCfg}' '${input.remoteCfg}.raw'
-  python3 /docker/xray-patch-reality-outbound.py '${input.remoteCfg}.raw' /usr/local/etc/xray/e2e-config.json '${input.outboundTag}'
-  mv '${input.remoteCfg}.raw' '${input.remoteCfg}'
-fi
 xray run -c '${input.remoteCfg}' -test
 `;
   const res = spawnSync(D, ["exec", EXIT, "bash", "-lc", shell], { encoding: "utf8" });
@@ -334,8 +393,7 @@ xray run -c '${input.remoteCfg}' -test
 }
 
 async function xrayHandshakeFromSubOutbound(
-  pairId: number,
-  token: string,
+  xrayJsonBody: string,
   outboundTag: string,
   opts: { expectFail?: boolean; logTag: string; realitySniOverride?: string },
 ): Promise<void> {
@@ -343,68 +401,13 @@ async function xrayHandshakeFromSubOutbound(
   const socksPort = await reserveLocalPort();
   const remoteCfg = `/tmp/sni443-handshake-sub-${socksPort}.json`;
   writeXrayClientFromSubOnExit({
-    pairId,
-    token,
     outboundTag,
     socksPort,
     remoteCfg,
+    xrayJsonBody,
     realitySniOverride: opts.realitySniOverride,
   });
   await probeMarkerThroughSocks(socksPort, opts, remoteCfg);
-}
-
-function visionSingboxConfigPath(pairId: number): string {
-  return `/opt/vpn-manager/sidecars/${pairNamespace(pairId)}/vless-vision/config.json`;
-}
-
-function syncVisionLinkFromExitSingbox(link: string, pairId: number, inboundTag: string): string {
-  const cfg = visionSingboxConfigPath(pairId);
-  const py = `
-import json, re, subprocess, sys, urllib.parse
-cfg, link, tag = sys.argv[1], sys.argv[2], sys.argv[3]
-doc = json.load(open(cfg))
-ib = next((i for i in doc.get("inbounds", []) if i.get("tag") == tag), None)
-if not ib:
-  print(link)
-  sys.exit(0)
-tls = ib.get("tls") or {}
-reality = tls.get("reality") or {}
-sni = tls.get("server_name") or ""
-short_ids = reality.get("short_id") or []
-sid = short_ids[0] if short_ids else ""
-pbk = ""
-priv = reality.get("private_key") or ""
-if priv:
-  try:
-    out = subprocess.check_output(["xray", "x25519", "-i", priv], text=True, stderr=subprocess.STDOUT)
-    m = re.search(r"Public key:\\s*(\\S+)", out)
-    if m:
-      pbk = m.group(1)
-  except Exception:
-    pass
-base, _, frag = link.partition("#")
-auth, _, qs = base.partition("?")
-params = urllib.parse.parse_qs(qs, keep_blank_values=True)
-if sni:
-  params["sni"] = [sni]
-if sid:
-  params["sid"] = [sid]
-if pbk:
-  params["pbk"] = [pbk]
-users = ib.get("users") or []
-if users and users[0].get("flow"):
-  params["flow"] = [users[0]["flow"]]
-flat = urllib.parse.urlencode({k: v[0] for k, v in params.items()})
-out = f"{auth}?{flat}" + (f"#{frag}" if frag else "")
-print(out)
-`;
-  const res = spawnSync(D, ["exec", EXIT, "python3", "-c", py, cfg, link, inboundTag], {
-    encoding: "utf8",
-  });
-  if (res.status !== 0 || !res.stdout.trim().startsWith("vless://")) {
-    return link;
-  }
-  return res.stdout.trim();
 }
 
 async function sni443AlternateListenPort(pairId: number, inboundTag: string): Promise<number> {
@@ -419,8 +422,8 @@ for ib in doc.get("inbounds", []):
     break
 `;
   const res = spawnSync(D, ["exec", EXIT, "python3", "-c", portsPy, cfg, inboundTag], {
-    encoding: "utf8" },
-  );
+    encoding: "utf8",
+  });
   return Number.parseInt(res.stdout.trim(), 10);
 }
 
@@ -452,7 +455,7 @@ async function waitForSni443RatholeAndInbound(pairId: number): Promise<void> {
   for (let i = 0; i < 90; i++) {
     const entry = spawnSync(
       D,
-      ["exec", "relay-e2e-entry-1", "bash", "-lc", `ss -tln 2>/dev/null | grep -E '${portPat}' || true`],
+      ["exec", ENTRY, "bash", "-lc", `ss -tln 2>/dev/null | grep -E '${portPat}' || true`],
       { encoding: "utf8" },
     );
     const ex = spawnSync(
@@ -464,7 +467,7 @@ async function waitForSni443RatholeAndInbound(pairId: number): Promise<void> {
       D,
       [
         "exec",
-        "relay-e2e-entry-1",
+        ENTRY,
         "bash",
         "-lc",
         `grep -E 'vision_sni443.*Listening at 127.0.0.1:${listenPort}' /tmp/rathole-entry.log 2>/dev/null | tail -1 || true`,
@@ -482,21 +485,17 @@ async function waitForSni443RatholeAndInbound(pairId: number): Promise<void> {
 }
 
 function stabilizeDockerRelayStack(): void {
-  // Exit rathole client must run before entry local service binds appear for sni443 alternates.
-  for (const container of ["relay-e2e-exit-1", "relay-e2e-entry-1"]) {
-    const role = container.includes("entry") ? "entry" : "exit";
-    const r = spawnSync(D, ["exec", container, "bash", "/docker/e2e-relay-activate.sh", role], {
-      encoding: "utf8",
-    });
-    if (r.status !== 0) {
-      throw new Error(`e2e-relay-activate ${role} failed: ${r.stderr || r.stdout}`);
-    }
+  const exitActivate = spawnSync(D, ["exec", EXIT, "bash", "/docker/e2e-relay-activate.sh", "exit"], {
+    encoding: "utf8",
+  });
+  if (exitActivate.status !== 0) {
+    throw new Error(`e2e-relay-activate exit failed: ${exitActivate.stderr || exitActivate.stdout}`);
   }
   const visionSidecar = spawnSync(
     D,
     [
       "exec",
-      "relay-e2e-exit-1",
+      EXIT,
       "bash",
       "-lc",
       `for u in /etc/systemd/system/test-vless-vision-p*.service; do
@@ -510,9 +509,25 @@ done
   if (visionSidecar.status !== 0) {
     throw new Error(`vision sidecar restart failed: ${visionSidecar.stderr || visionSidecar.stdout}`);
   }
-  spawnSync(D, ["exec", "relay-e2e-entry-1", "bash", "-lc", "nginx -t && nginx -s reload 2>/dev/null || nginx"], {
-    encoding: "utf8",
-  });
+  const entryEnsure = spawnSync(
+    D,
+    [
+      "exec",
+      ENTRY,
+      "bash",
+      "-lc",
+      `set -euo pipefail
+pgrep -x rathole >/dev/null || rathole -s /etc/vpn-relay/rathole-server.toml >>/tmp/rathole-entry.log 2>&1 &
+pgrep -f 'vpn-subs/server.py' >/dev/null || python3 /usr/local/lib/vpn-subs/server.py >>/tmp/subs-http.log 2>&1 &
+nginx -t
+nginx -s reload 2>/dev/null || nginx
+`,
+    ],
+    { encoding: "utf8" },
+  );
+  if (entryEnsure.status !== 0) {
+    throw new Error(`entry subscription frontend ensure failed: ${entryEnsure.stderr || entryEnsure.stdout}`);
+  }
 }
 
 async function main() {
@@ -525,6 +540,8 @@ async function main() {
   }
   console.log("sni443-real-binary-handshake: stabilizing entry/exit docker stacks");
   stabilizeDockerRelayStack();
+  const state = JSON.parse(readFileSync(STATE_PATH, "utf8")) as { pairId: number; token: string };
+  await waitForEntrySubscriptionEndpoint(state.token);
   const markerProbe = spawnSync(D, ["exec", EXIT, "curl", "-fsS", "--max-time", "5", MARKER_URL], {
     encoding: "utf8",
   });
@@ -535,55 +552,41 @@ async function main() {
   }
   const stream443 = spawnSync(
     D,
-    ["exec", "relay-e2e-entry-1", "bash", "-lc", "ss -tlnp | grep -E ':443\\s' || true"],
+    ["exec", ENTRY, "bash", "-lc", "ss -tlnp | grep -E ':443\\s' || true"],
     { encoding: "utf8" },
   );
   if (!stream443.stdout.includes("443")) {
     throw new Error(`entry is not listening on TCP :443 for sni443 stream front: ${stream443.stdout}`);
   }
-  await Bun.sleep(2_000);
-  const state = JSON.parse(readFileSync(STATE_PATH, "utf8")) as { pairId: number; token: string };
   await waitForSni443RatholeAndInbound(state.pairId);
-  let links: string[] | null = null;
-  let linksSource = "";
-  for (let i = 0; i < 8; i++) {
-    const resolved = resolveVlessSubscriptionLinks(state.pairId, state.token);
-    if (resolved) {
-      links = resolved.links;
-      linksSource = resolved.source;
-      break;
-    }
-    await Bun.sleep(2_000);
-  }
-  if (!links?.length) {
-    throw new Error("subscription fetch failed (entry :8443, api-harness, and e2e-api.db)");
-  }
-  console.log(`sni443-real-binary-handshake: loaded vless links from ${linksSource}`);
+  const { links, xrayJson } = requireSubscriptionFromEntry(state.token);
+  console.log("sni443-real-binary-handshake: loaded subscription from entry :8443");
+  assertSni443SubscriptionParity(state.pairId, links, xrayJson);
+
   const vision443 = links.find((l) => isVisionRealityLink(l) && parseVlessUri(l).port === 443);
   const tcp443 = links.find((l) => isTcpRealityLink(l) && parseVlessUri(l).port === 443);
   const tcpHigh = links.find((l) => isTcpRealityLink(l) && parseVlessUri(l).port !== 443);
 
   type HandshakeCase =
     | { tag: string; kind: "sub"; outboundTag: string }
-    | { tag: string; kind: "vless"; link: string; singboxInbound: string };
+    | { tag: string; kind: "vless"; link: string };
 
   const cases: HandshakeCase[] = [
-    { tag: "vision-443", kind: "vless", link: vision443 ?? "", singboxInbound: "vless-vision-sni443-in" },
-    { tag: "tcp-reality-443", kind: "vless", link: tcp443 ?? "", singboxInbound: "tcp-reality-sni443-in" },
+    { tag: "vision-443", kind: "vless", link: vision443 ?? "" },
+    { tag: "tcp-reality-443", kind: "vless", link: tcp443 ?? "" },
     { tag: "vision-high-port", kind: "sub", outboundTag: "vision" },
-    { tag: "tcp-reality-high-port", kind: "vless", link: tcpHigh ?? "", singboxInbound: "tcp-reality-in" },
+    { tag: "tcp-reality-high-port", kind: "vless", link: tcpHigh ?? "" },
   ];
   for (const c of cases) {
     if (c.kind === "sub") {
-      await xrayHandshakeFromSubOutbound(state.pairId, state.token, c.outboundTag, { logTag: c.tag });
+      await xrayHandshakeFromSubOutbound(xrayJson, c.outboundTag, { logTag: c.tag });
       continue;
     }
     if (!c.link) throw new Error(`missing subscription link for ${c.tag}`);
-    const link = syncVisionLinkFromExitSingbox(c.link, state.pairId, c.singboxInbound);
-    await xrayHandshake(link, { logTag: c.tag });
+    await xrayHandshake(rewriteVlessEntryHost(c.link), { logTag: c.tag });
   }
 
-  await xrayHandshakeFromSubOutbound(state.pairId, state.token, "vision-443", {
+  await xrayHandshakeFromSubOutbound(xrayJson, "vision-443", {
     expectFail: true,
     logTag: "swapped-sni-vision-443",
     realitySniOverride: "wrong-sni443-swapped.example.test",
