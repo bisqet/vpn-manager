@@ -177,8 +177,13 @@ console.log("early-terminate-check: entry hy2 protocol proof ok");
 const tuicCfg = findEntrySidecar("tuic/config.json");
 if (tuicCfg) {
   const tuicPort = parseTuicListenPort(tuicCfg);
+  // The proof client runs on the exit, but the entry TUIC config lives on the entry.
+  const tuicCfgOnExit = "/tmp/entry-tuic-config.json";
   sh(
-    `${docker} exec ${exitC} env TUIC_TOKEN='${harnessToken}' TUIC_ENTRY=172.30.0.10 TUIC_PORT='${tuicPort}' TUIC_SERVER_CONFIG='${tuicCfg}' bash /docker/tuic-proof-client.sh`,
+    `${docker} exec ${entry} cat ${tuicCfg} | ${docker} exec -i ${exitC} tee ${tuicCfgOnExit} >/dev/null`,
+  );
+  sh(
+    `${docker} exec ${exitC} env TUIC_TOKEN='${harnessToken}' TUIC_ENTRY=172.30.0.10 TUIC_PORT='${tuicPort}' TUIC_SERVER_CONFIG='${tuicCfgOnExit}' bash /docker/tuic-proof-client.sh`,
   );
   console.log(`early-terminate-check: entry tuic protocol proof ok (port ${tuicPort})`);
 }
