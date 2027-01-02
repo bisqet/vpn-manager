@@ -30,6 +30,14 @@ describe("docker e2e exit activate", () => {
     expect(beforeStart).toContain(":51468");
     expect(activateScript).toContain("51468 still held before e2e xray start");
   });
+
+  test("e2e xray start retries when yahoo bind fails", () => {
+    const start = activateScript.indexOf("start_bg xray xray run -c /usr/local/etc/xray/e2e-config.json");
+    expect(start).toBeGreaterThan(0);
+    const aroundStart = activateScript.slice(Math.max(0, start - 800), start + 900);
+    expect(aroundStart).toContain("retrying e2e xray start");
+    expect(aroundStart).toContain("51468");
+  });
 });
 
 describe("docker e2e fail-closed backbone drop", () => {

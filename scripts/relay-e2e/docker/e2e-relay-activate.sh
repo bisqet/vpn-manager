@@ -401,24 +401,47 @@ if [ "$ROLE" = "exit" ]; then
         sleep 0.25
       done
     fi
-    if ! wait_tcp_port_free 51468; then
-      if [ "$tiered_exit" = "1" ]; then
-        pkill -f "xray run -c /usr/local/etc/xray/e2e-config.json" 2>/dev/null || true
-      else
-        pkill -x xray 2>/dev/null || true
-      fi
+    e2e_xray_up=0
+    for attempt in 1 2 3 4 5; do
       if ! wait_tcp_port_free 51468; then
-        echo "51468 still held before e2e xray start" >&2
-        ss -tlnp 2>/dev/null | grep -E ':51468\s' >&2 || true
-        exit 1
+        if [ "$tiered_exit" = "1" ]; then
+          pkill -f "xray run -c /usr/local/etc/xray/e2e-config.json" 2>/dev/null || true
+        else
+          pkill -x xray 2>/dev/null || true
+        fi
+        holder="$(ss -tlnpH 2>/dev/null | awk '/:51468[[:space:]]/ { print; exit }')"
+        holder_pid="$(printf '%s\n' "$holder" | sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p')"
+        if [ -n "$holder_pid" ] && tr '\0' ' ' <"/proc/${holder_pid}/cmdline" 2>/dev/null | grep -q '[x]ray'; then
+          kill "$holder_pid" 2>/dev/null || true
+          sleep 0.3
+          kill -9 "$holder_pid" 2>/dev/null || true
+        fi
+        if ! wait_tcp_port_free 51468; then
+          echo "51468 still held before e2e xray start" >&2
+          ss -tlnp 2>/dev/null | grep -E ':51468\s' >&2 || true
+          if [ "$attempt" -eq 5 ]; then exit 1; fi
+          echo "retrying e2e xray start (attempt ${attempt})" >&2
+          continue
+        fi
       fi
-    fi
-    start_bg xray xray run -c /usr/local/etc/xray/e2e-config.json
-    for _ in $(seq 1 45); do
-      pgrep -f "xray run -c /usr/local/etc/xray/e2e-config.json" >/dev/null && ss -tlnp 2>/dev/null | grep -qE ':42801\s' && break
-      sleep 1
+      start_bg xray xray run -c /usr/local/etc/xray/e2e-config.json
+      for _ in $(seq 1 20); do
+        if pgrep -f "xray run -c /usr/local/etc/xray/e2e-config.json" >/dev/null && ss -tlnp 2>/dev/null | grep -qE ':42801\s'; then
+          e2e_xray_up=1
+          break
+        fi
+        if ! pgrep -f "xray run -c /usr/local/etc/xray/e2e-config.json" >/dev/null; then
+          break
+        fi
+        sleep 0.5
+      done
+      if [ "$e2e_xray_up" = "1" ]; then
+        break
+      fi
+      echo "retrying e2e xray start (attempt ${attempt})" >&2
+      ss -tlnp 2>/dev/null | grep -E ':51468\s' >&2 || true
     done
-    if ! pgrep -f "xray run -c /usr/local/etc/xray/e2e-config.json" >/dev/null; then
+    if [ "$e2e_xray_up" != "1" ]; then
       echo "xray failed to stay running after activate; recent log:" >&2
       ss -tlnp 2>/dev/null | grep -E ':51468\s' >&2 || true
       journalctl -u xray --no-pager -n 20 2>/dev/null || true
