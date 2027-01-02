@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { loadEnv } from "../../apps/server/src/env";
 import { pairNamespace } from "../../apps/server/src/relay/isolation";
 import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
-import { HY2_PORT, clientEntryPort } from "../../apps/server/src/relay/relayProfilePorts";
+import { buildRelayRenderContext } from "../../apps/server/src/relay/relayRenderContext";
+import { hy2EntryRatholePort } from "../../apps/server/src/relay/relayProfilePorts";
 import { relayPairConfigSchema } from "../../apps/server/src/relay/types";
 import type { RelaySubscriberMutation } from "../../apps/server/src/relay/relaySubscriberDesired";
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
@@ -47,19 +48,35 @@ async function dockerExec(script: string) {
   return dockerExecOn(EXIT, script);
 }
 
-function loadPairConfig(pairId: number) {
+function loadPairRow(pairId: number) {
   const env = loadEnv();
   const db = openE2eDatabase(join(ROOT, "scripts/relay-e2e/.tmp/e2e-api.db"), env.masterKey);
   const row = db
-    .query<{ config_json: string }, [number]>("SELECT config_json FROM relay_pairs WHERE id = ?")
+    .query<
+      { config_json: string; entry_profile_id: number; exit_profile_id: number },
+      [number]
+    >("SELECT config_json, entry_profile_id, exit_profile_id FROM relay_pairs WHERE id = ?")
     .get(pairId);
   db.close();
   if (!row) throw new Error(`pair ${pairId} not found`);
-  return relayPairConfigSchema.parse(JSON.parse(row.config_json));
+  return {
+    config: relayPairConfigSchema.parse(JSON.parse(row.config_json)),
+    entryProfileId: row.entry_profile_id,
+    exitProfileId: row.exit_profile_id,
+  };
 }
 
-async function entryHy2RatholePort(pairId: number): Promise<number> {
-  return clientEntryPort(loadPairConfig(pairId), "hy2", HY2_PORT);
+async function entryHy2RatholeUdpPort(pairId: number): Promise<number> {
+  const { config, entryProfileId, exitProfileId } = loadPairRow(pairId);
+  const renderCtx = config.allocatedPorts
+    ? buildRelayRenderContext({
+        pairId,
+        entryProfileId,
+        exitProfileId,
+        config,
+      })
+    : null;
+  return hy2EntryRatholePort(config, renderCtx);
 }
 
 async function hy2ConfigPathForPair(pairId: number): Promise<string> {
@@ -89,7 +106,7 @@ async function hy2ListenPort(pairId: number): Promise<number> {
 async function waitForLegacyHy2Ready(pairId: number, opts?: { restartHy2?: boolean }): Promise<void> {
   const unit = await hy2SystemdUnit(pairId);
   const listenPort = await hy2ListenPort(pairId);
-  const entryPort = await entryHy2RatholePort(pairId);
+  const entryPort = await entryHy2RatholeUdpPort(pairId);
   if (opts?.restartHy2 !== false) {
     await dockerExec(`/docker/e2e-restart-sidecar-unit.sh '${unit}'`);
   }
@@ -164,7 +181,7 @@ async function applySubscriberMutation(pairId: number, mutation: RelaySubscriber
   if (proc.code !== 0 || !proc.stdout.includes(cfg)) {
     throw new Error(`no running hysteria for ${cfg} after subscriber apply`);
   }
-  const entryPort = await entryHy2RatholePort(pairId);
+  const entryPort = await entryHy2RatholeUdpPort(pairId);
   for (let i = 0; i < 45; i++) {
     const port = await dockerExecOn(ENTRY, `ss -ulnp | grep -qE ':${entryPort}([[:space:]]|$)'`);
     if (port.code === 0) break;
@@ -173,7 +190,7 @@ async function applySubscriberMutation(pairId: number, mutation: RelaySubscriber
 }
 
 async function hy2ProofViaEntry(pairId: number, token: string, obfs: string): Promise<boolean> {
-  const entryPort = await entryHy2RatholePort(pairId);
+  const entryPort = await entryHy2RatholeUdpPort(pairId);
   const server = `172.30.0.10:${entryPort}`;
   for (let attempt = 0; attempt < 60; attempt++) {
     if (await hy2ProofOnce(token, obfs, server)) return true;
@@ -215,7 +232,7 @@ async function main() {
   if (exitBoot.code !== 0) {
     throw new Error(`exit relay activate before lifecycle failed: ${exitBoot.stderr || exitBoot.stdout}`);
   }
-  const entryHy2Port = await entryHy2RatholePort(state.pairId);
+  const entryHy2Port = await entryHy2RatholeUdpPort(state.pairId);
   for (let i = 0; i < 60; i++) {
     const port = await dockerExecOn(ENTRY, `ss -ulnp | grep -qE ':${entryHy2Port}([[:space:]]|$)'`);
     if (port.code === 0) break;
@@ -230,7 +247,7 @@ async function main() {
   const obfs = await hy2Obfs(state.pairId);
   if (!obfs) throw new Error("missing hy2 obfs on exit");
 
-  const entryPort = await entryHy2RatholePort(state.pairId);
+  const entryPort = await entryHy2RatholeUdpPort(state.pairId);
   const originalOk = await hy2ProofViaEntry(state.pairId, state.token, obfs);
   if (!originalOk) {
     const diag = await dockerExec(
