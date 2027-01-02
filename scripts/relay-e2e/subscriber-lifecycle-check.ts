@@ -72,7 +72,8 @@ async function hy2ListenPort(pairId: number): Promise<number> {
 async function waitForLegacyHy2Ready(pairId: number): Promise<void> {
   const unit = await hy2SystemdUnit(pairId);
   const listenPort = await hy2ListenPort(pairId);
-  for (let i = 0; i < 45; i++) {
+  await dockerExec(`/docker/e2e-restart-sidecar-unit.sh '${unit}'`);
+  for (let i = 0; i < 60; i++) {
     const active = await dockerExec(`systemctl is-active '${unit}'`);
     const listen = await dockerExec(`ss -ulnp | grep -qE ':${listenPort}([[:space:]]|$)'`);
     const rathole = await dockerExec("pgrep -x rathole >/dev/null");

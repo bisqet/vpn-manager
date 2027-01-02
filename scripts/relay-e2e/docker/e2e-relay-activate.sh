@@ -289,9 +289,11 @@ if [ "$ROLE" = "exit" ]; then
     if ! grep -q '^tls:' "${hy2_cfg}"; then
       printf '\ntls:\n  cert: %s/tls.crt\n  key: %s/tls.key\n' "${hy2_dir}" "${hy2_dir}" >> "${hy2_cfg}"
     fi
-    if ! pgrep -f "$hy2_cfg" >/dev/null 2>&1; then
+    listen_port="$(awk '/^listen:/{ sub(/^listen:[[:space:]]*:?/, ""); print; exit }' "$hy2_cfg" 2>/dev/null)"
+    listen_port="${listen_port:-443}"
+    if ! ss -ulnp 2>/dev/null | grep -qE ":${listen_port}([[:space:]]|$)"; then
       hysteria server -c "${hy2_cfg}" >>/tmp/hy2.log 2>&1 &
-      echo "started isolated hy2 ${hy2_cfg} pid=$!"
+      echo "started isolated hy2 ${hy2_cfg} pid=$! (listen ${listen_port})"
       record_unit_active_ts "test-hy2-${pair_ns}.service"
     fi
   done
