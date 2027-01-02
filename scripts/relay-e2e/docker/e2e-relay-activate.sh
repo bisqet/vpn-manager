@@ -315,6 +315,25 @@ if [ "$ROLE" = entry ]; then
       fi
     fi
   done < <(find /opt/vpn-manager/sidecars -path '*/entry/tuic/config.json' 2>/dev/null || true)
+  pkill -f 'sing-box run -c /opt/vpn-manager/sidecars/.*/entry/vless-vision/config.json' 2>/dev/null || true
+  while IFS= read -r visioncfg; do
+    [ -n "$visioncfg" ] || continue
+    [ -f "$visioncfg" ] || continue
+    vision_port="$(python3 -c 'import json,sys; cfg=json.load(open(sys.argv[1])); print(next((i.get("listen_port") for i in cfg.get("inbounds") or [] if i.get("type")=="vless"), ""))' "$visioncfg")"
+    sing-box run -c "$visioncfg" >>"/tmp/entry-vision-$(basename "$(dirname "$(dirname "$visioncfg")")").log" 2>&1 &
+    echo "started entry vision pid=$! config=${visioncfg}"
+    if [ -n "$vision_port" ]; then
+      for _ in $(seq 1 30); do
+        ss -ltnpH 2>/dev/null | grep -qE ":${vision_port}\\b" && break
+        sleep 1
+      done
+      if ! ss -ltnpH 2>/dev/null | grep -qE ":${vision_port}\\b"; then
+        echo "entry vision did not bind TCP :${vision_port}" >&2
+        tail -20 "/tmp/entry-vision-$(basename "$(dirname "$(dirname "$visioncfg")")").log" >&2 || true
+        exit 1
+      fi
+    fi
+  done < <(find /opt/vpn-manager/sidecars -path '*/entry/vless-vision/config.json' 2>/dev/null || true)
   for cfg in /etc/vpn-relay/bb-*-entry/backbone.json; do
     [ -f "$cfg" ] || continue
     dir=$(dirname "$cfg")
@@ -326,6 +345,22 @@ if [ "$ROLE" = entry ]; then
     fi
     echo "started entry backbone xray pid=$! config=${cfg}"
   done
+  while IFS= read -r xraycfg; do
+    [ -n "$xraycfg" ] || continue
+    [ -f "$xraycfg" ] || continue
+    kill_ "xray run -c ${xraycfg}"
+    "$XRAY_BIN" run -c "$xraycfg" >>"/tmp/entry-xray-$(basename "$(dirname "$(dirname "$xraycfg")")").log" 2>&1 &
+    echo "started entry xray pid=$! config=${xraycfg}"
+    for _ in $(seq 1 20); do
+      pgrep -f "xray run -c ${xraycfg}" >/dev/null && break
+      sleep 0.25
+    done
+    if ! pgrep -f "xray run -c ${xraycfg}" >/dev/null; then
+      echo "entry xray failed to stay running for ${xraycfg}" >&2
+      tail -20 "/tmp/entry-xray-$(basename "$(dirname "$(dirname "$xraycfg")")").log" >&2 || true
+      exit 1
+    fi
+  done < <(find /opt/vpn-manager/sidecars -path '*/entry/xray/config.json' 2>/dev/null || true)
   record_unit_active_ts vpn-relay.service
   exit 0
 fi

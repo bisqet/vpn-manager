@@ -59,6 +59,14 @@ is_active_unit() {
       local pair_ns="${unit#entry-hy2-b-}"; pair_ns="${pair_ns%.service}"
       pgrep -f "/opt/vpn-manager/sidecars/${pair_ns}/entry/hy2-b/config.yaml" >/dev/null
       ;;
+    entry-vless-vision-p*.service)
+      local pair_ns="${unit#entry-vless-vision-}"; pair_ns="${pair_ns%.service}"
+      pgrep -f "sing-box run -c /opt/vpn-manager/sidecars/${pair_ns}/entry/vless-vision/config.json" >/dev/null
+      ;;
+    entry-xray-p*.service)
+      local pair_ns="${unit#entry-xray-}"; pair_ns="${pair_ns%.service}"
+      pgrep -f "/opt/vpn-manager/sidecars/${pair_ns}/entry/xray/config.json" >/dev/null
+      ;;
     vpn-relay-p*-entry.service)
       pgrep -x rathole >/dev/null && ss -tlnp 2>/dev/null | grep -qE ':24680[[:space:]]'
       ;;

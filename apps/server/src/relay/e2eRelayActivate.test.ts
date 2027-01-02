@@ -88,6 +88,17 @@ describe("docker e2e entry activate", () => {
     expect(entryRole).toContain("started entry tuic");
   });
 
+  test("entry activate starts entry vision and xray terminators", () => {
+    const entryRole = activateScript.slice(
+      activateScript.indexOf('if [ "$ROLE" = entry ]; then'),
+      activateScript.indexOf('if [ "$ROLE" = "exit" ]; then'),
+    );
+    expect(entryRole).toContain("entry/vless-vision/config.json");
+    expect(entryRole).toContain("started entry vision");
+    expect(entryRole).toContain("entry/xray/config.json");
+    expect(entryRole).toContain("started entry xray");
+  });
+
   test("entry activate keeps tiered backbone dirs for exit_only revert", () => {
     const entryRole = activateScript.slice(
       activateScript.indexOf('if [ "$ROLE" = entry ]; then'),
@@ -183,6 +194,37 @@ describe("docker e2e systemctl stop", () => {
     } finally {
       dummy.kill();
       Bun.spawnSync(["pkill", "-f", cfg]);
+    }
+  });
+
+  test("is-active sees entry vision and xray terminator processes", async () => {
+    const cases = [
+      {
+        unit: "entry-vless-vision-p1.service",
+        marker: "sing-box run -c /opt/vpn-manager/sidecars/p1/entry/vless-vision/config.json",
+      },
+      {
+        unit: "entry-xray-p1.service",
+        marker: "xray run -c /opt/vpn-manager/sidecars/p1/entry/xray/config.json",
+      },
+    ];
+    for (const row of cases) {
+      const dummy = Bun.spawn(["bash", "-lc", `exec -a ${JSON.stringify(row.marker)} sleep 30`], {
+        stdout: "ignore",
+        stderr: "ignore",
+      });
+      try {
+        for (let i = 0; i < 20; i++) {
+          if (Bun.spawnSync(["pgrep", "-f", row.marker]).exitCode === 0) break;
+          await Bun.sleep(50);
+        }
+        const active = Bun.spawnSync(["bash", shim, "is-active", row.unit]);
+        expect(active.stdout.toString().trim()).toBe("active");
+        expect(active.exitCode).toBe(0);
+      } finally {
+        dummy.kill();
+        Bun.spawnSync(["pkill", "-f", row.marker]);
+      }
     }
   });
 });
