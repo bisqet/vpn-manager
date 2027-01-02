@@ -28,6 +28,8 @@ tcp_port_held() {
 import socket, sys
 port = int(sys.argv[1])
 sock = socket.socket()
+# Match a server bind: TIME_WAIT must not look like a live listener.
+sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 try:
     sock.bind(("0.0.0.0", port))
 except OSError:
@@ -476,6 +478,7 @@ if [ "$ROLE" = "exit" ]; then
         free_tcp_port 51468
         if ! wait_tcp_port_free 51468; then
           echo "51468 still held before e2e xray start" >&2
+          ss -tanp 2>/dev/null | grep -E ":51468[[:space:]]" >&2 || true
           free_tcp_port 51468
           if [ "$attempt" -eq 5 ]; then exit 1; fi
           echo "retrying e2e xray start (attempt ${attempt})" >&2

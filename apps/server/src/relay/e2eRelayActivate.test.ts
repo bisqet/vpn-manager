@@ -50,6 +50,7 @@ describe("docker e2e exit activate", () => {
 
   test("yahoo port check probes bind and frees a leftover listener", () => {
     expect(activateScript).toContain('sock.bind(("0.0.0.0", port))');
+    expect(activateScript).toContain("SO_REUSEADDR");
     expect(activateScript).toContain("free_tcp_port 51468");
     const start = activateScript.indexOf("start_bg xray xray run -c /usr/local/etc/xray/e2e-config.json");
     const beforeStart = activateScript.slice(0, start);
