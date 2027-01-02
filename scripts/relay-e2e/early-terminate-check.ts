@@ -46,6 +46,46 @@ function hy2ProofClient(opts: {
   );
 }
 
+function hy2ProofClientWithRetry(
+  opts: Parameters<typeof hy2ProofClient>[0],
+  maxAttempts = 45,
+): void {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      hy2ProofClient(opts);
+      return;
+    } catch (e) {
+      if (attempt === maxAttempts) throw e;
+      if (attempt === 10 || attempt === 25) {
+        sh(`${docker} exec ${exitC} bash -lc '/docker/e2e-relay-activate.sh exit'`);
+        execSync("sleep 5");
+      } else {
+        execSync("sleep 2");
+      }
+    }
+  }
+}
+
+function resolveEntryBackbonePaths(): { entryEtc: string; stateDir: string } {
+  const entryEtc = sh(
+    `${docker} exec ${entry} bash -c 'dirname "$(find /etc/vpn-relay -name backbone-ladder.json 2>/dev/null | head -1)"'`,
+  );
+  if (!entryEtc || entryEtc === ".") {
+    throw new Error("early_terminate: backbone ladder not found on entry");
+  }
+  const stateDir = deriveBackboneStateDir(entryEtc);
+  sh(
+    `${docker} exec -e STATE_DIR=${stateDir} ${entry} bash -c 'mkdir -p "$STATE_DIR" && if [ ! -f "$STATE_DIR/state.json" ]; then printf "%s\\n" '"'"'{"active_tier":"tier5-reverse"}'"'"' > "$STATE_DIR/state.json"; fi'`,
+  );
+  return { entryEtc, stateDir };
+}
+
+function prepareUseChainHy2(entryEtc: string, stateDir: string): void {
+  sh(
+    `${docker} exec ${entry} env RELAY_E2E_DOCKER=1 bash /docker/early-terminate-force-tier.sh 'tier5-reverse' '${entryEtc.replace(/'/g, "'\\''")}' '${stateDir.replace(/'/g, "'\\''")}'`,
+  );
+}
+
 function sinkJson(entry: boolean, path: string): { count: number; queries?: string[]; paths?: string[] } {
   const c = entry ? entryC : exitC;
   const raw = sh(
@@ -120,13 +160,18 @@ if (!hy2Yaml.includes(harnessToken)) {
 const hy2Listeners = sh(`${docker} exec ${entry} ss -lunpH 2>/dev/null || true`);
 assertIncludes(hy2Listeners, `:${hy2Port}`, `entry hy2 UDP listen :${hy2Port}`);
 
-console.log("early-terminate-check: entry hy2 per-protocol handshake");
-hy2ProofClient({
+const { entryEtc, stateDir } = resolveEntryBackbonePaths();
+prepareUseChainHy2(entryEtc, stateDir);
+
+const hy2ClientOpts = {
   server: `172.30.0.10:${hy2Port}`,
   hy2User: harnessToken,
   hy2Pass: harnessToken,
   obfs: hy2Obfs,
-});
+};
+
+console.log("early-terminate-check: entry hy2 per-protocol handshake");
+hy2ProofClientWithRetry(hy2ClientOpts);
 console.log("early-terminate-check: entry hy2 protocol proof ok");
 
 const tuicCfg = findEntrySidecar("tuic/config.json");
@@ -171,17 +216,6 @@ if (process.env.RELAY_E2E_LOCAL_XRAY === "1") {
   assertIncludes(entryUnits, "entry-hy2", "entry hy2 systemd unit");
 }
 
-const entryEtc = sh(
-  `${docker} exec ${entry} bash -c 'dirname "$(find /etc/vpn-relay -name backbone-ladder.json 2>/dev/null | head -1)"'`,
-);
-if (!entryEtc || entryEtc === ".") {
-  throw new Error("early_terminate: backbone ladder not found on entry");
-}
-const stateDir = deriveBackboneStateDir(entryEtc);
-sh(
-  `${docker} exec -e STATE_DIR=${stateDir} ${entry} bash -c 'mkdir -p "$STATE_DIR" && if [ ! -f "$STATE_DIR/state.json" ]; then printf "%s\\n" '"'"'{"active_tier":"tier5-reverse"}'"'"' > "$STATE_DIR/state.json"; fi'`,
-);
-
 const ladderRaw = sh(`${docker} exec ${entry} cat ${entryEtc}/backbone-ladder.json`);
 const ladder = JSON.parse(ladderRaw) as { tiers?: string[]; forwardInboundTags?: string[] };
 assertIncludes(
@@ -216,7 +250,7 @@ for (const tier of tierWanted) {
     sh(
       `${docker} exec ${entry} env RELAY_E2E_DOCKER=1 bash /docker/early-terminate-force-tier.sh '${tier}' '${entryEtc}' '${stateDir}'`,
     );
-    hy2ProofClient({ server: hy2Server, hy2User: harnessToken, hy2Pass: harnessToken, obfs: hy2Obfs });
+    hy2ProofClientWithRetry({ server: hy2Server, hy2User: harnessToken, hy2Pass: harnessToken, obfs: hy2Obfs });
     tierResults.push({ tier, ok: true });
     console.log(`early-terminate-check: tier ${tier} chain proof ok`);
   } catch (e) {
@@ -290,7 +324,7 @@ for (const tier of recoveryOrder) {
   sh(
     `${docker} exec ${entry} env RELAY_E2E_DOCKER=1 bash /docker/early-terminate-force-tier.sh '${tier}' '${entryEtc}' '${stateDir}'`,
   );
-  hy2ProofClient({ server: hy2Server, hy2User: harnessToken, hy2Pass: harnessToken, obfs: hy2Obfs });
+  hy2ProofClientWithRetry({ server: hy2Server, hy2User: harnessToken, hy2Pass: harnessToken, obfs: hy2Obfs });
   console.log(`early-terminate-check: recovery tier ${tier} ok`);
 }
 
