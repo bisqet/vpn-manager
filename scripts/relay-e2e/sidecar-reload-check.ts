@@ -445,8 +445,6 @@ printf '\\n# e2e-vision-drift\\n' >> ${shellQuote(visionPath)}
       prefix: "exit",
     });
     const vKey = `exit:${visionUnit}`;
-    const hy2Key = `exit:${hy2Unit}`;
-    const tuicKey = `exit:${tuicUnit}`;
     if (visionAfter[vKey]!.ts === visionBefore[vKey]!.ts) {
       console.error(`sidecar-reload-check: ${opts.label} vision unit did not restart after vision drift`);
       process.exit(1);
