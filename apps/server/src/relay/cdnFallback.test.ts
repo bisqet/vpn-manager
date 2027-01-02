@@ -67,7 +67,19 @@ function nginxConfForSyntaxTest(
     .replaceAll("listen [::]:80;", "listen [::]:18080;")
     .replaceAll("listen 443 ssl http2;", "listen 18443 ssl http2;")
     .replaceAll("listen [::]:443 ssl http2;", "listen [::]:18443 ssl http2;");
-  return `pid ${pidPath};\nevents {}\nhttp {\n${substituted}\n}\n`;
+  const tmpBase = pidPath.replace(/\/[^/]+$/, "");
+  return `pid ${pidPath};
+error_log ${tmpBase}/error.log;
+events {}
+http {
+  client_body_temp_path ${tmpBase}/body;
+  proxy_temp_path ${tmpBase}/proxy;
+  fastcgi_temp_path ${tmpBase}/fastcgi;
+  uwsgi_temp_path ${tmpBase}/uwsgi;
+  scgi_temp_path ${tmpBase}/scgi;
+${substituted}
+}
+`;
 }
 
 const baseConfig = () =>
@@ -134,7 +146,9 @@ describe("cdn fallback render", () => {
     expect(enf).not.toContain("access_log $http_x_edge_token");
   });
 
-  test("merged routes use prefix locations for packet-up subpaths", async () => {
+  test(
+    "merged routes use prefix locations for packet-up subpaths",
+    async () => {
     const nginx = renderCdnNginxOriginForRoutes("cdn.example.com", "a".repeat(32), [
       { path: "/assets/v2/aa", upstream: "http://127.0.0.1:20443", originLockdown: "prep" },
       { path: "/assets/v2/bb", upstream: "http://127.0.0.1:20444", originLockdown: "enforced" },
@@ -154,6 +168,12 @@ describe("cdn fallback render", () => {
       const { cert, key } = await writeTempTlsCerts(certDir);
       const tmp = `/tmp/vpn-mgr-cdn-nginx-test-${stamp}.conf`;
       const pidPath = `/tmp/vpn-mgr-cdn-nginx-pid-${stamp}.pid`;
+      const tmpBase = pidPath.replace(/\/[^/]+$/, "");
+      await mkdir(`${tmpBase}/body`, { recursive: true });
+      await mkdir(`${tmpBase}/proxy`, { recursive: true });
+      await mkdir(`${tmpBase}/fastcgi`, { recursive: true });
+      await mkdir(`${tmpBase}/uwsgi`, { recursive: true });
+      await mkdir(`${tmpBase}/scgi`, { recursive: true });
       await Bun.write(tmp, nginxConfForSyntaxTest(nginx, "cdn.example.com", cert, key, pidPath));
       const proc = Bun.spawn(["nginx", "-t", "-c", tmp], { stdout: "pipe", stderr: "pipe" });
       const code = await proc.exited;
@@ -163,7 +183,9 @@ describe("cdn fallback render", () => {
       }
       expect(code).toBe(0);
     }
-  });
+  },
+    20_000,
+  );
 
   test("edge token redacted in diff preview", async () => {
     const secrets = await secretsWithCdn();

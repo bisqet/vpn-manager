@@ -39,10 +39,29 @@ import { RELAY_ETC_DIR } from "./defaults";
 import {
   buildEntrySubsSyncPostExitShell,
   exitActiveStackDriftPaths,
+  entryRestartUnitsForChangedPaths,
+  exitRestartUnitsForChangedPaths,
   filterChangedFiles,
   relayBackupPathsForSide,
+  renderBackboneFailoverGraceBumpShell,
+  unitRestartShouldBumpBackboneFailoverGrace,
 } from "./relayApplyPaths";
-import { buildRelayRenderContext, subsSyncScriptPath } from "./relayRenderContext";
+import { backboneStateDir } from "./relayRenderContext";
+import {
+  backboneUnitsForRuntimeReconciliation,
+  exitChangedTouchesManagedSidecar,
+  exitSidecarSystemdUnit,
+  filterRestartUnitsByRemoteRuntimeStamp,
+  managedExitSidecarSlots,
+  planExitSidecarUnitReloadsFromRemote,
+  readRemoteUnitRuntimeStamps,
+  renderEnsureUnitFilesOnHostShell,
+  renderRestoreUnitRuntimeStampShell,
+  unitRuntimeStampPath,
+  writeAdoptedUnitRuntimeStampsOnHost,
+  type UnitRuntimeStampDecision,
+} from "./relayUnitRuntimeApply";
+import { buildRelayRenderContext, sidecarReloadScriptPath, subsSyncScriptPath } from "./relayRenderContext";
 import { withRelayPairMutationLock } from "./relayPairMutationLock";
 import { isRelayPairStopped } from "./relayPairStopGuards";
 import { activeCdnFallback } from "./cdnFallback/schema";
@@ -56,6 +75,7 @@ import { cdnDeliveryDomainResolved } from "./cdnFallback/schema";
 import { relayPairConfigSchema } from "./types";
 import { assertRelayApplyHealthOrThrow } from "./healthProbe";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
+import { WATCHDOG_TIER5_GRACE_SEC } from "./xrayTieredBackbone/constants";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { compensatePanelMutations, type PanelMutationLedgerEntry } from "../xui/panelClientCompensate";
 import { withIsolatedAllocationForApply } from "./legacyConversion/conversionConfig";
@@ -71,7 +91,8 @@ import {
 import { resolvePairEffectiveBackboneMode } from "./resolvePairBackboneMode";
 import { backboneLayout } from "./relayBackboneLayout";
 import { resolveTier2TlsPlan } from "./xrayTieredBackbone/tier2Domain";
-import { sidecarReloadScriptPath } from "./relayRenderContext";
+import { loadChainRoutingForRelayPair } from "./chainRoutingCompile";
+import { applyPairExitSidecarReload } from "./relayPairExitSidecarApply";
 import { ensureRelayPairPortsOnApply } from "./relayPairPortsPreApply";
 import {
   ensureSni443ForPairApply,
@@ -111,6 +132,17 @@ function toSftpFiles(
       owner: remote?.owner,
     };
   });
+}
+
+/** When both sides need deploy/restart, exit runs before entry so exit backbone is live before entry tier5-reverse recycles. */
+export function pairApplyRelayHostPhaseOrder(
+  exitPhaseWork: boolean,
+  entryPhaseWork: boolean,
+): Array<"exit" | "entry"> {
+  const order: Array<"exit" | "entry"> = [];
+  if (exitPhaseWork) order.push("exit");
+  if (entryPhaseWork) order.push("entry");
+  return order;
 }
 
 async function runPhases(
@@ -178,7 +210,12 @@ export async function applyRelayPairCore(opts: {
   conversionSubscriptionSwitch?: boolean;
   conversionSwitchRenderConfig?: RelayPairConfig;
   sftpUpload?: SftpUploadFn;
-}): Promise<{ backupStamp: string | null; noop?: boolean; sni443Degraded?: string }> {
+}): Promise<{
+  backupStamp: string | null;
+  noop?: boolean;
+  sni443Degraded?: string;
+  unitRuntime?: UnitRuntimeStampDecision[];
+}> {
   const backboneTlsTracker: BackboneTlsApplyTracker = { persisted: false };
   try {
     return await applyRelayPairInner(opts, backboneTlsTracker);
@@ -208,7 +245,12 @@ export async function applyRelayPair(opts: {
   subscriberApply?: { mutation?: RelaySubscriberMutation };
   force?: boolean;
   sftpUpload?: SftpUploadFn;
-}): Promise<{ backupStamp: string | null; noop?: boolean; sni443Degraded?: string }> {
+}): Promise<{
+  backupStamp: string | null;
+  noop?: boolean;
+  sni443Degraded?: string;
+  unitRuntime?: UnitRuntimeStampDecision[];
+}> {
   return withRelayPairMutationLock(opts.relayPairId, () => applyRelayPairCore(opts));
 }
 
@@ -661,14 +703,20 @@ async function applyRelayPairInner(
   const exitDeletedPaths = new Set(cdnNginxRemoved);
 
   const exitActiveDrift = exitActiveStackDriftPaths(exitDesired, exitActual, backboneActive);
-  for (const p of exitActiveDrift) exitChangedSet.add(p);
-  if (renderCtx && isTieredIsolatedPair(configForRender)) {
+  // Docker e2e activates rathole-client.toml via e2e-relay-activate; drift here only
+  // pollutes exitChangedSet without an upload and blocks isolated-pair noop applies.
+  if (!dockerE2e) {
+    for (const p of exitActiveDrift) exitChangedSet.add(p);
+  }
+  let tier2NginxOrphanOnExit = false;
+  if (renderCtx && isTieredIsolatedPair(configForRender) && !dockerE2e) {
     const layout = backboneLayout(renderCtx);
     if (
       exitActual[layout.tier2NginxConfPath] !== undefined &&
       exitDesired[layout.tier2NginxConfPath] === undefined
     ) {
       exitChangedSet.add(layout.tier2NginxConfPath);
+      tier2NginxOrphanOnExit = true;
     }
   }
   if (opts.force) {
@@ -676,10 +724,138 @@ async function applyRelayPairInner(
       exitChangedSet.add(`${RELAY_ETC_DIR}/rathole-client.toml`);
     }
   }
+  if (renderCtx) {
+    const reloadScriptPath = sidecarReloadScriptPath(renderCtx);
+    delete exitChanged[reloadScriptPath];
+    exitChangedSet.delete(reloadScriptPath);
+  }
 
+  const exitStackOrchestrationDrift =
+    !dockerE2e && (exitActiveDrift.length > 0 || tier2NginxOrphanOnExit);
+  const cdnNginxRemovalDrift = cdnNginxRemoved.some((p) => exitActual[p] !== undefined);
   const fileDrift =
-    entryChangedSet.size > 0 || exitChangedSet.size > 0;
-  if (!fileDrift && !subscriberApply && !opts.force) {
+    Object.keys(entryChanged).length > 0 ||
+    Object.keys(exitChanged).length > 0 ||
+    cdnNginxRemovalDrift ||
+    exitStackOrchestrationDrift;
+  const xrayTieredBackbonePre = usesXrayTieredBackbone(configForRender);
+  const runtimePathKeys = [...new Set([...Object.keys(entryDesired), ...Object.keys(exitDesired)])];
+  let exitSidecarReconcile = false;
+  let backboneReconcile = false;
+  const unitRuntimeDecisions: UnitRuntimeStampDecision[] = [];
+  if (renderCtx) {
+    if (dockerE2e) {
+      const entryUnitsToEnsure = Object.fromEntries(
+        Object.entries(entryDesired).filter(
+          ([p, content]) =>
+            p.startsWith("/etc/systemd/system/") &&
+            p.endsWith(".service") &&
+            entryActual[p] !== content,
+        ),
+      );
+      const entryUnitShell = renderEnsureUnitFilesOnHostShell(entryUnitsToEnsure);
+      if (entryUnitShell) {
+        await execSshWithMgmtTunnelFallback(opts.sshExec, entryTarget, {
+          remoteScript: entryUnitShell,
+          timeoutMs: 120_000,
+        });
+      }
+      const exitUnitsToEnsure = Object.fromEntries(
+        Object.entries(exitDesired).filter(
+          ([p, content]) =>
+            p.startsWith("/etc/systemd/system/") &&
+            p.endsWith(".service") &&
+            exitActual[p] !== content,
+        ),
+      );
+      const exitUnitShell = renderEnsureUnitFilesOnHostShell(exitUnitsToEnsure);
+      if (exitUnitShell) {
+        await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
+          remoteScript: exitUnitShell,
+          timeoutMs: 120_000,
+        });
+      }
+    }
+    const sidecarPlan = await planExitSidecarUnitReloadsFromRemote({
+      sshExec: opts.sshExec,
+      exitTarget,
+      renderCtx,
+      config: configForRender,
+      secrets,
+      pathKeys: runtimePathKeys,
+      changedPaths: exitChangedSet,
+    });
+    if (sidecarPlan.adopt.length > 0) {
+      await writeAdoptedUnitRuntimeStampsOnHost(opts.sshExec, exitTarget, sidecarPlan.adopt);
+    }
+    exitSidecarReconcile = sidecarPlan.restart.length > 0;
+    for (const t of sidecarPlan.restart) {
+      unitRuntimeDecisions.push({
+        unit: t.unit,
+        action: "restart",
+        fingerprint: t.fingerprint,
+        stampPath: t.stampPath,
+        reason: fileDrift ? "sidecar-stamp" : "sidecar-restart",
+      });
+    }
+    for (const t of sidecarPlan.adopt) {
+      unitRuntimeDecisions.push({
+        unit: t.unit,
+        action: "adopt",
+        fingerprint: t.fingerprint,
+        stampPath: t.stampPath,
+        reason: "bootstrap",
+      });
+    }
+    let backboneRestartSides = 0;
+    for (const side of ["entry", "exit"] as const) {
+      const units = backboneUnitsForRuntimeReconciliation(
+        side,
+        renderCtx,
+        configForRender,
+        xrayTieredBackbonePre,
+      );
+      if (units.length === 0) continue;
+      const changedPaths = fileDrift
+        ? side === "entry"
+          ? entryChangedSet
+          : exitChangedSet
+        : new Set<string>();
+      const filtered = await filterRestartUnitsByRemoteRuntimeStamp({
+        sshExec: opts.sshExec,
+        target: side === "entry" ? entryTarget : exitTarget,
+        side,
+        renderCtx,
+        config: configForRender,
+        secrets,
+        units,
+        pathKeys: runtimePathKeys,
+        changedPaths,
+        force: opts.force,
+      });
+      if (filtered.adopted.length > 0) {
+        await writeAdoptedUnitRuntimeStampsOnHost(
+          opts.sshExec,
+          side === "entry" ? entryTarget : exitTarget,
+          filtered.adopted,
+        );
+      }
+      unitRuntimeDecisions.push(...filtered.decisions);
+      if (filtered.units.length > 0) backboneRestartSides += 1;
+    }
+    backboneReconcile = backboneRestartSides > 0;
+  } else if (dockerE2e && fileDrift) {
+    exitSidecarReconcile = true;
+  }
+  const blockNoopForExitSidecarStamp = renderCtx ? exitSidecarReconcile : false;
+  const sidecarOnlyReconcile =
+    Boolean(renderCtx) &&
+    !fileDrift &&
+    !subscriberApply &&
+    !opts.force &&
+    exitSidecarReconcile &&
+    !backboneReconcile;
+  if (!fileDrift && !subscriberApply && !opts.force && !blockNoopForExitSidecarStamp && !backboneReconcile) {
     if (embeddedCdnSecretsGenerated) {
       const encEarly = await encryptRelaySecrets(opts.masterKey, secrets);
       opts.db
@@ -688,7 +864,7 @@ async function applyRelayPairInner(
         )
         .run(encEarly.ciphertext, encEarly.nonce, opts.relayPairId);
     }
-    return { backupStamp: null, noop: true };
+    return { backupStamp: null, noop: true, unitRuntime: unitRuntimeDecisions };
   }
 
   const cdnPrereqs = activeCdn
@@ -698,11 +874,12 @@ async function applyRelayPairInner(
         installNftables: activeCdn.quotaGuardEnabled,
       }
     : undefined;
-  const xrayTieredBackbone = usesXrayTieredBackbone(config);
+  const xrayTieredBackbone = xrayTieredBackbonePre;
   const conversionStageStyle =
     opts.conversionParallelStage === true || opts.conversionSubscriptionSwitch === true;
   const phaseOpts = {
     config: configForRender,
+    secrets,
     renderCtx,
     conversionParallelStage: conversionStageStyle,
     skipSidecarInstall: config.adoption?.skipSidecarInstallScript === true,
@@ -763,7 +940,7 @@ async function applyRelayPairInner(
     }
   }
 
-  if (entryChangedSet.size > 0) {
+  if (Object.keys(entryChanged).length > 0) {
     await runPhases(
       opts.sshExec,
       entryTarget,
@@ -779,7 +956,7 @@ async function applyRelayPairInner(
       applyErrorRedaction(),
     );
   }
-  if (exitChangedSet.size > 0) {
+  if (Object.keys(exitChanged).length > 0) {
     await runPhases(
       opts.sshExec,
       exitTarget,
@@ -1072,22 +1249,116 @@ done
     await sftpUpload(exitConn, toSftpFiles(exitChanged, exitMeta), opts.sshExec);
   }
 
-  if (entryChangedSet.size > 0) {
-    await runPhases(
-      opts.sshExec,
-      entryTarget,
-      buildEntryRelayApplyPhases({
-        backupStamp: stamp,
-        backupPaths: entryBackupPaths,
+  const allPathKeys = [...new Set([...Object.keys(entryDesired), ...Object.keys(exitDesired)])];
+  let runtimeStampByUnit: Record<string, { stampPath: string; fingerprint: string }> = {};
+  let entryRestartUnitsOverride: string[] | undefined;
+  let exitRestartUnitsOverride: string[] | undefined;
+  if (!sidecarOnlyReconcile && entryChangedSet.size > 0) {
+    const entryCandidates = entryRestartUnitsForChangedPaths(entryChangedSet, renderCtx);
+    if (entryCandidates.length > 0) {
+      const filtered = await filterRestartUnitsByRemoteRuntimeStamp({
+        sshExec: opts.sshExec,
+        target: entryTarget,
+        side: "entry",
+        renderCtx,
+        config: configForRender,
+        secrets,
+        units: entryCandidates,
+        pathKeys: allPathKeys,
         changedPaths: entryChangedSet,
-        ...phaseOpts,
-        desiredPaths: new Set(Object.keys(entryDesired)),
-      }).filter((p) => p.id !== "backup"),
-      "entry",
-      entryProfileLabel,
-      applyErrorRedaction(),
-    );
+        force: opts.force,
+      });
+      await writeAdoptedUnitRuntimeStampsOnHost(opts.sshExec, entryTarget, filtered.adopted);
+      unitRuntimeDecisions.push(...filtered.decisions);
+      entryRestartUnitsOverride = filtered.units;
+      runtimeStampByUnit = { ...runtimeStampByUnit, ...filtered.runtimeStampByUnit };
+    }
   }
+  if (!sidecarOnlyReconcile && exitChangedSet.size > 0) {
+    const exitCandidates = exitRestartUnitsForChangedPaths(exitChangedSet, {
+      backboneActive,
+      xrayTieredBackbone: phaseOpts.xrayTieredBackbone,
+      renderCtx,
+      config: configForRender,
+      secrets,
+    });
+    if (exitCandidates.length > 0) {
+      const filtered = await filterRestartUnitsByRemoteRuntimeStamp({
+        sshExec: opts.sshExec,
+        target: exitTarget,
+        side: "exit",
+        renderCtx,
+        config: configForRender,
+        secrets,
+        units: exitCandidates,
+        pathKeys: allPathKeys,
+        changedPaths: exitChangedSet,
+        force: opts.force,
+      });
+      await writeAdoptedUnitRuntimeStampsOnHost(opts.sshExec, exitTarget, filtered.adopted);
+      unitRuntimeDecisions.push(...filtered.decisions);
+      exitRestartUnitsOverride = filtered.units;
+      runtimeStampByUnit = { ...runtimeStampByUnit, ...filtered.runtimeStampByUnit };
+    }
+  }
+  if (!sidecarOnlyReconcile && backboneReconcile && renderCtx) {
+    const entryBackboneUnits = backboneUnitsForRuntimeReconciliation(
+      "entry",
+      renderCtx,
+      configForRender,
+      xrayTieredBackbone,
+    );
+    if (entryBackboneUnits.length > 0) {
+      const filtered = await filterRestartUnitsByRemoteRuntimeStamp({
+        sshExec: opts.sshExec,
+        target: entryTarget,
+        side: "entry",
+        renderCtx,
+        config: configForRender,
+        secrets,
+        units: entryBackboneUnits,
+        pathKeys: allPathKeys,
+        changedPaths: new Set(),
+        force: opts.force,
+      });
+      await writeAdoptedUnitRuntimeStampsOnHost(opts.sshExec, entryTarget, filtered.adopted);
+      unitRuntimeDecisions.push(...filtered.decisions);
+      entryRestartUnitsOverride = filtered.units;
+      runtimeStampByUnit = { ...runtimeStampByUnit, ...filtered.runtimeStampByUnit };
+    }
+    const exitBackboneUnits = backboneUnitsForRuntimeReconciliation(
+      "exit",
+      renderCtx,
+      configForRender,
+      xrayTieredBackbone,
+    );
+    if (exitBackboneUnits.length > 0) {
+      const filtered = await filterRestartUnitsByRemoteRuntimeStamp({
+        sshExec: opts.sshExec,
+        target: exitTarget,
+        side: "exit",
+        renderCtx,
+        config: configForRender,
+        secrets,
+        units: exitBackboneUnits,
+        pathKeys: allPathKeys,
+        changedPaths: new Set(),
+        force: opts.force,
+      });
+      await writeAdoptedUnitRuntimeStampsOnHost(opts.sshExec, exitTarget, filtered.adopted);
+      unitRuntimeDecisions.push(...filtered.decisions);
+      exitRestartUnitsOverride = filtered.units;
+      runtimeStampByUnit = { ...runtimeStampByUnit, ...filtered.runtimeStampByUnit };
+    }
+  }
+
+  const entryPhaseWork =
+    Object.keys(entryChanged).length > 0 ||
+    (entryRestartUnitsOverride != null && entryRestartUnitsOverride.length > 0);
+  const exitPhaseWork =
+    Object.keys(exitChanged).length > 0 ||
+    exitStackOrchestrationDrift ||
+    (exitRestartUnitsOverride != null && exitRestartUnitsOverride.length > 0);
 
   let sni443Degraded: string | undefined;
   const frontRow = opts.db
@@ -1098,7 +1369,105 @@ done
   const needsSni443Reconcile =
     Boolean(opts.sshExec) &&
     (configForRender.sni443?.enabled === true || frontRow?.enabled === 1);
-  if (needsSni443Reconcile) {
+
+  const hostPhaseOrder = pairApplyRelayHostPhaseOrder(
+    !sidecarOnlyReconcile && exitPhaseWork,
+    !sidecarOnlyReconcile && entryPhaseWork,
+  );
+  const tier5GracePreExitSec = Math.max(WATCHDOG_TIER5_GRACE_SEC, 45);
+  for (const hostSide of hostPhaseOrder) {
+    if (hostSide === "exit" && exitPhaseWork) {
+      if (xrayTieredBackbone && renderCtx) {
+        const graceScript = renderBackboneFailoverGraceBumpShell(
+          backboneStateDir(renderCtx),
+          tier5GracePreExitSec,
+        );
+        const graceBump = await execSshWithMgmtTunnelFallback(opts.sshExec, entryTarget, {
+          remoteScript: graceScript,
+          timeoutMs: 30_000,
+        });
+        if (graceBump.code !== 0) {
+          const msg = (graceBump.stderr || graceBump.stdout || "tier5 grace bump failed").trim();
+          console.warn(`relay apply: entry tier5 failover grace pre-exit bump failed: ${msg}`);
+        }
+      }
+      const exitPhases = buildExitRelayApplyPhases({
+        backupStamp: stamp,
+        backupPaths: exitBackupPaths,
+        changedPaths: exitChangedSet,
+        deletedPaths: exitDeletedPaths,
+        ...phaseOpts,
+        desiredPaths: new Set(Object.keys(exitDesired)),
+        exitRestartUnits: exitRestartUnitsOverride,
+        runtimeStampByUnit,
+      }).filter((p) => p.id !== "backup");
+      if (dockerE2e) {
+        await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
+          remoteScript: "pkill -x rathole 2>/dev/null || true",
+          timeoutMs: 30_000,
+        });
+      }
+      await runPhases(
+        opts.sshExec,
+        exitTarget,
+        exitPhases.filter((p) => !(dockerE2e && !forceExitDeploy && p.id === "deploy_configs")),
+        "exit",
+        exitProfileLabel,
+        applyErrorRedaction(),
+      );
+      if (
+        xrayTieredBackbone &&
+        renderCtx &&
+        exitRestartUnitsOverride?.some(unitRestartShouldBumpBackboneFailoverGrace)
+      ) {
+        const graceScript = renderBackboneFailoverGraceBumpShell(
+          backboneStateDir(renderCtx),
+          WATCHDOG_TIER5_GRACE_SEC,
+        );
+        const graceRefresh = await execSshWithMgmtTunnelFallback(opts.sshExec, entryTarget, {
+          remoteScript: graceScript,
+          timeoutMs: 30_000,
+        });
+        if (graceRefresh.code !== 0) {
+          const msg = (graceRefresh.stderr || graceRefresh.stdout || "tier5 grace refresh failed").trim();
+          console.warn(`relay apply: entry tier5 failover grace post-exit refresh failed: ${msg}`);
+        }
+      }
+    }
+    if (hostSide === "entry" && entryPhaseWork) {
+      if (needsSni443Reconcile) {
+        const sniFront = await reconcileEntryHostSni443Front({
+          db: opts.db,
+          masterKey: opts.masterKey,
+          entryProfileId: row.entry_profile_id,
+          sshExec: opts.sshExec!,
+          stamp,
+          forceActiveInFrontPairIds: [opts.relayPairId],
+        });
+        if (!sniFront.ok) {
+          sni443Degraded = sniFront.error;
+        }
+      }
+      await runPhases(
+        opts.sshExec,
+        entryTarget,
+        buildEntryRelayApplyPhases({
+          backupStamp: stamp,
+          backupPaths: entryBackupPaths,
+          changedPaths: entryChangedSet,
+          ...phaseOpts,
+          desiredPaths: new Set(Object.keys(entryDesired)),
+          entryRestartUnits: entryRestartUnitsOverride,
+          runtimeStampByUnit,
+        }).filter((p) => p.id !== "backup"),
+        "entry",
+        entryProfileLabel,
+        applyErrorRedaction(),
+      );
+    }
+  }
+
+  if (needsSni443Reconcile && sni443Degraded === undefined && !entryPhaseWork) {
     const sniFront = await reconcileEntryHostSni443Front({
       db: opts.db,
       masterKey: opts.masterKey,
@@ -1110,31 +1479,6 @@ done
     if (!sniFront.ok) {
       sni443Degraded = sniFront.error;
     }
-  }
-
-  if (exitChangedSet.size > 0) {
-    const exitPhases = buildExitRelayApplyPhases({
-      backupStamp: stamp,
-      backupPaths: exitBackupPaths,
-      changedPaths: exitChangedSet,
-      deletedPaths: exitDeletedPaths,
-      ...phaseOpts,
-      desiredPaths: new Set(Object.keys(exitDesired)),
-    }).filter((p) => p.id !== "backup");
-    if (dockerE2e) {
-      await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
-        remoteScript: "pkill -x rathole 2>/dev/null || true",
-        timeoutMs: 30_000,
-      });
-    }
-    await runPhases(
-      opts.sshExec,
-      exitTarget,
-      exitPhases.filter((p) => !(dockerE2e && !forceExitDeploy && p.id === "deploy_configs")),
-      "exit",
-      exitProfileLabel,
-      applyErrorRedaction(),
-    );
   }
 
   if (
@@ -1173,15 +1517,68 @@ ${buildEntrySubsSyncPostExitShell(renderCtx)}`,
   }
 
   const exitE2eXrayChanged = dockerE2e && exitChangedSet.has(e2eXrayConfigPath);
-  if (exitChangedSet.size > 0 && (!skipExitSubsPipeline || subscriberApply || exitE2eXrayChanged || renderCtx)) {
-    const reloadScript = renderCtx
-      ? sidecarReloadScriptPath(renderCtx)
-      : "/usr/local/sbin/vpn-relay-reload-sidecars.sh";
-    const buildExitSubs = isolatedSkipsPerPairSubsPipeline(config) ? "" : `
+  const exitSidecarMaterialChange = exitChangedTouchesManagedSidecar(
+    exitChangedSet,
+    renderCtx,
+    configForRender,
+    secrets,
+  );
+  const runExitSidecarReload = renderCtx
+    ? exitChangedSet.size > 0 ||
+      exitSidecarReconcile ||
+      opts.force ||
+      subscriberApply ||
+      exitE2eXrayChanged
+    : dockerE2e
+      ? exitSidecarMaterialChange ||
+        exitSidecarReconcile ||
+        opts.force ||
+        subscriberApply
+      : exitChangedSet.size > 0 || Boolean(subscriberApply) || opts.force;
+  if (
+    runExitSidecarReload &&
+    (!skipExitSubsPipeline || subscriberApply || exitE2eXrayChanged || renderCtx || dockerE2e)
+  ) {
+  let restoreExitSidecarStampsShell = "";
+  if (sidecarOnlyReconcile && renderCtx) {
+    const stampPaths = managedExitSidecarSlots(configForRender, secrets).map((slot) =>
+      unitRuntimeStampPath(renderCtx, exitSidecarSystemdUnit(renderCtx, slot)),
+    );
+    if (stampPaths.length > 0) {
+      const priorStamps = await readRemoteUnitRuntimeStamps(opts.sshExec, exitTarget, stampPaths);
+      restoreExitSidecarStampsShell = renderRestoreUnitRuntimeStampShell(priorStamps);
+    }
+  }
+  try {
+    if (renderCtx || dockerE2e) {
+      const chainRouting = loadChainRoutingForRelayPair(opts.db, opts.relayPairId);
+      const subsRows = listRelaySubscribers(opts.db, opts.relayPairId);
+      const sidecarSubs = subsRows.map((s) => ({ token: s.token, disabled: s.disabled === 1 }));
+      await applyPairExitSidecarReload({
+        db: opts.db,
+        config: configForRender,
+        secrets,
+        renderCtx,
+        exitTarget,
+        exitConn,
+        sshExec: opts.sshExec,
+        sidecarSubs,
+        entryRouting: chainRouting.entry,
+        exitRouting: chainRouting.exit,
+        runSubsBuild: !isolatedSkipsPerPairSubsPipeline(config) && !skipExitSubsPipeline,
+        dockerE2e,
+        sftpUpload,
+        material: exitDesired,
+        changedPaths: exitChangedSet,
+        subscriberApply: Boolean(subscriberApply),
+      });
+    } else {
+      const reloadScript = "/usr/local/sbin/vpn-relay-reload-sidecars.sh";
+      const buildExitSubs = isolatedSkipsPerPairSubsPipeline(config) ? "" : `
   if [ -x /usr/local/bin/vpn-subs-build-exit ]; then
     /usr/local/bin/vpn-subs-build-exit
   fi`;
-    const reloadRemoteScript = wrapPhaseScriptWithErrTrap(`set -euo pipefail
+      const reloadRemoteScript = wrapPhaseScriptWithErrTrap(`set -euo pipefail
 if [ -f /docker/e2e-mode ]; then
   /docker/e2e-relay-activate.sh exit
 else
@@ -1190,21 +1587,126 @@ else
   fi${buildExitSubs}
 fi
 `);
-    const reload = await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
-      remoteScript: reloadRemoteScript,
-      timeoutMs: 120_000,
-    });
-    if (reload.code !== 0) {
-      const message = formatRelayApplyPhaseError({
-        side: "exit",
-        profileLabel: exitProfileLabel,
-        phaseTitle: "Reload exit sidecars and subscription bundle",
-        stdout: reload.stdout,
-        stderr: reload.stderr,
-        exitCode: reload.code,
-        redaction: applyErrorRedaction(),
+      const reload = await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
+        remoteScript: reloadRemoteScript,
+        timeoutMs: 120_000,
       });
-      throw new Error(finalizeRelayApplyErrorMessage(message, applyErrorRedaction()));
+      if (reload.code !== 0) {
+        throw new Error(
+          formatRelayApplyPhaseError({
+            side: "exit",
+            profileLabel: exitProfileLabel,
+            phaseTitle: "Reload exit sidecars and subscription bundle",
+            stdout: reload.stdout,
+            stderr: reload.stderr,
+            exitCode: reload.code,
+            redaction: applyErrorRedaction(),
+          }),
+        );
+      }
+    }
+  } catch (reloadErr) {
+    if (restoreExitSidecarStampsShell.trim()) {
+      await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
+        remoteScript: wrapPhaseScriptWithErrTrap(`set -euo pipefail
+${restoreExitSidecarStampsShell}`),
+        timeoutMs: 120_000,
+      });
+    }
+    const raw = reloadErr instanceof Error ? reloadErr.message : String(reloadErr);
+    const message =
+      raw.includes("Exit sidecar reload failed") || raw.includes("profileLabel")
+        ? raw
+        : formatRelayApplyPhaseError({
+            side: "exit",
+            profileLabel: exitProfileLabel,
+            phaseTitle: "Reload exit sidecars and subscription bundle",
+            stdout: "",
+            stderr: raw,
+            exitCode: 1,
+            redaction: applyErrorRedaction(),
+          });
+    throw new Error(finalizeRelayApplyErrorMessage(message, applyErrorRedaction()));
+  }
+    if (subscriberApply && dockerE2e) {
+      const entryRefresh = await execSshWithMgmtTunnelFallback(opts.sshExec, entryTarget, {
+        remoteScript: wrapPhaseScriptWithErrTrap(`set -euo pipefail
+if [ ! -f /docker/e2e-mode ]; then exit 0; fi
+/docker/e2e-relay-activate.sh entry
+for _ in $(seq 1 45); do
+  pgrep -x rathole >/dev/null && ss -tlnp 2>/dev/null | grep -qE ':24680\\s' && break
+  sleep 1
+done
+pgrep -x rathole >/dev/null
+ss -tlnp 2>/dev/null | grep -qE ':24680\\s'
+`),
+        timeoutMs: 120_000,
+      });
+      if (entryRefresh.code !== 0) {
+        throw new Error(
+          formatRelayApplyPhaseError({
+            side: "entry",
+            profileLabel: entryProfileLabel,
+            phaseTitle: "Refresh entry relay after subscriber sidecar reload",
+            stdout: entryRefresh.stdout,
+            stderr: entryRefresh.stderr,
+            exitCode: entryRefresh.code,
+            redaction: applyErrorRedaction(),
+          }),
+        );
+      }
+      const exitRefresh = await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
+        remoteScript: wrapPhaseScriptWithErrTrap(`set -euo pipefail
+if [ ! -f /docker/e2e-mode ]; then exit 0; fi
+/docker/e2e-relay-activate.sh exit
+for _ in $(seq 1 45); do
+  pgrep -x rathole >/dev/null && ss -ulnp 2>/dev/null | grep -qE ':443\\s' && break
+  sleep 1
+done
+pgrep -x rathole >/dev/null
+ss -ulnp 2>/dev/null | grep -qE ':443\\s'
+`),
+        timeoutMs: 120_000,
+      });
+      if (exitRefresh.code === 0) {
+        const entryTunnel = await execSshWithMgmtTunnelFallback(opts.sshExec, entryTarget, {
+          remoteScript: wrapPhaseScriptWithErrTrap(`set -euo pipefail
+if [ ! -f /docker/e2e-mode ]; then exit 0; fi
+for _ in $(seq 1 45); do
+  ss -ulnp 2>/dev/null | grep -qE ':25443\\s' && exit 0
+  sleep 1
+done
+ss -ulnp 2>/dev/null | grep -qE ':25443\\s'
+`),
+          timeoutMs: 120_000,
+        });
+        if (entryTunnel.code !== 0) {
+          throw new Error(
+            formatRelayApplyPhaseError({
+              side: "entry",
+              profileLabel: entryProfileLabel,
+              phaseTitle: "Wait for entry hy2 UDP tunnel after subscriber sidecar reload",
+              stdout: entryTunnel.stdout,
+              stderr: entryTunnel.stderr,
+              exitCode: entryTunnel.code,
+              redaction: applyErrorRedaction(),
+            }),
+          );
+        }
+      }
+      if (exitRefresh.code !== 0) {
+        throw new Error(
+          formatRelayApplyPhaseError({
+            side: "exit",
+            profileLabel: exitProfileLabel,
+            phaseTitle: "Refresh exit relay after subscriber sidecar reload",
+            stdout: exitRefresh.stdout,
+            stderr: exitRefresh.stderr,
+            exitCode: exitRefresh.code,
+            redaction: applyErrorRedaction(),
+          }),
+        );
+      }
     }
   }
 
@@ -1307,9 +1809,25 @@ fi
     redaction: applyErrorRedaction(),
   });
 
+  const onlyBenignUnitRuntime =
+    unitRuntimeDecisions.length === 0 ||
+    unitRuntimeDecisions.every((d) => d.action === "unchanged" || d.action === "adopt");
+  const hadMaterialFileWork =
+    Object.keys(entryChanged).length > 0 ||
+    Object.keys(exitChanged).length > 0 ||
+    cdnNginxRemovalDrift ||
+    exitStackOrchestrationDrift;
+  if (
+    !subscriberApply &&
+    !opts.force &&
+    onlyBenignUnitRuntime &&
+    !hadMaterialFileWork
+  ) {
+    return { backupStamp: null, noop: true, unitRuntime: unitRuntimeDecisions, sni443Degraded };
+  }
   recordRelayBackupRows(opts.db, opts.relayPairId, stamp, {
-    entry: entryChangedSet.size > 0,
-    exit: exitChangedSet.size > 0,
+    entry: Object.keys(entryChanged).length > 0,
+    exit: Object.keys(exitChanged).length > 0,
   });
 
   const rotateMutation = subscriberApply?.mutation;
@@ -1331,7 +1849,7 @@ fi
 
   void afterSubscriptionCacheMutation(opts.db, opts.masterKey);
 
-  return { backupStamp: stamp, sni443Degraded };
+  return { backupStamp: stamp, sni443Degraded, unitRuntime: unitRuntimeDecisions };
   } catch (phaseErr) {
     await runRollback(phaseErr);
   }

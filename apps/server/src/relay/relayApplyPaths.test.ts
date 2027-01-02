@@ -13,7 +13,7 @@ describe("entryRestartUnitsForChangedPaths", () => {
     expect(units).not.toContain("vpn-fast.service");
   });
 
-  test("skips restarting or enabling timer-paired oneshot service when its timer is in changed", () => {
+  test("skips restarting timer-paired oneshot when timer also changed", () => {
     const changed = new Set([
       "/etc/systemd/system/vpn-subs-sync.service",
       "/etc/systemd/system/vpn-subs-sync.timer",

@@ -28,15 +28,18 @@ import {
 } from "./renderStreamFront";
 import { buildRelayRenderContext } from "../relayRenderContext";
 import {
+  replaceLoopbackListensWithPublic443,
   rewriteNginxHttpsListensToBackend,
   restoreNginxHttpsListensFromManifest,
   stripNginxProxyProtocolRealIp,
 } from "./httpsListenMove";
+import { renderSubscriptionNginxVhost } from "../../panel/panelNginx";
 import { DEBIAN_STOCK_NGINX_DEFAULT_SITE } from "./debianStockDefaultSite";
 import { cloneVlessLinkToPort443 } from "./subscriptionLinks";
 import { relayPairConfigSchema } from "../types";
 import { allocatePortsForPair } from "../portAllocator";
 import { renderSni443HostApplyScript } from "./sni443Apply";
+import { computeSni443FrontApplyFingerprint } from "./sni443RuntimeStamp";
 
 describe("sni443 allocator", () => {
   test("xreality is allocated before yahoo in pool order", () => {
@@ -292,6 +295,22 @@ describe("renderStreamFront", () => {
   });
 });
 
+describe("sni443 front runtime fingerprint", () => {
+  test("fingerprint changes when stream conf changes", () => {
+    const base = computeSni443FrontApplyFingerprint({
+      streamConf: "a",
+      httpsBackendPort: 18443,
+      disableFront: false,
+    });
+    const other = computeSni443FrontApplyFingerprint({
+      streamConf: "b",
+      httpsBackendPort: 18443,
+      disableFront: false,
+    });
+    expect(base).not.toBe(other);
+  });
+});
+
 describe("sni443Apply host script", () => {
   test("stream module probe follows symlinks (grep -R) and reloads when present", () => {
     const script = renderSni443HostApplyScript({
@@ -451,6 +470,114 @@ describe("sni443Apply host script", () => {
 });
 
 describe("httpsListenMove", () => {
+  test("production legacy loopback ssl http2 survives modern re-render and disable", () => {
+    const backend = 10_443;
+    const legacyMigrated = `# vpn-manager subscription (production sni443)
+server {
+  set_real_ip_from 127.0.0.1;
+  set_real_ip_from ::1;
+  real_ip_header proxy_protocol;
+  listen 127.0.0.1:${backend} ssl http2 proxy_protocol;
+  listen [::1]:${backend} ssl http2 proxy_protocol;
+  listen 8443 ssl http2;
+  listen [::]:8443 ssl http2;
+  server_name sub.example.test;
+  ssl_certificate /etc/letsencrypt/live/sub.example.test/fullchain.pem;
+  ssl_certificate_key /etc/letsencrypt/live/sub.example.test/privkey.pem;
+  location ^~ /sub/ { proxy_pass http://127.0.0.1:3000/sub/; }
+}
+`;
+    const modernRendered = renderSubscriptionNginxVhost({
+      subHost: "sub.example.test",
+      appPort: 3000,
+      sslCertPath: "/etc/letsencrypt/live/sub.example.test/fullchain.pem",
+      sslKeyPath: "/etc/letsencrypt/live/sub.example.test/privkey.pem",
+      subscriptionBaseUrl: "https://sub.example.test",
+      listenSslStyle: "modern_http2_directive",
+      sni443Front: { enabled: true, backendPort: backend },
+    });
+    expect((modernRendered.match(/http2 on;/g) ?? []).length).toBe(1);
+    expect(modernRendered).toContain(`listen 127.0.0.1:${backend} ssl proxy_protocol;`);
+    expect(modernRendered).not.toMatch(new RegExp(`listen 127\\.0\\.0\\.1:${backend} ssl http2`));
+
+    for (const body of [modernRendered, legacyMigrated]) {
+      const disabled = replaceLoopbackListensWithPublic443(
+        stripNginxProxyProtocolRealIp(body),
+        backend,
+        "modern_http2_directive",
+      );
+      expect(disabled).toContain("listen 443 ssl;");
+      expect(disabled).toContain("listen [::]:443 ssl;");
+      expect((disabled.match(/http2 on;/g) ?? []).length).toBe(1);
+      expect(disabled).not.toContain(`127.0.0.1:${backend}`);
+    }
+  });
+
+  test("modern vhost with sni443 front disables to single http2 on public listens", () => {
+    const backend = 10_443;
+    const deployed = renderSubscriptionNginxVhost({
+      subHost: "sub.example.test",
+      appPort: 3000,
+      sslCertPath: "/etc/letsencrypt/live/sub.example.test/fullchain.pem",
+      sslKeyPath: "/etc/letsencrypt/live/sub.example.test/privkey.pem",
+      subscriptionBaseUrl: "https://sub.example.test",
+      listenSslStyle: "modern_http2_directive",
+      sni443Front: { enabled: true, backendPort: backend },
+    });
+    expect((deployed.match(/http2 on;/g) ?? []).length).toBe(1);
+    expect(deployed).toContain(`listen 127.0.0.1:${backend} ssl proxy_protocol;`);
+    expect(deployed).not.toMatch(/listen 443 ssl;/);
+    let restored = stripNginxProxyProtocolRealIp(deployed);
+    restored = restoreNginxHttpsListensFromManifest(
+      restored,
+      [],
+      backend,
+      "modern_http2_directive",
+    );
+    expect(restored).toContain("listen 443 ssl;");
+    expect(restored).toContain("http2 on;");
+    expect((restored.match(/http2 on;/g) ?? []).length).toBe(1);
+    expect(restored).not.toContain(`127.0.0.1:${backend}`);
+  });
+
+  test("modern http2 subscription vhost migrates to loopback and restores http2 on", () => {
+    const backend = 10_443;
+    const src = renderSubscriptionNginxVhost({
+      subHost: "sub.example.test",
+      appPort: 3000,
+      sslCertPath: "/etc/letsencrypt/live/sub.example.test/fullchain.pem",
+      sslKeyPath: "/etc/letsencrypt/live/sub.example.test/privkey.pem",
+      subscriptionBaseUrl: "https://sub.example.test",
+      listenSslStyle: "modern_http2_directive",
+    });
+    expect((src.match(/http2 on;/g) ?? []).length).toBe(1);
+    const moved = rewriteNginxHttpsListensToBackend(src, backend, {
+      realIpDirectives: true,
+      withProxyProtocol: true,
+      listenSslStyle: "modern_http2_directive",
+    });
+    expect(moved.changed).toBe(true);
+    expect(moved.content).toContain(`listen 127.0.0.1:${backend} ssl proxy_protocol;`);
+    expect(moved.content).not.toContain("ssl http2 proxy_protocol");
+    expect((moved.content.match(/http2 on;/g) ?? []).length).toBe(1);
+    expect((moved.content.match(/http2 on;/g) ?? []).length).toBe(1);
+    const manifest = moved.manifest.map((e) => ({
+      ...e,
+      file: "/etc/nginx/conf.d/vpn-manager-sub-domain.conf",
+    }));
+    let restored = restoreNginxHttpsListensFromManifest(
+      moved.content,
+      manifest,
+      backend,
+      "modern_http2_directive",
+    );
+    restored = stripNginxProxyProtocolRealIp(restored);
+    expect(restored).toContain("listen 443 ssl;");
+    expect(restored).toContain("http2 on;");
+    expect((restored.match(/http2 on;/g) ?? []).length).toBe(1);
+    expect(restored).not.toContain(`127.0.0.1:${backend}`);
+  });
+
   test("disable restores public listens after vhost edited while front enabled", () => {
     const backend = 10_443;
     const src = `server {

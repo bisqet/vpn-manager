@@ -124,8 +124,9 @@ describe("cdnEndpoints routes & db", () => {
     const secrets = (await ensureCdnFallbackSecrets(await generateRelayPairSecrets())).secrets;
     const plan = planCdnEndpointNginxApply(1, "vpn-manager-cdn-e1.conf", cf, secrets);
     const script = renderCdnEndpointNginxApplyScript(plan);
-    expect(script).toContain("nginx -t");
-    expect(script).toContain("trap rollback ERR");
+    expect(script).toContain("vpnmgr_nginx_test");
+    expect(script).toContain("vpnmgr_rollback");
+    expect(script).toContain("flock");
     expect(script).toContain("/etc/nginx/snippets/vpn-manager-cdn-e1.conf");
   });
 

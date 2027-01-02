@@ -379,10 +379,16 @@ describe("mgmtTunnel HTTP routes", () => {
         profiles: {
           mgmtTunnelLocalExec: async (script) => {
             execCalls.push(script);
-            if (script.includes("for pattern in")) {
+            if (script.includes("_seen_realpaths") || script.includes("should_skip_nginx_name")) {
               return { code: 0, stdout: "/etc/nginx/sites-enabled/panel\n", stderr: "" };
             }
-            if (script.includes("cat ") && script.includes("/etc/nginx/")) {
+            if (script.includes("vpnmgr_rollback")) {
+              return { code: 0, stdout: "VPN_MANAGER_NGINX_OK=1\n", stderr: "" };
+            }
+            if (/^cat\s/.test(script.trim()) && script.includes("/etc/nginx/")) {
+              if (script.includes("vpn-manager-mgmt-tunnel.conf")) {
+                return { code: 0, stdout: "", stderr: "" };
+              }
               return { code: 0, stdout: sampleHttpsVhost, stderr: "" };
             }
             return { code: 0, stdout: "ok", stderr: "" };
@@ -483,11 +489,15 @@ describe("mgmtTunnel HTTP routes", () => {
       tunnel: { mode: string; cdnDomain: string };
       nginxSnippet: string;
       nginxConfigured: boolean;
+      nginxError?: string;
     };
     expect(cdnBody.tunnel.mode).toBe("cdn-ws");
     expect(cdnBody.tunnel.cdnDomain).toBe("cdn.example.test");
     expect(cdnBody.nginxSnippet).toContain("location /mgmt-tunnel");
-    expect(cdnBody.nginxConfigured).toBe(true);
+    expect(
+      cdnBody.nginxConfigured,
+      cdnBody.nginxError ?? `execCalls=${execCalls.length}`,
+    ).toBe(true);
     expect(execCalls.some((s) => s.includes("vpn-manager-mgmt-tunnel.conf"))).toBe(true);
 
     // 6. DELETE disables tunnel

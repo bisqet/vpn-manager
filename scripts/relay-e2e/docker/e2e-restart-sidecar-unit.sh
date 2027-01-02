@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# Restarts one sidecar unit in docker e2e (legacy or isolated per-pair names).
+set -euo pipefail
+unit="${1:?unit}"
+mkdir -p /var/lib/vpn-e2e/unit-ts
+tsfile="/var/lib/vpn-e2e/unit-ts/${unit}"
+kill_() { pkill -f "$1" 2>/dev/null || true; }
+
+restart_hy2_cfg() {
+  local cfg="$1"
+  local listen_port=""
+  if [ -f "$cfg" ]; then
+    listen_port=$(awk '/^listen:/{ sub(/^listen:[[:space:]]*:?/, ""); print; exit }' "$cfg")
+  fi
+  kill_ "hysteria server -c ${cfg%/*}"
+  kill_ "$cfg"
+  sleep 0.5
+  pkill -9 -f "$cfg" 2>/dev/null || true
+  for _try in $(seq 1 25); do
+    pgrep -f "$cfg" >/dev/null || break
+    sleep 0.2
+  done
+  if [ -n "$listen_port" ] && command -v fuser >/dev/null 2>&1; then
+    fuser -k "${listen_port}/udp" 2>/dev/null || true
+    for _try in $(seq 1 15); do
+      ss -lunH 2>/dev/null | grep -qE ":${listen_port}([[:space:]]|$)" || break
+      sleep 0.2
+    done
+  fi
+  if [ ! -f "$cfg" ]; then return 0; fi
+  hysteria server -c "$cfg" >>/tmp/hy2.log 2>&1 &
+  for _try in $(seq 1 30); do
+    pgrep -f "$cfg" >/dev/null || { sleep 0.2; continue; }
+    if [ -z "$listen_port" ]; then return 0; fi
+    if ss -lunH 2>/dev/null | grep -qE ":${listen_port}([[:space:]]|$)"; then return 0; fi
+    sleep 0.2
+  done
+  echo "hy2 restart failed to bind UDP :${listen_port:-?} for $cfg" >&2
+  tail -20 /tmp/hy2.log 2>/dev/null >&2 || true
+  return 1
+}
+
+ensure_tuic_tls_in_dir() {
+  local dir="$1"
+  if [ -f "$dir/tuic.crt" ]; then return 0; fi
+  openssl req -x509 -nodes -newkey rsa:2048 \
+    -keyout "$dir/tuic.key" \
+    -out "$dir/tuic.crt" \
+    -days 1 -subj "/CN=relay-tuic" 2>/dev/null
+}
+
+restart_singbox_cfg() {
+  local cfg="$1"
+  ensure_tuic_tls_in_dir "${cfg%/*}"
+  kill_ "sing-box run -c ${cfg%/*}"
+  sing-box run -c "$cfg" >>/tmp/tuic-server.log 2>&1 &
+}
+
+restart_caddy_cfg() {
+  local cfg="$1"
+  kill_ "caddy run"
+  kill_ "${cfg}"
+  if [ -f "$cfg" ] && command -v caddy >/dev/null 2>&1; then
+    caddy run --config "$cfg" >>/tmp/caddy.log 2>&1 &
+  elif [ -f "$cfg" ]; then
+    # Docker e2e image has no caddy; hold a process so is-active reflects a live sidecar.
+    python3 -c 'import sys,time; time.sleep(10**9)' "$cfg" >>/tmp/selfsteal-stub.log 2>&1 &
+  fi
+}
+
+restart_xray_cfg() {
+  local cfg="$1"
+  pkill -x xray 2>/dev/null || true
+  kill_ "xray run -c ${cfg%/*}"
+  if [ -f "$cfg" ] && command -v xray >/dev/null 2>&1; then
+    xray run -c "$cfg" >>/tmp/xray-exit.log 2>&1 &
+  fi
+}
+
+# Isolated units: test-<slot>-p<id>.service (matches resolveIsolatedPaths naming).
+case "$unit" in
+  test-hy2-p*.service)
+    pair_ns="${unit#test-hy2-}"
+    pair_ns="${pair_ns%.service}"
+    restart_hy2_cfg "/opt/vpn-manager/sidecars/${pair_ns}/hy2/config.yaml"
+    ;;
+  test-hy2-b-p*.service)
+    pair_ns="${unit#test-hy2-b-}"
+    pair_ns="${pair_ns%.service}"
+    cfg="/opt/vpn-manager/sidecars/${pair_ns}/hy2-b/config.yaml"
+    if [ -f "$cfg" ]; then restart_hy2_cfg "$cfg"; fi
+    ;;
+  test-tuic-p*.service)
+    pair_ns="${unit#test-tuic-}"
+    pair_ns="${pair_ns%.service}"
+    restart_singbox_cfg "/opt/vpn-manager/sidecars/${pair_ns}/tuic/config.json"
+    ;;
+  test-vless-vision-p*.service)
+    pair_ns="${unit#test-vless-vision-}"
+    pair_ns="${pair_ns%.service}"
+    cfg="/opt/vpn-manager/sidecars/${pair_ns}/vless-vision/config.json"
+    if [ -f "$cfg" ]; then restart_singbox_cfg "$cfg"; fi
+    ;;
+  test-selfsteal-caddy-p*.service)
+    pair_ns="${unit#test-selfsteal-caddy-}"
+    pair_ns="${pair_ns%.service}"
+    restart_caddy_cfg "/opt/vpn-manager/sidecars/${pair_ns}/selfsteal/Caddyfile"
+    ;;
+  test-xray-exit-p*.service)
+    pair_ns="${unit#test-xray-exit-}"
+    pair_ns="${pair_ns%.service}"
+    cfg="/opt/vpn-manager/sidecars/${pair_ns}/xray-exit/config.json"
+    if [ -f "$cfg" ]; then restart_xray_cfg "$cfg"; fi
+    ;;
+  test-hy2.service)
+    restart_hy2_cfg "/opt/vpn-manager/test-hy2/config.yaml"
+    ;;
+  test-hy2-b.service)
+    if [ -f /opt/vpn-manager/test-hy2-b/config.yaml ]; then
+      restart_hy2_cfg /opt/vpn-manager/test-hy2-b/config.yaml
+    fi
+    ;;
+  test-tuic.service)
+    restart_singbox_cfg /opt/vpn-manager/test-tuic/config.json
+    ;;
+  test-vless-vision.service)
+    if [ -f /opt/vpn-manager/test-vless-vision/config.json ]; then
+      restart_singbox_cfg /opt/vpn-manager/test-vless-vision/config.json
+    fi
+    ;;
+  test-selfsteal-caddy.service)
+    restart_caddy_cfg /opt/vpn-manager/test-selfsteal/Caddyfile
+    ;;
+  vpn-relay-p*-entry.service|vpn-fast-p*-entry.service)
+    /docker/e2e-relay-activate.sh entry
+    ;;
+  vpn-relay.service)
+    /docker/e2e-relay-activate.sh "${ROLE:-exit}"
+    ;;
+  vpn-relay-p*-exit.service|vpn-fast-p*-exit.service)
+    /docker/e2e-relay-activate.sh exit
+    ;;
+  vpn-backbone-watch-p*.service|vpn-backbone-watch.service)
+    /docker/e2e-relay-activate.sh exit
+    ;;
+  *)
+    echo "e2e restart: unknown unit $unit" >&2
+    exit 1
+    ;;
+esac
+date -Iseconds >"$tsfile"
+sleep 0.3

@@ -45,6 +45,7 @@ import {
   MGMT_PORTAL_SERVICE_NAME,
   renderCdnNginxLocationSnippet,
 } from "../vpn/mgmtTunnelConfig";
+import { nginxListenSslStyleFromVersion } from "../nginx/vpnManagerNginx";
 import { buildMgmtTunnelNginxSnippetFile } from "../vpn/mgmtTunnelNginxApply";
 import {
   captureSourcePanelState,
@@ -967,6 +968,10 @@ export async function configurePanelNginxOnTarget(
       "Issued temporary self-signed TLS certificate until certbot/ACME provisions a trusted cert.",
     );
   }
+  const nginxVerRes = await remoteExec(deps.sshExec, ssh, "nginx -v 2>&1 || true", 30_000);
+  const listenSslStyle = nginxListenSslStyleFromVersion(
+    `${nginxVerRes.stdout}\n${nginxVerRes.stderr}`,
+  );
   const { vhostPath, vhost } = renderPanelNginxWithTls({
     panelHost: input.panelHost,
     panelPort: input.panelPort,
@@ -975,6 +980,7 @@ export async function configurePanelNginxOnTarget(
     sslCertPath: tlsKv.SSL_CERT ?? "",
     sslKeyPath: tlsKv.SSL_KEY ?? "",
     sni443Front,
+    listenSslStyle,
   });
   const applyEntries: Array<{
     vhostPath: string;
@@ -1042,6 +1048,7 @@ export async function configurePanelNginxOnTarget(
       subscriptionBaseUrl: subUrl,
       includeMgmtTunnelSnippet,
       sni443Front,
+      listenSslStyle,
     });
     applyEntries.push({
       vhostPath: subVhostPath,
@@ -1088,6 +1095,7 @@ export async function configurePanelNginxOnTarget(
         sslKeyPath: tlsKv.SSL_KEY ?? "",
         includeMgmtTunnelSnippet: true,
         sni443Front,
+        listenSslStyle,
       });
       nginxPatches.push({
         path: MGMT_CDN_DEDICATED_VHOST_PATH,

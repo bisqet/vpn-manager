@@ -30,6 +30,7 @@ XRAY_BIN = os.environ.get("XRAY_BIN", "/usr/local/bin/xray")
 API_SERVER = os.environ.get("XRAY_API_SERVER", "127.0.0.1:10085")
 
 INTERVAL_S = int(os.environ.get("WATCHDOG_INTERVAL_S", "150"))
+TIER5_GRACE_S = int(os.environ.get("WATCHDOG_TIER5_GRACE_S", "20"))
 FAIL_LIMIT = int(os.environ.get("WATCHDOG_FAIL_LIMIT", "2"))
 RECOVERY_S = int(os.environ.get("WATCHDOG_RECOVERY_S", "1200"))
 CDN_RECOVERY_S = int(os.environ.get("WATCHDOG_CDN_RECOVERY_S", "180"))
@@ -107,6 +108,7 @@ TIER_REQUIRES_HTTPS_PROBE = frozenset(
 MAX_EVENTS_LINES = 10_000
 MAX_EVENTS_AGE_DAYS = 30
 STANDBY_PROBE_EVERY_S = int(os.environ.get("BACKBONE_STANDBY_PROBE_EVERY_S", "90"))
+GRACE_UNTIL_PATH = os.path.join(STATE_DIR, "failover-grace-until")
 
 DEFAULT_LADDER_DOC: dict[str, Any] = {
     "tiers": [
@@ -178,6 +180,23 @@ def save_state(st: dict[str, Any]) -> None:
     with open(STATE_PATH, "w", encoding="utf-8") as f:
         json.dump(st, f, indent=2)
         f.write("\n")
+
+
+def bump_failover_grace() -> None:
+    os.makedirs(STATE_DIR, exist_ok=True)
+    until = int(time.time()) + TIER5_GRACE_S
+    with open(GRACE_UNTIL_PATH, "w", encoding="utf-8") as f:
+        f.write(f"{until}\n")
+
+
+def in_tier5_failover_grace() -> bool:
+    if not os.path.isfile(GRACE_UNTIL_PATH):
+        return False
+    try:
+        until = int(open(GRACE_UNTIL_PATH, encoding="utf-8").read().strip())
+        return time.time() < until
+    except (ValueError, OSError):
+        return False
 
 
 def load_ladder() -> dict[str, Any]:
@@ -648,6 +667,7 @@ def main() -> int:
         active = primary_tier(doc)
     st["active_tier"] = active
     startup_reconcile(st, doc)
+    bump_failover_grace()
 
     while True:
         doc = load_ladder()
@@ -720,6 +740,15 @@ def main() -> int:
             if ok2:
                 log_event({"type": "probe_ok", "tier": active, "latency_ms": lat2})
                 st["consecutive_active_failures"] = 0
+            elif active == "tier5-reverse" and in_tier5_failover_grace():
+                log_event(
+                    {
+                        "type": "probe_fail_grace",
+                        "tier": active,
+                        "latency_ms": None,
+                        "reason": "active_probe",
+                    }
+                )
             else:
                 st["consecutive_active_failures"] = st.get("consecutive_active_failures", 0) + 1
                 st["recovery_elapsed_s"] = 0

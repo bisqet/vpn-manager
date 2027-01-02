@@ -8,7 +8,13 @@ import {
   recordTierProbe,
   recoveryCandidatesForRankedSwitch,
 } from "./backboneStability";
-import { BACKBONE_WATCHDOG_DEFAULTS, backboneWatchdogStep, probeCandidatesParallel, pickFirstResponderProbeWinner } from "./backboneWatchdog";
+import {
+  BACKBONE_WATCHDOG_DEFAULTS,
+  backboneWatchdogStep,
+  bumpTier5FailoverGraceUntilMs,
+  probeCandidatesParallel,
+  pickFirstResponderProbeWinner,
+} from "./backboneWatchdog";
 
 const LADDER: BackboneTierId[] = [
   "tier5-reverse",
@@ -108,6 +114,22 @@ describe("backboneWatchdog stability switching policy", () => {
     );
     expect(step.switchedTo).toBeNull();
     expect(step.state.active).toBe("tier5-reverse");
+  });
+
+  test("tier5-reverse probe failures during grace do not count toward failover", () => {
+    const nowMs = Date.parse("2030-06-15T10:00:00Z");
+    const st = {
+      active: "tier5-reverse" as const,
+      consecutiveActiveFailures: 1,
+      ticksSinceRecoveryCheck: 0,
+      tierStats: betterTier2Stats,
+      dynamicRank: rankDirectTiersByStability(LADDER, betterTier2Stats, LADDER, nowMs),
+      tier5FailoverGraceUntilMs: bumpTier5FailoverGraceUntilMs(nowMs),
+    };
+    const step = backboneWatchdogStep(LADDER, st, () => false, { nowMs });
+    expect(step.tier5GraceSuppressedFailure).toBe(true);
+    expect(step.state.consecutiveActiveFailures).toBe(1);
+    expect(step.switchedTo).toBeNull();
   });
 
   test("failover after active outage uses probe path (not rank promotion while healthy)", () => {
