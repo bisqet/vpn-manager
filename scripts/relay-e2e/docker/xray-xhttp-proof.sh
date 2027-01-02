@@ -56,4 +56,15 @@ xray run -c /tmp/xray-xhttp.json -test
 : > /tmp/xray-xhttp.log
 xray run -c /tmp/xray-xhttp.json >>/tmp/xray-xhttp.log 2>&1 &
 sleep 12
-curl -fsS --max-time 25 -x socks5h://127.0.0.1:10810 http://172.30.0.20:18881/ | grep -q EXIT_FOREIGN_MARKER
+ok=false
+for _ in 1 2 3 4 5 6; do
+  if curl -fsS --max-time 25 -x socks5h://127.0.0.1:10810 http://172.30.0.20:18881/ | grep -q EXIT_FOREIGN_MARKER; then
+    ok=true
+    break
+  fi
+  sleep 4
+done
+if [ "$ok" != true ]; then
+  echo "xhttp foreign marker not reached via socks" >&2
+  exit 1
+fi
