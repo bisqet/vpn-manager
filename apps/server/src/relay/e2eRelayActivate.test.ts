@@ -78,6 +78,30 @@ describe("docker e2e entry activate", () => {
     expect(entryRole).toContain("entry/tuic/config.json");
     expect(entryRole).toContain("started entry tuic");
   });
+
+  test("entry activate keeps tiered backbone dirs for exit_only revert", () => {
+    const entryRole = activateScript.slice(
+      activateScript.indexOf('if [ "$ROLE" = entry ]; then'),
+      activateScript.indexOf('if [ "$ROLE" = "exit" ]; then'),
+    );
+    expect(entryRole).not.toContain("rm -rf \"$_tier_bb\"");
+    expect(entryRole).toContain("/etc/vpn-relay/bb-*-entry/backbone.json");
+  });
+});
+
+describe("docker e2e adopted lifecycle rathole handoff", () => {
+  test("adopted check clears harness backbone dirs before starting rathole", () => {
+    const adopted = readFileSync(
+      join(import.meta.dir, "../../../../scripts/relay-e2e/adopted-subscriber-lifecycle-check.ts"),
+      "utf8",
+    );
+    const clearAt = adopted.indexOf("clearHarnessTieredBackbone()");
+    const activateAt = adopted.indexOf('phaseLog("activate entry/exit stacks")');
+    expect(clearAt).toBeGreaterThan(0);
+    expect(activateAt).toBeGreaterThan(clearAt);
+    expect(adopted).toContain("rm -rf /etc/vpn-relay/bb-*-entry");
+    expect(adopted).toContain("rm -rf /etc/vpn-relay/bb-*-exit");
+  });
 });
 
 describe("docker e2e revert hysteria probe", () => {

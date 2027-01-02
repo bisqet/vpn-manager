@@ -360,6 +360,37 @@ function stopHostPanelStub() {
   }
 }
 
+const STOP_BACKBONE_XRAY = `for pid in $(pgrep -x xray || true); do
+  cmd=$(tr "\\0" " " < "/proc/$pid/cmdline" 2>/dev/null || true)
+  case "$cmd" in
+    *"/etc/vpn-relay/bb-"*|*chain-gw/config.json*) kill "$pid" 2>/dev/null || true ;;
+  esac
+done`;
+
+async function clearHarnessTieredBackbone() {
+  // Early-terminate leaves per-pair bb-* dirs. Activate treats those as tiered
+  // mode and skips rathole, so the adopted hy2 path never binds entry :25443.
+  // Match xray by pid so the cleanup shell cannot kill itself.
+  const entry = await dockerExecTimed(
+    ENTRY_C,
+    `bash -lc 'rm -rf /etc/vpn-relay/bb-*-entry; ${STOP_BACKBONE_XRAY}'`,
+    30_000,
+    "clear entry tiered backbone",
+  );
+  if (entry.code !== 0) {
+    throw new Error(`clear entry tiered backbone failed: ${entry.stderr.slice(0, 500)}`);
+  }
+  const exit = await dockerExecTimed(
+    EXIT_C,
+    `bash -lc 'rm -rf /etc/vpn-relay/bb-*-exit; ${STOP_BACKBONE_XRAY}'`,
+    30_000,
+    "clear exit tiered backbone",
+  );
+  if (exit.code !== 0) {
+    throw new Error(`clear exit tiered backbone failed: ${exit.stderr.slice(0, 500)}`);
+  }
+}
+
 async function activateRelayStack(role: "entry" | "exit") {
   const container = role === "entry" ? ENTRY_C : EXIT_C;
   const label = `${role} e2e-relay-activate`;
@@ -834,6 +865,8 @@ async function main() {
   await ensureAdoptedPanelLoopback();
   await startHostPanelStub();
 
+  phaseLog("clear harness tiered backbone so adopted rathole can start");
+  await clearHarnessTieredBackbone();
   phaseLog("activate entry/exit stacks");
   await activateRelayStack("entry");
   await activateRelayStack("exit");
