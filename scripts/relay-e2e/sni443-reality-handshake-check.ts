@@ -226,8 +226,8 @@ fi
 test -s /root/vpn-subs/bundle.tar.gz || { echo "missing bundle.tar.gz" >&2; exit 1; }
 [ -f "\$key_file" ] || key_file=/root/vpn-subs/synckey
 test -s "\$key_file" || { echo "missing sync key \$key_file" >&2; exit 1; }
-pids=$(pgrep -f '/usr/local/lib/vpn-subs/exit-bundle-http.py' || true)
-if [ -n "$pids" ]; then kill $pids 2>/dev/null || true; sleep 0.5; fi
+fuser -k 8445/tcp 2>/dev/null || true
+sleep 0.5
 VPN_SUBS_HTTP_BIND=0.0.0.0 python3 /usr/local/lib/vpn-subs/exit-bundle-http.py >>/tmp/exit-bundle-http.log 2>&1 &
 sleep 1
 KEY="$(tr -d '[:space:]' < "\$key_file")"
