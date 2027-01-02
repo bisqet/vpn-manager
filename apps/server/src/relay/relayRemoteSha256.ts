@@ -23,6 +23,7 @@ export async function fetchRemoteSha256Digests(
   const res = await execSshWithMgmtTunnelFallback(sshExec, target, {
     remoteScript: script,
     timeoutMs: 120_000,
+    stdoutLimit: 0,
   });
   if (res.code !== 0) {
     throw new Error(`remote sha256 probe failed (exit ${res.code}): ${res.stderr || res.stdout}`.trim());
@@ -43,8 +44,9 @@ export async function fetchRemoteSha256Digests(
   return result;
 }
 
+/** SHA-256 of the bytes SFTP writes. Do not add a trailing newline the upload does not contain. */
 export function desiredFileSha256(content: string): string {
-  return sha256Hex(content.endsWith("\n") ? content : `${content}\n`);
+  return sha256Hex(content);
 }
 
 export function remoteArtifactDigestsMatch(

@@ -143,6 +143,12 @@ case "$unit" in
   vpn-backbone-watch-p*.service|vpn-backbone-watch.service)
     /docker/e2e-relay-activate.sh exit
     ;;
+  vpn-backbone-xray-exit-bb-*.service|exit-chain-gw-p*.service)
+    /docker/e2e-relay-activate.sh exit
+    ;;
+  vpn-backbone-bb-*.service|entry-hy2-p*.service|entry-hy2-b-p*.service|entry-tuic-p*.service|entry-vless-vision-p*.service|entry-xray-p*.service|entry-selfsteal-caddy-p*.service)
+    /docker/e2e-relay-activate.sh entry
+    ;;
   *)
     echo "e2e restart: unknown unit $unit" >&2
     exit 1

@@ -837,9 +837,23 @@ ${xrayTest(exitChainGatewayConfigPath(opts.renderCtx))}`,
     );
   }
   if (entryHy2Cfg) {
-    validateLines.push(
-      `timeout 10 /usr/local/bin/hysteria server -c ${shellQuote(`${entrySidecarsRoot(opts.renderCtx)}/hy2/config.yaml`)} </dev/null &\n_hy2pid=$!\nsleep 1\nkill $_hy2pid 2>/dev/null\nwait $_hy2pid 2>/dev/null || true`,
-    );
+    const hy2Cfg = shellQuote(`${entrySidecarsRoot(opts.renderCtx)}/hy2/config.yaml`);
+    validateLines.push(`hy2cfg=${hy2Cfg}
+hy2port=$(awk '/^listen:/{ sub(/^listen:[[:space:]]*:?/, ""); print; exit }' "$hy2cfg")
+if [ -n "$hy2port" ] && ss -lunH 2>/dev/null | grep -qE ":$hy2port([[:space:]]|$)" && pgrep -f "hysteria server -c $hy2cfg" >/dev/null 2>&1; then
+  echo "hy2 already listening on $hy2port"
+else
+  timeout 10 /usr/local/bin/hysteria server -c "$hy2cfg" </dev/null &
+  _hy2pid=$!
+  sleep 1
+  if ! kill -0 "$_hy2pid" 2>/dev/null; then
+    echo "hysteria failed to stay up for $hy2cfg" >&2
+    wait "$_hy2pid" 2>/dev/null || true
+    exit 1
+  fi
+  kill "$_hy2pid" 2>/dev/null || true
+  wait "$_hy2pid" 2>/dev/null || true
+fi`);
   }
   if (validateLines.length > 1) {
     await sshOk(opts.sshExec, opts.entryTarget, validateLines.join("\n"), "validate entry sidecar configs");
