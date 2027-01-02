@@ -73,6 +73,20 @@ function curlSubscriptionFromExit(url: string): { ok: boolean; body: string; err
 }
 
 function runEntrySubsSync(pairId: number): void {
+  const exitPrep = spawnSync(D, ["exec", EXIT, "bash", "/docker/e2e-relay-activate.sh", "exit"], {
+    encoding: "utf8",
+  });
+  if (exitPrep.status !== 0) {
+    throw new Error(`exit activate before subs sync failed: ${exitPrep.stderr || exitPrep.stdout}`);
+  }
+  const build = spawnSync(
+    D,
+    ["exec", EXIT, "bash", "-lc", "/usr/local/bin/vpn-subs-build-exit"],
+    { encoding: "utf8" },
+  );
+  if (build.status !== 0) {
+    throw new Error(`exit subs bundle build failed: ${build.stderr || build.stdout}`);
+  }
   const pairNs = `p${pairId}`;
   const res = spawnSync(
     D,
