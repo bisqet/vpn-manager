@@ -54,3 +54,36 @@ describe("docker e2e entry activate", () => {
     expect(entryRole).toContain("started entry tuic");
   });
 });
+
+describe("docker e2e systemctl stop", () => {
+  const shim = join(import.meta.dir, "../../../../scripts/relay-e2e/docker/e2e-sidecar-systemctl");
+
+  test("stop entry-hy2 kills that pair's entry hysteria process", async () => {
+    const cfg = "/opt/vpn-manager/sidecars/p1/entry/hy2/config.yaml";
+    const marker = `hysteria server -c ${cfg}`;
+    const dummy = Bun.spawn(["bash", "-lc", `exec -a ${JSON.stringify(marker)} sleep 30`], {
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    try {
+      for (let i = 0; i < 20; i++) {
+        const seen = Bun.spawnSync(["pgrep", "-f", cfg]);
+        if (seen.exitCode === 0) break;
+        await Bun.sleep(50);
+      }
+      expect(Bun.spawnSync(["pgrep", "-f", cfg]).exitCode).toBe(0);
+
+      const stop = Bun.spawnSync(["bash", shim, "stop", "entry-hy2-p1.service"]);
+      expect(stop.exitCode).toBe(0);
+
+      for (let i = 0; i < 20; i++) {
+        if (Bun.spawnSync(["pgrep", "-f", cfg]).exitCode !== 0) break;
+        await Bun.sleep(50);
+      }
+      expect(Bun.spawnSync(["pgrep", "-f", cfg]).exitCode).not.toBe(0);
+    } finally {
+      dummy.kill();
+      Bun.spawnSync(["pkill", "-f", cfg]);
+    }
+  });
+});
