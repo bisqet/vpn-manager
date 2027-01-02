@@ -108,6 +108,7 @@ function renderEntrySubsSyncScript(config: RelayPairConfig, ctx?: RelayRenderCon
 set -euo pipefail
 KEY=$(cat ${keyPath})
 ${hostLine}
+mkdir -p ${subsDir}/incoming ${subsDir}/releases
 curl -fsSL "http://\${BUNDLE_HOST}:${bundlePort}/$KEY/bundle.tar.gz" | tar -xzf - -C ${subsDir}/incoming
 ${promotePath}
 `;

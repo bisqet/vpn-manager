@@ -246,6 +246,7 @@ exit 1
       "bash",
       "-lc",
       `set -euo pipefail
+mkdir -p /var/lib/vpn-subs/${pairNs}/incoming /var/lib/vpn-subs/${pairNs}/releases
 for bin in /usr/local/bin/vpn-subs-sync-${pairNs} /usr/local/bin/vpn-subs-sync; do
   if [ -x "$bin" ]; then exec "$bin"; fi
 done
