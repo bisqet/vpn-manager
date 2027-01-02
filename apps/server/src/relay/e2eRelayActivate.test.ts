@@ -151,7 +151,14 @@ describe("docker e2e sidecar unit restart", () => {
     expect(activateScript).toContain("/tmp/e2e-monolith-xray.log");
     expect(activateScript).toContain("wait_e2e_xray_ports_free");
     expect(activateScript).toContain("free_e2e_xray_listeners");
+    expect(activateScript).toContain("e2e xray 51468 sockets:");
     expect(activateScript).not.toContain("2>/dev/null >&2");
+    const earlyTerminateCheck = readFileSync(
+      join(import.meta.dir, "../../../../scripts/relay-e2e/early-terminate-check.ts"),
+      "utf8",
+    );
+    expect(earlyTerminateCheck).toContain('inbound.tag === "xhttp-reality-in"');
+    expect(earlyTerminateCheck).not.toContain('find((i) => /xhttp/i.test(i.tag ?? ""))');
   });
 });
 

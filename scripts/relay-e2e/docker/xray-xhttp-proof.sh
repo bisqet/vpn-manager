@@ -10,7 +10,10 @@ for _ in $(seq 1 45); do
   (echo >/dev/tcp/${ENTRY_TCP%:*}/${ENTRY_TCP#*:}) 2>/dev/null && break
   sleep 1
 done
-(echo >/dev/tcp/${ENTRY_TCP%:*}/${ENTRY_TCP#*:}) 2>/dev/null
+if ! (echo >/dev/tcp/${ENTRY_TCP%:*}/${ENTRY_TCP#*:}) 2>/dev/null; then
+  echo "xhttp entry TCP ${ENTRY_TCP} is not accepting connections" >&2
+  exit 1
+fi
 
 curl -fsSk -A v2rayN/6.42 "${ENTRY_HTTPS}/sub/${TOKEN}" -o /tmp/xray-sub.json
 

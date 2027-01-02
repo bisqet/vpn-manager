@@ -800,6 +800,8 @@ if [ "$ROLE" = "exit" ]; then
       dump_e2e_xray_listeners
       tail -40 /tmp/e2e-monolith-xray.log >&2 || true
       journalctl -u xray --no-pager -n 20 2>/dev/null || true
+      echo "e2e xray 51468 sockets:" >&2
+      ss -tanp 2>/dev/null | grep -E ":51468[[:space:]]" >&2 || true
       exit 1
     fi
     if [ "$tiered_exit" = "1" ]; then

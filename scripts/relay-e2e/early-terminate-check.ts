@@ -138,6 +138,17 @@ function parseTuicListenPort(configPathOnEntry: string): string {
   return String(tuic.listen_port);
 }
 
+function parseXhttpTcpPort(xrayRaw: string): string {
+  const xrayJson = JSON.parse(xrayRaw) as { inbounds?: { tag?: string; port?: number }[] };
+  const xhttpIn =
+    xrayJson.inbounds?.find((inbound) => inbound.tag === "xhttp-reality-in") ??
+    xrayJson.inbounds?.find(
+      (inbound) => /xhttp/i.test(inbound.tag ?? "") && !/h3/i.test(inbound.tag ?? ""),
+    );
+  if (!xhttpIn?.port) throw new Error("early_terminate: entry xray config missing xhttp-reality-in port");
+  return String(xhttpIn.port);
+}
+
 function parseVisionTcpPort(configPathOnEntry: string): string {
   const raw = sh(`${docker} exec ${entry} cat ${configPathOnEntry}`);
   const cfg = JSON.parse(raw) as { inbounds?: { type?: string; listen_port?: number }[] };
@@ -236,9 +247,7 @@ if (visionCfg) {
 const xrayCfg = findEntrySidecar("xray/config.json");
 if (xrayCfg) {
   const xrayRaw = sh(`${docker} exec ${entry} cat ${xrayCfg}`);
-  const xrayJson = JSON.parse(xrayRaw) as { inbounds?: { tag?: string; port?: number }[] };
-  const xhttpIn = xrayJson.inbounds?.find((i) => /xhttp/i.test(i.tag ?? ""));
-  const xhttpPort = xhttpIn?.port ? String(xhttpIn.port) : "42801";
+  const xhttpPort = parseXhttpTcpPort(xrayRaw);
   sh(
     `${docker} exec ${exitC} env XRAY_PROOF_TOKEN='${harnessToken}' XRAY_XHTTP_ENTRY_TCP='172.30.0.10:${xhttpPort}' XRAY_ENTRY_HTTPS='https://172.30.0.10:8443' bash /docker/xray-xhttp-proof.sh`,
   );
@@ -398,9 +407,7 @@ try {
   }
   if (xrayCfg) {
     const xrayRaw = sh(`${docker} exec ${entry} cat ${xrayCfg}`);
-    const xrayJson = JSON.parse(xrayRaw) as { inbounds?: { tag?: string; port?: number }[] };
-    const xhttpIn = xrayJson.inbounds?.find((i) => /xhttp/i.test(i.tag ?? ""));
-    const xhttpPort = xhttpIn?.port ? String(xhttpIn.port) : "42801";
+    const xhttpPort = parseXhttpTcpPort(xrayRaw);
     sh(
       `${docker} exec ${exitC} bash -lc 'pkill -f xhttp-client.json 2>/dev/null || true; env XRAY_PROOF_TOKEN=${harnessToken} XRAY_XHTTP_ENTRY_TCP=172.30.0.10:${xhttpPort} bash /docker/xray-xhttp-proof.sh >/dev/null 2>&1 || true'`,
     );
