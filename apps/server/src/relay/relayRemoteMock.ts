@@ -22,7 +22,7 @@ export function mockSidecarReloadExecResponse(
   if (remoteScript.includes("___FILE___") || remoteScript.includes("if [ -f '")) {
     return null;
   }
-  const runsSeq = /\/run\/vpn-manager\/[^/\s]+-sidecar-reload-seq\.sh/.test(remoteScript);
+  const runsSeq = /\/run\/vpn-manager\/(?:[^/\s]+-)?sidecar-reload-seq\.sh/.test(remoteScript);
   const runsLegacy =
     remoteScript.includes("vpn-relay-reload-sidecars.sh") &&
     (remoteScript.includes("[ -x ") || remoteScript.includes("/usr/local/sbin/vpn-relay-reload-sidecars.sh"));
@@ -45,6 +45,11 @@ export function mockSidecarReloadExecResponse(
           : base === "selfsteal-caddy"
             ? `test-selfsteal-caddy-${pairNs}.service`
             : `test-${base}-${pairNs}.service`;
+      units.add(u);
+    }
+  }
+  if (units.size === 0 && remoteScript.includes("/run/vpn-manager/sidecar-reload-seq.sh")) {
+    for (const u of ["test-hy2.service", "test-hy2-b.service", "test-tuic.service", "test-vless-vision.service"]) {
       units.add(u);
     }
   }
