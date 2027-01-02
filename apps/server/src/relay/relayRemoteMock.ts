@@ -96,7 +96,7 @@ exit 0
 `,
     journalctl: "#!/bin/bash\nexit 0\n",
     seq: "#!/bin/bash\nexec /usr/bin/seq \"$@\"\n",
-    sleep: "#!/bin/bash\nexit 0\n",
+    sleep: "#!/bin/bash\n/usr/bin/sleep 0.001\n",
     grep: `#!/bin/bash
 if [[ " $* " == *" -q"* ]]; then exit 0; fi
 exec /usr/bin/grep "$@"
@@ -128,7 +128,7 @@ export function runSidecarReloadScriptContent(content: string): {
   chmodSync(scriptPath, 0o755);
   const r = spawnSync("bash", [scriptPath], {
     encoding: "utf8",
-    env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+    env: { ...process.env, PATH: `${binDir}:/usr/bin:/bin` },
   });
   rmSync(dir, { recursive: true, force: true });
   return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
@@ -140,6 +140,20 @@ function parseBashSidecarReloadPath(remoteScript: string): string | null {
   const path = (m[2] ?? m[3] ?? m[4])?.trim();
   if (!path || !path.includes("sidecar-reload-seq.sh")) return null;
   return path;
+}
+
+function resolveSidecarReloadSeqPath(
+  remoteScript: string,
+  uploadedFiles: Record<string, string>,
+): string | null {
+  const parsed = parseBashSidecarReloadPath(remoteScript);
+  if (parsed && uploadedFiles[parsed]) return parsed;
+  const seqKeys = Object.keys(uploadedFiles).filter((k) => k.includes("sidecar-reload-seq.sh"));
+  if (seqKeys.length === 1) return seqKeys[0]!;
+  for (const key of seqKeys) {
+    if (remoteScript.includes(key)) return key;
+  }
+  return parsed;
 }
 
 /**
@@ -155,13 +169,20 @@ export function executeSidecarReloadRemoteScript(
   if (remoteScript.includes("/docker/e2e-relay-activate.sh")) {
     return { code: 0, stdout: "", stderr: "" };
   }
-  const seqPath = parseBashSidecarReloadPath(remoteScript);
+  const seqPath = resolveSidecarReloadSeqPath(remoteScript, uploadedFiles);
   if (seqPath) {
     const body = uploadedFiles[seqPath];
     if (!body) {
       return { code: 1, stdout: "", stderr: `missing sidecar reload script ${seqPath}\n` };
     }
     return runSidecarReloadScriptContent(body);
+  }
+  if (remoteScript.includes("sidecar-reload-seq.sh")) {
+    return {
+      code: 1,
+      stdout: "",
+      stderr: `could not resolve sidecar reload script path (uploaded: ${Object.keys(uploadedFiles).join(", ")})\n`,
+    };
   }
   if (
     remoteScript.includes("vpn-relay-reload-sidecars.sh") &&

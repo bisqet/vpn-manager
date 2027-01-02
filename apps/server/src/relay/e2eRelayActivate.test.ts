@@ -127,6 +127,8 @@ describe("docker e2e sidecar unit restart", () => {
   test("entry vision unit restart waits for TCP listen without exit monolith stop", () => {
     expect(restartScript).toContain("restart_entry_vless_vision_cfg");
     expect(restartScript).toContain("wait_singbox_vless_tcp_listen");
+    expect(restartScript).toContain("dump_entry_vision_failure");
+    expect(restartScript).toContain("vision_pid=$!");
     expect(restartScript).not.toMatch(
       /entry-vless-vision-p\*\.service[\s\S]*restart_vision_singbox_cfg/,
     );

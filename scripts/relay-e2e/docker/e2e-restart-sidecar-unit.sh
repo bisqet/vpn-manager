@@ -75,34 +75,34 @@ ibs=[i for i in cfg.get("inbounds") or [] if i.get("type")=="vless"]
 print(ibs[0].get("listen_port","") if ibs else "")' "$cfg" 2>/dev/null || true
 }
 
-vision_singbox_log_tail() {
-  local log_tag="$1"
-  tail -30 "/tmp/entry-vision-${log_tag}.log" 2>/dev/null >&2 || tail -30 /tmp/tuic-server.log 2>/dev/null >&2 || true
+dump_entry_vision_failure() {
+  local cfg="$1"
+  local log_tag="$2"
+  local log="/tmp/entry-vision-${log_tag}.log"
+  echo "entry vision log ${log} bytes=$(wc -c <"$log" 2>/dev/null || echo missing)" >&2
+  cat "$log" >&2 || true
+  ss -lntupH 2>/dev/null >&2 || true
+  pgrep -ax rathole >&2 || true
+  pgrep -af "$cfg" >&2 || true
 }
 
 wait_singbox_vless_tcp_listen() {
   local cfg="$1"
-  local port log_tag seen=0
+  local port log_tag
   port="$(singbox_vless_listen_port "$cfg")"
   log_tag="$(basename "$(dirname "$(dirname "$cfg")")")"
-  for _try in $(seq 1 40); do
-    if pgrep -f "sing-box run -c $cfg" >/dev/null; then
-      seen=1
-      if [ -z "$port" ]; then return 0; fi
-      if ss -ltnpH 2>/dev/null | grep -qE ":${port}\\b"; then return 0; fi
-    elif [ "$seen" = 1 ]; then
+  for _try in $(seq 1 60); do
+    if ! kill -0 "${vision_pid:-0}" 2>/dev/null; then
       echo "sing-box exited before listen check for $cfg" >&2
-      vision_singbox_log_tail "$log_tag"
+      dump_entry_vision_failure "$cfg" "$log_tag"
       return 1
     fi
-    sleep 0.25
+    if [ -z "$port" ]; then return 0; fi
+    if ss -ltnH 2>/dev/null | grep -qE ":${port}([[:space:]]|$)"; then return 0; fi
+    sleep 0.5
   done
-  if [ "$seen" = 0 ]; then
-    echo "sing-box failed to start for $cfg" >&2
-  else
-    echo "sing-box did not bind TCP :${port} for $cfg" >&2
-  fi
-  vision_singbox_log_tail "$log_tag"
+  echo "sing-box did not bind TCP :${port} for $cfg" >&2
+  dump_entry_vision_failure "$cfg" "$log_tag"
   return 1
 }
 
@@ -122,15 +122,30 @@ restart_singbox_cfg() {
 
 restart_entry_vless_vision_cfg() {
   local cfg="$1"
-  local log_tag
+  local log_tag port
   log_tag="$(basename "$(dirname "$(dirname "$cfg")")")"
+  port="$(singbox_vless_listen_port "$cfg")"
   kill_ "sing-box run -c ${cfg}"
-  if ! sing-box check -c "$cfg" >>"/tmp/entry-vision-${log_tag}.log" 2>&1; then
+  kill_ "$cfg"
+  for _ in $(seq 1 25); do
+    pgrep -f "$cfg" >/dev/null || break
+    sleep 0.2
+  done
+  if [ -n "$port" ] && command -v fuser >/dev/null 2>&1; then
+    fuser -k "${port}/tcp" 2>/dev/null || true
+    for _ in $(seq 1 15); do
+      ss -ltnH 2>/dev/null | grep -qE ":${port}\\b" || break
+      sleep 0.2
+    done
+  fi
+  : >"/tmp/entry-vision-${log_tag}.log"
+  if ! /usr/local/bin/sing-box check -c "$cfg" >>"/tmp/entry-vision-${log_tag}.log" 2>&1; then
     echo "sing-box check failed for $cfg" >&2
-    vision_singbox_log_tail "$log_tag"
+    dump_entry_vision_failure "$cfg" "$log_tag"
     return 1
   fi
-  sing-box run -c "$cfg" >>"/tmp/entry-vision-${log_tag}.log" 2>&1 &
+  /usr/local/bin/sing-box run -c "$cfg" >>"/tmp/entry-vision-${log_tag}.log" 2>&1 &
+  vision_pid=$!
   wait_singbox_vless_tcp_listen "$cfg"
 }
 

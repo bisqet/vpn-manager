@@ -198,6 +198,8 @@ describe("applyEntryTermination rollback backup paths", () => {
     const src = readFileSync(join(import.meta.dir, "relayEntryTerminationApply.ts"), "utf8");
     const fn = src.slice(src.indexOf("function dockerAwareRestartScript"), src.indexOf("function buildTerminatorActiveSnapshotShell"));
     expect(fn).toContain("/docker/e2e-restart-sidecar-unit.sh");
+    expect(fn).toContain("pkill -x rathole");
+    expect(src).toContain("rathole -s /etc/vpn-relay/rathole-server.toml");
     expect(fn).not.toContain("/docker/e2e-relay-activate.sh");
     expect(src).not.toContain("if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh entry");
     expect(src).not.toContain("if [ -f /docker/e2e-mode ]; then /docker/e2e-relay-activate.sh exit");
