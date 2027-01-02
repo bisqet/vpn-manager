@@ -20,7 +20,22 @@ kill_() {
 }
 
 tcp_port_held() {
-  ss -tlnH 2>/dev/null | grep -qE ":${1}[[:space:]]"
+  local port="$1"
+  if ss -tln 2>/dev/null | grep -qE ":${port}[[:space:]]"; then
+    return 0
+  fi
+  python3 - "$port" <<'PY'
+import socket, sys
+port = int(sys.argv[1])
+sock = socket.socket()
+try:
+    sock.bind(("0.0.0.0", port))
+except OSError:
+    sys.exit(0)
+finally:
+    sock.close()
+sys.exit(1)
+PY
 }
 
 wait_tcp_port_free() {
@@ -30,6 +45,38 @@ wait_tcp_port_free() {
     sleep 0.25
   done
   return 1
+}
+
+free_tcp_port() {
+  local port="$1"
+  local pid cmd
+  echo "tcp listeners on ${port}:" >&2
+  ss -tlnp 2>/dev/null | grep -E ":${port}[[:space:]]" >&2 || true
+  while IFS= read -r pid; do
+    [ -n "$pid" ] || continue
+    cmd="$(tr '\0' ' ' <"/proc/${pid}/cmdline" 2>/dev/null || true)"
+    echo "freeing ${port} pid=${pid} cmd=${cmd}" >&2
+    kill "$pid" 2>/dev/null || true
+  done < <(ss -tlnp 2>/dev/null | awk -v port=":${port}" '
+    $0 ~ port {
+      while (match($0, /pid=[0-9]+/)) {
+        print substr($0, RSTART + 4, RLENGTH - 4)
+        $0 = substr($0, RSTART + RLENGTH)
+      }
+    }
+  ')
+  sleep 0.3
+  while IFS= read -r pid; do
+    [ -n "$pid" ] || continue
+    kill -9 "$pid" 2>/dev/null || true
+  done < <(ss -tlnp 2>/dev/null | awk -v port=":${port}" '
+    $0 ~ port {
+      while (match($0, /pid=[0-9]+/)) {
+        print substr($0, RSTART + 4, RLENGTH - 4)
+        $0 = substr($0, RSTART + RLENGTH)
+      }
+    }
+  ')
 }
 
 record_unit_active_ts() {
@@ -403,22 +450,16 @@ if [ "$ROLE" = "exit" ]; then
     fi
     e2e_xray_up=0
     for attempt in 1 2 3 4 5; do
-      if ! wait_tcp_port_free 51468; then
+      if tcp_port_held 51468; then
         if [ "$tiered_exit" = "1" ]; then
           pkill -f "xray run -c /usr/local/etc/xray/e2e-config.json" 2>/dev/null || true
         else
           pkill -x xray 2>/dev/null || true
         fi
-        holder="$(ss -tlnpH 2>/dev/null | awk '/:51468[[:space:]]/ { print; exit }')"
-        holder_pid="$(printf '%s\n' "$holder" | sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p')"
-        if [ -n "$holder_pid" ] && tr '\0' ' ' <"/proc/${holder_pid}/cmdline" 2>/dev/null | grep -q '[x]ray'; then
-          kill "$holder_pid" 2>/dev/null || true
-          sleep 0.3
-          kill -9 "$holder_pid" 2>/dev/null || true
-        fi
+        free_tcp_port 51468
         if ! wait_tcp_port_free 51468; then
           echo "51468 still held before e2e xray start" >&2
-          ss -tlnp 2>/dev/null | grep -E ':51468\s' >&2 || true
+          free_tcp_port 51468
           if [ "$attempt" -eq 5 ]; then exit 1; fi
           echo "retrying e2e xray start (attempt ${attempt})" >&2
           continue
@@ -439,7 +480,7 @@ if [ "$ROLE" = "exit" ]; then
         break
       fi
       echo "retrying e2e xray start (attempt ${attempt})" >&2
-      ss -tlnp 2>/dev/null | grep -E ':51468\s' >&2 || true
+      free_tcp_port 51468
     done
     if [ "$e2e_xray_up" != "1" ]; then
       echo "xray failed to stay running after activate; recent log:" >&2

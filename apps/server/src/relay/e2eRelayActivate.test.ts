@@ -27,7 +27,7 @@ describe("docker e2e exit activate", () => {
     const start = activateScript.indexOf("start_bg xray xray run -c /usr/local/etc/xray/e2e-config.json");
     expect(start).toBeGreaterThan(0);
     const beforeStart = activateScript.slice(0, start);
-    expect(beforeStart).toContain(":51468");
+    expect(beforeStart).toContain("tcp_port_held 51468");
     expect(activateScript).toContain("51468 still held before e2e xray start");
   });
 
@@ -37,6 +37,14 @@ describe("docker e2e exit activate", () => {
     const aroundStart = activateScript.slice(Math.max(0, start - 800), start + 900);
     expect(aroundStart).toContain("retrying e2e xray start");
     expect(aroundStart).toContain("51468");
+  });
+
+  test("yahoo port check probes bind and frees a leftover listener", () => {
+    expect(activateScript).toContain('sock.bind(("0.0.0.0", port))');
+    expect(activateScript).toContain("free_tcp_port 51468");
+    const start = activateScript.indexOf("start_bg xray xray run -c /usr/local/etc/xray/e2e-config.json");
+    const beforeStart = activateScript.slice(0, start);
+    expect(beforeStart).toContain("free_tcp_port 51468");
   });
 });
 
