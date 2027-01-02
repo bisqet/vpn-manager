@@ -148,7 +148,7 @@ restart_hy2_cfg() {
     sleep 0.2
   done
   echo "hy2 restart failed to bind UDP :${listen_port:-?} for $cfg" >&2
-  tail -20 /tmp/hy2.log 2>/dev/null >&2 || true
+  tail -20 /tmp/hy2.log >&2 || true
   return 1
 }
 
@@ -175,7 +175,7 @@ dump_entry_vision_failure() {
   local log="/tmp/entry-vision-${log_tag}.log"
   echo "entry vision log ${log} bytes=$(wc -c <"$log" 2>/dev/null || echo missing)" >&2
   cat "$log" >&2 || true
-  ss -lntupH 2>/dev/null >&2 || true
+  ss -lntupH >&2 || true
   pgrep -ax rathole >&2 || true
   pgrep -af "$cfg" >&2 || true
 }
@@ -222,7 +222,7 @@ restart_singbox_cfg() {
     sleep 0.2
   done
   echo "sing-box failed to stay running for $cfg" >&2
-  tail -30 /tmp/tuic-server.log 2>/dev/null >&2 || true
+  tail -30 /tmp/tuic-server.log >&2 || true
   return 1
 }
 
@@ -281,14 +281,14 @@ restart_entry_backbone_xray_unit() {
   if [ -f "${dir}/backbone-active-routing.json" ]; then
     if ! "$XRAY_BIN" run -test -format json -c "$cfg" -c "${dir}/backbone-active-routing.json" >>/tmp/entry-xray-backbone.log 2>&1; then
       echo "xray run -test failed for entry ${cfg}" >&2
-      tail -40 /tmp/entry-xray-backbone.log 2>/dev/null >&2 || true
+      tail -40 /tmp/entry-xray-backbone.log >&2 || true
       return 1
     fi
     "$XRAY_BIN" run -c "$cfg" -c "${dir}/backbone-active-routing.json" >>/tmp/entry-xray-backbone.log 2>&1 &
   else
     if ! "$XRAY_BIN" run -test -format json -c "$cfg" >>/tmp/entry-xray-backbone.log 2>&1; then
       echo "xray run -test failed for entry ${cfg}" >&2
-      tail -40 /tmp/entry-xray-backbone.log 2>/dev/null >&2 || true
+      tail -40 /tmp/entry-xray-backbone.log >&2 || true
       return 1
     fi
     "$XRAY_BIN" run -c "$cfg" >>/tmp/entry-xray-backbone.log 2>&1 &
@@ -299,7 +299,7 @@ restart_entry_backbone_xray_unit() {
   done
   if ! pgrep -f "xray run -c ${dir}/backbone.json" >/dev/null; then
     echo "entry backbone xray failed to stay running for ${cfg}" >&2
-    tail -40 /tmp/entry-xray-backbone.log 2>/dev/null >&2 || true
+    tail -40 /tmp/entry-xray-backbone.log >&2 || true
     return 1
   fi
   chain_socks_port="$(python3 - "$dir" <<'PY'
@@ -326,13 +326,13 @@ PY
     fi
     if ! pgrep -f "xray run -c ${dir}/backbone.json" >/dev/null; then
       echo "entry backbone xray exited before chain socks :${chain_socks_port} bound" >&2
-      tail -40 /tmp/entry-xray-backbone.log 2>/dev/null >&2 || true
+      tail -40 /tmp/entry-xray-backbone.log >&2 || true
       return 1
     fi
     sleep 0.5
   done
   echo "entry chain socks did not bind TCP :${chain_socks_port}" >&2
-  tail -40 /tmp/entry-xray-backbone.log 2>/dev/null >&2 || true
+  tail -40 /tmp/entry-xray-backbone.log >&2 || true
   return 1
 }
 
@@ -347,14 +347,14 @@ restart_exit_backbone_xray_unit() {
   if [ -f "${dir}/backbone-active-routing.json" ]; then
     if ! "$XRAY_BIN" run -test -format json -c "$cfg" -c "${dir}/backbone-active-routing.json" >>/tmp/exit-xray-backbone.log 2>&1; then
       echo "xray run -test failed for ${cfg}" >&2
-      tail -40 /tmp/exit-xray-backbone.log 2>/dev/null >&2 || true
+      tail -40 /tmp/exit-xray-backbone.log >&2 || true
       return 1
     fi
     "$XRAY_BIN" run -c "$cfg" -c "${dir}/backbone-active-routing.json" >>/tmp/exit-xray-backbone.log 2>&1 &
   else
     if ! "$XRAY_BIN" run -test -format json -c "$cfg" >>/tmp/exit-xray-backbone.log 2>&1; then
       echo "xray run -test failed for ${cfg}" >&2
-      tail -40 /tmp/exit-xray-backbone.log 2>/dev/null >&2 || true
+      tail -40 /tmp/exit-xray-backbone.log >&2 || true
       return 1
     fi
     "$XRAY_BIN" run -c "$cfg" >>/tmp/exit-xray-backbone.log 2>&1 &
@@ -364,7 +364,7 @@ restart_exit_backbone_xray_unit() {
     sleep 0.2
   done
   echo "exit backbone xray failed to stay running for ${cfg}" >&2
-  tail -40 /tmp/exit-xray-backbone.log 2>/dev/null >&2 || true
+  tail -40 /tmp/exit-xray-backbone.log >&2 || true
   return 1
 }
 
@@ -385,7 +385,7 @@ restart_xray_cfg() {
   if [ ! -f "$cfg" ]; then return 0; fi
   if ! "$XRAY_BIN" run -test -format json -c "$cfg" >>/tmp/xray-exit.log 2>&1; then
     echo "xray run -test failed for $cfg" >&2
-    tail -40 /tmp/xray-exit.log 2>/dev/null >&2 || true
+    tail -40 /tmp/xray-exit.log >&2 || true
     return 1
   fi
   "$XRAY_BIN" run -c "$cfg" >>/tmp/xray-exit.log 2>&1 &
@@ -394,7 +394,7 @@ restart_xray_cfg() {
     sleep 0.2
   done
   echo "xray failed to stay running for $cfg" >&2
-  tail -40 /tmp/xray-exit.log 2>/dev/null >&2 || true
+  tail -40 /tmp/xray-exit.log >&2 || true
   return 1
 }
 

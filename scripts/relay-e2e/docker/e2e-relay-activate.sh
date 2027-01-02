@@ -37,7 +37,7 @@ dump_entry_backbone_failure() {
   local dir="$2"
   echo "entry backbone xray pid=${backbone_pid:-?} alive=$(kill -0 "${backbone_pid:-0}" 2>/dev/null && echo yes || echo no)" >&2
   pgrep -af "xray run -c ${dir}/backbone.json" >&2 || true
-  ss -lntupH 2>/dev/null >&2 || true
+  ss -lntupH >&2 || true
   echo "entry backbone log bytes=$(wc -c </tmp/entry-xray-backbone.log 2>/dev/null || echo missing)" >&2
   cat /tmp/entry-xray-backbone.log >&2 || true
   echo "rerunning entry backbone xray in foreground" >&2
@@ -163,6 +163,40 @@ reserve_tcp_listen_port() {
   else
     sysctl -w "net.ipv4.ip_local_reserved_ports=${port}" >/dev/null 2>&1 || true
   fi
+}
+
+e2e_xray_tcp_ports() {
+  python3 -c 'import json
+cfg=json.load(open("/usr/local/etc/xray/e2e-config.json"))
+for inbound in cfg.get("inbounds") or []:
+    port=inbound.get("port")
+    if isinstance(port, int):
+        print(port)'
+}
+
+wait_e2e_xray_ports_free() {
+  local port
+  for _ in $(seq 1 40); do
+    local held=0
+    while IFS= read -r port; do
+      [ -n "$port" ] || continue
+      if tcp_port_held "$port"; then
+        held=1
+        break
+      fi
+    done < <(e2e_xray_tcp_ports)
+    [ "$held" = 0 ] && return 0
+    sleep 0.25
+  done
+  return 1
+}
+
+dump_e2e_xray_listeners() {
+  local port
+  while IFS= read -r port; do
+    [ -n "$port" ] || continue
+    ss -tlnp 2>/dev/null | grep -E ":${port}[[:space:]]" >&2 || true
+  done < <(e2e_xray_tcp_ports)
 }
 
 e2e_xray_ready() {
@@ -417,20 +451,20 @@ if [ "$ROLE" = entry ]; then
       exit 1
     fi
     if ! entry_backbone_port_conflict "$cfg"; then
-      ss -lntupH 2>/dev/null >&2 || true
+      ss -lntupH >&2 || true
       exit 1
     fi
     if [ -f "${dir}/backbone-active-routing.json" ]; then
       if ! "$XRAY_BIN" run -test -format json -c "$cfg" -c "${dir}/backbone-active-routing.json" >>/tmp/entry-xray-backbone.log 2>&1; then
         echo "xray run -test failed for entry ${cfg}" >&2
-        tail -40 /tmp/entry-xray-backbone.log 2>/dev/null >&2 || true
+        tail -40 /tmp/entry-xray-backbone.log >&2 || true
         exit 1
       fi
       "$XRAY_BIN" run -c "$cfg" -c "${dir}/backbone-active-routing.json" >>/tmp/entry-xray-backbone.log 2>&1 &
     else
       if ! "$XRAY_BIN" run -test -format json -c "$cfg" >>/tmp/entry-xray-backbone.log 2>&1; then
         echo "xray run -test failed for entry ${cfg}" >&2
-        tail -40 /tmp/entry-xray-backbone.log 2>/dev/null >&2 || true
+        tail -40 /tmp/entry-xray-backbone.log >&2 || true
         exit 1
       fi
       "$XRAY_BIN" run -c "$cfg" >>/tmp/entry-xray-backbone.log 2>&1 &
@@ -588,7 +622,7 @@ if [ "$ROLE" = "exit" ]; then
       done
       if ! pgrep -f "xray run -c ${gwcfg}" >/dev/null; then
         echo "exit chain gateway failed to stay running for ${gwcfg}" >&2
-        tail -40 /tmp/exit-chain-gw.log 2>/dev/null >&2 || true
+        tail -40 /tmp/exit-chain-gw.log >&2 || true
         exit 1
       fi
     done < <(find /opt/vpn-manager/sidecars -path '*/chain-gw/config.json' 2>/dev/null || true)
@@ -695,6 +729,18 @@ if [ "$ROLE" = "exit" ]; then
     fi
     e2e_xray_up=0
     for attempt in 1 2 3 4 5; do
+      if ! wait_e2e_xray_ports_free; then
+        echo "e2e xray inbound ports still held before start" >&2
+        dump_e2e_xray_listeners
+        if [ "$tiered_exit" = "1" ]; then
+          pkill -f "xray run -c /usr/local/etc/xray/e2e-config.json" 2>/dev/null || true
+        else
+          pkill -x xray 2>/dev/null || true
+        fi
+        if [ "$attempt" -eq 5 ]; then exit 1; fi
+        echo "retrying e2e xray start (attempt ${attempt})" >&2
+        continue
+      fi
       if tcp_port_held 51468; then
         if [ "$tiered_exit" = "1" ]; then
           pkill -f "xray run -c /usr/local/etc/xray/e2e-config.json" 2>/dev/null || true
@@ -713,7 +759,7 @@ if [ "$ROLE" = "exit" ]; then
       fi
       if ! "$XRAY_BIN" run -test -format json -c /usr/local/etc/xray/e2e-config.json >>/tmp/e2e-monolith-xray.log 2>&1; then
         echo "xray run -test failed for e2e-config.json" >&2
-        tail -40 /tmp/e2e-monolith-xray.log 2>/dev/null >&2 || true
+        tail -40 /tmp/e2e-monolith-xray.log >&2 || true
         if [ "$attempt" -eq 5 ]; then exit 1; fi
         echo "retrying e2e xray start (attempt ${attempt})" >&2
         continue
@@ -737,8 +783,8 @@ if [ "$ROLE" = "exit" ]; then
       echo "xray failed to stay running after activate; recent log:" >&2
       ls -l /tmp/e2e-monolith-xray.log >&2 || true
       pgrep -af "xray run -c" >&2 || true
-      ss -tlnp 2>/dev/null | grep -E ':51468\s' >&2 || true
-      tail -40 /tmp/e2e-monolith-xray.log 2>/dev/null >&2 || true
+      dump_e2e_xray_listeners
+      tail -40 /tmp/e2e-monolith-xray.log >&2 || true
       journalctl -u xray --no-pager -n 20 2>/dev/null || true
       exit 1
     fi
