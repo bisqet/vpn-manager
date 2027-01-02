@@ -453,6 +453,9 @@ printf '\\n# e2e-vision-drift\\n' >> ${shellQuote(visionPath)}
       console.error(`sidecar-reload-check: ${opts.label} vision unitRuntime missing restart`, visionApply.unitRuntime);
       process.exit(1);
     }
+    console.log(
+      `sidecar-reload-check: ${opts.label} vision sidecar restart verified (${visionUnit}, unitRuntime + ActiveEnterTimestamp)`,
+    );
   }
 }
 
