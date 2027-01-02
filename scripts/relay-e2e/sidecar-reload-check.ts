@@ -233,6 +233,15 @@ function managedUnits(
   return { entry: [] as string[], exit: sidecars };
 }
 
+/** Isolated vision drift can restart the pair exit stack unit as well as sidecars. */
+function exitUnitsForSidecarRestartAssert(
+  exitUnits: string[],
+  renderCtx: ReturnType<typeof buildRelayRenderContext> | undefined,
+): string[] {
+  if (!renderCtx) return exitUnits;
+  return [...new Set([...exitUnits, renderCtx.exit.systemd.exitRelay])];
+}
+
 async function loadConn(db: ReturnType<typeof openE2eDatabase>, env: ReturnType<typeof loadEnv>, profileId: number): Promise<SshConn> {
   const p = db
     .query<
@@ -403,12 +412,13 @@ printf '\\n# e2e-hy2-drift\\n' >> ${shellQuote(hy2Path)}
   if (exitUnits.includes(visionUnit)) {
     console.log(`sidecar-reload-check: ${opts.label} exercising vision sidecar reload (${visionUnit})`);
     const visionPath = exitSidecarConfigPath(renderCtx, "vision", "json");
+    const exitUnitsVision = exitUnitsForSidecarRestartAssert(exitUnits, renderCtx);
     const visionBefore = await readUnitSnapshots(
       opts.base,
       opts.entryConn,
       opts.exitConn,
       entryUnits,
-      exitUnits,
+      exitUnitsVision,
     );
     await sshExec(
       opts.base,
@@ -428,7 +438,7 @@ printf '\\n# e2e-vision-drift\\n' >> ${shellQuote(visionPath)}
       opts.entryConn,
       opts.exitConn,
       entryUnits,
-      exitUnits,
+      exitUnitsVision,
     );
     await assertReportedRestartsMatchHost({
       base: opts.base,
