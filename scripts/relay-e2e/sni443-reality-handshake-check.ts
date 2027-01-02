@@ -4,6 +4,7 @@
  * subscription (:8443). Params must match exit inbounds (parity asserted first).
  */
 import { spawnSync } from "node:child_process";
+import { createPrivateKey, createPublicKey } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -518,8 +519,34 @@ function visionSingboxConfigPath(pairId: number): string {
   return `/opt/vpn-manager/sidecars/${pairNamespace(pairId)}/vless-vision/config.json`;
 }
 
-const SINGBOX_INBOUND_PBK_PY = `
-import json, re, subprocess, sys
+const X25519_PKCS8_PREFIX = Buffer.from("302e020100300506032b656e04220420", "hex");
+
+/** sing-box REALITY private_key (32-byte seed, base64) → public key (base64) for parity asserts. */
+function realityPublicKeyFromSingboxPrivateB64(privateKeyB64: string): string {
+  let seed: Buffer;
+  try {
+    seed = Buffer.from(privateKeyB64, "base64url");
+  } catch {
+    seed = Buffer.alloc(0);
+  }
+  if (seed.length !== 32) {
+    const padded = privateKeyB64.replace(/-/g, "+").replace(/_/g, "/");
+    seed = Buffer.from(padded, "base64");
+  }
+  if (seed.length !== 32) {
+    throw new Error(`unexpected REALITY private_key length ${seed.length}`);
+  }
+  const priv = createPrivateKey({
+    key: Buffer.concat([X25519_PKCS8_PREFIX, seed]),
+    format: "der",
+    type: "pkcs8",
+  });
+  const pub = createPublicKey(priv).export({ format: "der", type: "spki" });
+  return Buffer.from(pub.subarray(pub.length - 32)).toString("base64");
+}
+
+const SINGBOX_INBOUND_PRIV_PY = `
+import json, sys
 doc = json.load(open(sys.argv[1]))
 tag = sys.argv[2]
 ib = next((i for i in doc.get("inbounds", []) if i.get("tag") == tag), None)
@@ -528,23 +555,25 @@ if not ib:
 priv = ((ib.get("tls") or {}).get("reality") or {}).get("private_key") or ""
 if not priv:
     raise SystemExit(f"missing private_key on {tag!r}")
-out = subprocess.check_output(["xray", "x25519", "-i", priv], text=True, stderr=subprocess.STDOUT)
-m = re.search(r"Public key:\\s*(\\S+)", out)
-if not m:
-    raise SystemExit("x25519 public key parse failed")
-print(m.group(1))
+print(priv)
 `;
 
 function loadSingboxInboundPublicKey(cfgPath: string, inboundTag: string): string {
   const res = spawnSync(
     D,
-    ["exec", EXIT, "python3", "-c", SINGBOX_INBOUND_PBK_PY, cfgPath, inboundTag],
+    ["exec", EXIT, "python3", "-c", SINGBOX_INBOUND_PRIV_PY, cfgPath, inboundTag],
     { encoding: "utf8" },
   );
-  if (res.status !== 0 || !res.stdout.trim()) {
-    throw new Error(`failed to derive public key for ${inboundTag}: ${res.stderr || res.stdout}`);
+  const priv = res.stdout.trim();
+  if (res.status !== 0 || !priv) {
+    throw new Error(`failed to read REALITY private_key for ${inboundTag}: ${res.stderr || res.stdout}`);
   }
-  return res.stdout.trim();
+  try {
+    return realityPublicKeyFromSingboxPrivateB64(priv);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    throw new Error(`failed to derive public key for ${inboundTag}: ${msg}`);
+  }
 }
 
 function assertSni443SubscriptionParity(
