@@ -254,8 +254,7 @@ async function refreshEntrySubsFrontendForPair(pairId: number): Promise<void> {
       .filter((p) => extras[p])
       .map((remotePath) => ({ remotePath, content: extras[remotePath]! }));
     writeDockerEntryFiles(uploadFiles);
-    const subsPort = portOnSide(renderCtx, "entry", "subs");
-    const restart = spawnSync(
+    const apply = spawnSync(
       D,
       [
         "exec",
@@ -263,24 +262,33 @@ async function refreshEntrySubsFrontendForPair(pairId: number): Promise<void> {
         "bash",
         "-lc",
         `set -euo pipefail
-fuser -k ${subsPort}/tcp 2>/dev/null || true
-pkill -f 'vpn-subs/server.py' 2>/dev/null || true
-sleep 0.3
 chmod +x /usr/local/sbin/vpn-nginx-subs-apply-${pairNs}.sh
 /usr/local/sbin/vpn-nginx-subs-apply-${pairNs}.sh
-python3 /usr/local/lib/vpn-subs/server.py >>/tmp/subs-http-${pairNs}.log 2>&1 &
-sleep 0.5
-ss -tln | grep -qE ':${subsPort}\\s' || { echo "subs http not listening on ${subsPort}" >&2; exit 1; }
-nginx -t
-nginx -s reload 2>/dev/null || nginx
 `,
       ],
       { encoding: "utf8" },
     );
-    if (restart.status !== 0) {
+    if (apply.status !== 0) {
       throw new Error(
-        `refresh entry subs HTTP for ${pairNs} failed: ${restart.stderr || restart.stdout || "(no output)"}`,
+        `entry nginx subs apply for ${pairNs} failed: ${apply.stderr || apply.stdout || "(no output)"}`,
       );
+    }
+    const activate = spawnSync(D, ["exec", ENTRY, "bash", "/docker/e2e-relay-activate.sh", "entry"], {
+      encoding: "utf8",
+    });
+    if (activate.status !== 0) {
+      throw new Error(
+        `entry relay activate after subs refresh failed: ${activate.stderr || activate.stdout || "(no output)"}`,
+      );
+    }
+    const subsPort = portOnSide(renderCtx, "entry", "subs");
+    const listenProbe = spawnSync(
+      D,
+      ["exec", ENTRY, "bash", "-lc", `ss -tln | grep -qE ':${subsPort}\\s'`],
+      { encoding: "utf8" },
+    );
+    if (listenProbe.status !== 0) {
+      throw new Error(`entry subs HTTP not listening on :${subsPort} after refresh`);
     }
   } finally {
     db.close();
