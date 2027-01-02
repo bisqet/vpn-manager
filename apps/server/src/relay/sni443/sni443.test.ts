@@ -376,19 +376,41 @@ describe("sni443Apply host script", () => {
       return;
     }
     const dir = mkdtempSync(join(tmpdir(), "sni443-lr-"));
+    const nginxLogDir = join(dir, "nginx-logs");
+    mkdirSync(nginxLogDir);
+    writeFileSync(join(nginxLogDir, "access.log"), "");
+    writeFileSync(join(nginxLogDir, "error.log"), "");
+    writeFileSync(join(nginxLogDir, "vpn-manager-sni443.log"), "");
+    const sniLog = join(dir, "vpn-manager-sni443.log");
+    writeFileSync(sniLog, "");
     const nginxGlob = join(dir, "nginx");
-    writeFileSync(nginxGlob, '/var/log/nginx/*.log {\n  daily\n  rotate 14\n}\n');
-    writeFileSync(join(dir, "vpn-manager-sni443"), renderSni443LogrotateConf());
-    writeFileSync(join(dir, "logrotate.conf"), `include ${join(dir, "nginx")}\ninclude ${join(dir, "vpn-manager-sni443")}\n`);
-    const r = spawnSync("logrotate", ["-d", join(dir, "vpn-manager-sni443")], { encoding: "utf8" });
-    const combined = spawnSync("logrotate", ["-d", join(dir, "logrotate.conf")], {
+    writeFileSync(nginxGlob, `${nginxLogDir}/*.log {\n  daily\n  missingok\n  rotate 14\n}\n`);
+    const sniConf = renderSni443LogrotateConf().replaceAll("/var/log/vpn-manager-sni443.log", sniLog);
+    writeFileSync(join(dir, "vpn-manager-sni443"), sniConf);
+    const r = spawnSync("logrotate", ["-d", "-s", join(dir, "status"), join(dir, "vpn-manager-sni443")], {
       encoding: "utf8",
     });
+    const combined = spawnSync(
+      "logrotate",
+      ["-d", "-s", join(dir, "status-combined"), nginxGlob, join(dir, "vpn-manager-sni443")],
+      { encoding: "utf8" },
+    );
+    const legacy = join(dir, "legacy");
+    writeFileSync(
+      legacy,
+      `${join(nginxLogDir, "vpn-manager-sni443.log")} {\n  daily\n  missingok\n  rotate 3\n}\n`,
+    );
+    const legacyCombined = spawnSync(
+      "logrotate",
+      ["-d", "-s", join(dir, "status-legacy"), nginxGlob, legacy],
+      { encoding: "utf8" },
+    );
     rmSync(dir, { recursive: true, force: true });
     expect(r.status).toBe(0);
     expect(r.stderr + r.stdout).not.toContain("duplicate log entry");
     expect(combined.status).toBe(0);
     expect(combined.stderr + combined.stdout).not.toContain("duplicate log entry");
+    expect(legacyCombined.stderr + legacyCombined.stdout).toContain("duplicate log entry");
   });
 
   test("discard partial enable removes logrotate conf", () => {
