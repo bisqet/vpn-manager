@@ -46,6 +46,18 @@ is_active_unit() {
       local pair_ns="${unit#test-xray-exit-}"; pair_ns="${pair_ns%.service}"
       pgrep -f "xray run -c /opt/vpn-manager/sidecars/${pair_ns}/xray-exit" >/dev/null
       ;;
+    entry-tuic-p*.service)
+      local pair_ns="${unit#entry-tuic-}"; pair_ns="${pair_ns%.service}"
+      pgrep -f "/opt/vpn-manager/sidecars/${pair_ns}/entry/tuic/config.json" >/dev/null
+      ;;
+    entry-hy2-p*.service)
+      local pair_ns="${unit#entry-hy2-}"; pair_ns="${pair_ns%.service}"
+      pgrep -f "/opt/vpn-manager/sidecars/${pair_ns}/entry/hy2/config.yaml" >/dev/null
+      ;;
+    entry-hy2-b-p*.service)
+      local pair_ns="${unit#entry-hy2-b-}"; pair_ns="${pair_ns%.service}"
+      pgrep -f "/opt/vpn-manager/sidecars/${pair_ns}/entry/hy2-b/config.yaml" >/dev/null
+      ;;
     vpn-relay-p*-entry.service)
       pgrep -x rathole >/dev/null && ss -tlnp 2>/dev/null | grep -qE ':24680[[:space:]]'
       ;;

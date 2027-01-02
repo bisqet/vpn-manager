@@ -188,6 +188,25 @@ if [ "$ROLE" = entry ]; then
       done
     fi
   done < <(find /opt/vpn-manager/sidecars -path '*/entry/hy2/config.yaml' -o -path '*/entry/hy2-b/config.yaml' 2>/dev/null || true)
+  pkill -f 'sing-box run -c /opt/vpn-manager/sidecars/.*/entry/tuic/config.json' 2>/dev/null || true
+  while IFS= read -r tuiccfg; do
+    [ -n "$tuiccfg" ] || continue
+    [ -f "$tuiccfg" ] || continue
+    tuic_port="$(python3 -c 'import json,sys; cfg=json.load(open(sys.argv[1])); print(next((i.get("listen_port") for i in cfg.get("inbounds") or [] if i.get("type")=="tuic"), ""))' "$tuiccfg")"
+    sing-box run -c "$tuiccfg" >>"/tmp/entry-tuic-$(basename "$(dirname "$(dirname "$tuiccfg")")").log" 2>&1 &
+    echo "started entry tuic pid=$! config=${tuiccfg}"
+    if [ -n "$tuic_port" ]; then
+      for _ in $(seq 1 30); do
+        ss -lunpH 2>/dev/null | grep -qE ":${tuic_port}\\b" && break
+        sleep 1
+      done
+      if ! ss -lunpH 2>/dev/null | grep -qE ":${tuic_port}\\b"; then
+        echo "entry tuic did not bind UDP :${tuic_port}" >&2
+        tail -20 "/tmp/entry-tuic-$(basename "$(dirname "$(dirname "$tuiccfg")")").log" >&2 || true
+        exit 1
+      fi
+    fi
+  done < <(find /opt/vpn-manager/sidecars -path '*/entry/tuic/config.json' 2>/dev/null || true)
   for cfg in /etc/vpn-relay/bb-*-entry/backbone.json; do
     [ -f "$cfg" ] || continue
     dir=$(dirname "$cfg")

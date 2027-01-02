@@ -31,3 +31,14 @@ describe("docker e2e exit activate", () => {
     expect(activateScript).toContain("51468 still held before e2e xray start");
   });
 });
+
+describe("docker e2e entry activate", () => {
+  test("entry activate starts entry TUIC sidecars", () => {
+    const entryRole = activateScript.slice(
+      activateScript.indexOf('if [ "$ROLE" = entry ]; then'),
+      activateScript.indexOf('if [ "$ROLE" = "exit" ]; then'),
+    );
+    expect(entryRole).toContain("entry/tuic/config.json");
+    expect(entryRole).toContain("started entry tuic");
+  });
+});
