@@ -310,8 +310,11 @@ async function exitHasSubscriberDirs(): Promise<boolean> {
   return probe.status === 0 && probe.stdout.trim().length > 0;
 }
 
-async function runEntrySubsSync(pairId: number): Promise<void> {
-  if (!(await exitHasSubscriberDirs())) {
+async function runEntrySubsSync(
+  pairId: number,
+  opts?: { forceRepublish?: boolean },
+): Promise<void> {
+  if (opts?.forceRepublish || !(await exitHasSubscriberDirs())) {
     await republishExitSubsFromE2eDb(pairId);
   }
   const build = spawnSync(
@@ -441,7 +444,7 @@ exit 1
       }
       if (!fullSubsResyncAttempted) {
         fullSubsResyncAttempted = true;
-        await runEntrySubsSync(pairId);
+        await runEntrySubsSync(pairId, { forceRepublish: true });
         continue;
       }
     }
@@ -449,6 +452,9 @@ exit 1
       `attempt=${i + 1}`,
       `listen_8443=${listen.stdout.trim() || "(none)"}`,
       `subs_http=${subs.stdout.trim() || "(not running)"}`,
+      `sub_ok=${sub.ok}`,
+      `sub_links=${decodeSubLinks(sub.body).length}`,
+      `json_ok=${json.ok}`,
       `sub_err=${sub.err}`,
       `json_err=${json.err}`,
     ].join(" ");
@@ -966,7 +972,7 @@ async function main() {
   };
   const subsUrlPath = subsUrlPrefixForState(state);
   await refreshEntrySubsFrontendForPair(state.pairId);
-  await runEntrySubsSync(state.pairId);
+  await runEntrySubsSync(state.pairId, { forceRepublish: true });
   await waitForEntrySubscriptionEndpoint(state.token, state.pairId, subsUrlPath);
   const markerProbe = spawnSync(D, ["exec", EXIT, "curl", "-fsS", "--max-time", "5", MARKER_URL], {
     encoding: "utf8",
