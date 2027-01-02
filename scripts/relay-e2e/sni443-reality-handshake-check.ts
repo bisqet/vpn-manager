@@ -81,7 +81,21 @@ function runEntrySubsSync(pairId: number): void {
   }
   const build = spawnSync(
     D,
-    ["exec", EXIT, "bash", "-lc", "/usr/local/bin/vpn-subs-build-exit"],
+    [
+      "exec",
+      EXIT,
+      "bash",
+      "-lc",
+      `set -euo pipefail
+pair_ns=p${pairId}
+json="/root/vpn-subs/\${pair_ns}/subs-users.json"
+if [ -f "\$json" ]; then
+  cp "\$json" /root/vpn-subs/subs-users.json
+fi
+/usr/local/bin/vpn-subs-build-exit
+test -s /root/vpn-subs/bundle.tar.gz
+`,
+    ],
     { encoding: "utf8" },
   );
   if (build.status !== 0) {
