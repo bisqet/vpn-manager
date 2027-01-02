@@ -375,18 +375,10 @@ function dockerAwareRestartScript(role: "entry" | "exit", units: string[], start
   const dockerRestarts = dockerUnits
     .map((u) => `/docker/e2e-restart-sidecar-unit.sh ${shellQuote(u)}`)
     .join("\n");
-  const dockerRatholeHandoff =
-    role === "entry"
-      ? `if compgen -G "/etc/vpn-relay/bb-*-entry/backbone.json" >/dev/null; then
-  pkill -x rathole 2>/dev/null || true
-  for _ in $(seq 1 25); do pgrep -x rathole >/dev/null || break; sleep 0.2; done
-fi
-`
-      : "";
   return `set -euo pipefail
 if [ -f /docker/e2e-mode ]; then
   export ROLE=${role}
-${dockerRatholeHandoff}${dockerRestarts}
+${dockerRestarts}
 else
   systemctl daemon-reload
   ${restart}
@@ -682,12 +674,7 @@ export async function applyEntryTermination(opts: {
           },
         )}
 ${buildTerminatorActiveRestoreShell(stamp)}
-if [ -f /docker/e2e-mode ]; then
-  if ! compgen -G "/etc/vpn-relay/bb-*-entry/backbone.json" >/dev/null; then
-    if ! pgrep -x rathole >/dev/null; then
-      rathole -s /etc/vpn-relay/rathole-server.toml >>/tmp/rathole-entry.log 2>&1 &
-    fi
-  fi
+if [ -f /docker/e2e-mode ]; then :;
 else
   systemctl restart ${shellQuote(layout.backboneUnit)}
 fi

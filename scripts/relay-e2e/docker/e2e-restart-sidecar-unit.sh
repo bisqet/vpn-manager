@@ -10,6 +10,23 @@ mkdir -p /var/lib/vpn-e2e/unit-ts
 tsfile="/var/lib/vpn-e2e/unit-ts/${unit}"
 kill_() { pkill -f "$1" 2>/dev/null || true; }
 
+# After early_terminate backbone reload, fwd-* dokodemo listeners for terminated protocols
+# must drop before entry terminators bind the same public ports (prod: xray config + unit restart).
+wait_public_port_released() {
+  local port="$1"
+  local proto="${2:-tcp}"
+  [ -z "$port" ] && return 0
+  local ss_args="-ltnH"
+  [ "$proto" = "udp" ] && ss_args="-lunH"
+  for _ in $(seq 1 48); do
+    ss $ss_args 2>/dev/null | grep -qE ":${port}([[:space:]]|$)" || return 0
+    sleep 0.25
+  done
+  echo "public :${port}/${proto} still held before entry sidecar bind" >&2
+  ss -lntupH 2>/dev/null >&2 || true
+  return 1
+}
+
 stop_legacy_e2e_monolith_xray() {
   pkill -f "xray run -c /usr/local/etc/xray/e2e-config.json" 2>/dev/null || true
   for _ in $(seq 1 40); do
@@ -46,6 +63,9 @@ restart_hy2_cfg() {
     done
   fi
   if [ ! -f "$cfg" ]; then return 0; fi
+  if [ -n "$listen_port" ]; then
+    wait_public_port_released "$listen_port" udp || return 1
+  fi
   hysteria server -c "$cfg" >>/tmp/hy2.log 2>&1 &
   for _try in $(seq 1 30); do
     pgrep -f "$cfg" >/dev/null || { sleep 0.2; continue; }
@@ -106,10 +126,22 @@ wait_singbox_vless_tcp_listen() {
   return 1
 }
 
+singbox_tuic_udp_port() {
+  local cfg="$1"
+  python3 -c 'import json,sys
+cfg=json.load(open(sys.argv[1]))
+print(next((i.get("listen_port") for i in cfg.get("inbounds") or [] if i.get("type")=="tuic"), ""))' "$cfg" 2>/dev/null || true
+}
+
 restart_singbox_cfg() {
   local cfg="$1"
+  local tuic_port=""
   ensure_tuic_tls_in_dir "${cfg%/*}"
   kill_ "sing-box run -c ${cfg}"
+  if [[ "$cfg" == *"/entry/tuic/"* ]]; then
+    tuic_port="$(singbox_tuic_udp_port "$cfg")"
+    [ -n "$tuic_port" ] && wait_public_port_released "$tuic_port" udp || return 1
+  fi
   sing-box run -c "$cfg" >>/tmp/tuic-server.log 2>&1 &
   for _try in $(seq 1 30); do
     pgrep -f "sing-box run -c $cfg" >/dev/null && return 0
@@ -143,6 +175,9 @@ restart_entry_vless_vision_cfg() {
     echo "sing-box check failed for $cfg" >&2
     dump_entry_vision_failure "$cfg" "$log_tag"
     return 1
+  fi
+  if [ -n "$port" ]; then
+    wait_public_port_released "$port" tcp || return 1
   fi
   /usr/local/bin/sing-box run -c "$cfg" >>"/tmp/entry-vision-${log_tag}.log" 2>&1 &
   vision_pid=$!
