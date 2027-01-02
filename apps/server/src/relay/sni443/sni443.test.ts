@@ -379,8 +379,9 @@ describe("sni443Apply host script", () => {
     const nginxGlob = join(dir, "nginx");
     writeFileSync(nginxGlob, '/var/log/nginx/*.log {\n  daily\n  rotate 14\n}\n');
     writeFileSync(join(dir, "vpn-manager-sni443"), renderSni443LogrotateConf());
+    writeFileSync(join(dir, "logrotate.conf"), `include ${join(dir, "nginx")}\ninclude ${join(dir, "vpn-manager-sni443")}\n`);
     const r = spawnSync("logrotate", ["-d", join(dir, "vpn-manager-sni443")], { encoding: "utf8" });
-    const combined = spawnSync("logrotate", ["-d", `${join(dir, "nginx")} ${join(dir, "vpn-manager-sni443")}`], {
+    const combined = spawnSync("logrotate", ["-d", join(dir, "logrotate.conf")], {
       encoding: "utf8",
     });
     rmSync(dir, { recursive: true, force: true });
