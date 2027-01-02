@@ -402,10 +402,18 @@ if [ -f /docker/e2e-mode ]; then
 fi`
       : "";
   const subsBlock = opts.runSubsBuild ? buildExitSubs : "";
+  const runtimeQ = shellQuoteSingle(runtimeReloadPath);
+  const seqReloadBlock =
+    withListen.length > 0
+      ? `if [ ! -f ${runtimeQ} ]; then
+  echo "missing sidecar reload script ${runtimeReloadPath}" >&2
+  exit 1
+fi
+bash ${runtimeQ}
+`
+      : "";
   const reloadRemoteScript = wrapPhaseScriptWithErrTrap(`set -euo pipefail
-if [ -x ${runtimeReloadPath} ]; then
-  ${runtimeReloadPath}
-fi${subsBlock}${dockerBackfill}
+${seqReloadBlock}${subsBlock}${dockerBackfill}
 `);
   if (
     withListen.length > 0 ||

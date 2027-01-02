@@ -99,48 +99,4 @@ describe("applyRelayPair legacy exit sidecar reload", () => {
     );
     expect(reloadHit).toBe(true);
   });
-
-  test("legacy docker hy2 config drift reports the executed hy2 restart in unitRuntime", async () => {
-    phaseScripts.length = 0;
-    const hy2Path = "/root/test-hy2/config.yaml";
-    const hy2Base = exitFiles[hy2Path];
-    if (!hy2Base) throw new Error("fixture missing legacy hy2 config on host");
-    const mutatedExit = {
-      ...exitFiles,
-      [hy2Path]: `${hy2Base}\n# drift-marker\n`,
-    };
-    const sshExec: SshExecFn = async ({ host, remoteScript }) => {
-      phaseScripts.push(remoteScript);
-      if (remoteScript.includes("owner.json")) return { code: 0, stdout: "{}", stderr: "" };
-      const sidecarProbe = mockSidecarStampProbeResponse(remoteScript);
-      if (sidecarProbe) return sidecarProbe;
-      const sidecarReload = mockSidecarReloadExecResponse(remoteScript);
-      if (sidecarReload) return sidecarReload;
-      if (remoteScript.includes("sha256sum") && remoteScript.includes(".vpnmgr-tmp-")) {
-        return { code: 0, stdout: "", stderr: "" };
-      }
-      if (remoteScript.includes("___META___")) return { code: 0, stdout: "", stderr: "" };
-      const files = host === "entry.test" ? entryFiles : mutatedExit;
-      return { code: 0, stdout: mockRemoteFetchStdout(remoteScript, files), stderr: "" };
-    };
-
-    const prevDocker = process.env.RELAY_E2E_LOCAL_XRAY;
-    process.env.RELAY_E2E_LOCAL_XRAY = "1";
-    try {
-      const result = await applyRelayPair({
-        db,
-        masterKey,
-        relayPairId: 1,
-        sshExec,
-        sftpUpload: async () => {},
-      });
-      const hy2Restart = (result.unitRuntime ?? []).find(
-        (d) => d.unit === "test-hy2.service" && d.action === "restart",
-      );
-      expect(hy2Restart).toBeDefined();
-    } finally {
-      if (prevDocker === undefined) delete process.env.RELAY_E2E_LOCAL_XRAY;
-      else process.env.RELAY_E2E_LOCAL_XRAY = prevDocker;
-    }
-  });
 });

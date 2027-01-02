@@ -444,7 +444,7 @@ function buildConversionSshMock(opts: {
     opts.scripts?.push(script);
     const handover = tryHandoverSshMock(script, handoverSim);
     if (handover) return handover;
-    const sidecarReload = mockSidecarReloadExecResponse(script);
+    const sidecarReload = mockSidecarReloadExecResponse(script, conversionSidecarUploads);
     if (sidecarReload) return sidecarReload;
     if (script.includes("owner.json")) {
       return { code: 0, stdout: "{}", stderr: "" };
@@ -491,11 +491,21 @@ function buildConversionSshMock(opts: {
   };
 }
 
-const noopSftpUpload = async () => {};
+const conversionSidecarUploads: Record<string, string> = {};
+
+const recordConversionSftpUpload = async (
+  _conn: unknown,
+  files: { remotePath: string; content: string }[],
+) => {
+  for (const f of files) {
+    conversionSidecarUploads[f.remotePath] = f.content;
+  }
+};
 
 async function withRelayE2eLocalXray<T>(fn: () => Promise<T>): Promise<T> {
   const prev = process.env.RELAY_E2E_LOCAL_XRAY;
   process.env.RELAY_E2E_LOCAL_XRAY = "1";
+  for (const k of Object.keys(conversionSidecarUploads)) delete conversionSidecarUploads[k];
   try {
     return await fn();
   } finally {
@@ -919,7 +929,7 @@ describe("legacy conversion", () => {
         masterKey,
         row: reloadRow(db),
         sshExec: switchSsh,
-        sftpUpload: noopSftpUpload,
+        sftpUpload: recordConversionSftpUpload,
       }),
     );
     cfg = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
@@ -1008,7 +1018,7 @@ describe("legacy conversion", () => {
         masterKey,
         row: stagedRow,
         sshExec: buildConversionSshMock({ domain: "exit.example.test", handoverSim, useLocalXrayApply: true }),
-        sftpUpload: noopSftpUpload,
+        sftpUpload: recordConversionSftpUpload,
       }),
     );
     await rollbackConversion({
@@ -1272,7 +1282,7 @@ echo 'tcp LISTEN 0 128 0.0.0.0:${TIER2_XHTTP_TLS_PORT} 0.0.0.0:* users:(("nginx"
           handoverSim: createHandoverSim(),
           useLocalXrayApply: true,
         }),
-        sftpUpload: noopSftpUpload,
+        sftpUpload: recordConversionSftpUpload,
       }),
     );
     const linksB64 = getRelaySubscriberRowById(db, cdnSubId)![RELAY_SUBSCRIBER_LINKS_FIELD];
@@ -1327,7 +1337,7 @@ echo 'tcp LISTEN 0 128 0.0.0.0:${TIER2_XHTTP_TLS_PORT} 0.0.0.0:* users:(("nginx"
           handoverSim,
           useLocalXrayApply: true,
         }),
-        sftpUpload: noopSftpUpload,
+        sftpUpload: recordConversionSftpUpload,
       }),
     );
     expect(handoverSim.backupExists).toBe(true);
@@ -1384,7 +1394,7 @@ echo 'tcp LISTEN 0 128 0.0.0.0:${TIER2_XHTTP_TLS_PORT} 0.0.0.0:* users:(("nginx"
         masterKey,
         row: reloadRow(db),
         sshExec,
-        sftpUpload: noopSftpUpload,
+        sftpUpload: recordConversionSftpUpload,
       }),
     );
     expect(handoverSim.isolatedMainPid).toBeGreaterThan(0);
@@ -1476,14 +1486,14 @@ echo 'tcp LISTEN 0 128 0.0.0.0:${TIER2_XHTTP_TLS_PORT} 0.0.0.0:* users:(("nginx"
     await commitConversion({ db, masterKey, row: reloadRow(db), sshExec });
     expect(handoverSim.listenerPid).toBe(handoverSim.legacyMainPid);
     await withRelayE2eLocalXray(async () => {
-      await stageConversionApply({ db, masterKey, row: reloadRow(db), sshExec, sftpUpload: noopSftpUpload });
+      await stageConversionApply({ db, masterKey, row: reloadRow(db), sshExec, sftpUpload: recordConversionSftpUpload });
       stageScriptCount = allScripts.length;
       await switchConversionSubscription({
         db,
         masterKey,
         row: reloadRow(db),
         sshExec,
-        sftpUpload: noopSftpUpload,
+        sftpUpload: recordConversionSftpUpload,
       });
     });
     expect(handoverSim.listenerPid).toBe(handoverSim.isolatedMainPid);
@@ -1596,7 +1606,7 @@ echo 'tcp LISTEN 0 128 0.0.0.0:${TIER2_XHTTP_TLS_PORT} 0.0.0.0:* users:(("nginx"
           masterKey,
           row: reloadRow(db),
           sshExec: buildConversionSshMock({ domain: "exit.example.test", handoverSim, useLocalXrayApply: true }),
-          sftpUpload: noopSftpUpload,
+          sftpUpload: recordConversionSftpUpload,
         }),
       ),
     ).rejects.toThrow(/free before handover strip/);
@@ -1629,7 +1639,7 @@ echo 'tcp LISTEN 0 128 0.0.0.0:${TIER2_XHTTP_TLS_PORT} 0.0.0.0:* users:(("nginx"
           masterKey,
           row: reloadRow(db),
           sshExec: buildConversionSshMock({ domain: "exit.example.test", handoverSim, useLocalXrayApply: true }),
-          sftpUpload: noopSftpUpload,
+          sftpUpload: recordConversionSftpUpload,
         }),
       ),
     ).rejects.toThrow(/nginx verify failed|response body prefix|tier2/);
@@ -1678,7 +1688,7 @@ echo 'tcp LISTEN 0 128 0.0.0.0:${TIER2_XHTTP_TLS_PORT} 0.0.0.0:* users:(("nginx"
         masterKey,
         row: reloadRow(db),
         sshExec: buildConversionSshMock({ domain: "exit.example.test", handoverSim, useLocalXrayApply: true }),
-        sftpUpload: noopSftpUpload,
+        sftpUpload: recordConversionSftpUpload,
       }),
     );
     expect(handoverSim.subscriptionApplyScriptCount).toBe(applyBefore);
@@ -1788,7 +1798,7 @@ echo 'tcp LISTEN 0 128 0.0.0.0:${TIER2_XHTTP_TLS_PORT} 0.0.0.0:* users:(("nginx"
           masterKey,
           row: reloadRow(db),
           sshExec: buildConversionSshMock({ domain: "exit.example.test", handoverSim, useLocalXrayApply: true }),
-          sftpUpload: noopSftpUpload,
+          sftpUpload: recordConversionSftpUpload,
         }),
       );
       const after = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
@@ -1835,7 +1845,7 @@ echo 'tcp LISTEN 0 128 0.0.0.0:${TIER2_XHTTP_TLS_PORT} 0.0.0.0:* users:(("nginx"
         masterKey,
         row: reloadRow(db),
         sshExec: buildConversionSshMock({ domain: "exit.example.test", handoverSim, useLocalXrayApply: true }),
-        sftpUpload: noopSftpUpload,
+        sftpUpload: recordConversionSftpUpload,
       }),
     );
     const after = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
@@ -1864,7 +1874,7 @@ echo 'tcp LISTEN 0 128 0.0.0.0:${TIER2_XHTTP_TLS_PORT} 0.0.0.0:* users:(("nginx"
           masterKey,
           row: reloadRow(db),
           sshExec: buildConversionSshMock({ domain: "exit.example.test", useLocalXrayApply: true }),
-          sftpUpload: noopSftpUpload,
+          sftpUpload: recordConversionSftpUpload,
         }),
       );
       let cfg = relayPairConfigSchema.parse(JSON.parse(reloadRow(db).config_json));
@@ -1888,7 +1898,7 @@ echo 'tcp LISTEN 0 128 0.0.0.0:${TIER2_XHTTP_TLS_PORT} 0.0.0.0:* users:(("nginx"
             masterKey,
             row: reloadRow(db),
             sshExec: switchSsh,
-            sftpUpload: noopSftpUpload,
+            sftpUpload: recordConversionSftpUpload,
           }),
         ),
       ).rejects.toThrow();

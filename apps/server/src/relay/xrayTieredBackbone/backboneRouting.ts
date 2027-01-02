@@ -86,28 +86,27 @@ export function resolvePersistedHealthyActiveTier(
   const tier = fromFile as BackboneTierId;
   const raw = opts.stateJson?.trim();
   if (!raw) {
-    return tier;
+    return null;
   }
   try {
     const state = JSON.parse(raw) as {
       open_outage_started_at?: string | null;
-      tier_stats?: Record<string, { active_failures?: number; probe_ok?: number; probe_fail?: number }>;
+      active_tier?: string;
+      consecutive_active_failures?: number;
     };
     if (state.open_outage_started_at) {
       return null;
     }
-    const stats = state.tier_stats?.[tier];
-    if (stats != null && Number(stats.active_failures ?? 0) > 0) {
+    const active = state.active_tier?.trim();
+    if (!active || active !== tier) {
       return null;
     }
-    const fails = Number(stats?.probe_fail ?? 0);
-    const oks = Number(stats?.probe_ok ?? 0);
-    if (oks + fails > 0 && fails > oks) {
+    if (Number(state.consecutive_active_failures ?? 0) > 0) {
       return null;
     }
     return tier;
   } catch {
-    return tier;
+    return null;
   }
 }
 

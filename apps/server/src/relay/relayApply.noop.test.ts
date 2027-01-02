@@ -24,6 +24,14 @@ describe("applyRelayPair idempotent", () => {
   let uploadCount = 0;
   let phaseScripts: string[] = [];
 
+  const sidecarUploads: Record<string, string> = {};
+  const recordSidecarSftpUpload = async (
+    _conn: unknown,
+    files: { remotePath: string; content: string }[],
+  ) => {
+    for (const f of files) sidecarUploads[f.remotePath] = f.content;
+  };
+
   const makeMockSshExec = (
     entryMap: Record<string, string>,
     exitMap: Record<string, string>,
@@ -35,7 +43,7 @@ describe("applyRelayPair idempotent", () => {
       }
       const sidecarProbe = mockSidecarStampProbeResponse(remoteScript);
       if (sidecarProbe) return sidecarProbe;
-      const sidecarReload = mockSidecarReloadExecResponse(remoteScript);
+      const sidecarReload = mockSidecarReloadExecResponse(remoteScript, sidecarUploads);
       if (sidecarReload) return sidecarReload;
       if (remoteScript.includes("sha256sum") && remoteScript.includes(".vpnmgr-tmp-")) {
         uploadCount += 1;
@@ -91,7 +99,7 @@ describe("applyRelayPair idempotent", () => {
       }
       const sidecarProbe = mockSidecarStampProbeResponse(remoteScript);
       if (sidecarProbe) return sidecarProbe;
-      const sidecarReload = mockSidecarReloadExecResponse(remoteScript);
+      const sidecarReload = mockSidecarReloadExecResponse(remoteScript, sidecarUploads);
       if (sidecarReload) return sidecarReload;
       if (remoteScript.includes("sha256sum") && remoteScript.includes(".vpnmgr-tmp-")) {
         uploadCount += 1;
@@ -112,7 +120,13 @@ describe("applyRelayPair idempotent", () => {
   test("noop when host files match render", async () => {
     uploadCount = 0;
     phaseScripts = [];
-    const result = await applyRelayPair({ db, masterKey, relayPairId: 1, sshExec });
+    const result = await applyRelayPair({
+      db,
+      masterKey,
+      relayPairId: 1,
+      sshExec,
+      sftpUpload: recordSidecarSftpUpload,
+    });
     expect(result.noop).toBe(true);
     expect(result.backupStamp).toBeNull();
     expect(uploadCount).toBe(0);
@@ -132,6 +146,7 @@ describe("applyRelayPair idempotent", () => {
       masterKey,
       relayPairId: 1,
       sshExec: makeMockSshExec(entryFiles, staleActiveExit),
+      sftpUpload: recordSidecarSftpUpload,
     });
     expect(result.noop).toBeUndefined();
     expect(result.backupStamp).toBeTruthy();
@@ -150,6 +165,7 @@ describe("applyRelayPair idempotent", () => {
       masterKey,
       relayPairId: 1,
       sshExec,
+      sftpUpload: recordSidecarSftpUpload,
       force: true,
     });
     expect(result.noop).toBeUndefined();

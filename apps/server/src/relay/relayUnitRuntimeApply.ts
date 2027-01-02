@@ -390,35 +390,21 @@ export function runtimeInputPathsForRelayBackboneUnit(
   return [...new Set(paths)];
 }
 
-/** Align unitRuntime with reload script markers: drop skipped plans and record executed restarts. */
+/** Drop planned sidecar restarts that did not execute (reload script markers are source of truth). */
 export function reconcileUnitRuntimeAfterSidecarReload(
   decisions: UnitRuntimeStampDecision[],
   reloadedUnits: readonly string[],
 ): UnitRuntimeStampDecision[] {
   const reloaded = new Set(reloadedUnits);
-  const next = decisions.map((d) => {
+  return decisions.map((d) => {
     if (d.action !== "restart" || !d.reason?.startsWith("sidecar")) {
       return d;
     }
     if (reloaded.has(d.unit)) {
       return d;
     }
-    return { ...d, action: "unchanged" as const, reason: "sidecar-reload-not-executed" };
+    return { ...d, action: "unchanged", reason: "sidecar-reload-not-executed" };
   });
-  const reportedRestart = new Set(next.filter((d) => d.action === "restart").map((d) => d.unit));
-  for (const unit of reloadedUnits) {
-    if (reportedRestart.has(unit)) continue;
-    const prior = next.find((d) => d.unit === unit);
-    next.push({
-      unit,
-      action: "restart",
-      fingerprint: prior?.fingerprint ?? "",
-      stampPath: prior?.stampPath ?? "",
-      reason: "sidecar-reload-executed",
-    });
-    reportedRestart.add(unit);
-  }
-  return next;
 }
 
 export function classifyUnitRuntimeStampAction(opts: {
