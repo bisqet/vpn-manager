@@ -178,7 +178,7 @@ function visionSingboxConfigPath(pairId: number): string {
 function syncPort443LinkFromExitSingbox(link: string, pairId: number, inboundTag: string): string {
   const cfg = visionSingboxConfigPath(pairId);
   const py = `
-import json, sys, urllib.parse
+import json, re, subprocess, sys, urllib.parse
 cfg, link, tag = sys.argv[1], sys.argv[2], sys.argv[3]
 doc = json.load(open(cfg))
 ib = next((i for i in doc.get("inbounds", []) if i.get("tag") == tag), None)
@@ -190,6 +190,16 @@ reality = tls.get("reality") or {}
 sni = tls.get("server_name") or ""
 short_ids = reality.get("short_id") or []
 sid = short_ids[0] if short_ids else ""
+pbk = ""
+priv = reality.get("private_key") or ""
+if priv:
+  try:
+    out = subprocess.check_output(["xray", "x25519", "-i", priv], text=True, stderr=subprocess.STDOUT)
+    m = re.search(r"Public key:\\s*(\\S+)", out)
+    if m:
+      pbk = m.group(1)
+  except Exception:
+    pass
 base, _, frag = link.partition("#")
 auth, _, qs = base.partition("?")
 params = urllib.parse.parse_qs(qs, keep_blank_values=True)
@@ -197,6 +207,8 @@ if sni:
   params["sni"] = [sni]
 if sid:
   params["sid"] = [sid]
+if pbk:
+  params["pbk"] = [pbk]
 flat = urllib.parse.urlencode({k: v[0] for k, v in params.items()})
 out = f"{auth}?{flat}" + (f"#{frag}" if frag else "")
 print(out)
@@ -303,6 +315,9 @@ done
   if (visionSidecar.status !== 0) {
     throw new Error(`vision sidecar restart failed: ${visionSidecar.stderr || visionSidecar.stdout}`);
   }
+  spawnSync(D, ["exec", "relay-e2e-entry-1", "bash", "-lc", "nginx -t && nginx -s reload 2>/dev/null || nginx"], {
+    encoding: "utf8",
+  });
 }
 
 async function main() {
@@ -363,10 +378,10 @@ async function main() {
   const tcpHigh = links.find((l) => isTcpRealityLink(l) && parseVlessUri(l).port !== 443);
 
   const port443Cases: { link: string | undefined; tag: string; sni443Inbound?: string }[] = [
-    { link: vision443, tag: "vision-443", sni443Inbound: "vless-vision-sni443-in" },
     { link: visionHigh, tag: "vision-high-port" },
-    { link: tcp443, tag: "tcp-reality-443", sni443Inbound: "tcp-reality-sni443-in" },
+    { link: vision443, tag: "vision-443", sni443Inbound: "vless-vision-sni443-in" },
     { link: tcpHigh, tag: "tcp-reality-high-port" },
+    { link: tcp443, tag: "tcp-reality-443", sni443Inbound: "tcp-reality-sni443-in" },
   ];
   for (const { link: rawLink, tag, sni443Inbound } of port443Cases) {
     if (!rawLink) throw new Error(`missing subscription link for ${tag}`);
