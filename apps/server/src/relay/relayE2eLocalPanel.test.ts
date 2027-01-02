@@ -81,4 +81,26 @@ describe("relayE2eLocalPanel", () => {
     process.env.RELAY_E2E_LOCAL_XRAY = prevLocal;
     process.env.RELAY_E2E_DOCKER_VISION = prevVision;
   });
+
+  test("RELAY_E2E_DOCKER_VISION without relayE2eDockerMode still includes relay-vision inbound", async () => {
+    const prevLocal = process.env.RELAY_E2E_LOCAL_XRAY;
+    const prevVision = process.env.RELAY_E2E_DOCKER_VISION;
+    process.env.RELAY_E2E_LOCAL_XRAY = "1";
+    process.env.RELAY_E2E_DOCKER_VISION = "1";
+    const config = withDefaultRelayConfig({
+      name: "prod-like",
+      entryAddresses: { ipv4: "203.0.113.10" },
+      exitAddresses: { ipv4: "203.0.113.20", tlsName: "exit.test" },
+    });
+    const secrets = await generateRelayPairSecrets();
+    const { xrayJson } = await provisionRelayExitLocalPanel({
+      config,
+      secrets,
+      subscribers: [{ token: "11111111-1111-4111-8111-111111111111", displayName: "t", disabled: false }],
+    });
+    const parsed = JSON.parse(xrayJson) as { inbounds: { tag: string }[] };
+    expect(parsed.inbounds.some((i) => i.tag === "relay-vision")).toBe(true);
+    process.env.RELAY_E2E_LOCAL_XRAY = prevLocal;
+    process.env.RELAY_E2E_DOCKER_VISION = prevVision;
+  });
 });

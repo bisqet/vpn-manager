@@ -10,6 +10,7 @@ import {
   subscriberToPanelClients,
 } from "./relayPanelClientMerge";
 import { relayExitPanelInboundCatalog } from "./relayPanelInboundCatalog";
+import { relayE2eDockerVisionEnabled } from "./relayE2eDockerVision";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 
 export type RelaySubscriberForLocalPanel = {
@@ -96,7 +97,7 @@ export async function provisionRelayExitLocalPanel(input: {
   }
 
   for (const spec of catalog) {
-    if (process.env.RELAY_E2E_DOCKER_VISION === "1" && spec.tag === "relay-vision") {
+    if (relayE2eDockerVisionEnabled(input.config) && spec.tag === "relay-vision") {
       continue;
     }
     let material = secrets.panelRealityByTag?.[spec.tag];

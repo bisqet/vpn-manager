@@ -643,8 +643,8 @@ async function deployExitSubsTreeFromDb(
   }
 }
 
-async function assertVisionSubsMatchesExitE2e() {
-  const dockerVision = process.env.RELAY_E2E_DOCKER_VISION === "1";
+async function assertVisionSubsMatchesExitE2e(relayE2eDockerMode: boolean) {
+  const dockerVision = process.env.RELAY_E2E_DOCKER_VISION === "1" && relayE2eDockerMode;
   const r = await dockerExecTimed(
     EXIT_C,
     dockerVision
@@ -747,15 +747,19 @@ async function syncEntrySubs(sshExec: SshExecFn) {
   );
 }
 
+async function xrayVisionProofOnce(token: string): Promise<boolean> {
+  const { code } = await dockerExecTimed(
+    EXIT_C,
+    `XRAY_PORT_WAIT_LOOPS=45 XRAY_MARKER_URLS='http://127.0.0.1:18881/ http://172.30.0.20:18881/' XRAY_PROOF_TOKEN='${token}' XRAY_SUB_LOCAL='/root/vpn-subs/users/${token}/xray.json' bash /docker/xray-vision-proof.sh`,
+    XRAY_VISION_DOCKER_TIMEOUT_MS,
+    `xray vision proof ${token}`,
+  );
+  return code === 0;
+}
+
 async function xrayVisionProof(token: string, label: string) {
   for (let i = 0; i < HY2_PROOF_ATTEMPTS; i++) {
-    const { code } = await dockerExecTimed(
-      EXIT_C,
-      `XRAY_PORT_WAIT_LOOPS=45 XRAY_MARKER_URLS='http://127.0.0.1:18881/ http://172.30.0.20:18881/' XRAY_PROOF_TOKEN='${token}' XRAY_SUB_LOCAL='/root/vpn-subs/users/${token}/xray.json' bash /docker/xray-vision-proof.sh`,
-      XRAY_VISION_DOCKER_TIMEOUT_MS,
-      `xray vision proof ${label}`,
-    );
-    if (code === 0) return;
+    if (await xrayVisionProofOnce(token)) return;
     await Bun.sleep(1000);
   }
   const tail = await dockerExecTimed(
@@ -767,13 +771,13 @@ async function xrayVisionProof(token: string, label: string) {
   throw new Error(`${label}: vision proof failed after ${HY2_PROOF_ATTEMPTS} attempts\n${tail.stdout}`);
 }
 
-/** Harness docker vision is validated in sidecar-reload-check + e2e-proof; adopted pair shares the exit VM. */
-async function xrayVisionProofUnlessDockerVision(token: string, label: string) {
-  if (process.env.RELAY_E2E_DOCKER_VISION === "1") {
-    phaseLog(`skip ${label} xray vision proof (RELAY_E2E_DOCKER_VISION: sidecar-reload-check + e2e-proof)`);
-    return;
+async function xrayVisionProofMustFail(token: string, label: string) {
+  for (let i = 0; i < 5; i++) {
+    if (await xrayVisionProofOnce(token)) {
+      throw new Error(`${label}: vision unexpectedly succeeded`);
+    }
+    await Bun.sleep(500);
   }
-  await xrayVisionProof(token, label);
 }
 
 async function waitImportPathsReady(sshExec: SshExecFn) {
@@ -1078,9 +1082,9 @@ async function main() {
       `entry subscription fetch failed before vision proof: ${(subFetch.stderr || subFetch.stdout).slice(0, 500)}`,
     );
   }
-  await assertVisionSubsMatchesExitE2e();
+  await assertVisionSubsMatchesExitE2e(config.relayE2eDockerMode === true);
   phaseLog("reactivate exit xray before vision baseline");
-  await xrayVisionProofUnlessDockerVision(importedSub.token, "before lifecycle");
+  await xrayVisionProof(importedSub.token, "before lifecycle");
   phaseLog("baseline vision proof ok");
 
   const addToken = "33333333-3333-4333-8333-333333333333";
@@ -1111,7 +1115,8 @@ async function main() {
   await hy2Proof(ORIG_HY2_USER, ORIG_HY2_PASS, "original after add");
   await rebuildExitSubsBundle();
   await syncEntrySubs(sshExec);
-  await xrayVisionProofUnlessDockerVision(addToken, "after add");
+  await xrayVisionProof(addToken, "after add");
+  phaseLog("after add vision proof ok");
   if (panelForeignClientsDigestFromState() !== baselinePanelForeign) {
     throw new Error("foreign panel clients changed after add");
   }
@@ -1146,8 +1151,11 @@ async function main() {
   await waitForHy2RelayReady();
 
   await hy2ProofMustFail(addToken, addToken, "old token after rotate");
+  await xrayVisionProofMustFail(addToken, "old token vision after rotate");
   await hy2Proof(newHy2User, rotateHy2Pass, "after rotate");
   await hy2Proof(ORIG_HY2_USER, ORIG_HY2_PASS, "original after rotate");
+  await xrayVisionProof(newToken, "after rotate");
+  phaseLog("after rotate vision proof ok");
   if (panelForeignClientsDigestFromState() !== baselinePanelForeign) {
     throw new Error("foreign panel clients changed after rotate");
   }
@@ -1163,6 +1171,7 @@ async function main() {
   await waitForHy2RelayReady();
 
   await hy2ProofMustFail(newHy2User, newToken, "deleted subscriber");
+  await xrayVisionProofMustFail(newToken, "deleted subscriber vision");
   await hy2Proof(ORIG_HY2_USER, ORIG_HY2_PASS, "original after delete");
   if (panelForeignClientsDigestFromState() !== baselinePanelForeign) {
     throw new Error("foreign panel clients changed after delete");

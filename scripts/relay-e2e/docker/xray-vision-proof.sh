@@ -46,7 +46,18 @@ rs=(o.get('streamSettings') or {}).get('realitySettings') or {}
 exit(0 if rs.get('publicKey') else 1)
 " 2>/dev/null; then
   cp /tmp/xray-vision.json /tmp/xray-vision-raw.json
-  python3 /docker/xray-patch-reality-outbound.py /tmp/xray-vision-raw.json /usr/local/etc/xray/e2e-config.json vision
+  if python3 -c "
+import json
+srv=json.load(open('/usr/local/etc/xray/e2e-config.json'))
+raise SystemExit(0 if any(i.get('tag')=='relay-vision' for i in srv.get('inbounds',[])) else 1)
+" 2>/dev/null; then
+    python3 /docker/xray-patch-reality-outbound.py /tmp/xray-vision-raw.json /usr/local/etc/xray/e2e-config.json vision
+  elif [ -f /opt/vpn-manager/test-vless-vision/config.json ]; then
+    python3 /docker/xray-patch-reality-from-singbox.py /tmp/xray-vision-raw.json /opt/vpn-manager/test-vless-vision/config.json vision
+  else
+    echo "vision proof: no relay-vision inbound and no sing-box sidecar config" >&2
+    exit 1
+  fi
   mv /tmp/xray-vision-raw.json /tmp/xray-vision.json
 fi
 

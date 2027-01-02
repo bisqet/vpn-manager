@@ -13,6 +13,7 @@ import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { RU_HUB_SOCKS_PORT } from "./xrayTieredBackbone/constants";
 import { mergeSingboxOnChainObservabilityLog } from "../observability/onChainLogConfig";
 import { allocatedRealitySniOptional } from "./sni443/resolveSni";
+import { relayE2eDockerVisionEnabled } from "./relayE2eDockerVision";
 
 export type ExitSidecarSlot = "hy2" | "hy2b" | "tuic" | "vision" | "selfsteal" | "xrayExit";
 
@@ -380,11 +381,12 @@ export function shouldRenderVisionSidecar(
   opts?: { skipVisionSidecar?: boolean },
 ): boolean {
   if (opts?.skipVisionSidecar) return false;
-  if (process.env.RELAY_E2E_DOCKER_VISION !== "1" && process.env.RELAY_E2E_LOCAL_XRAY === "1") {
+  const dockerVision = relayE2eDockerVisionEnabled(config);
+  if (process.env.RELAY_E2E_LOCAL_XRAY === "1" && !dockerVision) {
     return false;
   }
-  if (config.relayE2eDockerMode === true && process.env.RELAY_E2E_DOCKER_VISION !== "1") return false;
-  if (config.adoption && process.env.RELAY_E2E_DOCKER_VISION !== "1") return false;
+  if (config.relayE2eDockerMode === true && !dockerVision) return false;
+  if (config.adoption && !dockerVision) return false;
   const vision = secrets.panelRealityByTag?.["relay-vision"];
   return Boolean(vision?.privateKeyB64 && vision.publicKeyB64 && vision.shortIds[0]);
 }

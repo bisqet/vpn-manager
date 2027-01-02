@@ -278,7 +278,9 @@ async function runZeroDowntimeSidecarSuite(opts: {
   const { entry: entryUnits, exit: exitUnits } = managedUnits(renderCtx, opts.config, opts.secrets);
   await assertRunVpnManagerMountedNoexec(opts.base, opts.exitConn, opts.label);
   const visionUnit = exitSidecarSystemdUnit(renderCtx, "vision");
-  if (process.env.RELAY_E2E_DOCKER_VISION === "1" && !exitUnits.includes(visionUnit)) {
+  const dockerVision =
+    process.env.RELAY_E2E_DOCKER_VISION === "1" && opts.config.relayE2eDockerMode === true;
+  if (dockerVision && !exitUnits.includes(visionUnit)) {
     console.error(
       `sidecar-reload-check: ${opts.label} RELAY_E2E_DOCKER_VISION=1 but vision unit not managed`,
       { exitUnits, visionUnit },
@@ -406,13 +408,12 @@ printf '\\n# e2e-hy2-drift\\n' >> ${shellQuote(hy2Path)}
   if (exitUnits.includes(visionUnit)) {
     console.log(`sidecar-reload-check: ${opts.label} exercising vision sidecar reload (${visionUnit})`);
     const visionPath = exitSidecarConfigPath(renderCtx, "vision", "json");
-    const visionExitUnits = [visionUnit];
     const visionBefore = await readUnitSnapshots(
       opts.base,
       opts.entryConn,
       opts.exitConn,
       entryUnits,
-      visionExitUnits,
+      exitUnits,
     );
     await sshExec(
       opts.base,
@@ -432,7 +433,7 @@ printf '\\n# e2e-vision-drift\\n' >> ${shellQuote(visionPath)}
       opts.entryConn,
       opts.exitConn,
       entryUnits,
-      visionExitUnits,
+      exitUnits,
     );
     await assertReportedRestartsMatchHost({
       base: opts.base,
@@ -442,9 +443,10 @@ printf '\\n# e2e-vision-drift\\n' >> ${shellQuote(visionPath)}
       before: visionBefore,
       after: visionAfter,
       prefix: "exit",
-      onlyAssertReportedUnits: new Set(visionExitUnits),
     });
     const vKey = `exit:${visionUnit}`;
+    const hy2Key = `exit:${hy2Unit}`;
+    const tuicKey = `exit:${tuicUnit}`;
     if (visionAfter[vKey]!.ts === visionBefore[vKey]!.ts) {
       console.error(`sidecar-reload-check: ${opts.label} vision unit did not restart after vision drift`);
       process.exit(1);
@@ -453,6 +455,17 @@ printf '\\n# e2e-vision-drift\\n' >> ${shellQuote(visionPath)}
       console.error(`sidecar-reload-check: ${opts.label} vision unitRuntime missing restart`, visionApply.unitRuntime);
       process.exit(1);
     }
+    if (visionAfter[hy2Key]!.ts !== visionBefore[hy2Key]!.ts) {
+      console.error(`sidecar-reload-check: ${opts.label} hy2 restarted when only vision input changed`);
+      process.exit(1);
+    }
+    if (visionAfter[tuicKey]!.ts !== visionBefore[tuicKey]!.ts) {
+      console.error(`sidecar-reload-check: ${opts.label} tuic restarted when only vision input changed`);
+      process.exit(1);
+    }
+    console.log(
+      `sidecar-reload-check: ${opts.label} vision drift checked all exit units (${exitUnits.join(", ")})`,
+    );
     console.log(
       `sidecar-reload-check: ${opts.label} vision sidecar restart verified (${visionUnit}, unitRuntime + ActiveEnterTimestamp)`,
     );
