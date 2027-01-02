@@ -524,6 +524,24 @@ async function refreshExitE2eXrayConfig(
   return state.secrets;
 }
 
+async function waitForExitVisionListener() {
+  if (process.env.RELAY_E2E_DOCKER_VISION === "1") {
+    const deadline = Date.now() + 90_000;
+    while (Date.now() < deadline) {
+      const ok = await dockerExecTimed(
+        EXIT_C,
+        "bash -lc 'ss -tlnp | grep -qE \":9443\\\\s\"'",
+        15_000,
+        "wait exit vision :9443",
+      );
+      if (ok.code === 0) return;
+      await Bun.sleep(1000);
+    }
+    throw new Error("exit vision listener not on :9443 within 90s");
+  }
+  return waitForExitXrayVisionInbound();
+}
+
 async function waitForExitXrayVisionInbound() {
   const deadline = Date.now() + 90_000;
   let lastDiag = "";
@@ -1029,8 +1047,9 @@ async function main() {
   }
   await assertVisionSubsMatchesExitE2e();
   phaseLog("reactivate exit xray before vision baseline");
+  await activateRelayStack("entry");
   await activateRelayStack("exit");
-  await waitForExitXrayVisionInbound();
+  await waitForExitVisionListener();
   await xrayVisionProof(importedSub.token, "before lifecycle");
   phaseLog("baseline vision proof ok");
 
