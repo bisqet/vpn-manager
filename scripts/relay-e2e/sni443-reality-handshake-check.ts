@@ -41,6 +41,20 @@ const EXIT = "relay-e2e-exit-1";
 const ENTRY = "relay-e2e-entry-1";
 const SUBSCRIBER_UA = "v2rayN/6.42";
 
+function loadServerDotenv() {
+  const envPath = join(ROOT, "apps/server/.env");
+  if (!existsSync(envPath)) return;
+  for (const line of readFileSync(envPath, "utf8").split("\n")) {
+    const t = line.trim();
+    if (!t || t.startsWith("#")) continue;
+    const eq = t.indexOf("=");
+    if (eq < 1) continue;
+    const key = t.slice(0, eq).trim();
+    const val = t.slice(eq + 1).trim();
+    if (process.env[key] === undefined || process.env[key] === "") process.env[key] = val;
+  }
+}
+
 async function reserveLocalPort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const s = createServer();
@@ -84,6 +98,7 @@ function curlSubscriptionFromExit(url: string): { ok: boolean; body: string; err
 }
 
 async function republishExitSubsFromE2eDb(pairId: number): Promise<void> {
+  loadServerDotenv();
   const env = loadEnv();
   const db = openE2eDatabase(join(ROOT, "scripts/relay-e2e/.tmp/e2e-api.db"), env.masterKey);
   try {
@@ -755,6 +770,7 @@ done
 }
 
 async function main() {
+  loadServerDotenv();
   if (process.env.RELAY_E2E_SNI443 !== "1") {
     console.log("sni443-real-binary-handshake: skipped (RELAY_E2E_SNI443 not set)");
     return;
