@@ -129,14 +129,16 @@ if [ "$ROLE" = exit ]; then
   if [ -f "${RELAY_ETC}/fast.json" ]; then
     start_bg sing-box-wg sing-box run -c "${RELAY_ETC}/fast.json"
   fi
+  HY2_LISTEN_PORT="$(grep -E '^listen:' "$HY2_CFG" 2>/dev/null | head -1 | sed -E 's/^listen:[[:space:]]*:?([0-9]+).*/\1/')"
+  HY2_LISTEN_PORT="${HY2_LISTEN_PORT:-443}"
   hysteria server -c "$HY2_CFG" >>/tmp/hy2.log 2>&1 &
-  echo "started hy2 pid=$!"
+  echo "started hy2 pid=$! (listen ${HY2_LISTEN_PORT})"
   for _ in $(seq 1 45); do
-    ss -ulnp 2>/dev/null | grep -qE ':443\s' && break
+    ss -ulnp 2>/dev/null | grep -qE ":${HY2_LISTEN_PORT}\\s" && break
     sleep 1
   done
-  if ! ss -ulnp 2>/dev/null | grep -qE ':443\s'; then
-    echo "hysteria did not bind UDP :443; config and log:" >&2
+  if ! ss -ulnp 2>/dev/null | grep -qE ":${HY2_LISTEN_PORT}\\s"; then
+    echo "hysteria did not bind UDP :${HY2_LISTEN_PORT}; config and log:" >&2
     cat "$HY2_CFG" >&2 || true
     cat /tmp/hy2.log >&2 || true
     exit 1
