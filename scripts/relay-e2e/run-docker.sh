@@ -61,8 +61,8 @@ if ! grep -q '^VPN_MANAGER_PANEL_TLS_INSECURE=' apps/server/.env 2>/dev/null; th
   echo 'VPN_MANAGER_PANEL_TLS_INSECURE=true' >> apps/server/.env
 fi
 export RELAY_E2E_LOCAL_XRAY=1
-export RELAY_E2E_DOCKER_VISION=1
 export VPN_MANAGER_PANEL_TLS_INSECURE=1
+# RELAY_E2E_DOCKER_VISION=1 is set in sidecar-reload-check.ts (after harness) so api-harness is unchanged.
 for _ in $(seq 1 60); do
   if nc -z 127.0.0.1 10022 2>/dev/null && nc -z 127.0.0.1 10023 2>/dev/null; then break; fi
   sleep 1

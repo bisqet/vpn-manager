@@ -96,6 +96,9 @@ export async function provisionRelayExitLocalPanel(input: {
   }
 
   for (const spec of catalog) {
+    if (process.env.RELAY_E2E_DOCKER_VISION === "1" && spec.tag === "relay-vision") {
+      continue;
+    }
     let material = secrets.panelRealityByTag?.[spec.tag];
     if (!material) {
       const boot = await generateRealityClientMaterial();

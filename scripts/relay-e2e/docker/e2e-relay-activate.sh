@@ -257,6 +257,18 @@ if [ "$ROLE" = "exit" ]; then
     if [ -f /opt/vpn-manager/test-tuic/config.json ]; then
       start_bg tuic sh -c 'sing-box run -c /opt/vpn-manager/test-tuic/config.json >>/tmp/tuic-server.log 2>&1'
     fi
+    if [ -f /opt/vpn-manager/test-vless-vision/config.json ] && [ -x /docker/e2e-restart-sidecar-unit.sh ]; then
+      /docker/e2e-restart-sidecar-unit.sh test-vless-vision.service 2>/dev/null || true
+      record_unit_active_ts test-vless-vision.service
+    fi
+    for vision_cfg in /opt/vpn-manager/sidecars/*/vless-vision/config.json; do
+      [ -f "${vision_cfg}" ] || continue
+      pair_ns=$(basename "$(dirname "$(dirname "${vision_cfg}")")")
+      if [ -x /docker/e2e-restart-sidecar-unit.sh ]; then
+        /docker/e2e-restart-sidecar-unit.sh "test-vless-vision-${pair_ns}.service" 2>/dev/null || true
+        record_unit_active_ts "test-vless-vision-${pair_ns}.service"
+      fi
+    done
     record_unit_active_ts test-hy2.service
     record_unit_active_ts test-hy2-b.service
     record_unit_active_ts test-tuic.service
