@@ -845,7 +845,7 @@ async function applyRelayPairInner(
       if (filtered.units.length > 0) backboneRestartSides += 1;
     }
     backboneReconcile = backboneRestartSides > 0;
-  } else if (dockerE2e) {
+  } else if (dockerE2e && (fileDrift || subscriberApply)) {
     const sidecarPlan = await planExitSidecarUnitReloadsFromRemote({
       sshExec: opts.sshExec,
       exitTarget,
