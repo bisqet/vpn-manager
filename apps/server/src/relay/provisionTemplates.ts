@@ -88,7 +88,12 @@ function renderEntrySubsSyncScript(config: RelayPairConfig, ctx?: RelayRenderCon
     : "BUNDLE_HOST=127.0.0.1";
   const keyPath = ctx ? subsSyncKeyPath(ctx) : "/etc/vpn-subs/synckey";
   const subsDir = ctx?.entry.subscriptionsDir ?? "/var/lib/vpn-subs";
-  const bundlePort = ctx ? subsBundleTunnelPort(ctx) : 8445;
+  const bundlePort =
+    config.relayE2eDockerMode && ctx
+      ? subsExitBundleListenPort(config, ctx)
+      : ctx
+        ? subsBundleTunnelPort(ctx)
+        : 8445;
   const promotePath = subsPromoteScriptPath(ctx);
   return `#!/bin/bash
 set -euo pipefail

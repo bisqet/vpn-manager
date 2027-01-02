@@ -236,6 +236,18 @@ async function main() {
         .config_json,
     ),
   );
+  const exitBoot = await sshExec({
+    host: EXIT_SSH_HOST,
+    port: EXIT_SSH_PORT,
+    user: "root",
+    credential: E2E_DOCKER_SSH_CREDENTIAL,
+    remoteScript: "/docker/e2e-relay-activate.sh exit",
+    timeoutMs: 120_000,
+  });
+  if (exitBoot.code !== 0) {
+    throw new Error(`exit activate before subs sync: ${exitBoot.stderr || exitBoot.stdout}`);
+  }
+
   const syncCtx = buildRelayRenderContext({
     pairId,
     entryProfileId: entryId,
