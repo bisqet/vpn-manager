@@ -57,6 +57,7 @@ function hy2ProofClientWithRetry(
     } catch (e) {
       if (attempt === maxAttempts) throw e;
       if (attempt === 10 || attempt === 25) {
+        sh(`${docker} exec ${entry} bash -lc '/docker/e2e-relay-activate.sh entry'`);
         sh(`${docker} exec ${exitC} bash -lc '/docker/e2e-relay-activate.sh exit'`);
         execSync("sleep 5");
       } else {
