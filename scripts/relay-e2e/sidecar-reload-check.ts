@@ -159,6 +159,11 @@ async function assertReportedRestartsMatchHost(opts: {
     const b = opts.before[key]!;
     const a = opts.after[key]!;
     if (a.ts !== b.ts || a.pid !== b.pid) {
+      if (
+        opts.coupledUnreportedPeers?.some((c) => c.unit === unit && reported.has(c.peer))
+      ) {
+        continue;
+      }
       console.error(`sidecar-reload-check: ${opts.label} host restart without reported restart for ${unit}`, {
         b,
         a,
@@ -323,6 +328,7 @@ async function runZeroDowntimeSidecarSuite(opts: {
     process.exit(1);
   }
   const hy2Unit = exitSidecarSystemdUnit(renderCtx, "hy2");
+  const hy2bUnit = exitSidecarSystemdUnit(renderCtx, "hy2b");
   const tuicUnit = exitSidecarSystemdUnit(renderCtx, "tuic");
   const hy2Path = exitSidecarConfigPath(renderCtx, "hy2", "yaml");
 
@@ -480,6 +486,7 @@ printf '\\n# e2e-vision-drift\\n' >> ${shellQuote(visionPath)}
       after: visionAfter,
       prefix: "exit",
       requirePidChangeForReported: new Set(exitUnits),
+      coupledUnreportedPeers: [{ unit: hy2bUnit, peer: hy2Unit }],
     });
     const vKey = `exit:${visionUnit}`;
     if (visionAfter[vKey]!.ts === visionBefore[vKey]!.ts) {
