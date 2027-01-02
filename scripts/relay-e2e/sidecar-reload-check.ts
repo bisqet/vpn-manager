@@ -478,7 +478,8 @@ async function createAndApplyIsolatedPair(
 async function main() {
   loadServerDotenv();
   process.env.RELAY_E2E_LOCAL_XRAY = "1";
-  process.env.RELAY_E2E_DOCKER_VISION = "1";
+  // Legacy docker e2e already serves vision on the local xray inbound :9443.
+  // Rendering test-vless-vision here binds the same port and the unit stays inactive.
   process.env.VPN_SSH_ENABLED = "1";
   if (!existsSync(ARTIFACT) || !existsSync(dbPath)) {
     console.error("sidecar-reload-check: run api-harness first");
