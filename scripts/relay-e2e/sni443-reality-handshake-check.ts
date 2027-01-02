@@ -16,8 +16,19 @@ import {
   realityClientParamsFromXrayOutbound,
 } from "../../apps/server/src/relay/sni443/subscriptionInboundParity";
 import { buildXrayConfig, findXrayExecutable, parseVlessUri } from "../vless-test";
-import { PROFILE_LABELS } from "../../apps/server/src/relay/relayProfileNames";
+import { loadEnv } from "../../apps/server/src/env";
+import { buildExitSubsSftpFiles } from "../../apps/server/src/relay/relayExitSubsDeploy";
 import { pairNamespace } from "../../apps/server/src/relay/isolation";
+import { PROFILE_LABELS } from "../../apps/server/src/relay/relayProfileNames";
+import { buildRelayRenderContext } from "../../apps/server/src/relay/relayRenderContext";
+import { decryptRelaySecrets } from "../../apps/server/src/relay/relaySecretsCrypto";
+import { listRelaySubscribers } from "../../apps/server/src/relay/relaySubscriberDb";
+import { refreshRelaySubscriberArtifactsInDb } from "../../apps/server/src/relay/relaySubscriberSync";
+import { relayPairConfigSchema } from "../../apps/server/src/relay/types";
+import { buildSftpUploadFn, type SftpUploadFile } from "../../apps/server/src/vpn/sshSftp";
+import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
+import { openE2eDatabase } from "./e2eDb";
+import { E2E_DOCKER_SSH_CREDENTIAL } from "./e2eSsh";
 
 const ROOT = join(import.meta.dir, "../..");
 const STATE_PATH = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
@@ -72,7 +83,76 @@ function curlSubscriptionFromExit(url: string): { ok: boolean; body: string; err
   };
 }
 
-function runEntrySubsSync(pairId: number): void {
+async function republishExitSubsFromE2eDb(pairId: number): Promise<void> {
+  const env = loadEnv();
+  const db = openE2eDatabase(join(ROOT, "scripts/relay-e2e/.tmp/e2e-api.db"), env.masterKey);
+  try {
+    const row = db
+      .query<
+        {
+          config_json: string;
+          secrets_ciphertext: Uint8Array;
+          secrets_nonce: Uint8Array;
+          entry_profile_id: number;
+          exit_profile_id: number;
+        },
+        [number]
+      >(
+        "SELECT config_json, secrets_ciphertext, secrets_nonce, entry_profile_id, exit_profile_id FROM relay_pairs WHERE id = ?",
+      )
+      .get(pairId);
+    if (!row) throw new Error(`pair ${pairId} not found in e2e db`);
+    const config = relayPairConfigSchema.parse(JSON.parse(row.config_json));
+    const secrets = await decryptRelaySecrets(env.masterKey, row.secrets_ciphertext, row.secrets_nonce);
+    const renderCtx = buildRelayRenderContext({
+      pairId,
+      entryProfileId: row.entry_profile_id,
+      exitProfileId: row.exit_profile_id,
+      config,
+    });
+    for (const sub of listRelaySubscribers(db, pairId)) {
+      refreshRelaySubscriberArtifactsInDb({
+        db,
+        relayPairId: pairId,
+        subId: sub.id,
+        config,
+        secrets,
+      });
+    }
+    const files = await buildExitSubsSftpFiles({
+      db,
+      relayPairId: pairId,
+      config,
+      secrets,
+      renderCtx,
+      persistSubscriberArtifacts: false,
+    });
+    const uploadFiles: SftpUploadFile[] = Object.entries(files)
+      .filter(([path]) => path.startsWith("/root/vpn-subs/"))
+      .map(([remotePath, content]) => ({ remotePath, content }));
+    if (uploadFiles.length === 0) {
+      throw new Error("republishExitSubsFromE2eDb: no /root/vpn-subs files rendered");
+    }
+    const sshExec = buildSshExecUsingSpawn();
+    const sftpUpload = buildSftpUploadFn();
+    await sftpUpload(
+      {
+        host: "127.0.0.1",
+        port: 10023,
+        user: "root",
+        credential: E2E_DOCKER_SSH_CREDENTIAL,
+        timeoutMs: 120_000,
+      },
+      uploadFiles,
+      sshExec,
+    );
+  } finally {
+    db.close();
+  }
+}
+
+async function runEntrySubsSync(pairId: number): Promise<void> {
+  await republishExitSubsFromE2eDb(pairId);
   const exitPrep = spawnSync(D, ["exec", EXIT, "bash", "/docker/e2e-relay-activate.sh", "exit"], {
     encoding: "utf8",
   });
@@ -171,7 +251,7 @@ async function waitForEntrySubscriptionEndpoint(token: string, pairId: number): 
       entryListeningOn8443() &&
       (sub.err.includes("404") || json.err.includes("404"))
     ) {
-      runEntrySubsSync(pairId);
+      await runEntrySubsSync(pairId);
       syncedFor404 = true;
       continue;
     }

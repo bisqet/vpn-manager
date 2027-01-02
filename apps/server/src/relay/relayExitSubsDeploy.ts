@@ -178,7 +178,9 @@ export async function buildExitDeploySftpFiles(input: {
     exitRouting: chainRouting.exit,
   });
   const subsTree = await buildExitSubsSftpFiles({ ...input, secrets, onHostFiles: input.onHostFiles, renderCtx });
-  if (!isIsolatedRelayPair(input.config)) {
+  const deploySubsTree =
+    !isIsolatedRelayPair(input.config) || Boolean(input.config.relayE2eDockerMode);
+  if (deploySubsTree) {
     Object.assign(files, subsTree);
   }
   const onHost = input.onHostFiles ?? {};
