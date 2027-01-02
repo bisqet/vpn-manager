@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { Hono } from "hono";
-import { loadChainRouting } from "../relay/chainRoutingCompile";
+import { entryHopWantsEarlyTermination, loadChainRouting } from "../relay/chainRoutingCompile";
 import {
   applyRoutingProfileToExitSidecars,
   assessRoutingExitApplyScope,
@@ -426,24 +426,43 @@ export function routingRoutes(
 
     const compiled = loadChainRouting(db, profile.chainId);
     const pairForLock = findRelayPairForChain(db, profile.chainId);
+    const entryTerminationFirst =
+      compiled.entry?.terminationMode === "early_terminate" ||
+      entryHopWantsEarlyTermination({
+        entry: compiled.entry,
+        exit: compiled.exit,
+      });
     const runApply = () =>
       withRelayPairMutationLock(pairForLock?.pair_id ?? 0, async () => {
-        const entryResult = pairForLock
-          ? await applyEntryTermination({
-              db,
-              masterKey,
-              chainId: profile.chainId,
-              sshExec: opts?.sshExec,
-            })
-          : { mode: "exit_only" as const, changed: false, restartedUnits: [] as string[] };
-        const exitResult = await applyRoutingProfileToExitSidecars({
-          db,
-          masterKey,
-          chainId: profile.chainId,
-          entryRouting: compiled.entry,
-          exitRouting: compiled.exit,
-          sshExec: opts?.sshExec,
-        });
+        const applyExit = () =>
+          applyRoutingProfileToExitSidecars({
+            db,
+            masterKey,
+            chainId: profile.chainId,
+            entryRouting: compiled.entry,
+            exitRouting: compiled.exit,
+            sshExec: opts?.sshExec,
+          });
+        const applyEntry = () =>
+          pairForLock
+            ? applyEntryTermination({
+                db,
+                masterKey,
+                chainId: profile.chainId,
+                sshExec: opts?.sshExec,
+              })
+            : Promise.resolve({
+                mode: "exit_only" as const,
+                changed: false,
+                restartedUnits: [] as string[],
+              });
+        if (entryTerminationFirst) {
+          const entryResult = await applyEntry();
+          const exitResult = await applyExit();
+          return { ...exitResult, entryTermination: entryResult };
+        }
+        const exitResult = await applyExit();
+        const entryResult = await applyEntry();
         return { ...exitResult, entryTermination: entryResult };
       });
 
