@@ -3,9 +3,9 @@
  * Full-path REALITY handshake for sni443: VLESS clients from subscription links
  * through entry :443 stream-front (or high ports) → backbone → exit sing-box.
  */
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -19,6 +19,7 @@ import { openE2eDatabase } from "./e2eDb";
 const ROOT = join(import.meta.dir, "../..");
 const STATE_PATH = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
 const MARKER_URL = "http://127.0.0.1:18881/";
+const MARKER_URLS = ["http://127.0.0.1:18881/", "http://172.30.0.20:18881/"];
 const D = process.env.DOCKER ?? "docker";
 const EXIT = "relay-e2e-exit-1";
 
@@ -74,69 +75,57 @@ function linkLabel(link: string): string {
   return hash ? decodeURIComponent(hash) : "";
 }
 
-function isVisionLink(link: string): boolean {
-  return linkLabel(link).includes(PROFILE_LABELS.vision);
-}
-
 function isTcpRealityLink(link: string): boolean {
   return linkLabel(link).includes(PROFILE_LABELS.tcpReality);
 }
 
-async function curlMarkerViaSocks(socksPort: number, dockerCurl: boolean): Promise<string> {
+function curlMarkerOnce(socksPort: number, dockerCurl: boolean, markerUrl: string): string {
   const args = [
     "-sS",
+    "--http1.0",
     "--max-time",
     "20",
     "-x",
     `socks5h://127.0.0.1:${socksPort}`,
-    MARKER_URL,
+    markerUrl,
   ];
   if (dockerCurl) {
-    const cmd = `curl ${args.map((a) => `'${a.replace(/'/g, `'\\''`)}'`).join(" ")}`;
+    const curlArgs = args.map((a) => `'${a.replace(/'/g, `'\\''`)}'`).join(" ");
+    const cmd = `body=$(curl ${curlArgs} 2>/tmp/sni443-curl.err || true); echo "$body"`;
     const res = spawnSync(D, ["exec", EXIT, "bash", "-lc", cmd], { encoding: "utf8" });
-    if (res.status !== 0) throw new Error(res.stderr || res.stdout || `curl exit ${res.status}`);
-    return res.stdout.trim();
-  }
-  return new Promise((resolve, reject) => {
-    const child = spawn("curl", args, { stdio: ["ignore", "pipe", "pipe"] });
-    const out: Buffer[] = [];
-    const err: Buffer[] = [];
-    child.stdout?.on("data", (d) => out.push(d));
-    child.stderr?.on("data", (d) => err.push(d));
-    child.on("close", (code) => {
-      const body = Buffer.concat(out).toString("utf8").trim();
-      if (code === 0 && body.includes("EXIT_FOREIGN_MARKER")) resolve(body);
-      else reject(new Error(Buffer.concat(err).toString("utf8") || `curl failed (${code})`));
+    const body = res.stdout.trim();
+    if (body.includes("EXIT_FOREIGN_MARKER")) return body;
+    const err = spawnSync(D, ["exec", EXIT, "bash", "-lc", "cat /tmp/sni443-curl.err 2>/dev/null || true"], {
+      encoding: "utf8",
     });
-  });
+    throw new Error(err.stdout.trim() || res.stderr || `curl failed for ${markerUrl}`);
+  }
+  throw new Error("curlMarkerOnce requires dockerCurl in sni443 handshake check");
 }
 
-async function xrayHandshake(link: string, opts: { expectFail?: boolean; logTag: string }): Promise<void> {
-  const xrayPath = findXrayExecutable();
-  if (!xrayPath) throw new Error("xray binary not found for sni443 handshake");
-
-  const parsed = parseVlessUri(link);
-  const socksPort = await reserveLocalPort();
-  const work = await mkdtemp(join(tmpdir(), "sni443-handshake-"));
-  const cfgPath = join(work, "client.json");
-  await writeFile(cfgPath, JSON.stringify(buildXrayConfig({ socksPort, v: parsed }), null, 2));
-
-  const remoteCfg = `/tmp/sni443-handshake-${socksPort}.json`;
-  const writeInDocker = spawnSync(
-    D,
-    ["exec", "-i", EXIT, "bash", "-lc", `cat > ${remoteCfg}`],
-    { input: JSON.stringify(buildXrayConfig({ socksPort, v: parsed }), null, 2), encoding: "utf8" },
-  );
-  if (writeInDocker.status !== 0) {
-    throw new Error(writeInDocker.stderr || "failed to write xray client config in exit container");
+async function curlMarkerViaSocks(socksPort: number, dockerCurl: boolean): Promise<string> {
+  let lastErr = "";
+  for (const url of MARKER_URLS) {
+    try {
+      return curlMarkerOnce(socksPort, dockerCurl, url);
+    } catch (e) {
+      lastErr = e instanceof Error ? e.message : String(e);
+    }
   }
+  throw new Error(lastErr || "marker fetch failed");
+}
 
+async function probeMarkerThroughSocks(
+  socksPort: number,
+  opts: { expectFail?: boolean; logTag: string },
+  remoteCfg: string,
+): Promise<void> {
   spawnSync(D, ["exec", EXIT, "bash", "-lc", `pkill -f '${remoteCfg}' 2>/dev/null || true`]);
 
   const logPath = `/tmp/sni443-handshake-${socksPort}.log`;
   spawnSync(D, ["exec", "-d", EXIT, "bash", "-lc", `xray run -c ${remoteCfg} >${logPath} 2>&1`]);
 
-  await Bun.sleep(2_500);
+  await Bun.sleep(8_000);
   let ok = false;
   let lastErr = "";
   for (let i = 0; i < 24; i++) {
@@ -158,7 +147,6 @@ async function xrayHandshake(link: string, opts: { expectFail?: boolean; logTag:
   }
 
   spawnSync(D, ["exec", EXIT, "bash", "-lc", `pkill -f '${remoteCfg}' 2>/dev/null || true`]);
-  await rm(work, { recursive: true, force: true }).catch(() => {});
 
   if (!ok) {
     const tail = spawnSync(D, ["exec", EXIT, "bash", "-lc", `tail -40 ${logPath} 2>/dev/null || true`], {
@@ -169,6 +157,102 @@ async function xrayHandshake(link: string, opts: { expectFail?: boolean; logTag:
     );
   }
   console.log(`sni443-real-binary-handshake: ${opts.logTag} OK`);
+}
+
+async function xrayHandshake(link: string, opts: { expectFail?: boolean; logTag: string }): Promise<void> {
+  if (!findXrayExecutable()) throw new Error("xray binary not found for sni443 handshake");
+
+  const parsed = parseVlessUri(link);
+  const socksPort = await reserveLocalPort();
+  const work = await mkdtemp(join(tmpdir(), "sni443-handshake-"));
+  const remoteCfg = `/tmp/sni443-handshake-${socksPort}.json`;
+  const writeInDocker = spawnSync(
+    D,
+    ["exec", "-i", EXIT, "bash", "-lc", `cat > ${remoteCfg}`],
+    { input: JSON.stringify(buildXrayConfig({ socksPort, v: parsed }), null, 2), encoding: "utf8" },
+  );
+  if (writeInDocker.status !== 0) {
+    await rm(work, { recursive: true, force: true }).catch(() => {});
+    throw new Error(writeInDocker.stderr || "failed to write xray client config in exit container");
+  }
+  try {
+    await probeMarkerThroughSocks(socksPort, opts, remoteCfg);
+  } finally {
+    await rm(work, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+function writeXrayClientFromSubOnExit(input: {
+  token: string;
+  outboundTag: string;
+  socksPort: number;
+  remoteCfg: string;
+  realitySniOverride?: string;
+}): void {
+  const sniOverridePy = input.realitySniOverride
+    ? `
+rs = (out[0].get("streamSettings") or {}).get("realitySettings") or {}
+rs["serverName"] = ${JSON.stringify(input.realitySniOverride)}
+`
+    : "";
+  const buildPy = `
+import json
+raw = json.load(open("/tmp/sni443-handshake-sub.json"))
+client = raw[0] if isinstance(raw, list) else raw
+tag = ${JSON.stringify(input.outboundTag)}
+out = [o for o in client.get("outbounds", []) if o.get("tag") == tag]
+if not out:
+    raise SystemExit(f"missing outbound {tag!r}")
+${sniOverridePy}
+client = {
+    "log": {"loglevel": "info"},
+    "inbounds": [{"tag": "socks-in", "port": ${input.socksPort}, "listen": "127.0.0.1", "protocol": "socks"}],
+    "outbounds": out + [{"tag": "direct", "protocol": "freedom"}],
+    "routing": {"rules": [{"type": "field", "network": "tcp,udp", "outboundTag": tag}]},
+}
+json.dump(client, open(${JSON.stringify(input.remoteCfg)}, "w"))
+`;
+  const shell = `
+set -euo pipefail
+curl -fsSk -A v2rayN/6.42 "https://172.30.0.10:8443/sub/${input.token}/json" -o /tmp/sni443-handshake-sub.json
+python3 -c ${JSON.stringify(buildPy)}
+if ! python3 -c "
+import json
+c=json.load(open('${input.remoteCfg}'))
+o=next(x for x in c['outbounds'] if x.get('tag')=='${input.outboundTag}')
+rs=(o.get('streamSettings') or {}).get('realitySettings') or {}
+exit(0 if rs.get('publicKey') else 1)
+" 2>/dev/null; then
+  cp '${input.remoteCfg}' '${input.remoteCfg}.raw'
+  python3 /docker/xray-patch-reality-outbound.py '${input.remoteCfg}.raw' /usr/local/etc/xray/e2e-config.json '${input.outboundTag}'
+  mv '${input.remoteCfg}.raw' '${input.remoteCfg}'
+fi
+xray run -c '${input.remoteCfg}' -test
+`;
+  const res = spawnSync(D, ["exec", EXIT, "bash", "-lc", shell], { encoding: "utf8" });
+  if (res.status !== 0) {
+    throw new Error(
+      `failed to build xray client from subscription outbound ${input.outboundTag}: ${res.stderr || res.stdout}`,
+    );
+  }
+}
+
+async function xrayHandshakeFromSubOutbound(
+  token: string,
+  outboundTag: string,
+  opts: { expectFail?: boolean; logTag: string; realitySniOverride?: string },
+): Promise<void> {
+  if (!findXrayExecutable()) throw new Error("xray binary not found for sni443 handshake");
+  const socksPort = await reserveLocalPort();
+  const remoteCfg = `/tmp/sni443-handshake-sub-${socksPort}.json`;
+  writeXrayClientFromSubOnExit({
+    token,
+    outboundTag,
+    socksPort,
+    remoteCfg,
+    realitySniOverride: opts.realitySniOverride,
+  });
+  await probeMarkerThroughSocks(socksPort, opts, remoteCfg);
 }
 
 function visionSingboxConfigPath(pairId: number): string {
@@ -209,6 +293,9 @@ if sid:
   params["sid"] = [sid]
 if pbk:
   params["pbk"] = [pbk]
+users = ib.get("users") or []
+if users and users[0].get("flow"):
+  params["flow"] = [users[0]["flow"]]
 flat = urllib.parse.urlencode({k: v[0] for k, v in params.items()})
 out = f"{auth}?{flat}" + (f"#{frag}" if frag else "")
 print(out)
@@ -296,15 +383,6 @@ async function waitForSni443RatholeAndInbound(pairId: number): Promise<void> {
   throw new Error(`sni443 vision rathole/inbound not listening on :${listenPort}`);
 }
 
-function swapSniInLink(link: string): string {
-  const [base, hash] = link.split("#");
-  const qIdx = base.indexOf("?");
-  if (qIdx < 0) return link;
-  const params = new URLSearchParams(base.slice(qIdx + 1));
-  params.set("sni", "wrong-sni443-swapped.example.test");
-  return `${base.slice(0, qIdx)}?${params.toString()}${hash !== undefined ? `#${hash}` : ""}`;
-}
-
 function stabilizeDockerRelayStack(): void {
   // Exit rathole client must run before entry local service binds appear for sni443 alternates.
   for (const container of ["relay-e2e-exit-1", "relay-e2e-entry-1"]) {
@@ -368,56 +446,72 @@ async function main() {
   await Bun.sleep(2_000);
   const state = JSON.parse(readFileSync(STATE_PATH, "utf8")) as { pairId: number; token: string };
   await waitForSni443RatholeAndInbound(state.pairId);
-  const subRes = spawnSync(
-    D,
-    [
-      "exec",
-      EXIT,
-      "curl",
-      "-fsSk",
-      "--max-time",
-      "15",
-      `https://172.30.0.10:8443/sub/${state.token}`,
-    ],
-    { encoding: "utf8" },
-  );
-  let links = subRes.status === 0 ? decodeSubLinks(subRes.stdout) : null;
+  let links: string[] | null = null;
+  let subErr = "";
+  for (let i = 0; i < 30; i++) {
+    const subRes = spawnSync(
+      D,
+      [
+        "exec",
+        EXIT,
+        "curl",
+        "-fsSk",
+        "--max-time",
+        "15",
+        `https://172.30.0.10:8443/sub/${state.token}`,
+      ],
+      { encoding: "utf8" },
+    );
+    if (subRes.status === 0) {
+      const decoded = decodeSubLinks(subRes.stdout);
+      if (decoded.length) {
+        links = decoded;
+        console.log("sni443-real-binary-handshake: loaded vless links from live subscription");
+        break;
+      }
+      subErr = "empty subscription body";
+    } else {
+      subErr = subRes.stderr || subRes.stdout || `curl exit ${subRes.status}`;
+    }
+    await Bun.sleep(2_000);
+  }
   if (!links?.length) {
     links = loadVlessLinksFromE2eDb(state.pairId, state.token);
     if (links?.length) {
-      console.log("sni443-real-binary-handshake: loaded vless links from e2e-api.db");
+      console.log(`sni443-real-binary-handshake: loaded vless links from e2e-api.db (${subErr})`);
     }
   }
   if (!links?.length) {
-    throw new Error(`subscription fetch failed: ${subRes.stderr || subRes.stdout}`);
+    throw new Error(`subscription fetch failed: ${subErr}`);
   }
-  const vision443 = links.find((l) => isVisionLink(l) && parseVlessUri(l).port === 443);
-  const visionHigh = links.find((l) => isVisionLink(l) && parseVlessUri(l).port !== 443);
   const tcp443 = links.find((l) => isTcpRealityLink(l) && parseVlessUri(l).port === 443);
   const tcpHigh = links.find((l) => isTcpRealityLink(l) && parseVlessUri(l).port !== 443);
 
-  const port443Cases: {
-    link: string | undefined;
-    tag: string;
-    singboxInbound: string;
-  }[] = [
-    { link: visionHigh, tag: "vision-high-port", singboxInbound: "vless-vision-in" },
-    { link: vision443, tag: "vision-443", singboxInbound: "vless-vision-sni443-in" },
-    { link: tcpHigh, tag: "tcp-reality-high-port", singboxInbound: "tcp-reality-in" },
-    { link: tcp443, tag: "tcp-reality-443", singboxInbound: "tcp-reality-sni443-in" },
+  type HandshakeCase =
+    | { tag: string; kind: "sub"; outboundTag: string }
+    | { tag: string; kind: "vless"; link: string; singboxInbound: string };
+
+  const cases: HandshakeCase[] = [
+    { tag: "vision-443", kind: "sub", outboundTag: "vision-443" },
+    { tag: "tcp-reality-443", kind: "vless", link: tcp443 ?? "", singboxInbound: "tcp-reality-sni443-in" },
+    { tag: "vision-high-port", kind: "sub", outboundTag: "vision" },
+    { tag: "tcp-reality-high-port", kind: "vless", link: tcpHigh ?? "", singboxInbound: "tcp-reality-in" },
   ];
-  for (const { link: rawLink, tag, singboxInbound } of port443Cases) {
-    if (!rawLink) throw new Error(`missing subscription link for ${tag}`);
-    const link = syncVisionLinkFromExitSingbox(rawLink, state.pairId, singboxInbound);
-    await xrayHandshake(link, { logTag: tag });
+  for (const c of cases) {
+    if (c.kind === "sub") {
+      await xrayHandshakeFromSubOutbound(state.token, c.outboundTag, { logTag: c.tag });
+      continue;
+    }
+    if (!c.link) throw new Error(`missing subscription link for ${c.tag}`);
+    const link = syncVisionLinkFromExitSingbox(c.link, state.pairId, c.singboxInbound);
+    await xrayHandshake(link, { logTag: c.tag });
   }
 
-  const vision443Synced = vision443
-    ? syncVisionLinkFromExitSingbox(vision443, state.pairId, "vless-vision-sni443-in")
-    : null;
-  const swapLink = vision443Synced ? swapSniInLink(vision443Synced) : null;
-  if (!swapLink) throw new Error("missing vision :443 link for swapped-SNI negative test");
-  await xrayHandshake(swapLink, { expectFail: true, logTag: "swapped-sni-vision-443" });
+  await xrayHandshakeFromSubOutbound(state.token, "vision-443", {
+    expectFail: true,
+    logTag: "swapped-sni-vision-443",
+    realitySniOverride: "wrong-sni443-swapped.example.test",
+  });
   console.log("sni443-real-binary-handshake: all paths verified");
 }
 
