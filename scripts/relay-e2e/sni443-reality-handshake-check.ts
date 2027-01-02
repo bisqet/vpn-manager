@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { buildXrayConfig, findXrayExecutable, parseVlessUri } from "../vless-test";
 import { loadEnv } from "../../apps/server/src/env";
 import { PROFILE_LABELS } from "../../apps/server/src/relay/relayProfileNames";
+import { pairNamespace } from "../../apps/server/src/relay/isolation";
 import { getRelaySubscriberRowByPairAndToken } from "../../apps/server/src/db/relaySubscriberSecrets";
 import { openE2eDatabase } from "./e2eDb";
 
@@ -170,6 +171,86 @@ async function xrayHandshake(link: string, opts: { expectFail?: boolean; logTag:
   console.log(`sni443-real-binary-handshake: ${opts.logTag} OK`);
 }
 
+function visionSingboxConfigPath(pairId: number): string {
+  return `/opt/vpn-manager/sidecars/${pairNamespace(pairId)}/vless-vision/config.json`;
+}
+
+function syncPort443LinkFromExitSingbox(link: string, pairId: number, inboundTag: string): string {
+  const cfg = visionSingboxConfigPath(pairId);
+  const py = `
+import json, sys, urllib.parse
+cfg, link, tag = sys.argv[1], sys.argv[2], sys.argv[3]
+doc = json.load(open(cfg))
+ib = next((i for i in doc.get("inbounds", []) if i.get("tag") == tag), None)
+if not ib:
+  print(link)
+  sys.exit(0)
+tls = ib.get("tls") or {}
+reality = tls.get("reality") or {}
+sni = tls.get("server_name") or ""
+short_ids = reality.get("short_id") or []
+sid = short_ids[0] if short_ids else ""
+base, _, frag = link.partition("#")
+auth, _, qs = base.partition("?")
+params = urllib.parse.parse_qs(qs, keep_blank_values=True)
+if sni:
+  params["sni"] = [sni]
+if sid:
+  params["sid"] = [sid]
+flat = urllib.parse.urlencode({k: v[0] for k, v in params.items()})
+out = f"{auth}?{flat}" + (f"#{frag}" if frag else "")
+print(out)
+`;
+  const res = spawnSync(D, ["exec", EXIT, "python3", "-c", py, cfg, link, inboundTag], {
+    encoding: "utf8",
+  });
+  if (res.status !== 0 || !res.stdout.trim().startsWith("vless://")) {
+    return link;
+  }
+  return res.stdout.trim();
+}
+
+async function sni443AlternateListenPort(pairId: number, inboundTag: string): Promise<number> {
+  const cfg = visionSingboxConfigPath(pairId);
+  const portsPy = `
+import json, sys
+doc = json.load(open(sys.argv[1]))
+tag = sys.argv[2]
+for ib in doc.get("inbounds", []):
+  if ib.get("tag") == tag:
+    print(ib.get("listen_port", 0))
+    break
+`;
+  const res = spawnSync(D, ["exec", EXIT, "python3", "-c", portsPy, cfg, inboundTag], {
+    encoding: "utf8" },
+  );
+  return Number.parseInt(res.stdout.trim(), 10);
+}
+
+async function waitForSni443RatholeAndInbound(pairId: number): Promise<void> {
+  const listenPort = await sni443AlternateListenPort(pairId, "vless-vision-sni443-in");
+  if (!Number.isFinite(listenPort) || listenPort <= 0) {
+    throw new Error(`missing vless-vision-sni443-in listen_port in ${visionSingboxConfigPath(pairId)}`);
+  }
+  for (let i = 0; i < 60; i++) {
+    const entry = spawnSync(
+      D,
+      ["exec", "relay-e2e-entry-1", "bash", "-lc", `ss -tln | grep -E '127.0.0.1:${listenPort}([[:space:]]|$)' || true`],
+      { encoding: "utf8" },
+    );
+    const ex = spawnSync(
+      D,
+      ["exec", EXIT, "bash", "-lc", `ss -tln | grep -E '127.0.0.1:${listenPort}([[:space:]]|$)' || true`],
+      { encoding: "utf8" },
+    );
+    if (entry.stdout.includes(String(listenPort)) && ex.stdout.includes(String(listenPort))) {
+      return;
+    }
+    await Bun.sleep(1_000);
+  }
+  throw new Error(`sni443 vision rathole/inbound not listening on 127.0.0.1:${listenPort}`);
+}
+
 function swapSniInLink(link: string): string {
   const [base, hash] = link.split("#");
   const qIdx = base.indexOf("?");
@@ -235,8 +316,9 @@ async function main() {
   if (!stream443.stdout.includes("443")) {
     throw new Error(`entry is not listening on TCP :443 for sni443 stream front: ${stream443.stdout}`);
   }
-  await Bun.sleep(4_000);
+  await Bun.sleep(2_000);
   const state = JSON.parse(readFileSync(STATE_PATH, "utf8")) as { pairId: number; token: string };
+  await waitForSni443RatholeAndInbound(state.pairId);
   const subRes = spawnSync(
     D,
     [
@@ -265,17 +347,25 @@ async function main() {
   const tcp443 = links.find((l) => isTcpRealityLink(l) && parseVlessUri(l).port === 443);
   const tcpHigh = links.find((l) => isTcpRealityLink(l) && parseVlessUri(l).port !== 443);
 
-  for (const [link, tag] of [
-    [vision443, "vision-443"],
-    [visionHigh, "vision-high-port"],
-    [tcp443, "tcp-reality-443"],
-    [tcpHigh, "tcp-reality-high-port"],
-  ] as const) {
-    if (!link) throw new Error(`missing subscription link for ${tag}`);
+  const port443Cases: { link: string | undefined; tag: string; sni443Inbound?: string }[] = [
+    { link: vision443, tag: "vision-443", sni443Inbound: "vless-vision-sni443-in" },
+    { link: visionHigh, tag: "vision-high-port" },
+    { link: tcp443, tag: "tcp-reality-443", sni443Inbound: "tcp-reality-sni443-in" },
+    { link: tcpHigh, tag: "tcp-reality-high-port" },
+  ];
+  for (const { link: rawLink, tag, sni443Inbound } of port443Cases) {
+    if (!rawLink) throw new Error(`missing subscription link for ${tag}`);
+    let link = rawLink;
+    if (sni443Inbound && parseVlessUri(rawLink).port === 443) {
+      link = syncPort443LinkFromExitSingbox(rawLink, state.pairId, sni443Inbound);
+    }
     await xrayHandshake(link, { logTag: tag });
   }
 
-  const swapLink = vision443 ? swapSniInLink(vision443) : null;
+  const vision443Synced = vision443
+    ? syncPort443LinkFromExitSingbox(vision443, state.pairId, "vless-vision-sni443-in")
+    : null;
+  const swapLink = vision443Synced ? swapSniInLink(vision443Synced) : null;
   if (!swapLink) throw new Error("missing vision :443 link for swapped-SNI negative test");
   await xrayHandshake(swapLink, { expectFail: true, logTag: "swapped-sni-vision-443" });
   console.log("sni443-real-binary-handshake: all paths verified");

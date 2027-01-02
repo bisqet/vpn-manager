@@ -332,7 +332,9 @@ if [ "$ROLE" = "exit" ]; then
         record_unit_active_ts "test-tuic-${pair_ns}.service"
       fi
     done
-    if [ -n "$VISION_CFG" ] && ! pgrep -af "sing-box run -c ${VISION_CFG}" >/dev/null 2>&1; then
+    if [ -n "$VISION_CFG" ]; then
+      pkill -f "sing-box run -c ${VISION_CFG}" 2>/dev/null || true
+      sleep 0.3
       start_bg vision-sni443 sh -c "sing-box run -c ${VISION_CFG} >>/tmp/vision-sni443.log 2>&1"
       record_unit_active_ts "test-vless-vision-$(basename "$(dirname "$(dirname "$VISION_CFG")")").service"
     fi
