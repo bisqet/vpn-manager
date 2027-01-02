@@ -889,6 +889,8 @@ export function renderExitSidecarAuthFiles(input: {
       allocatedRealitySniOptional(input.config, "vision", ctx) ?? DEFAULT_VISION_REALITY_SNI;
     const tcpSni =
       allocatedRealitySniOptional(input.config, "yahoo", ctx) ?? DEFAULT_TCP_REALITY_SNI;
+    const tcpListenPort =
+      ctx != null ? portOnSideOptional(ctx, "exit", "yahoo") : 51468;
     out[exitSidecarConfigPath(ctx, "vision", "json")] = renderVlessVisionSingboxConfig({
       listenPort: exitClientPort(ctx, "vision", 9443),
       sni: visionSni,
@@ -899,9 +901,9 @@ export function renderExitSidecarAuthFiles(input: {
       exitRouting: effectiveExitRouting,
       ruSocksPort: ruPort,
       tcpReality:
-        tcpRel?.privateKeyB64 && tcpRel.shortIds[0]
+        tcpRel?.privateKeyB64 && tcpRel.shortIds[0] && tcpListenPort != null
           ? {
-              listenPort: exitClientPort(ctx, "yahoo", 51468),
+              listenPort: tcpListenPort,
               sni: tcpSni,
               privateKeyB64: tcpRel.privateKeyB64,
               shortIds: tcpRel.shortIds,
