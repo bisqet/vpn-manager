@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   existsSync,
   mkdtempSync,
+  readFileSync,
   writeFileSync,
   rmSync,
   mkdirSync,
@@ -390,8 +391,11 @@ describe("sni443Apply host script", () => {
       .replace(SNI443_LOG_PATH, logPath)
       .replace(/\n  create[^\n]+\n/, "\n");
     writeFileSync(confPath, confBody);
-    const r = spawnSync("logrotate", ["-d", confPath], { encoding: "utf8" });
-    const combined = spawnSync("logrotate", ["-d", `${nginxGlobPath} ${confPath}`], { encoding: "utf8" });
+    const combinedConf = join(dir, "combined");
+    writeFileSync(combinedConf, `${readFileSync(nginxGlobPath)}\n${confBody}`);
+    const stateFile = join(dir, "logrotate.state");
+    const r = spawnSync("logrotate", ["-d", "-s", stateFile, confPath], { encoding: "utf8" });
+    const combined = spawnSync("logrotate", ["-d", "-s", stateFile, combinedConf], { encoding: "utf8" });
     rmSync(dir, { recursive: true, force: true });
     expect(r.status).toBe(0);
     expect(r.stderr + r.stdout).not.toContain("duplicate log entry");
