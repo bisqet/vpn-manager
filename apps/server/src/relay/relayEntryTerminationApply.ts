@@ -88,6 +88,57 @@ function backupStamp(): string {
   return new Date().toISOString().replace(/[:.]/g, "-");
 }
 
+const SIDECAR_VALIDATE_SUFFIX = ".vpnmgr-validate";
+
+const SIDECAR_VALIDATE_REL_PATHS = [
+  "hy2/config.yaml",
+  "hy2-b/config.yaml",
+  "tuic/config.json",
+  "vless-vision/config.json",
+  "xray/config.json",
+] as const;
+
+function withStagedSidecarUploads(
+  upload: Record<string, string>,
+  sidecarRoot: string,
+): { stagedUpload: Record<string, string>; stagedLivePaths: string[] } {
+  const stagedUpload = { ...upload };
+  const stagedLivePaths: string[] = [];
+  for (const rel of SIDECAR_VALIDATE_REL_PATHS) {
+    const live = `${sidecarRoot}/${rel}`;
+    if (stagedUpload[live] == null) continue;
+    stagedUpload[`${live}${SIDECAR_VALIDATE_SUFFIX}`] = stagedUpload[live]!;
+    delete stagedUpload[live];
+    stagedLivePaths.push(live);
+  }
+  return { stagedUpload, stagedLivePaths };
+}
+
+function buildHy2StartupValidateShell(stagePath: string): string {
+  const q = shellQuote(stagePath);
+  return `hy2cfg=${q}
+timeout 10 /usr/local/bin/hysteria server -c "$hy2cfg" </dev/null &
+_hy2pid=$!
+sleep 1
+if ! kill -0 "$_hy2pid" 2>/dev/null; then
+  echo "hysteria failed to stay up for $hy2cfg" >&2
+  wait "$_hy2pid" 2>/dev/null || true
+  exit 1
+fi
+kill "$_hy2pid" 2>/dev/null || true
+wait "$_hy2pid" 2>/dev/null || true`;
+}
+
+function buildPromoteStagedSidecarsShell(livePaths: string[]): string {
+  if (livePaths.length === 0) return "true";
+  return livePaths
+    .map(
+      (live) =>
+        `mv -f ${shellQuote(`${live}${SIDECAR_VALIDATE_SUFFIX}`)} ${shellQuote(live)}`,
+    )
+    .join("\n");
+}
+
 async function resolveHostTarget(
   db: Database,
   masterKey: Uint8Array,
@@ -534,7 +585,10 @@ export async function applyEntryTermination(opts: {
     `${entrySidecarsRoot(renderCtx)}/xray/config.json`,
     `${entrySidecarTlsDir(renderCtx)}/tls.crt`,
     `${entrySidecarTlsDir(renderCtx)}/tls.key`,
-    ...entryTerminatorUnits(renderCtx, {}).map((u) => `/etc/systemd/system/${u}`),
+    ...entryTerminatorUnits(renderCtx, {
+      [`/etc/systemd/system/${renderCtx.entry.systemd.entrySidecarVision}`]: "1",
+      [`/etc/systemd/system/${renderCtx.entry.systemd.entrySidecarXray}`]: "1",
+    }).map((u) => `/etc/systemd/system/${u}`),
   ];
   const exitBackupPaths = [
     layout.xrayExitConfigPath,
@@ -793,7 +847,16 @@ ${renderPinnedSingBoxInstallBlock()}
     !desiredExitBackbone ||
     exitDigestBefore[opts.layout.xrayExitConfigPath] !== desiredFileSha256(desiredExitBackbone);
 
-  await opts.sftpUpload(connFromTarget(opts.entryTarget), uploadFilesFromRendered(entryUpload), opts.sshExec);
+  const sidecarRoot = entrySidecarsRoot(opts.renderCtx);
+  const { stagedUpload: entryUploadStaged, stagedLivePaths } = withStagedSidecarUploads(
+    entryUpload,
+    sidecarRoot,
+  );
+  await opts.sftpUpload(
+    connFromTarget(opts.entryTarget),
+    uploadFilesFromRendered(entryUploadStaged),
+    opts.sshExec,
+  );
   await opts.sftpUpload(connFromTarget(opts.exitTarget), uploadFilesFromRendered(exitUpload), opts.sshExec);
 
   const xrayBin = relayXrayBinFor(opts.config);
@@ -805,12 +868,12 @@ ${renderPinnedSingBoxInstallBlock()}
     xrayTest(opts.layout.xrayConfigPath, ` -c ${shellQuote(opts.layout.xrayActiveRoutingPath)}`),
     "validate entry backbone",
   );
-  const entryXrayCfg = `${entrySidecarsRoot(opts.renderCtx)}/xray/config.json`;
-  if (entryUpload[entryXrayCfg]) {
+  const entryXrayStage = `${sidecarRoot}/xray/config.json${SIDECAR_VALIDATE_SUFFIX}`;
+  if (entryUploadStaged[entryXrayStage]) {
     await sshOk(
       opts.sshExec,
       opts.entryTarget,
-      xrayTest(entryXrayCfg),
+      xrayTest(entryXrayStage),
       "validate entry xray sidecar",
     );
   }
@@ -822,43 +885,33 @@ ${xrayTest(exitChainGatewayConfigPath(opts.renderCtx))}`,
     "validate exit backbone and chain gateway",
   );
 
-  const entryTuicCfg = entryUpload[`${entrySidecarsRoot(opts.renderCtx)}/tuic/config.json`];
-  const entryVisionCfg = entryUpload[`${entrySidecarsRoot(opts.renderCtx)}/vless-vision/config.json`];
-  const entryHy2Cfg = entryUpload[`${entrySidecarsRoot(opts.renderCtx)}/hy2/config.yaml`];
   const validateLines: string[] = ["set -euo pipefail"];
-  if (entryTuicCfg) {
+  if (entryUpload[`${sidecarRoot}/tuic/config.json`]) {
     validateLines.push(
-      `/usr/local/bin/sing-box check -c ${shellQuote(`${entrySidecarsRoot(opts.renderCtx)}/tuic/config.json`)}`,
+      `/usr/local/bin/sing-box check -c ${shellQuote(`${sidecarRoot}/tuic/config.json${SIDECAR_VALIDATE_SUFFIX}`)}`,
     );
   }
-  if (entryVisionCfg) {
+  if (entryUpload[`${sidecarRoot}/vless-vision/config.json`]) {
     validateLines.push(
-      `/usr/local/bin/sing-box check -c ${shellQuote(`${entrySidecarsRoot(opts.renderCtx)}/vless-vision/config.json`)}`,
+      `/usr/local/bin/sing-box check -c ${shellQuote(`${sidecarRoot}/vless-vision/config.json${SIDECAR_VALIDATE_SUFFIX}`)}`,
     );
   }
-  if (entryHy2Cfg) {
-    const hy2Cfg = shellQuote(`${entrySidecarsRoot(opts.renderCtx)}/hy2/config.yaml`);
-    validateLines.push(`hy2cfg=${hy2Cfg}
-hy2port=$(awk '/^listen:/{ sub(/^listen:[[:space:]]*:?/, ""); print; exit }' "$hy2cfg")
-if [ -f /docker/e2e-mode ] && [ -n "$hy2port" ] && ss -lunH 2>/dev/null | grep -qE ":$hy2port([[:space:]]|$)"; then
-  echo "hy2 validation skipped (e2e port $hy2port already bound)"
-elif [ -n "$hy2port" ] && ss -lunH 2>/dev/null | grep -qE ":$hy2port([[:space:]]|$)" && pgrep -f "hysteria server -c $hy2cfg" >/dev/null 2>&1; then
-  echo "hy2 already listening on $hy2port"
-else
-  timeout 10 /usr/local/bin/hysteria server -c "$hy2cfg" </dev/null &
-  _hy2pid=$!
-  sleep 1
-  if ! kill -0 "$_hy2pid" 2>/dev/null; then
-    echo "hysteria failed to stay up for $hy2cfg" >&2
-    wait "$_hy2pid" 2>/dev/null || true
-    exit 1
-  fi
-  kill "$_hy2pid" 2>/dev/null || true
-  wait "$_hy2pid" 2>/dev/null || true
-fi`);
+  if (entryUpload[`${sidecarRoot}/hy2/config.yaml`]) {
+    validateLines.push(buildHy2StartupValidateShell(`${sidecarRoot}/hy2/config.yaml${SIDECAR_VALIDATE_SUFFIX}`));
+  }
+  if (entryUpload[`${sidecarRoot}/hy2-b/config.yaml`]) {
+    validateLines.push(buildHy2StartupValidateShell(`${sidecarRoot}/hy2-b/config.yaml${SIDECAR_VALIDATE_SUFFIX}`));
   }
   if (validateLines.length > 1) {
     await sshOk(opts.sshExec, opts.entryTarget, validateLines.join("\n"), "validate entry sidecar configs");
+  }
+  if (stagedLivePaths.length > 0) {
+    await sshOk(
+      opts.sshExec,
+      opts.entryTarget,
+      buildPromoteStagedSidecarsShell(stagedLivePaths),
+      "promote staged entry sidecar configs",
+    );
   }
 
   const restartedUnits: string[] = [];

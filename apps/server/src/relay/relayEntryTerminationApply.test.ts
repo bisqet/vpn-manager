@@ -108,6 +108,17 @@ function makeRemote(opts?: { failValidate?: boolean; entryState?: string }) {
   const sshExec: SshExecFn = async ({ host, remoteScript, stdoutLimit }) => {
     scripts.push(`${host}:${remoteScript}`);
     const fs = host.includes("entry") ? entry : exit;
+    for (const line of remoteScript.split("\n")) {
+      const mv = line.match(/^mv -f '([^']+)' '([^']+)'$/);
+      if (mv) {
+        const from = mv[1]!;
+        const to = mv[2]!;
+        if (fs[from] != null) {
+          fs[to] = fs[from];
+          delete fs[from];
+        }
+      }
+    }
     const captureLimit = stdoutLimit === 0 ? null : (stdoutLimit ?? 16_384);
     const finish = (result: { code: number; stdout: string; stderr: string }) => {
       if (captureLimit !== null && result.stdout.length > captureLimit) {
@@ -220,7 +231,8 @@ describe("applyEntryTermination transactional routing apply", () => {
     expect(remote.scripts.some((s) => s.includes("vpn-relay-install-entry-sidecars"))).toBe(true);
     expect(remote.scripts.some((s) => s.includes("/usr/local/lib/vpn-manager/xray/26.11.9/xray"))).toBe(true);
     expect(remote.scripts.some((s) => s.includes("run -test"))).toBe(true);
-    expect(remote.scripts.some((s) => s.includes("hy2 already listening"))).toBe(true);
+    expect(remote.scripts.some((s) => s.includes(".vpnmgr-validate"))).toBe(true);
+    expect(remote.scripts.some((s) => s.includes("mv -f") && s.includes(".vpnmgr-validate"))).toBe(true);
     expect(remote.scripts.some((s) => s.includes("/var/backups/vpn-manager-relay"))).toBe(true);
     expect(remote.entry["/opt/vpn-manager/sidecars/p2/entry/hy2/config.yaml"]).toContain("early-term-probe.test");
     expect(remote.entry["/opt/vpn-manager/sidecars/p2/entry/hy2/config.yaml"]).toContain(
