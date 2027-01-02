@@ -266,7 +266,17 @@ async function main() {
 
   writeFileSync(
     ARTIFACT,
-    JSON.stringify({ pairId, subId, token, entryHttps: "https://172.30.0.10:8443" }, null, 2) + "\n",
+    JSON.stringify(
+      {
+        pairId,
+        subId,
+        token,
+        entryHttps: "https://172.30.0.10:8443",
+        subsUrlPath: syncCtx.entry.subsUrlPath,
+      },
+      null,
+      2,
+    ) + "\n",
   );
   console.log("api-harness ok:", ARTIFACT);
   const keep = process.argv.includes("--keep-server");

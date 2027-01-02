@@ -270,8 +270,18 @@ exit 1
   }
 }
 
-async function waitForEntrySubscriptionEndpoint(token: string, pairId: number): Promise<void> {
-  const subUrl = `${ENTRY_SUB_ORIGIN}/sub/${encodeURIComponent(token)}`;
+function subsUrlPrefixForState(state: { pairId: number; subsUrlPath?: string }): string {
+  if (state.subsUrlPath) return state.subsUrlPath;
+  return `/sub/${pairNamespace(state.pairId)}/`;
+}
+
+async function waitForEntrySubscriptionEndpoint(
+  token: string,
+  pairId: number,
+  subsUrlPath: string,
+): Promise<void> {
+  const pathPrefix = subsUrlPath.endsWith("/") ? subsUrlPath : `${subsUrlPath}/`;
+  const subUrl = `${ENTRY_SUB_ORIGIN}${pathPrefix}${encodeURIComponent(token)}`;
   const jsonUrl = `${subUrl}/json`;
   let lastDiag = "";
   let entryMirrorRefreshAttempted = false;
@@ -341,8 +351,12 @@ exit 1
   throw new Error(`entry :8443 subscription not reachable: ${lastDiag}`);
 }
 
-function requireSubscriptionFromEntry(token: string): { links: string[]; xrayJson: string } {
-  const subPath = `/sub/${encodeURIComponent(token)}`;
+function requireSubscriptionFromEntry(
+  token: string,
+  subsUrlPath: string,
+): { links: string[]; xrayJson: string } {
+  const pathPrefix = subsUrlPath.endsWith("/") ? subsUrlPath : `${subsUrlPath}/`;
+  const subPath = `${pathPrefix}${encodeURIComponent(token)}`;
   const sub = curlSubscriptionFromExit(`${ENTRY_SUB_ORIGIN}${subPath}`);
   if (!sub.ok) {
     throw new Error(`entry :8443 subscription fetch failed: ${sub.err}`);
@@ -839,8 +853,13 @@ async function main() {
   }
   console.log("sni443-real-binary-handshake: stabilizing entry/exit docker stacks");
   stabilizeDockerRelayStack();
-  const state = JSON.parse(readFileSync(STATE_PATH, "utf8")) as { pairId: number; token: string };
-  await waitForEntrySubscriptionEndpoint(state.token, state.pairId);
+  const state = JSON.parse(readFileSync(STATE_PATH, "utf8")) as {
+    pairId: number;
+    token: string;
+    subsUrlPath?: string;
+  };
+  const subsUrlPath = subsUrlPrefixForState(state);
+  await waitForEntrySubscriptionEndpoint(state.token, state.pairId, subsUrlPath);
   const markerProbe = spawnSync(D, ["exec", EXIT, "curl", "-fsS", "--max-time", "5", MARKER_URL], {
     encoding: "utf8",
   });
@@ -858,7 +877,7 @@ async function main() {
     throw new Error(`entry is not listening on TCP :443 for sni443 stream front: ${stream443.stdout}`);
   }
   await waitForSni443RatholeAndInbound(state.pairId);
-  const { links, xrayJson } = requireSubscriptionFromEntry(state.token);
+  const { links, xrayJson } = requireSubscriptionFromEntry(state.token, subsUrlPath);
   console.log("sni443-real-binary-handshake: loaded subscription from entry :8443");
   assertSni443SubscriptionParity(state.pairId, links, xrayJson);
 
