@@ -19,8 +19,9 @@ import { buildXrayConfig, findXrayExecutable, parseVlessUri } from "../vless-tes
 import { loadEnv } from "../../apps/server/src/env";
 import { buildExitSubsSftpFiles } from "../../apps/server/src/relay/relayExitSubsDeploy";
 import { pairNamespace } from "../../apps/server/src/relay/isolation";
+import { renderEntryProvisionExtras } from "../../apps/server/src/relay/provisionTemplates";
 import { PROFILE_LABELS } from "../../apps/server/src/relay/relayProfileNames";
-import { buildRelayRenderContext } from "../../apps/server/src/relay/relayRenderContext";
+import { buildRelayRenderContext, portOnSide } from "../../apps/server/src/relay/relayRenderContext";
 import { decryptRelaySecrets } from "../../apps/server/src/relay/relaySecretsCrypto";
 import { listRelaySubscribers } from "../../apps/server/src/relay/relaySubscriberDb";
 import { refreshRelaySubscriberArtifactsInDb } from "../../apps/server/src/relay/relaySubscriberSync";
@@ -28,7 +29,7 @@ import { relayPairConfigSchema } from "../../apps/server/src/relay/types";
 import { buildSftpUploadFn, type SftpUploadFile } from "../../apps/server/src/vpn/sshSftp";
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
 import { openE2eDatabase } from "./e2eDb";
-import { E2E_DOCKER_SSH_CREDENTIAL } from "./e2eSsh";
+import { E2E_DOCKER_SSH_CREDENTIAL, E2E_ENTRY_DOCKER_SSH } from "./e2eSsh";
 
 const ROOT = join(import.meta.dir, "../..");
 const STATE_PATH = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
@@ -182,6 +183,80 @@ async function republishExitSubsFromE2eDb(pairId: number): Promise<void> {
     if (!Number.isFinite(userDirs) || userDirs < 1) {
       throw new Error(
         `republishExitSubsFromE2eDb: exit has no /root/vpn-subs/users/* after SFTP (count=${verify.stdout.trim()})`,
+      );
+    }
+  } finally {
+    db.close();
+  }
+}
+
+async function refreshEntrySubsFrontendForPair(pairId: number): Promise<void> {
+  loadServerDotenv();
+  const env = loadEnv();
+  const db = openE2eDatabase(join(ROOT, "scripts/relay-e2e/.tmp/e2e-api.db"), env.masterKey);
+  try {
+    const row = db
+      .query<
+        {
+          config_json: string;
+          secrets_ciphertext: Uint8Array;
+          secrets_nonce: Uint8Array;
+          entry_profile_id: number;
+          exit_profile_id: number;
+        },
+        [number]
+      >(
+        "SELECT config_json, secrets_ciphertext, secrets_nonce, entry_profile_id, exit_profile_id FROM relay_pairs WHERE id = ?",
+      )
+      .get(pairId);
+    if (!row) throw new Error(`pair ${pairId} not found in e2e db`);
+    const config = relayPairConfigSchema.parse(JSON.parse(row.config_json));
+    const secrets = await decryptRelaySecrets(env.masterKey, row.secrets_ciphertext, row.secrets_nonce);
+    const renderCtx = buildRelayRenderContext({
+      pairId,
+      entryProfileId: row.entry_profile_id,
+      exitProfileId: row.exit_profile_id,
+      config,
+    });
+    const pairNs = renderCtx.pairNs;
+    const extras = renderEntryProvisionExtras(config, secrets, renderCtx);
+    const paths = [
+      "/usr/local/lib/vpn-subs/server.py",
+      `/usr/local/sbin/vpn-nginx-subs-apply-${pairNs}.sh`,
+      `/etc/nginx/conf.d/vpn-manager-subs-${pairNs}.conf`,
+    ];
+    const uploadFiles: SftpUploadFile[] = paths
+      .filter((p) => extras[p])
+      .map((remotePath) => ({ remotePath, content: extras[remotePath]! }));
+    const sshExec = buildSshExecUsingSpawn();
+    const sftpUpload = buildSftpUploadFn();
+    await sftpUpload(E2E_ENTRY_DOCKER_SSH, uploadFiles, sshExec);
+    const subsPort = portOnSide(renderCtx, "entry", "subs");
+    const restart = spawnSync(
+      D,
+      [
+        "exec",
+        ENTRY,
+        "bash",
+        "-lc",
+        `set -euo pipefail
+fuser -k ${subsPort}/tcp 2>/dev/null || true
+pkill -f 'vpn-subs/server.py' 2>/dev/null || true
+sleep 0.3
+chmod +x /usr/local/sbin/vpn-nginx-subs-apply-${pairNs}.sh
+/usr/local/sbin/vpn-nginx-subs-apply-${pairNs}.sh
+python3 /usr/local/lib/vpn-subs/server.py >>/tmp/subs-http-${pairNs}.log 2>&1 &
+sleep 0.5
+ss -tln | grep -qE ':${subsPort}\\s' || { echo "subs http not listening on ${subsPort}" >&2; exit 1; }
+nginx -t
+nginx -s reload 2>/dev/null || nginx
+`,
+      ],
+      { encoding: "utf8" },
+    );
+    if (restart.status !== 0) {
+      throw new Error(
+        `refresh entry subs HTTP for ${pairNs} failed: ${restart.stderr || restart.stdout || "(no output)"}`,
       );
     }
   } finally {
@@ -859,6 +934,8 @@ async function main() {
     subsUrlPath?: string;
   };
   const subsUrlPath = subsUrlPrefixForState(state);
+  await refreshEntrySubsFrontendForPair(state.pairId);
+  await runEntrySubsSync(state.pairId);
   await waitForEntrySubscriptionEndpoint(state.token, state.pairId, subsUrlPath);
   const markerProbe = spawnSync(D, ["exec", EXIT, "curl", "-fsS", "--max-time", "5", MARKER_URL], {
     encoding: "utf8",
