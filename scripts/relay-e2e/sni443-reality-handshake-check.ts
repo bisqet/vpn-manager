@@ -17,7 +17,7 @@ import { openE2eDatabase } from "./e2eDb";
 
 const ROOT = join(import.meta.dir, "../..");
 const STATE_PATH = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
-const MARKER_URL = "http://172.30.0.20:18881/";
+const MARKER_URL = "http://127.0.0.1:18881/";
 const D = process.env.DOCKER ?? "docker";
 const EXIT = "relay-e2e-exit-1";
 

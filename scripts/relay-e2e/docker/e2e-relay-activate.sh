@@ -52,7 +52,7 @@ if [ "$ROLE" = entry ]; then
   fi
   start_bg subs-http python3 /usr/local/lib/vpn-subs/server.py
   nginx -t
-  nginx || true
+  nginx -s reload 2>/dev/null || nginx || true
   exit 0
 fi
 
@@ -156,6 +156,8 @@ if [ "$ROLE" = exit ]; then
     /usr/local/sbin/vpn-fast-nat.sh || true
   fi
   /usr/local/bin/vpn-subs-build-exit 2>/dev/null || true
+  pkill -f 'stub-marker-http.py EXIT_FOREIGN_MARKER' 2>/dev/null || true
+  python3 /docker/stub-marker-http.py EXIT_FOREIGN_MARKER 18881 0.0.0.0 >>/tmp/exit-marker.log 2>&1 &
   exit 0
 fi
 
