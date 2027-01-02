@@ -15,9 +15,8 @@ import { mergeSingboxOnChainObservabilityLog } from "../observability/onChainLog
 import {
   allocatedRealitySniOptional,
   legacyDirectRealitySni,
-  unionRealityServerNames,
 } from "./sni443/resolveSni";
-import { singboxSni443AlternateRenderInput } from "./sni443/sni443ListenPorts";
+import { singboxSni443AlternateRenderInput, sni443TcpPurposeKey } from "./sni443/sni443ListenPorts";
 
 export type ExitSidecarSlot = "hy2" | "hy2b" | "tuic" | "vision" | "selfsteal" | "xrayExit";
 
@@ -482,7 +481,7 @@ export function renderVlessVisionSingboxConfig(input: {
         tag: "vless-vision-sni443-in",
         listenPort: alt.listenPort,
         serverName: alt.serverName,
-        handshakeServer: visionHandshake,
+        handshakeServer: alt.serverName,
         privateKeyB64: input.privateKeyB64,
         shortIds: input.shortIds,
         users,
@@ -510,7 +509,7 @@ export function renderVlessVisionSingboxConfig(input: {
           tag: "tcp-reality-sni443-in",
           listenPort: alt.listenPort,
           serverName: alt.serverName,
-          handshakeServer: tcpHandshake,
+          handshakeServer: alt.serverName,
           privateKeyB64: input.tcpReality.privateKeyB64,
           shortIds: input.tcpReality.shortIds,
           users: plainUsers,
@@ -609,15 +608,11 @@ export function renderExitXraySidecarConfig(input: {
   const selfstealCaddyPort = ctx ? portOnSideOptional(ctx, "exit", "selfsteal_caddy") ?? 8444 : 8444;
   const xrealityPort = exitClientPort(ctx, "xreality", 2053);
   const xhttpLegacy = legacyDirectRealitySni(input.config, "xreality");
-  const xhttpServerNames = unionRealityServerNames(
-    xhttpLegacy,
-    allocatedRealitySniOptional(input.config, "xreality", ctx),
-  );
+  const xhttpAlloc = allocatedRealitySniOptional(input.config, "xreality", ctx);
+  const xhttpServerNames = [xhttpLegacy];
   const selfstealLegacy = legacyDirectRealitySni(input.config, "selfsteal");
-  const selfstealServerNames = unionRealityServerNames(
-    selfstealLegacy,
-    allocatedRealitySniOptional(input.config, "selfsteal", ctx),
-  );
+  const selfstealAlloc = allocatedRealitySniOptional(input.config, "selfsteal", ctx);
+  const selfstealServerNames = [selfstealLegacy];
   const sniffing = {
     enabled: true,
     destOverride: ["http", "tls", "quic"],
@@ -692,6 +687,61 @@ export function renderExitXraySidecarConfig(input: {
       ...inboundSniff,
     },
   ];
+
+  if (xhttpAlloc && xhttpAlloc !== xhttpLegacy) {
+    const altPort = ctx?.allocatedPorts.exit[sni443TcpPurposeKey("xreality")]?.port;
+    if (altPort) {
+      clientInbounds.push({
+        tag: "xhttp-reality-sni443-in",
+        listen: "127.0.0.1",
+        port: altPort,
+        protocol: "vless",
+        settings: {
+          clients: baseClients,
+          decryption: "none",
+        },
+        streamSettings: {
+          network: "xhttp",
+          xhttpSettings: { path: "/assets/chunk", mode: "auto" },
+          security: "reality",
+          realitySettings: {
+            dest: `${xhttpAlloc}:443`,
+            serverNames: [xhttpAlloc],
+            privateKey: xhttpRel.privateKeyB64,
+            shortIds: xhttpRel.shortIds,
+          },
+        },
+        ...inboundSniff,
+      });
+    }
+  }
+  if (selfstealAlloc && selfstealAlloc !== selfstealLegacy) {
+    const altPort = ctx?.allocatedPorts.exit[sni443TcpPurposeKey("selfsteal")]?.port;
+    if (altPort) {
+      clientInbounds.push({
+        tag: "xhttp-selfsteal-sni443-in",
+        listen: "127.0.0.1",
+        port: altPort,
+        protocol: "vless",
+        settings: {
+          clients: visionClients,
+          decryption,
+        },
+        streamSettings: {
+          network: "xhttp",
+          xhttpSettings: { path: "/api/v2/sync", mode: "stream-one" },
+          security: "reality",
+          realitySettings: {
+            dest: `127.0.0.1:${selfstealCaddyPort}`,
+            serverNames: [selfstealAlloc],
+            privateKey: selfsteal.privateKeyB64,
+            shortIds: selfsteal.shortIds,
+          },
+        },
+        ...inboundSniff,
+      });
+    }
+  }
 
   const baseDoc: Record<string, unknown> = {
     log: { loglevel: "warning" },

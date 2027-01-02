@@ -20,7 +20,7 @@ import {
   streamUpstreamNameForPurpose,
   type Sni443SubscriberProfilePurpose,
 } from "./sni443PurposeSnis";
-import { legacyDirectRealitySni, unionRealityServerNames } from "./resolveSni";
+import { legacyDirectRealitySni } from "./resolveSni";
 import {
   ensureSni443SingboxListenPorts,
   singboxSni443AlternateRenderInput,
@@ -237,6 +237,17 @@ describe("sni443 :443 subscriber SNIs", () => {
       expect(
         visionDoc.inbounds.find((i) => i.tag === "vless-vision-sni443-in")?.tls?.server_name,
       ).toBe(snis.vision);
+      const visionAltIb = visionDoc.inbounds.find((i) => i.tag === "vless-vision-sni443-in") as
+        | {
+            tls?: {
+              server_name?: string;
+              reality?: { handshake?: { server?: string; server_port?: number } };
+            };
+          }
+        | undefined;
+      expect(visionAltIb?.tls?.server_name).toBe(snis.vision);
+      expect(visionAltIb?.tls?.reality?.handshake?.server).toBe(snis.vision);
+      expect(visionAltIb?.tls?.reality?.handshake?.server_port).toBe(443);
       const byUpstream = new Map(routes.map((r) => [r.upstreamName, r.sni]));
       for (const purpose of ["vision", "yahoo", "xreality", "selfsteal"] as const) {
         expect(byUpstream.get(streamUpstreamNameForPurpose(pairId, purpose))).toBe(snis[purpose]);
@@ -305,9 +316,7 @@ describe("sni443 :443 subscriber SNIs", () => {
         const stream = JSON.parse(String(body.streamSettings)) as {
           realitySettings?: { serverNames?: string[]; target?: string };
         };
-        expect(stream.realitySettings?.serverNames).toEqual(
-          unionRealityServerNames(panelLegacySni, purposeSnis[purpose]),
-        );
+        expect(stream.realitySettings?.serverNames).toEqual([panelLegacySni]);
         if (kind === "vision-reality-tcp" || kind === "xreality-reality-tcp") {
           expect(stream.realitySettings?.target).toBe(`${panelLegacyDest}:443`);
         }

@@ -11,6 +11,7 @@ import { renderSni443HostApplyScript } from "../../apps/server/src/relay/sni443/
 import {
   SNI443_DEFAULT_HTTPS_BACKEND_PORT,
   SNI443_HTTPS_PROXY_HOP_PORT,
+  SNI443_LOG_PATH,
 } from "../../apps/server/src/relay/sni443/constants";
 import { DEBIAN_STOCK_NGINX_DEFAULT_SITE } from "../../apps/server/src/relay/sni443/debianStockDefaultSite";
 import { buildSni443SubscriptionProbe } from "../../apps/server/src/relay/sni443/sni443SubscriptionProbe";
@@ -62,9 +63,9 @@ function renderProbePostEnableChecks(): string {
         `_sni443_tls_out=$(timeout 5 openssl s_client -servername ${shellSingleQuote(r.sni)} -connect 127.0.0.1:443 </dev/null 2>&1) || true`,
         `echo "$_sni443_tls_out" | grep -qE 'CONNECTED|Cipher is|SSL-Session'`,
         "sleep 1",
-        'tail -c +$((_log_off + 1)) /var/log/nginx/vpn-manager-sni443.log 2>/dev/null | grep -q ' +
+        `tail -c +$((_log_off + 1)) ${SNI443_LOG_PATH} 2>/dev/null | grep -q ` +
           shellSingleQuote(`sni=${r.sni}.*backend=${r.upstreamName}`),
-        '_log_off=$(wc -c < /var/log/nginx/vpn-manager-sni443.log 2>/dev/null | tr -d \' \' || echo 0)',
+        `_log_off=$(wc -c < ${SNI443_LOG_PATH} 2>/dev/null | tr -d ' ' || echo 0)`,
       ].join("\n"),
     )
     .join("\n");
@@ -77,7 +78,7 @@ echo "$_hp_out" | grep -qE 'CONNECTED|Cipher is|SSL-Session'
     )
     .join("");
   return [
-    "touch /var/log/nginx/vpn-manager-sni443.log 2>/dev/null || true",
+    `touch ${SNI443_LOG_PATH} 2>/dev/null || true`,
     streamChecks,
     highChecks,
   ]
@@ -247,7 +248,7 @@ ${shaSumScript()} > /tmp/sni443-pre-enable.sha
   if (enable.code !== 0) {
     console.error("sni443-check: enable failed");
     console.error(enable.stderr || enable.stdout || "(no output)");
-    const diag = dockerExec(`tail -n 30 /var/log/vpn-manager-sni443.log 2>/dev/null || true
+    const diag = dockerExec(`tail -n 30 ${SNI443_LOG_PATH} 2>/dev/null || true
 nginx -t 2>&1 || true
 ls -la /etc/nginx/vpn-manager-sni443 2>/dev/null || true
 `);
@@ -264,8 +265,8 @@ for sni in ${SUBS_SNI} ${SITE_SNI} ${PANEL_SNI}; do
   code=$(curl -k -o /dev/null -s -w '%{http_code}' --max-time 8 --resolve "$sni:443:127.0.0.1" "https://$sni/" || echo "000")
   test "$code" = "200" || { echo "unexpected status $code for $sni" >&2; exit 1; }
 done
-touch /var/log/nginx/vpn-manager-sni443.log 2>/dev/null || true
-_log_off=$(wc -c < /var/log/nginx/vpn-manager-sni443.log 2>/dev/null | tr -d ' ' || echo 0)
+touch ${SNI443_LOG_PATH} 2>/dev/null || true
+_log_off=$(wc -c < ${SNI443_LOG_PATH} 2>/dev/null | tr -d ' ' || echo 0)
 ${renderProbePostEnableChecks()}
 `);
   if (postEnable.code !== 0) {

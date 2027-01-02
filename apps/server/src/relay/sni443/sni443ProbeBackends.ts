@@ -75,7 +75,7 @@ function singboxListenJson(
   return renderVlessVisionSingboxConfig({
     listenPort: row.listenPort,
     serverName: row.sni,
-    handshakeServer: legacy,
+    handshakeServer: row.sni,
     privateKeyB64: material.privateKeyB64,
     shortIds: material.shortIds,
     subscribers: [{ token: SNI443_PROBE_TOKEN, disabled: false }],
@@ -111,7 +111,7 @@ function xrayProbeConfig(
         network: "tcp",
         security: "reality",
         realitySettings: {
-          dest: `${legacy}:443`,
+          dest: `${row.sni}:443`,
           serverNames: [row.sni],
           privateKey: material.privateKeyB64,
           shortIds: material.shortIds,

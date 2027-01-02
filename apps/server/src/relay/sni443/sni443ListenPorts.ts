@@ -4,7 +4,7 @@ import type { PairAllocatedPortRef } from "../pairAllocatedPortsSchema";
 import type { RelayPairConfig } from "../types";
 import type { RelayRenderContext } from "../relayRenderContext";
 import { allocatedRealitySniOptional } from "./resolveSni";
-import type { Sni443TcpProtocol } from "./constants";
+import { SNI443_ALL_TCP_PROTOCOLS, type Sni443TcpProtocol } from "./constants";
 import { getPairSniAllocationRows, upsertPairSniListenPorts } from "./hostSni443Db";
 import type { RelaySide } from "../isolation";
 import {
@@ -23,12 +23,33 @@ export function sni443AllocationPurposeKey(purpose: Sni443SingboxAlternateProtoc
   return `${purpose}_sni443`;
 }
 
+export function sni443TcpPurposeKey(purpose: Sni443TcpProtocol): string {
+  return `${purpose}_sni443`;
+}
+
+const SNI443_LISTEN_BASE_BY_PURPOSE: Record<Sni443TcpProtocol, number> = {
+  vision: 46_800,
+  yahoo: 47_800,
+  xreality: 48_800,
+  selfsteal: 49_800,
+};
+
+export function needsSni443AlternateListen(
+  config: RelayPairConfig,
+  purpose: Sni443TcpProtocol,
+  allocatedSni: string,
+): boolean {
+  if (config.sni443?.enabled !== true) return false;
+  const legacy = legacyDirectRealitySni(config, purpose);
+  return allocatedSni.trim() !== legacy.trim();
+}
+
 export function sni443ListenPortSpec(
-  purpose: Sni443SingboxAlternateProtocol,
+  purpose: Sni443TcpProtocol,
   side: RelaySide,
 ): PortPurposeSpec {
-  const key = sni443AllocationPurposeKey(purpose);
-  const base = purpose === "vision" ? 46_800 : 47_800;
+  const key = sni443TcpPurposeKey(purpose);
+  const base = SNI443_LISTEN_BASE_BY_PURPOSE[purpose];
   return {
     purpose: key,
     protocol: "tcp",
@@ -40,9 +61,8 @@ export function sni443ListenPortSpec(
   };
 }
 
-export function preferredSni443ListenPort(pairId: number, purpose: Sni443SingboxAlternateProtocol): number {
-  const base = purpose === "vision" ? 46_800 : 47_800;
-  return base + (pairId % 400);
+export function preferredSni443ListenPort(pairId: number, purpose: Sni443TcpProtocol): number {
+  return SNI443_LISTEN_BASE_BY_PURPOSE[purpose] + (pairId % 400);
 }
 
 function portHeldByOtherPair(
@@ -84,7 +104,7 @@ function allocateSni443PortOnHost(
     pairId: number;
     vpnProfileId: number;
     side: RelaySide;
-    purpose: Sni443SingboxAlternateProtocol;
+    purpose: Sni443TcpProtocol;
     preferPort: number;
   },
 ): number {
@@ -131,7 +151,7 @@ function allocateSni443PortOnHost(
 }
 
 export function releaseSni443ListenPortAllocations(db: Database, pairId: number): void {
-  const purposes = SNI443_SINGBOX_ALTERNATE_PROTOCOLS.map((p) => sni443AllocationPurposeKey(p));
+  const purposes = SNI443_ALL_TCP_PROTOCOLS.map((p) => sni443TcpPurposeKey(p));
   const placeholders = purposes.map(() => "?").join(", ");
   db.query(
     `DELETE FROM host_port_allocations WHERE relay_pair_id = ? AND purpose IN (${placeholders})`,
@@ -143,9 +163,7 @@ export function needsSingboxSni443Alternate(
   purpose: Sni443SingboxAlternateProtocol,
   allocatedSni: string,
 ): boolean {
-  if (config.sni443?.enabled !== true) return false;
-  const legacy = legacyDirectRealitySni(config, purpose);
-  return allocatedSni.trim() !== legacy.trim();
+  return needsSni443AlternateListen(config, purpose, allocatedSni);
 }
 
 export function stripSni443ListenPortsFromAllocated(config: RelayPairConfig): RelayPairConfig {
@@ -153,8 +171,8 @@ export function stripSni443ListenPortsFromAllocated(config: RelayPairConfig): Re
   const entry = { ...config.allocatedPorts.entry };
   const exit = { ...config.allocatedPorts.exit };
   let changed = false;
-  for (const purpose of SNI443_SINGBOX_ALTERNATE_PROTOCOLS) {
-    const key = sni443AllocationPurposeKey(purpose);
+  for (const purpose of SNI443_ALL_TCP_PROTOCOLS) {
+    const key = sni443TcpPurposeKey(purpose);
     if (entry[key] || exit[key]) changed = true;
     delete entry[key];
     delete exit[key];
@@ -165,7 +183,7 @@ export function stripSni443ListenPortsFromAllocated(config: RelayPairConfig): Re
 
 export function clearSni443SingboxListenPorts(db: Database, pairId: number): void {
   releaseSni443ListenPortAllocations(db, pairId);
-  for (const purpose of SNI443_SINGBOX_ALTERNATE_PROTOCOLS) {
+  for (const purpose of SNI443_ALL_TCP_PROTOCOLS) {
     upsertPairSniListenPorts(db, {
       pairId,
       purpose,
@@ -185,9 +203,9 @@ export function mergeSni443ListenPortsIntoAllocated(
   const entry = { ...config.allocatedPorts.entry };
   const exit = { ...config.allocatedPorts.exit };
   let changed = false;
-  for (const purpose of SNI443_SINGBOX_ALTERNATE_PROTOCOLS) {
+  for (const purpose of SNI443_ALL_TCP_PROTOCOLS) {
     const row = rows.find((r) => r.purpose === purpose);
-    const key = sni443AllocationPurposeKey(purpose);
+    const key = sni443TcpPurposeKey(purpose);
     if (row?.entry_stream_port && row.exit_listen_port) {
       const ref: PairAllocatedPortRef = {
         port: row.entry_stream_port,
@@ -235,11 +253,11 @@ export function ensureSni443SingboxListenPorts(
   let config = args.config;
   if (!config.sni443?.enabled || !config.allocatedPorts) return config;
 
-  for (const purpose of SNI443_SINGBOX_ALTERNATE_PROTOCOLS) {
+  for (const purpose of SNI443_ALL_TCP_PROTOCOLS) {
     const sni = args.allocatedSnis[purpose];
     if (!sni) continue;
-    if (!needsSingboxSni443Alternate(config, purpose, sni)) {
-      const key = sni443AllocationPurposeKey(purpose);
+    if (!needsSni443AlternateListen(config, purpose, sni)) {
+      const key = sni443TcpPurposeKey(purpose);
       db.query(`DELETE FROM host_port_allocations WHERE relay_pair_id = ? AND purpose = ?`).run(
         args.pairId,
         key,
@@ -287,13 +305,10 @@ export function entryStreamPortForSni443Route(
   config: RelayPairConfig,
   allocatedSni: string,
 ): number {
-  if (
-    !db ||
-    !(SNI443_SINGBOX_ALTERNATE_PROTOCOLS as readonly string[]).includes(purpose)
-  ) {
+  if (!db) {
     return legacyEntryPort;
   }
-  if (!needsSingboxSni443Alternate(config, purpose as Sni443SingboxAlternateProtocol, allocatedSni)) {
+  if (!needsSni443AlternateListen(config, purpose, allocatedSni)) {
     return legacyEntryPort;
   }
   const row = getPairSniAllocationRows(db, pairId).find((r) => r.purpose === purpose);

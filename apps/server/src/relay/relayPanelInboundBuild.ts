@@ -177,13 +177,7 @@ export function buildRelayPanelInboundBody(input: {
   }
 
   const serverNames =
-    input.kind === "xhttp-tls"
-      ? [sniHost]
-      : (() => {
-          const extra = input.realityExtraSni?.trim();
-          if (extra && extra !== sniHost) return [sniHost, extra];
-          return [sniHost];
-        })();
+    input.kind === "xhttp-tls" ? [sniHost] : [sniHost];
 
   return {
     remark: input.remark,

@@ -19,10 +19,9 @@ import { renderExitXraySidecarConfig, renderVlessVisionSingboxConfig } from "../
 import { relayPairConfigSchema } from "../types";
 import { allocatePortsForPair } from "../portAllocator";
 import { upsertPairSniAllocation } from "./hostSni443Db";
-import { ensureSni443SingboxListenPorts, sni443AllocationPurposeKey } from "./sni443ListenPorts";
 import { syncConfigAllocatedFromDb } from "./sniAllocator";
-import { legacyDirectRealitySni, unionRealityServerNames } from "./resolveSni";
-import { allocatedRealitySniOptional } from "./resolveSni";
+import { ensureSni443SingboxListenPorts, sni443AllocationPurposeKey } from "./sni443ListenPorts";
+import { allocatedRealitySniOptional, legacyDirectRealitySni } from "./resolveSni";
 import { singboxSni443AlternateRenderInput } from "./sni443ListenPorts";
 
 const SINGBOX_BIN = resolveSingboxTestBin();
@@ -171,10 +170,22 @@ describe("sni443 rendered configs validate", () => {
       },
     });
     const doc = JSON.parse(json) as {
-      inbounds: { tls?: { server_name?: unknown }; listen_port?: number }[];
+      inbounds: {
+        tag?: string;
+        tls?: {
+          server_name?: string;
+          reality?: { handshake?: { server?: string; server_port?: number } };
+        };
+        listen_port?: number;
+      }[];
     };
     for (const ib of doc.inbounds) {
       expect(Array.isArray(ib.tls?.server_name)).toBe(false);
+    }
+    for (const ib of doc.inbounds.filter((i) => i.tag?.endsWith("-sni443-in"))) {
+      expect(ib.tls?.server_name).toBeTruthy();
+      expect(ib.tls?.reality?.handshake?.server).toBe(ib.tls?.server_name);
+      expect(ib.tls?.reality?.handshake?.server_port).toBe(443);
     }
     expect(doc.inbounds.some((ib) => ib.tls?.server_name === allocatedSnis.vision)).toBe(true);
     expect(doc.inbounds.some((ib) => ib.listen_port === ctx.allocatedPorts.exit[sni443AllocationPurposeKey("vision")]?.port)).toBe(
@@ -183,7 +194,7 @@ describe("sni443 rendered configs validate", () => {
     singboxCheck(json);
   });
 
-  test("xray exit keeps serverNames union when allocated≠legacy", async () => {
+  test("xray exit uses dedicated sni443 inbound when allocated≠legacy", async () => {
     const base = withDefaultRelayConfig({
       name: "lab",
       entryAddresses: { ipv4: "203.0.113.10" },
@@ -224,7 +235,23 @@ describe("sni443 rendered configs validate", () => {
     });
     let secrets = await generateRelayPairSecrets();
     secrets = await ensureVisionRealityMaterial(secrets);
-    const configWithPorts = relayPairConfigSchema.parse({ ...config, allocatedPorts });
+    let configWithPorts = relayPairConfigSchema.parse({ ...config, allocatedPorts });
+    for (const purpose of ["xreality", "selfsteal"] as const) {
+      upsertPairSniAllocation(db, {
+        entryProfileId,
+        pairId,
+        purpose,
+        sni: config.sni443!.allocated![purpose]!,
+      });
+    }
+    configWithPorts = syncConfigAllocatedFromDb(db, pairId, configWithPorts);
+    configWithPorts = ensureSni443SingboxListenPorts(db, {
+      pairId,
+      entryProfileId,
+      exitProfileId,
+      config: configWithPorts,
+      allocatedSnis: config.sni443!.allocated!,
+    });
     const ctx = buildRelayRenderContext({
       pairId,
       entryProfileId,
@@ -243,14 +270,27 @@ describe("sni443 rendered configs validate", () => {
     });
     const xhttpLegacy = legacyDirectRealitySni(config, "xreality");
     const alloc = allocatedRealitySniOptional(config, "xreality", ctx)!;
-    const expected = unionRealityServerNames(xhttpLegacy, alloc);
     const doc = JSON.parse(raw) as {
-      inbounds: { streamSettings?: { realitySettings?: { serverNames?: string[] } } }[];
+      inbounds: {
+        tag?: string;
+        streamSettings?: {
+          realitySettings?: { serverNames?: string[]; dest?: string };
+        };
+      }[];
     };
-    const xhttp = doc.inbounds.find((i) =>
-      i.streamSettings?.realitySettings?.serverNames?.includes(alloc),
-    );
-    expect(xhttp?.streamSettings?.realitySettings?.serverNames).toEqual(expected);
+    const primary = doc.inbounds.find((i) => i.tag === "xhttp-reality-in");
+    expect(primary?.streamSettings?.realitySettings?.serverNames).toEqual([xhttpLegacy]);
+    const alt = doc.inbounds.find((i) => i.tag === "xhttp-reality-sni443-in");
+    expect(alt?.streamSettings?.realitySettings?.serverNames).toEqual([alloc]);
+    expect(alt?.streamSettings?.realitySettings?.dest).toBe(`${alloc}:443`);
+    const sni443Inbounds = doc.inbounds.filter((i) => i.tag?.endsWith("-sni443-in"));
+    expect(sni443Inbounds.length).toBeGreaterThan(0);
+    for (const ib of sni443Inbounds) {
+      const names = ib.streamSettings?.realitySettings?.serverNames;
+      expect(names?.length).toBe(1);
+      if (ib.tag === "xhttp-selfsteal-sni443-in") continue;
+      expect(ib.streamSettings?.realitySettings?.dest).toBe(`${names![0]}:443`);
+    }
     xrayRunTest(raw);
   });
 });

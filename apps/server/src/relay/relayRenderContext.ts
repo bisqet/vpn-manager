@@ -12,6 +12,7 @@ import {
 import type { PairAllocatedPortRef, PairAllocatedPorts, RelayPairConfig, RatholeServiceDef } from "./types";
 import { DEFAULT_RATHOLE_SERVICES, RELAY_ETC_DIR } from "./defaults";
 import { sni443AllocationPurposeKey, SNI443_SINGBOX_ALTERNATE_PROTOCOLS } from "./sni443/sni443ListenPorts";
+import { SNI443_ALL_TCP_PROTOCOLS } from "./sni443/constants";
 import {
   BACKBONE_ACTIVE_PROBE_PORT,
   BACKBONE_TIER5_REVERSE_DOMAIN,
@@ -364,8 +365,8 @@ function ratholeServicesWithSni443Alternates(
   base: RatholeServiceDef[],
 ): RatholeServiceDef[] {
   const services = ratholeServicesFromAllocation(ctx, base);
-  for (const purpose of SNI443_SINGBOX_ALTERNATE_PROTOCOLS) {
-    const key = sni443AllocationPurposeKey(purpose);
+  for (const purpose of SNI443_ALL_TCP_PROTOCOLS) {
+    const key = `${purpose}_sni443`;
     const entryRef = ctx.allocatedPorts.entry[key];
     const exitRef = ctx.allocatedPorts.exit[key];
     if (!entryRef || !exitRef) continue;
