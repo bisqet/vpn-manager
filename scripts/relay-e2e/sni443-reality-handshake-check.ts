@@ -232,23 +232,37 @@ async function waitForSni443RatholeAndInbound(pairId: number): Promise<void> {
   if (!Number.isFinite(listenPort) || listenPort <= 0) {
     throw new Error(`missing vless-vision-sni443-in listen_port in ${visionSingboxConfigPath(pairId)}`);
   }
-  for (let i = 0; i < 60; i++) {
+  const portPat = `:${listenPort}([[:space:]]|$)`;
+  for (let i = 0; i < 90; i++) {
     const entry = spawnSync(
       D,
-      ["exec", "relay-e2e-entry-1", "bash", "-lc", `ss -tln | grep -E '127.0.0.1:${listenPort}([[:space:]]|$)' || true`],
+      ["exec", "relay-e2e-entry-1", "bash", "-lc", `ss -tln 2>/dev/null | grep -E '${portPat}' || true`],
       { encoding: "utf8" },
     );
     const ex = spawnSync(
       D,
-      ["exec", EXIT, "bash", "-lc", `ss -tln | grep -E '127.0.0.1:${listenPort}([[:space:]]|$)' || true`],
+      ["exec", EXIT, "bash", "-lc", `ss -tln 2>/dev/null | grep -E '${portPat}' || true`],
       { encoding: "utf8" },
     );
-    if (entry.stdout.includes(String(listenPort)) && ex.stdout.includes(String(listenPort))) {
+    const ratholeLog = spawnSync(
+      D,
+      [
+        "exec",
+        "relay-e2e-entry-1",
+        "bash",
+        "-lc",
+        `grep -E 'vision_sni443.*Listening at 127.0.0.1:${listenPort}' /tmp/rathole-entry.log 2>/dev/null | tail -1 || true`,
+      ],
+      { encoding: "utf8" },
+    );
+    const entryTunnel =
+      entry.stdout.includes(String(listenPort)) || ratholeLog.stdout.includes(String(listenPort));
+    if (entryTunnel && ex.stdout.includes(String(listenPort))) {
       return;
     }
     await Bun.sleep(1_000);
   }
-  throw new Error(`sni443 vision rathole/inbound not listening on 127.0.0.1:${listenPort}`);
+  throw new Error(`sni443 vision rathole/inbound not listening on :${listenPort}`);
 }
 
 function swapSniInLink(link: string): string {
@@ -261,7 +275,8 @@ function swapSniInLink(link: string): string {
 }
 
 function stabilizeDockerRelayStack(): void {
-  for (const container of ["relay-e2e-entry-1", "relay-e2e-exit-1"]) {
+  // Exit rathole client must run before entry local service binds appear for sni443 alternates.
+  for (const container of ["relay-e2e-exit-1", "relay-e2e-entry-1"]) {
     const role = container.includes("entry") ? "entry" : "exit";
     const r = spawnSync(D, ["exec", container, "bash", "/docker/e2e-relay-activate.sh", role], {
       encoding: "utf8",
