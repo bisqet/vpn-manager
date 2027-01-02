@@ -12,18 +12,63 @@ kill_() { pkill -f "$1" 2>/dev/null || true; }
 
 # After early_terminate backbone reload, fwd-* dokodemo listeners for terminated protocols
 # must drop before entry terminators bind the same public ports (prod: xray config + unit restart).
+public_port_is_listening() {
+  local port="$1"
+  local proto="${2:-tcp}"
+  local ss_args="-ltnH"
+  [ "$proto" = "udp" ] && ss_args="-lunH"
+  ss $ss_args 2>/dev/null | grep -qE ":${port}([[:space:]]|$)"
+}
+
+public_port_holder() {
+  local port="$1"
+  local proto="${2:-tcp}"
+  ss -lntupH 2>/dev/null | python3 -c 'import sys
+port, proto = sys.argv[1], sys.argv[2]
+want = "udp" if proto == "udp" else "tcp"
+for line in sys.stdin:
+    parts = line.split()
+    if not parts:
+        continue
+    kind = parts[0].lower()
+    if want == "udp" and not kind.startswith("udp"):
+        continue
+    if want == "tcp" and not kind.startswith("tcp"):
+        continue
+    local = parts[4] if kind in ("tcp", "udp") and len(parts) > 4 else parts[3] if len(parts) > 3 else ""
+    got = local.rsplit(":", 1)[-1]
+    if got != port:
+        continue
+    print(line.strip())
+    break
+' "$port" "$proto" 2>/dev/null || true
+}
+
 wait_public_port_released() {
   local port="$1"
   local proto="${2:-tcp}"
+  local attempt holder
   [ -z "$port" ] && return 0
-  local ss_args="-ltnH"
-  [ "$proto" = "udp" ] && ss_args="-lunH"
-  for _ in $(seq 1 48); do
-    ss $ss_args 2>/dev/null | grep -qE ":${port}([[:space:]]|$)" || return 0
-    sleep 0.25
+  for attempt in 1 2; do
+    for _ in $(seq 1 48); do
+      public_port_is_listening "$port" "$proto" || return 0
+      sleep 0.25
+    done
+    holder="$(public_port_holder "$port" "$proto")"
+    if [ "$attempt" = 1 ] && printf '%s' "$holder" | grep -q rathole; then
+      # Docker exit_only forwards those public ports with rathole-server. Early
+      # terminate drops the matching fwd-* from backbone xray; rathole is the
+      # remaining holder and must release the port before the terminator binds.
+      pkill -x rathole 2>/dev/null || true
+      for _ in $(seq 1 25); do
+        pgrep -x rathole >/dev/null || break
+        sleep 0.2
+      done
+      continue
+    fi
+    echo "public :${port}/${proto} still held before entry sidecar bind${holder:+: $holder}" >&2
+    return 1
   done
-  echo "public :${port}/${proto} still held before entry sidecar bind" >&2
-  ss -lntupH 2>/dev/null >&2 || true
   return 1
 }
 

@@ -674,7 +674,12 @@ export async function applyEntryTermination(opts: {
           },
         )}
 ${buildTerminatorActiveRestoreShell(stamp)}
-if [ -f /docker/e2e-mode ]; then :;
+if [ -f /docker/e2e-mode ]; then
+  if ! compgen -G "/etc/vpn-relay/bb-*-entry/backbone.json" >/dev/null; then
+    if ! pgrep -x rathole >/dev/null; then
+      rathole -s /etc/vpn-relay/rathole-server.toml >>/tmp/rathole-entry.log 2>&1 &
+    fi
+  fi
 else
   systemctl restart ${shellQuote(layout.backboneUnit)}
 fi
