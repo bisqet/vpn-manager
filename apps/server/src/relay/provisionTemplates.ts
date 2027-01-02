@@ -171,7 +171,10 @@ export function renderEntryProvisionExtras(
   ctx?: RelayRenderContext,
 ): Record<string, string> {
   const adoptedNginxPath = nginxSubsPathsForConfig(config)[0]!;
-  const nginxPath = ctx?.entry.nginxSubsSnippet ?? adoptedNginxPath;
+  const nginxPath =
+    config.relayE2eDockerMode && ctx
+      ? `/etc/nginx/conf.d/vpn-manager-subs-${ctx.pairNs}.conf`
+      : (ctx?.entry.nginxSubsSnippet ?? adoptedNginxPath);
   const subsDir = ctx?.entry.subscriptionsDir ?? "/var/lib/vpn-subs";
   const subsHttpUnit = ctx?.entry.systemd.entrySubsHttp ?? "vpn-subs-http.service";
   const subsSyncUnit = ctx?.entry.systemd.entrySubsSync ?? "vpn-subs-sync.service";

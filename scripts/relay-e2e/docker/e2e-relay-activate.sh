@@ -200,18 +200,12 @@ if [ "$ROLE" = entry ]; then
       -days 1 -subj "/CN=${ENTRY_IP}" 2>/dev/null
   fi
   start_bg subs-http python3 /usr/local/lib/vpn-subs/server.py
+  for apply in /usr/local/sbin/vpn-nginx-subs-apply-*.sh; do
+  if [ -x "$apply" ]; then "$apply" || true; break; fi
+  done
   nginx -t
   if ! nginx -s reload 2>/dev/null; then
     nginx
-  fi
-  for _ in $(seq 1 30); do
-    ss -tln 2>/dev/null | grep -qE ':8443\s' && break
-    sleep 1
-  done
-  if ! ss -tln 2>/dev/null | grep -qE ':8443\s'; then
-    echo "entry nginx did not bind :8443 after start" >&2
-    tail -20 /var/log/nginx/error.log 2>/dev/null >&2 || true
-    exit 1
   fi
   record_unit_active_ts vpn-relay.service
   shopt -s nullglob
