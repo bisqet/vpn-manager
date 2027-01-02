@@ -519,6 +519,24 @@ describe("applyEntryTermination transactional routing apply", () => {
     }
     expect(remote.entry["/opt/vpn-manager/sidecars/p2/entry/vless-vision/config.json"]).toBeTruthy();
     expect(remote.entry["/opt/vpn-manager/sidecars/p2/entry/xray/config.json"]).toBeTruthy();
+    const visionCfg = JSON.parse(remote.entry["/opt/vpn-manager/sidecars/p2/entry/vless-vision/config.json"]!) as {
+      inbounds?: { type?: string; listen_port?: number }[];
+    };
+    const visionPort = visionCfg.inbounds?.find((inbound) => inbound.type === "vless")?.listen_port;
+    expect(visionPort).toBeGreaterThan(0);
+    const backbonePath = Object.keys(remote.entry).find(
+      (path) => path.endsWith("/backbone.json") && path.includes("-entry"),
+    );
+    const backbone = JSON.parse(remote.entry[backbonePath ?? ""] ?? "{}") as {
+      inbounds?: { tag?: string; port?: number }[];
+    };
+    expect(backbone.inbounds?.some((inbound) => inbound.tag === "fwd-vision")).toBe(false);
+    expect(
+      backbone.inbounds?.some(
+        (inbound) => inbound.port === visionPort && String(inbound.tag ?? "").startsWith("fwd-"),
+      ),
+    ).toBe(false);
+    expect(remote.scripts.some((script) => script.includes(`wait_terminated_port ${visionPort} tcp`))).toBe(true);
     expect(process.env.RELAY_E2E_DOCKER_VISION).toBeUndefined();
   });
 });

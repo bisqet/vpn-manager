@@ -7,7 +7,7 @@ import {
 } from "./chainRoutingCompile";
 import { findRelayPairForChain } from "../users/userProvisioning";
 import { decryptRelaySecrets } from "./relaySecretsCrypto";
-import { buildRelayRenderContext } from "./relayRenderContext";
+import { buildRelayRenderContext, configWithSyncedRatholePorts } from "./relayRenderContext";
 import { relayPairConfigSchema, type RelayPairConfig, type RelayPairSecrets } from "./types";
 import { planEntryTermination } from "./relayEntryTermination";
 import { renderEntryRelayFiles, renderExitRelayFiles, type EntryRelayRenderOpts } from "./renderRelayBundle";
@@ -543,6 +543,9 @@ export async function applyEntryTermination(opts: {
   }
 
   try {
+  // Vision, yahoo, h3, and xreality are gated on RELAY_E2E_DOCKER_VISION.
+  // Recompute after the docker apply flag so backbone drops those public forwards.
+  terminationPlan = planEntryTermination(chainRouting, config, secrets);
   const pairIds = {
     pairId: pair.pair_id,
     entryProfileId,
@@ -977,7 +980,10 @@ ${xrayTest(exitChainGatewayConfigPath(opts.renderCtx))}`,
     await sshOk(
       opts.sshExec,
       opts.entryTarget,
-      buildTerminatedPublicPortsWaitShell(opts.terminationPlan, opts.config),
+      buildTerminatedPublicPortsWaitShell(
+        opts.terminationPlan,
+        configWithSyncedRatholePorts(opts.renderCtx, opts.config),
+      ),
       "wait terminated public ports released",
     );
   }
