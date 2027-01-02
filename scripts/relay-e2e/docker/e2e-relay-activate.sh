@@ -562,7 +562,14 @@ if [ "$ROLE" = "exit" ]; then
           continue
         fi
       fi
-      start_bg xray "$XRAY_BIN" run -c /usr/local/etc/xray/e2e-config.json
+      if ! "$XRAY_BIN" run -test -format json -c /usr/local/etc/xray/e2e-config.json >>/tmp/e2e-monolith-xray.log 2>&1; then
+        echo "xray run -test failed for e2e-config.json" >&2
+        tail -40 /tmp/e2e-monolith-xray.log 2>/dev/null >&2 || true
+        if [ "$attempt" -eq 5 ]; then exit 1; fi
+        echo "retrying e2e xray start (attempt ${attempt})" >&2
+        continue
+      fi
+      start_bg xray sh -c '"$0" run -c /usr/local/etc/xray/e2e-config.json >>/tmp/e2e-monolith-xray.log 2>&1' "$XRAY_BIN"
       for _ in $(seq 1 20); do
         if e2e_xray_ready; then
           e2e_xray_up=1
@@ -582,6 +589,7 @@ if [ "$ROLE" = "exit" ]; then
     if [ "$e2e_xray_up" != "1" ]; then
       echo "xray failed to stay running after activate; recent log:" >&2
       ss -tlnp 2>/dev/null | grep -E ':51468\s' >&2 || true
+      tail -40 /tmp/e2e-monolith-xray.log 2>/dev/null >&2 || true
       journalctl -u xray --no-pager -n 20 2>/dev/null || true
       exit 1
     fi

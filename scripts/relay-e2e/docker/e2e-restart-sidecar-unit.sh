@@ -93,6 +93,38 @@ restart_caddy_cfg() {
   fi
 }
 
+restart_exit_backbone_xray_unit() {
+  local unit="$1"
+  local bb_ns="${unit#vpn-backbone-xray-exit-}"
+  bb_ns="${bb_ns%.service}"
+  local dir="/etc/vpn-relay/${bb_ns}-exit"
+  local cfg="${dir}/backbone.json"
+  if [ ! -f "$cfg" ]; then return 0; fi
+  kill_ "xray run -c ${dir}/backbone.json"
+  if [ -f "${dir}/backbone-active-routing.json" ]; then
+    if ! "$XRAY_BIN" run -test -format json -c "$cfg" -c "${dir}/backbone-active-routing.json" >>/tmp/exit-xray-backbone.log 2>&1; then
+      echo "xray run -test failed for ${cfg}" >&2
+      tail -40 /tmp/exit-xray-backbone.log 2>/dev/null >&2 || true
+      return 1
+    fi
+    "$XRAY_BIN" run -c "$cfg" -c "${dir}/backbone-active-routing.json" >>/tmp/exit-xray-backbone.log 2>&1 &
+  else
+    if ! "$XRAY_BIN" run -test -format json -c "$cfg" >>/tmp/exit-xray-backbone.log 2>&1; then
+      echo "xray run -test failed for ${cfg}" >&2
+      tail -40 /tmp/exit-xray-backbone.log 2>/dev/null >&2 || true
+      return 1
+    fi
+    "$XRAY_BIN" run -c "$cfg" >>/tmp/exit-xray-backbone.log 2>&1 &
+  fi
+  for _try in $(seq 1 30); do
+    pgrep -f "xray run -c ${dir}/backbone.json" >/dev/null && return 0
+    sleep 0.2
+  done
+  echo "exit backbone xray failed to stay running for ${cfg}" >&2
+  tail -40 /tmp/exit-xray-backbone.log 2>/dev/null >&2 || true
+  return 1
+}
+
 restart_xray_cfg() {
   local cfg="$1"
   local pair_dir="${cfg%/xray-exit/config.json}"
@@ -192,11 +224,25 @@ case "$unit" in
   vpn-relay-p*-exit.service|vpn-fast-p*-exit.service)
     /docker/e2e-relay-activate.sh exit
     ;;
-  vpn-backbone-watch-p*.service|vpn-backbone-watch.service)
-    /docker/e2e-relay-activate.sh exit
+  vpn-backbone-watch-p*.service|vpn-backbone-watch.service|vpn-backbone-udp-exit-bb-*.service|vpn-ruexit-fw-bb-*.service|vpn-ruexit-fw.service)
+  # Docker e2e: is-active shims treat these as always up; rollback must not rerun full exit activate.
     ;;
-  vpn-backbone-xray-exit-bb-*.service|exit-chain-gw-p*.service)
-    /docker/e2e-relay-activate.sh exit
+  vpn-backbone-xray-exit-bb-*.service)
+    restart_exit_backbone_xray_unit "$unit"
+    ;;
+  exit-chain-gw-p*.service)
+    pair_ns="${unit#exit-chain-gw-}"
+    pair_ns="${pair_ns%.service}"
+    cfg="/opt/vpn-manager/sidecars/${pair_ns}/chain-gw/config.json"
+    if [ -f "$cfg" ]; then restart_xray_cfg "$cfg"; fi
+    ;;
+  vpn-backbone-xray-exit.service)
+    for cfg in /etc/vpn-relay/bb-*-exit/backbone.json; do
+      [ -f "$cfg" ] || continue
+      bb_ns=$(basename "$(dirname "$cfg")")
+      bb_ns="${bb_ns%-exit}"
+      restart_exit_backbone_xray_unit "vpn-backbone-xray-exit-${bb_ns}.service"
+    done
     ;;
   vpn-backbone-bb-*.service|entry-hy2-p*.service|entry-hy2-b-p*.service|entry-tuic-p*.service|entry-vless-vision-p*.service|entry-xray-p*.service|entry-selfsteal-caddy-p*.service)
     /docker/e2e-relay-activate.sh entry

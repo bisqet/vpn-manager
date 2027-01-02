@@ -24,11 +24,13 @@ describe("docker e2e exit activate", () => {
   });
 
   test("legacy e2e xray uses pinned XRAY_BIN when present", () => {
-    expect(activateScript).toContain('start_bg xray "$XRAY_BIN" run -c /usr/local/etc/xray/e2e-config.json');
+    expect(activateScript).toContain('"$XRAY_BIN" run -test -format json -c /usr/local/etc/xray/e2e-config.json');
+    expect(activateScript).toContain('start_bg xray sh -c');
+    expect(activateScript).toContain("/tmp/e2e-monolith-xray.log");
   });
 
   test("e2e xray start waits until yahoo port 51468 is free", () => {
-    const start = activateScript.indexOf("start_bg xray \"$XRAY_BIN\" run -c /usr/local/etc/xray/e2e-config.json");
+    const start = activateScript.indexOf('start_bg xray sh -c');
     expect(start).toBeGreaterThan(0);
     const beforeStart = activateScript.slice(0, start);
     expect(beforeStart).toContain("tcp_port_held 51468");
@@ -36,7 +38,7 @@ describe("docker e2e exit activate", () => {
   });
 
   test("e2e xray start retries when yahoo bind fails", () => {
-    const start = activateScript.indexOf("start_bg xray \"$XRAY_BIN\" run -c /usr/local/etc/xray/e2e-config.json");
+    const start = activateScript.indexOf('start_bg xray sh -c');
     expect(start).toBeGreaterThan(0);
     const aroundStart = activateScript.slice(Math.max(0, start - 800), start + 900);
     expect(aroundStart).toContain("retrying e2e xray start");
@@ -44,7 +46,7 @@ describe("docker e2e exit activate", () => {
   });
 
   test("e2e xray readiness accepts a config that does not listen on 42801", () => {
-    const start = activateScript.indexOf("start_bg xray \"$XRAY_BIN\" run -c /usr/local/etc/xray/e2e-config.json");
+    const start = activateScript.indexOf('start_bg xray sh -c');
     expect(start).toBeGreaterThan(0);
     const ready = activateScript.slice(start, start + 700);
     expect(ready).toContain("e2e_xray_ready");
@@ -60,7 +62,7 @@ describe("docker e2e exit activate", () => {
     expect(heldFn).toContain("ss -tln");
     expect(heldFn).not.toContain("sock.bind");
     expect(activateScript).toContain("free_tcp_port 51468");
-    const start = activateScript.indexOf("start_bg xray \"$XRAY_BIN\" run -c /usr/local/etc/xray/e2e-config.json");
+    const start = activateScript.indexOf('start_bg xray sh -c');
     const beforeStart = activateScript.slice(0, start);
     expect(beforeStart).toContain("free_tcp_port 51468");
 
@@ -104,6 +106,28 @@ time.sleep(0.2)
     expect(activateScript).toContain("/docker/e2e-restart-sidecar-unit.sh test-vless-vision.service");
     expect(activateScript).toContain("test-vless-vision-${pns}.service");
     expect(activateScript).toContain("/docker/e2e-restart-sidecar-unit.sh test-xray-exit.service");
+  });
+});
+
+describe("docker e2e sidecar unit restart", () => {
+  const restartScript = readFileSync(
+    join(import.meta.dir, "../../../../scripts/relay-e2e/docker/e2e-restart-sidecar-unit.sh"),
+    "utf8",
+  );
+
+  test("tiered backbone and watch units avoid full exit activate on rollback", () => {
+    expect(restartScript).toContain("restart_exit_backbone_xray_unit");
+    expect(restartScript).not.toMatch(
+      /vpn-backbone-watch-p\*\.service[\s\S]*e2e-relay-activate\.sh exit/,
+    );
+    expect(restartScript).not.toMatch(
+      /vpn-backbone-xray-exit-bb-\*\.service[\s\S]*e2e-relay-activate\.sh exit/,
+    );
+  });
+
+  test("monolith e2e xray runs -test before start and logs failures", () => {
+    expect(activateScript).toContain("xray run -test failed for e2e-config.json");
+    expect(activateScript).toContain("/tmp/e2e-monolith-xray.log");
   });
 });
 
