@@ -29,7 +29,7 @@ import { relayPairConfigSchema } from "../../apps/server/src/relay/types";
 import { buildSftpUploadFn, type SftpUploadFile } from "../../apps/server/src/vpn/sshSftp";
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
 import { openE2eDatabase } from "./e2eDb";
-import { E2E_DOCKER_SSH_CREDENTIAL, E2E_ENTRY_DOCKER_SSH } from "./e2eSsh";
+import { E2E_DOCKER_SSH_CREDENTIAL } from "./e2eSsh";
 
 const ROOT = join(import.meta.dir, "../..");
 const STATE_PATH = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
@@ -190,6 +190,31 @@ async function republishExitSubsFromE2eDb(pairId: number): Promise<void> {
   }
 }
 
+function writeDockerEntryFiles(files: SftpUploadFile[]): void {
+  for (const f of files) {
+    const raw = typeof f.content === "string" ? f.content : Buffer.from(f.content);
+    const b64 = Buffer.from(raw).toString("base64");
+    const res = spawnSync(
+      D,
+      [
+        "exec",
+        "-i",
+        ENTRY,
+        "bash",
+        "-lc",
+        `set -euo pipefail
+mkdir -p "$(dirname '${f.remotePath}')"
+base64 -d > '${f.remotePath}'
+`,
+      ],
+      { input: b64, encoding: "utf8", maxBuffer: 32 * 1024 * 1024 },
+    );
+    if (res.status !== 0) {
+      throw new Error(`docker write ${f.remotePath} failed: ${res.stderr || res.stdout}`);
+    }
+  }
+}
+
 async function refreshEntrySubsFrontendForPair(pairId: number): Promise<void> {
   loadServerDotenv();
   const env = loadEnv();
@@ -228,9 +253,7 @@ async function refreshEntrySubsFrontendForPair(pairId: number): Promise<void> {
     const uploadFiles: SftpUploadFile[] = paths
       .filter((p) => extras[p])
       .map((remotePath) => ({ remotePath, content: extras[remotePath]! }));
-    const sshExec = buildSshExecUsingSpawn();
-    const sftpUpload = buildSftpUploadFn();
-    await sftpUpload(E2E_ENTRY_DOCKER_SSH, uploadFiles, sshExec);
+    writeDockerEntryFiles(uploadFiles);
     const subsPort = portOnSide(renderCtx, "entry", "subs");
     const restart = spawnSync(
       D,
