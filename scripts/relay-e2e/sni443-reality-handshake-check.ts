@@ -226,6 +226,17 @@ fi
 test -s /root/vpn-subs/bundle.tar.gz || { echo "missing bundle.tar.gz" >&2; exit 1; }
 [ -f "\$key_file" ] || key_file=/root/vpn-subs/synckey
 test -s "\$key_file" || { echo "missing sync key \$key_file" >&2; exit 1; }
+if ! pgrep -f '/usr/local/lib/vpn-subs/exit-bundle-http.py' >/dev/null; then
+  VPN_SUBS_HTTP_BIND=0.0.0.0 python3 /usr/local/lib/vpn-subs/exit-bundle-http.py >>/tmp/exit-bundle-http.log 2>&1 &
+  sleep 1
+fi
+KEY="$(tr -d '[:space:]' < "\$key_file")"
+curl -fsSL "http://127.0.0.1:8445/\${KEY}/bundle.tar.gz" -o /dev/null || {
+  echo "exit bundle HTTP self-check failed (key prefix \${KEY:0:8})" >&2
+  ls -la /root/vpn-subs/bundle.tar.gz "\$key_file" 2>/dev/null || true
+  tail -10 /tmp/exit-bundle-http.log 2>/dev/null || true
+  exit 1
+}
 `,
     ],
     { encoding: "utf8" },
@@ -263,7 +274,8 @@ async function waitForEntrySubscriptionEndpoint(token: string, pairId: number): 
   const subUrl = `${ENTRY_SUB_ORIGIN}/sub/${encodeURIComponent(token)}`;
   const jsonUrl = `${subUrl}/json`;
   let lastDiag = "";
-  let syncedFor404 = false;
+  let entryMirrorRefreshAttempted = false;
+  let fullSubsResyncAttempted = false;
   for (let i = 0; i < 45; i++) {
     if (i === 15 && !entryListeningOn8443()) {
       activateEntryRelayStack();
@@ -284,13 +296,38 @@ async function waitForEntrySubscriptionEndpoint(token: string, pairId: number): 
       return;
     }
     if (
-      !syncedFor404 &&
       entryListeningOn8443() &&
       (sub.err.includes("404") || json.err.includes("404"))
     ) {
-      await runEntrySubsSync(pairId);
-      syncedFor404 = true;
-      continue;
+      if (!entryMirrorRefreshAttempted) {
+        entryMirrorRefreshAttempted = true;
+        const pairNs = `p${pairId}`;
+        const light = spawnSync(
+          D,
+          [
+            "exec",
+            ENTRY,
+            "bash",
+            "-lc",
+            `set -euo pipefail
+mkdir -p /var/lib/vpn-subs/${pairNs}/incoming /var/lib/vpn-subs/${pairNs}/releases
+for bin in /usr/local/bin/vpn-subs-sync-${pairNs} /usr/local/bin/vpn-subs-sync; do
+  if [ -x "$bin" ]; then exec "$bin"; fi
+done
+exit 1
+`,
+          ],
+          { encoding: "utf8" },
+        );
+        if (light.status === 0) {
+          continue;
+        }
+      }
+      if (!fullSubsResyncAttempted) {
+        fullSubsResyncAttempted = true;
+        await runEntrySubsSync(pairId);
+        continue;
+      }
     }
     lastDiag = [
       `attempt=${i + 1}`,
