@@ -63,37 +63,31 @@ start_docker_e2e_vision_sidecars() {
 
 tcp_port_held() {
   local port="$1"
-  if ss -tln 2>/dev/null | grep -qE ":${port}[[:space:]]"; then
-    return 0
-  fi
-  python3 - "$port" <<'PY'
-import socket, sys
-port = int(sys.argv[1])
-sock = socket.socket()
-# Match a server bind: TIME_WAIT must not look like a live listener.
-sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-try:
-    sock.bind(("0.0.0.0", port))
-except OSError:
-    sys.exit(0)
-finally:
-    sock.close()
-sys.exit(1)
-PY
+  # TIME_WAIT and client sockets can use 51468 as a local port. Only a listener blocks xray.
+  ss -tln 2>/dev/null | grep -qE ":${port}[[:space:]]"
 }
 
 wait_tcp_port_free() {
   local port="$1"
-  for _ in $(seq 1 80); do
+  for _ in $(seq 1 40); do
     tcp_port_held "$port" || return 0
-    # No listener: usually TIME_WAIT after a prior xray bind; bind probe can flap briefly.
-    if ! ss -tln 2>/dev/null | grep -qE ":${port}[[:space:]]"; then
-      sleep 1
-      continue
-    fi
     sleep 0.25
   done
   return 1
+}
+
+reserve_tcp_listen_port() {
+  local port="$1"
+  local cur
+  cur=$(sysctl -n net.ipv4.ip_local_reserved_ports 2>/dev/null || true)
+  case ",${cur}," in
+    *",${port},"*) return 0 ;;
+  esac
+  if [ -n "$cur" ]; then
+    sysctl -w "net.ipv4.ip_local_reserved_ports=${cur},${port}" >/dev/null 2>&1 || true
+  else
+    sysctl -w "net.ipv4.ip_local_reserved_ports=${port}" >/dev/null 2>&1 || true
+  fi
 }
 
 e2e_xray_ready() {
@@ -371,6 +365,7 @@ if [ "$ROLE" = entry ]; then
 fi
 
 if [ "$ROLE" = "exit" ]; then
+  reserve_tcp_listen_port 51468
   ensure_isolated_sidecar_unit_files
   kill_ "rathole -c ${RELAY_ETC}/rathole-client.toml"
   kill_ "sing-box run -c ${RELAY_ETC}/fast.json"

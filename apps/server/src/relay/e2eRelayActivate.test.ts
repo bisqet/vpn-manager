@@ -52,13 +52,50 @@ describe("docker e2e exit activate", () => {
     expect(ready).not.toMatch(/ss -tlnp[^\n]*42801/);
   });
 
-  test("yahoo port check probes bind and frees a leftover listener", () => {
-    expect(activateScript).toContain('sock.bind(("0.0.0.0", port))');
-    expect(activateScript).toContain("SO_REUSEADDR");
+  test("yahoo port check treats only a listener as held", async () => {
+    const heldFn = activateScript.slice(
+      activateScript.indexOf("tcp_port_held()"),
+      activateScript.indexOf("wait_tcp_port_free()"),
+    );
+    expect(heldFn).toContain("ss -tln");
+    expect(heldFn).not.toContain("sock.bind");
     expect(activateScript).toContain("free_tcp_port 51468");
     const start = activateScript.indexOf("start_bg xray \"$XRAY_BIN\" run -c /usr/local/etc/xray/e2e-config.json");
     const beforeStart = activateScript.slice(0, start);
     expect(beforeStart).toContain("free_tcp_port 51468");
+
+    const port = 18000 + Math.floor(Math.random() * 1000);
+    const setup = Bun.spawnSync([
+      "python3",
+      "-c",
+      `
+import socket, time
+port = ${port}
+srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+srv.bind(("127.0.0.1", 0)); srv.listen(1)
+cli = socket.socket(); cli.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+cli.bind(("127.0.0.1", port))
+cli.connect(("127.0.0.1", srv.getsockname()[1]))
+conn, _ = srv.accept()
+cli.close(); conn.close(); srv.close()
+time.sleep(0.2)
+`,
+    ]);
+    expect(setup.exitCode).toBe(0);
+    const free = Bun.spawnSync(["bash", "-lc", `${heldFn}\ntcp_port_held ${port}`]);
+    expect(free.exitCode).not.toBe(0);
+
+    const listener = Bun.spawn(["python3", "-c", `import socket,time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("0.0.0.0", ${port})); s.listen(1); time.sleep(20)`], {
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    try {
+      await Bun.sleep(200);
+      const held = Bun.spawnSync(["bash", "-lc", `${heldFn}\ntcp_port_held ${port}`]);
+      expect(held.exitCode).toBe(0);
+    } finally {
+      listener.kill();
+    }
   });
 
   test("legacy e2e xray is skipped when vision sidecar config is installed", () => {
