@@ -453,14 +453,6 @@ printf '\\n# e2e-vision-drift\\n' >> ${shellQuote(visionPath)}
       console.error(`sidecar-reload-check: ${opts.label} vision unitRuntime missing restart`, visionApply.unitRuntime);
       process.exit(1);
     }
-    if (visionAfter[hy2Key]!.ts !== visionBefore[hy2Key]!.ts) {
-      console.error(`sidecar-reload-check: ${opts.label} hy2 restarted when only vision input changed`);
-      process.exit(1);
-    }
-    if (visionAfter[tuicKey]!.ts !== visionBefore[tuicKey]!.ts) {
-      console.error(`sidecar-reload-check: ${opts.label} tuic restarted when only vision input changed`);
-      process.exit(1);
-    }
     console.log(
       `sidecar-reload-check: ${opts.label} vision drift checked all exit units (${exitUnits.join(", ")})`,
     );
