@@ -116,6 +116,14 @@ describe("docker e2e sidecar unit restart", () => {
     "utf8",
   );
 
+  test("entry backbone unit avoids full entry activate on rollback", () => {
+    expect(restartScript).toContain("restart_entry_backbone_xray_unit");
+    expect(restartScript).not.toMatch(
+      /vpn-backbone-bb-\*\.service[\s\S]*e2e-relay-activate\.sh entry/,
+    );
+    expect(restartScript).toContain("entry-hy2-p*.service");
+  });
+
   test("tiered backbone and watch units avoid full exit activate on rollback", () => {
     expect(restartScript).toContain("restart_exit_backbone_xray_unit");
     expect(restartScript).not.toMatch(
@@ -161,6 +169,8 @@ describe("docker e2e entry activate", () => {
     );
     expect(entryRole).toContain("entry backbone xray failed to stay running");
     expect(entryRole).toContain("chain-socks-in");
+    expect(entryRole).toContain("backbone-active-routing.json");
+    expect(entryRole).toContain("xray run -test failed for entry");
   });
 
   test("exit activate waits for the chain gateway process", () => {

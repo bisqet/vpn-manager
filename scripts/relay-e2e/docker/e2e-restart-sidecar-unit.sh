@@ -93,6 +93,72 @@ restart_caddy_cfg() {
   fi
 }
 
+restart_entry_backbone_xray_unit() {
+  local unit="$1"
+  local bb_ns="${unit#vpn-backbone-}"
+  bb_ns="${bb_ns%.service}"
+  local dir="/etc/vpn-relay/${bb_ns}-entry"
+  local cfg="${dir}/backbone.json"
+  if [ ! -f "$cfg" ]; then return 0; fi
+  kill_ "xray run -c ${dir}/backbone.json"
+  if [ -f "${dir}/backbone-active-routing.json" ]; then
+    if ! "$XRAY_BIN" run -test -format json -c "$cfg" -c "${dir}/backbone-active-routing.json" >>/tmp/entry-xray-backbone.log 2>&1; then
+      echo "xray run -test failed for entry ${cfg}" >&2
+      tail -40 /tmp/entry-xray-backbone.log 2>/dev/null >&2 || true
+      return 1
+    fi
+    "$XRAY_BIN" run -c "$cfg" -c "${dir}/backbone-active-routing.json" >>/tmp/entry-xray-backbone.log 2>&1 &
+  else
+    if ! "$XRAY_BIN" run -test -format json -c "$cfg" >>/tmp/entry-xray-backbone.log 2>&1; then
+      echo "xray run -test failed for entry ${cfg}" >&2
+      tail -40 /tmp/entry-xray-backbone.log 2>/dev/null >&2 || true
+      return 1
+    fi
+    "$XRAY_BIN" run -c "$cfg" >>/tmp/entry-xray-backbone.log 2>&1 &
+  fi
+  for _try in $(seq 1 60); do
+    pgrep -f "xray run -c ${dir}/backbone.json" >/dev/null && break
+    sleep 0.25
+  done
+  if ! pgrep -f "xray run -c ${dir}/backbone.json" >/dev/null; then
+    echo "entry backbone xray failed to stay running for ${cfg}" >&2
+    tail -40 /tmp/entry-xray-backbone.log 2>/dev/null >&2 || true
+    return 1
+  fi
+  chain_socks_port="$(python3 - "$dir" <<'PY'
+import json, os, sys
+entry_dir = sys.argv[1]
+port = None
+for name in ("backbone.json", "backbone-active-routing.json"):
+    path = os.path.join(entry_dir, name)
+    if not os.path.isfile(path):
+        continue
+    with open(path) as f:
+        cfg = json.load(f)
+    for ib in cfg.get("inbounds") or []:
+        if ib.get("tag") == "chain-socks-in":
+            port = ib.get("port")
+if port is not None:
+    print(port)
+PY
+)"
+  if [ -z "$chain_socks_port" ]; then return 0; fi
+  for _try in $(seq 1 80); do
+    if ss -ltnH 2>/dev/null | grep -qE ":${chain_socks_port}([[:space:]]|$)"; then
+      return 0
+    fi
+    if ! pgrep -f "xray run -c ${dir}/backbone.json" >/dev/null; then
+      echo "entry backbone xray exited before chain socks :${chain_socks_port} bound" >&2
+      tail -40 /tmp/entry-xray-backbone.log 2>/dev/null >&2 || true
+      return 1
+    fi
+    sleep 0.5
+  done
+  echo "entry chain socks did not bind TCP :${chain_socks_port}" >&2
+  tail -40 /tmp/entry-xray-backbone.log 2>/dev/null >&2 || true
+  return 1
+}
+
 restart_exit_backbone_xray_unit() {
   local unit="$1"
   local bb_ns="${unit#vpn-backbone-xray-exit-}"
@@ -215,6 +281,39 @@ case "$unit" in
   test-selfsteal-caddy.service)
     restart_caddy_cfg /opt/vpn-manager/test-selfsteal/Caddyfile
     ;;
+  entry-hy2-p*.service)
+    pair_ns="${unit#entry-hy2-}"
+    pair_ns="${pair_ns%.service}"
+    restart_hy2_cfg "/opt/vpn-manager/sidecars/${pair_ns}/entry/hy2/config.yaml"
+    ;;
+  entry-hy2-b-p*.service)
+    pair_ns="${unit#entry-hy2-b-}"
+    pair_ns="${pair_ns%.service}"
+    cfg="/opt/vpn-manager/sidecars/${pair_ns}/entry/hy2-b/config.yaml"
+    if [ -f "$cfg" ]; then restart_hy2_cfg "$cfg"; fi
+    ;;
+  entry-tuic-p*.service)
+    pair_ns="${unit#entry-tuic-}"
+    pair_ns="${pair_ns%.service}"
+    restart_singbox_cfg "/opt/vpn-manager/sidecars/${pair_ns}/entry/tuic/config.json"
+    ;;
+  entry-vless-vision-p*.service)
+    pair_ns="${unit#entry-vless-vision-}"
+    pair_ns="${pair_ns%.service}"
+    cfg="/opt/vpn-manager/sidecars/${pair_ns}/entry/vless-vision/config.json"
+    if [ -f "$cfg" ]; then restart_vision_singbox_cfg "$cfg"; fi
+    ;;
+  entry-xray-p*.service)
+    pair_ns="${unit#entry-xray-}"
+    pair_ns="${pair_ns%.service}"
+    cfg="/opt/vpn-manager/sidecars/${pair_ns}/entry/xray/config.json"
+    if [ -f "$cfg" ]; then restart_xray_cfg "$cfg"; fi
+    ;;
+  entry-selfsteal-caddy-p*.service)
+    pair_ns="${unit#entry-selfsteal-caddy-}"
+    pair_ns="${pair_ns%.service}"
+    restart_caddy_cfg "/opt/vpn-manager/sidecars/${pair_ns}/entry/selfsteal/Caddyfile"
+    ;;
   vpn-relay-p*-entry.service|vpn-fast-p*-entry.service)
     /docker/e2e-relay-activate.sh entry
     ;;
@@ -244,8 +343,8 @@ case "$unit" in
       restart_exit_backbone_xray_unit "vpn-backbone-xray-exit-${bb_ns}.service"
     done
     ;;
-  vpn-backbone-bb-*.service|entry-hy2-p*.service|entry-hy2-b-p*.service|entry-tuic-p*.service|entry-vless-vision-p*.service|entry-xray-p*.service|entry-selfsteal-caddy-p*.service)
-    /docker/e2e-relay-activate.sh entry
+  vpn-backbone-bb-*.service)
+    restart_entry_backbone_xray_unit "$unit"
     ;;
   *)
     echo "e2e restart: unknown unit $unit" >&2

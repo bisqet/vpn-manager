@@ -91,7 +91,30 @@ is_active_unit() {
     vpn-backbone-bb-*.service)
       local bb_ns="${unit#vpn-backbone-}"
       bb_ns="${bb_ns%.service}"
-      pgrep -f "/etc/vpn-relay/${bb_ns}-entry/backbone.json" >/dev/null
+      local entry_dir="/etc/vpn-relay/${bb_ns}-entry"
+      pgrep -f "/etc/vpn-relay/${bb_ns}-entry/backbone.json" >/dev/null || return 1
+      chain_socks_port="$(python3 - "$entry_dir" <<'PY'
+import json, os, sys
+entry_dir = sys.argv[1]
+port = None
+for name in ("backbone.json", "backbone-active-routing.json"):
+    path = os.path.join(entry_dir, name)
+    if not os.path.isfile(path):
+        continue
+    with open(path) as f:
+        cfg = json.load(f)
+    for ib in cfg.get("inbounds") or []:
+        if ib.get("tag") == "chain-socks-in":
+            port = ib.get("port")
+if port is not None:
+    print(port)
+PY
+)" || true
+      if [ -n "$chain_socks_port" ]; then
+        ss -ltnH 2>/dev/null | grep -qE ":${chain_socks_port}([[:space:]]|$)"
+      else
+        return 0
+      fi
       ;;
     exit-chain-gw-p*.service)
       local pair_ns="${unit#exit-chain-gw-}"

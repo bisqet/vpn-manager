@@ -338,12 +338,22 @@ if [ "$ROLE" = entry ]; then
     dir=$(dirname "$cfg")
     kill_ "xray run -c ${dir}/backbone.json"
     if [ -f "${dir}/backbone-active-routing.json" ]; then
+      if ! "$XRAY_BIN" run -test -format json -c "$cfg" -c "${dir}/backbone-active-routing.json" >>/tmp/entry-xray-backbone.log 2>&1; then
+        echo "xray run -test failed for entry ${cfg}" >&2
+        tail -40 /tmp/entry-xray-backbone.log 2>/dev/null >&2 || true
+        exit 1
+      fi
       "$XRAY_BIN" run -c "$cfg" -c "${dir}/backbone-active-routing.json" >>/tmp/entry-xray-backbone.log 2>&1 &
     else
+      if ! "$XRAY_BIN" run -test -format json -c "$cfg" >>/tmp/entry-xray-backbone.log 2>&1; then
+        echo "xray run -test failed for entry ${cfg}" >&2
+        tail -40 /tmp/entry-xray-backbone.log 2>/dev/null >&2 || true
+        exit 1
+      fi
       "$XRAY_BIN" run -c "$cfg" >>/tmp/entry-xray-backbone.log 2>&1 &
     fi
     echo "started entry backbone xray pid=$! config=${cfg}"
-    for _ in $(seq 1 40); do
+    for _ in $(seq 1 60); do
       pgrep -f "xray run -c ${dir}/backbone.json" >/dev/null && break
       sleep 0.25
     done
@@ -352,18 +362,40 @@ if [ "$ROLE" = entry ]; then
       tail -40 /tmp/entry-xray-backbone.log 2>/dev/null >&2 || true
       exit 1
     fi
-    chain_socks_port="$(python3 -c 'import json,sys; cfg=json.load(open(sys.argv[1])); print(next((i.get("port") for i in cfg.get("inbounds") or [] if i.get("tag")=="chain-socks-in"), ""))' "$cfg" 2>/dev/null || true)"
+    chain_socks_port="$(python3 - "$dir" <<'PY'
+import json, os, sys
+entry_dir = sys.argv[1]
+port = None
+for name in ("backbone.json", "backbone-active-routing.json"):
+    path = os.path.join(entry_dir, name)
+    if not os.path.isfile(path):
+        continue
+    with open(path) as f:
+        cfg = json.load(f)
+    for ib in cfg.get("inbounds") or []:
+        if ib.get("tag") == "chain-socks-in":
+            port = ib.get("port")
+if port is not None:
+    print(port)
+PY
+)"
     if [ -n "$chain_socks_port" ]; then
       chain_socks_up=0
-      for _ in $(seq 1 40); do
+      for _ in $(seq 1 80); do
         if ss -ltnH 2>/dev/null | grep -qE ":${chain_socks_port}([[:space:]]|$)"; then
           chain_socks_up=1
           break
         fi
-        sleep 0.25
+        if ! pgrep -f "xray run -c ${dir}/backbone.json" >/dev/null; then
+          echo "entry backbone xray exited before chain socks :${chain_socks_port} bound" >&2
+          tail -40 /tmp/entry-xray-backbone.log 2>/dev/null >&2 || true
+          exit 1
+        fi
+        sleep 0.5
       done
       if [ "$chain_socks_up" != "1" ]; then
         echo "entry chain socks did not bind TCP :${chain_socks_port}" >&2
+        ss -ltnpH 2>/dev/null | grep -E ":${chain_socks_port}\\b" >&2 || true
         tail -40 /tmp/entry-xray-backbone.log 2>/dev/null >&2 || true
         exit 1
       fi
