@@ -98,7 +98,10 @@ exit 0
     seq: "#!/bin/bash\nexec /usr/bin/seq \"$@\"\n",
     sleep: "#!/bin/bash\n/usr/bin/sleep 0.001\n",
     grep: `#!/bin/bash
-if [[ " $* " == *" -q"* ]]; then exit 0; fi
+if [[ " $* " == *" -q"* ]]; then
+  cat >/dev/null
+  exit 0
+fi
 exec /usr/bin/grep "$@"
 `,
   };
