@@ -43,6 +43,56 @@ const ENTRY_SSH_PORT = 10022;
 const EXIT_SSH_HOST = "127.0.0.1";
 const EXIT_SSH_PORT = 10023;
 
+function dockerE2eUnitStubSeedScript(pairId: number, entryProfileId: number, exitProfileId: number): string {
+  const pns = `p${pairId}`;
+  const bbNs = `bb-${entryProfileId}-${exitProfileId}`;
+  const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+  return `set -euo pipefail
+mkdir -p /etc/systemd/system /var/lib/vpn-backbone/${bbNs}-entry
+write_unit() {
+  local unit="$1" role="$2"
+  local f="/etc/systemd/system/${unit}"
+  [ -f "$f" ] || cat >"$f" <<UNIT_EOF
+[Unit]
+Description=vpn-manager e2e ${role}
+[Service]
+Type=simple
+ExecStart=/docker/e2e-relay-activate.sh ${role}
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+UNIT_EOF
+}
+write_unit ${q(`vpn-relay-${pns}-entry.service`)} entry
+write_unit ${q(`vpn-relay-${pns}-exit.service`)} exit
+write_unit ${q(`vpn-backbone-watch-${bbNs}.service`)} exit
+`;
+}
+
+async function seedDockerE2eUnitStubs(opts: {
+  pairId: number;
+  entryProfileId: number;
+  exitProfileId: number;
+}) {
+  const script = dockerE2eUnitStubSeedScript(opts.pairId, opts.entryProfileId, opts.exitProfileId);
+  for (const target of [
+    { host: ENTRY_SSH_HOST, port: ENTRY_SSH_PORT },
+    { host: EXIT_SSH_HOST, port: EXIT_SSH_PORT },
+  ]) {
+    const res = await sshExec({
+      host: target.host,
+      port: target.port,
+      user: "root",
+      credential: E2E_DOCKER_SSH_CREDENTIAL,
+      remoteScript: script,
+      timeoutMs: 60_000,
+    });
+    if (res.code !== 0) {
+      throw new Error(`seed docker unit stubs: ${res.stderr || res.stdout}`);
+    }
+  }
+}
+
 async function main() {
   loadServerDotenv();
   process.env.RELAY_E2E_LOCAL_XRAY = "1";
@@ -138,6 +188,8 @@ async function main() {
   });
   if (!subRes.res.ok) throw new Error(`create subscriber: ${subRes.text}`);
   const subId = (subRes.json as { id: number }).id;
+
+  await seedDockerE2eUnitStubs({ pairId, entryProfileId: entryId, exitProfileId: exitId });
 
   console.log("api-harness: applying relay pair (direct SSH, may take several minutes)…");
   await applyRelayPair({

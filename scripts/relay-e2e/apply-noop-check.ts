@@ -93,17 +93,21 @@ async function main() {
     const r = await base({
       ...exitConn,
       remoteScript: `set -euo pipefail
-for p in /opt/vpn-manager/test-hy2/config.yaml /opt/vpn-manager/test-tuic/config.json; do
-  if [ -f "$p" ]; then
-  if pgrep -af hysteria | grep -q "$p" 2>/dev/null; then
-    pgrep -af hysteria | head -n1 | awk '{print $1}'
-  elif pgrep -af 'sing-box run' | head -n1 | awk '{print $1}'; then
-    :
-  fi
-  fi
-done
+pid=${pairId}
+pns="p\${pid}"
+hy2_cfg="/opt/vpn-manager/sidecars/\${pns}/hy2/config.yaml"
+tuic_cfg="/opt/vpn-manager/sidecars/\${pns}/tuic/config.json"
+if [ -f "$hy2_cfg" ]; then
+  pgrep -af hysteria | grep -F "$hy2_cfg" | head -n1 | awk '{print $1}' || true
+elif [ -f /opt/vpn-manager/test-hy2/config.yaml ]; then
+  pgrep -af hysteria | grep -F /opt/vpn-manager/test-hy2/config.yaml | head -n1 | awk '{print $1}' || true
+fi
 if command -v systemctl >/dev/null 2>&1; then
-  for u in test-hy2.service test-tuic.service; do
+  units="test-hy2-\${pns}.service test-tuic-\${pns}.service test-vless-vision-\${pns}.service"
+  if [ ! -f "$hy2_cfg" ]; then
+    units="test-hy2.service test-tuic.service"
+  fi
+  for u in $units; do
     if systemctl cat "$u" >/dev/null 2>&1; then
       systemctl show -p ActiveEnterTimestamp --value "$u" 2>/dev/null | tr -d '\\n'
       printf '\\n'

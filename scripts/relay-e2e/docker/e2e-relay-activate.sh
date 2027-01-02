@@ -289,9 +289,11 @@ if [ "$ROLE" = "exit" ]; then
     if ! grep -q '^tls:' "${hy2_cfg}"; then
       printf '\ntls:\n  cert: %s/tls.crt\n  key: %s/tls.key\n' "${hy2_dir}" "${hy2_dir}" >> "${hy2_cfg}"
     fi
-    hysteria server -c "${hy2_cfg}" >>/tmp/hy2.log 2>&1 &
-    echo "started isolated hy2 ${hy2_cfg} pid=$!"
-    record_unit_active_ts "test-hy2-${pair_ns}.service"
+    if ! pgrep -f "$hy2_cfg" >/dev/null 2>&1; then
+      hysteria server -c "${hy2_cfg}" >>/tmp/hy2.log 2>&1 &
+      echo "started isolated hy2 ${hy2_cfg} pid=$!"
+      record_unit_active_ts "test-hy2-${pair_ns}.service"
+    fi
   done
   shopt -u nullglob
   if [ "${isolated_hy2}" = 0 ]; then
@@ -320,40 +322,18 @@ if [ "$ROLE" = "exit" ]; then
       exit 1
     fi
   else
-    for pair_ns in /opt/vpn-manager/sidecars/p*; do
-      [ -d "${pair_ns}" ] || continue
-      pns=$(basename "${pair_ns}")
-      if [ -x /docker/e2e-restart-sidecar-unit.sh ]; then
-        /docker/e2e-restart-sidecar-unit.sh "test-hy2-${pns}.service" 2>/dev/null || true
-        /docker/e2e-restart-sidecar-unit.sh "test-tuic-${pns}.service" 2>/dev/null || true
-        /docker/e2e-restart-sidecar-unit.sh "test-vless-vision-${pns}.service" 2>/dev/null || true
-        if [ -f "${pair_ns}/hy2-b/config.yaml" ]; then
-          /docker/e2e-restart-sidecar-unit.sh "test-hy2-b-${pns}.service" 2>/dev/null || true
-        fi
+    for tuic_cfg in /opt/vpn-manager/sidecars/*/tuic/config.json; do
+      [ -f "$tuic_cfg" ] || continue
+      pair_ns=$(basename "$(dirname "$(dirname "$tuic_cfg")")")
+      if ! pgrep -f "$tuic_cfg" >/dev/null 2>&1; then
+        start_bg "tuic-${pair_ns}" sh -c "sing-box run -c ${tuic_cfg} >>/tmp/tuic-server.log 2>&1"
+        record_unit_active_ts "test-tuic-${pair_ns}.service"
       fi
     done
-    if [ -f /opt/vpn-manager/test-hy2/config.yaml ]; then
-      if [ -x /docker/e2e-restart-sidecar-unit.sh ]; then
-        /docker/e2e-restart-sidecar-unit.sh test-hy2.service 2>/dev/null || true
-        /docker/e2e-restart-sidecar-unit.sh test-hy2-b.service 2>/dev/null || true
-      elif ! ss -ulnp 2>/dev/null | grep -qE ':443\s'; then
-        hysteria server -c /opt/vpn-manager/test-hy2/config.yaml >>/tmp/hy2.log 2>&1 &
-      fi
-      for _ in $(seq 1 30); do
-        ss -ulnp 2>/dev/null | grep -qE ':443\s' && break
-        sleep 1
-      done
-    fi
-    if [ -f /opt/vpn-manager/test-tuic/config.json ]; then
-      start_bg tuic sh -c 'sing-box run -c /opt/vpn-manager/test-tuic/config.json >>/tmp/tuic-server.log 2>&1'
-    fi
     if [ -n "$VISION_CFG" ] && ! pgrep -af "sing-box run -c ${VISION_CFG}" >/dev/null 2>&1; then
       start_bg vision-sni443 sh -c "sing-box run -c ${VISION_CFG} >>/tmp/vision-sni443.log 2>&1"
       record_unit_active_ts "test-vless-vision-$(basename "$(dirname "$(dirname "$VISION_CFG")")").service"
     fi
-    record_unit_active_ts test-hy2.service
-    record_unit_active_ts test-hy2-b.service
-    record_unit_active_ts test-tuic.service
   fi
   if [ "${isolated_hy2}" = 0 ]; then
     TUIC_CFG="$(sidecar_cfg tuic json /opt/vpn-manager/test-tuic/config.json)"
