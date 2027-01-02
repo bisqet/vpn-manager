@@ -36,6 +36,7 @@ import { decryptXuiSecretsJson } from "../crypto/xuiSecrets";
 import { buildPanelHttpsUrl } from "../net/panelAddress";
 import { effectiveRelaySftpFileMode, fetchRemoteFileMeta } from "./relayRemoteFileMeta";
 import { RELAY_ETC_DIR } from "./defaults";
+import { HY2_PORT, clientEntryPort } from "./relayProfilePorts";
 import {
   buildEntrySubsSyncPostExitShell,
   exitActiveStackDriftPaths,
@@ -1629,6 +1630,8 @@ ${restoreExitSidecarStampsShell}`),
     throw new Error(finalizeRelayApplyErrorMessage(message, applyErrorRedaction()));
   }
     if (subscriberApply && dockerE2e) {
+      const exitHy2ListenPort = configForRender.allocatedPorts?.exit?.hy2?.port ?? 443;
+      const entryHy2RatholePort = clientEntryPort(configForRender, "hy2", HY2_PORT);
       const entryRefresh = await execSshWithMgmtTunnelFallback(opts.sshExec, entryTarget, {
         remoteScript: wrapPhaseScriptWithErrTrap(`set -euo pipefail
 if [ ! -f /docker/e2e-mode ]; then exit 0; fi
@@ -1660,11 +1663,11 @@ ss -tlnp 2>/dev/null | grep -qE ':24680\\s'
 if [ ! -f /docker/e2e-mode ]; then exit 0; fi
 /docker/e2e-relay-activate.sh exit
 for _ in $(seq 1 45); do
-  pgrep -x rathole >/dev/null && ss -ulnp 2>/dev/null | grep -qE ':443\\s' && break
+  pgrep -x rathole >/dev/null && ss -ulnp 2>/dev/null | grep -qE ':${exitHy2ListenPort}([[:space:]]|$)' && break
   sleep 1
 done
 pgrep -x rathole >/dev/null
-ss -ulnp 2>/dev/null | grep -qE ':443\\s'
+ss -ulnp 2>/dev/null | grep -qE ':${exitHy2ListenPort}([[:space:]]|$)'
 `),
         timeoutMs: 120_000,
       });
@@ -1673,10 +1676,10 @@ ss -ulnp 2>/dev/null | grep -qE ':443\\s'
           remoteScript: wrapPhaseScriptWithErrTrap(`set -euo pipefail
 if [ ! -f /docker/e2e-mode ]; then exit 0; fi
 for _ in $(seq 1 45); do
-  ss -ulnp 2>/dev/null | grep -qE ':25443\\s' && exit 0
+  ss -ulnp 2>/dev/null | grep -qE ':${entryHy2RatholePort}([[:space:]]|$)' && exit 0
   sleep 1
 done
-ss -ulnp 2>/dev/null | grep -qE ':25443\\s'
+ss -ulnp 2>/dev/null | grep -qE ':${entryHy2RatholePort}([[:space:]]|$)'
 `),
           timeoutMs: 120_000,
         });
