@@ -913,6 +913,19 @@ async function revertToExitOnly(opts: {
     [`/etc/systemd/system/${opts.renderCtx.entry.systemd.entrySidecarVision}`]: "1",
     [`/etc/systemd/system/${opts.renderCtx.entry.systemd.entrySidecarXray}`]: "1",
   });
+  const desiredEntryBackbone = opts.entryRendered[opts.layout.xrayConfigPath] ?? "";
+  const desiredExitBackbone = opts.exitRendered[opts.layout.xrayExitConfigPath] ?? "";
+  const [entryDigBefore, exitDigBefore] = await Promise.all([
+    fetchRemoteSha256Digests(opts.sshExec, opts.entryTarget, [opts.layout.xrayConfigPath]),
+    fetchRemoteSha256Digests(opts.sshExec, opts.exitTarget, [opts.layout.xrayExitConfigPath]),
+  ]);
+  const entryBackboneChanged =
+    !desiredEntryBackbone ||
+    entryDigBefore[opts.layout.xrayConfigPath] !== desiredFileSha256(desiredEntryBackbone);
+  const exitBackboneChanged =
+    !desiredExitBackbone ||
+    exitDigBefore[opts.layout.xrayExitConfigPath] !== desiredFileSha256(desiredExitBackbone);
+
   await sshOk(
     opts.sshExec,
     opts.entryTarget,
@@ -943,19 +956,6 @@ mkdir -p ${shellQuote(entrySidecarsRoot(opts.renderCtx))}
     `${shellQuote(relayXrayBinFor(opts.config))} run -test -c ${shellQuote(opts.layout.xrayConfigPath)} -c ${shellQuote(opts.layout.xrayActiveRoutingPath)}`,
     "validate reverted entry backbone",
   );
-
-  const desiredEntryBackbone = opts.entryRendered[opts.layout.xrayConfigPath] ?? "";
-  const desiredExitBackbone = opts.exitRendered[opts.layout.xrayExitConfigPath] ?? "";
-  const [entryDigBefore, exitDigBefore] = await Promise.all([
-    fetchRemoteSha256Digests(opts.sshExec, opts.entryTarget, [opts.layout.xrayConfigPath]),
-    fetchRemoteSha256Digests(opts.sshExec, opts.exitTarget, [opts.layout.xrayExitConfigPath]),
-  ]);
-  const entryBackboneChanged =
-    !desiredEntryBackbone ||
-    entryDigBefore[opts.layout.xrayConfigPath] !== desiredFileSha256(desiredEntryBackbone);
-  const exitBackboneChanged =
-    !desiredExitBackbone ||
-    exitDigBefore[opts.layout.xrayExitConfigPath] !== desiredFileSha256(desiredExitBackbone);
 
   const restartedUnits: string[] = [...terminatorUnits];
   if (exitBackboneChanged) {

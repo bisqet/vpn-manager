@@ -340,6 +340,35 @@ describe("applyEntryTermination transactional routing apply", () => {
     expect(backupScriptsAfterSecond).toBe(backupScriptsAfterFirst);
   });
 
+  test("revert to exit_only restarts backbone when rendered backbone differs from remote", async () => {
+    const { db, chainId } = await prepareDb("early_terminate");
+    const remote = makeRemote();
+    await applyEntryTermination({
+      db,
+      masterKey: DEFAULT_TEST_MASTER_KEY,
+      chainId,
+      sshExec: remote.sshExec,
+      sftpUpload: remote.sftpUpload,
+    });
+    const entryBackbonePath = Object.keys(remote.entry).find((p) => p.endsWith("-entry/backbone.json"))!;
+    expect(entryBackbonePath).toBeTruthy();
+
+    db.query("UPDATE routing_profiles SET termination_mode = 'exit_only' WHERE name = 'entry'").run();
+    const reverted = await applyEntryTermination({
+      db,
+      masterKey: DEFAULT_TEST_MASTER_KEY,
+      chainId,
+      sshExec: remote.sshExec,
+      sftpUpload: remote.sftpUpload,
+    });
+    expect(reverted.mode).toBe("exit_only");
+    expect(
+      reverted.restartedUnits.some(
+        (u) => u.includes("vpn-backbone-bb-") || u.includes("vpn-backbone-xray-exit"),
+      ),
+    ).toBe(true);
+  });
+
   test("revert to exit_only stops entry units and restores forwarding", async () => {
     const { db, chainId } = await prepareDb("early_terminate");
     const remote = makeRemote();
