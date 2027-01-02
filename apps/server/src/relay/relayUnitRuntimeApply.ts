@@ -390,6 +390,23 @@ export function runtimeInputPathsForRelayBackboneUnit(
   return [...new Set(paths)];
 }
 
+/** Drop planned sidecar restarts that did not execute (reload script markers are source of truth). */
+export function reconcileUnitRuntimeAfterSidecarReload(
+  decisions: UnitRuntimeStampDecision[],
+  reloadedUnits: readonly string[],
+): UnitRuntimeStampDecision[] {
+  const reloaded = new Set(reloadedUnits);
+  return decisions.map((d) => {
+    if (d.action !== "restart" || !d.reason?.startsWith("sidecar")) {
+      return d;
+    }
+    if (reloaded.has(d.unit)) {
+      return d;
+    }
+    return { ...d, action: "unchanged", reason: "sidecar-reload-not-executed" };
+  });
+}
+
 export function classifyUnitRuntimeStampAction(opts: {
   remote: string | null;
   fingerprint: string;

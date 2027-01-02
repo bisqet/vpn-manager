@@ -81,6 +81,7 @@ import { loadChainRoutingForRelayPair } from "./chainRoutingCompile";
 import { relayPairConfigSchema } from "./types";
 import { writeRelayPairConfigOnly } from "./cdnFallback/routePersist";
 import { buildRelayRenderedDesiredFiles } from "./relayDesiredState";
+import { mockSidecarReloadExecResponse } from "./relayRemoteMock";
 import { refreshRelaySubscriberArtifactsInDb } from "./relaySubscriberSync";
 import { backboneLinkKey, backboneNamespace } from "./isolation";
 import { ensureRelayPairPortsOnApply, renderExitPortProbeScript } from "./relayPairPortsPreApply";
@@ -443,6 +444,8 @@ function buildConversionSshMock(opts: {
     opts.scripts?.push(script);
     const handover = tryHandoverSshMock(script, handoverSim);
     if (handover) return handover;
+    const sidecarReload = mockSidecarReloadExecResponse(script);
+    if (sidecarReload) return sidecarReload;
     if (script.includes("owner.json")) {
       return { code: 0, stdout: "{}", stderr: "" };
     }

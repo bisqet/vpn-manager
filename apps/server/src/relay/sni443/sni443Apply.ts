@@ -2,8 +2,10 @@ import {
   SNI443_HTTPS_MANIFEST,
   SNI443_HTTPS_REALIP_MANIFEST,
   SNI443_HTTPS_SHA256_MANIFEST,
+  SNI443_LEGACY_NGINX_LOG_PATH,
   SNI443_LOGROTATE_CONF,
   SNI443_LOG_PATH,
+  renderSni443LogrotateConf,
   SNI443_NGINX_INCLUDE_MARKER,
   SNI443_STREAM_CONF,
   SNI443_STREAM_DIR,
@@ -808,17 +810,9 @@ if ! nginx -t 2> /tmp/vpn-manager-sni443-nginx-t.err; then
 fi
 if [ "${input.disableFront ? "1" : "0"}" = "0" ]; then
   mkdir -p "$(dirname "$STREAM_LOG")"
+  rm -f ${q(SNI443_LEGACY_NGINX_LOG_PATH)} 2>/dev/null || true
   cat > ${logrotateConf} <<'VPN_MANAGER_SNI443_LOGROTATE_EOF'
-${SNI443_LOG_PATH} {
-  daily
-  rotate 3
-  missingok
-  notifempty
-  compress
-  delaycompress
-  create 640 www-data adm
-}
-VPN_MANAGER_SNI443_LOGROTATE_EOF
+${renderSni443LogrotateConf()}VPN_MANAGER_SNI443_LOGROTATE_EOF
   chmod 644 ${logrotateConf} 2>/dev/null || true
 fi
 ${websiteVarDecl}${baselineBlock}

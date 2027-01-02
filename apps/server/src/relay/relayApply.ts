@@ -55,6 +55,7 @@ import {
   managedExitSidecarSlots,
   planExitSidecarUnitReloadsFromRemote,
   readRemoteUnitRuntimeStamps,
+  reconcileUnitRuntimeAfterSidecarReload,
   renderEnsureUnitFilesOnHostShell,
   renderRestoreUnitRuntimeStampShell,
   unitRuntimeStampPath,
@@ -742,7 +743,7 @@ async function applyRelayPairInner(
   const runtimePathKeys = [...new Set([...Object.keys(entryDesired), ...Object.keys(exitDesired)])];
   let exitSidecarReconcile = false;
   let backboneReconcile = false;
-  const unitRuntimeDecisions: UnitRuntimeStampDecision[] = [];
+  let unitRuntimeDecisions: UnitRuntimeStampDecision[] = [];
   if (renderCtx) {
     if (dockerE2e) {
       const entryUnitsToEnsure = Object.fromEntries(
@@ -1554,7 +1555,7 @@ ${buildEntrySubsSyncPostExitShell(renderCtx)}`,
       const chainRouting = loadChainRoutingForRelayPair(opts.db, opts.relayPairId);
       const subsRows = listRelaySubscribers(opts.db, opts.relayPairId);
       const sidecarSubs = subsRows.map((s) => ({ token: s.token, disabled: s.disabled === 1 }));
-      await applyPairExitSidecarReload({
+      const sidecarReloadResult = await applyPairExitSidecarReload({
         db: opts.db,
         config: configForRender,
         secrets,
@@ -1572,6 +1573,10 @@ ${buildEntrySubsSyncPostExitShell(renderCtx)}`,
         changedPaths: exitChangedSet,
         subscriberApply: Boolean(subscriberApply),
       });
+      unitRuntimeDecisions = reconcileUnitRuntimeAfterSidecarReload(
+        unitRuntimeDecisions,
+        sidecarReloadResult.reloadedUnits,
+      );
     } else {
       const reloadScript = "/usr/local/sbin/vpn-relay-reload-sidecars.sh";
       const buildExitSubs = isolatedSkipsPerPairSubsPipeline(config) ? "" : `
