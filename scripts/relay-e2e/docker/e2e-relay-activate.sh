@@ -19,6 +19,19 @@ kill_() {
   pkill -f "$1" 2>/dev/null || true
 }
 
+tcp_port_held() {
+  ss -tlnH 2>/dev/null | grep -qE ":${1}[[:space:]]"
+}
+
+wait_tcp_port_free() {
+  local port="$1"
+  for _ in $(seq 1 40); do
+    tcp_port_held "$port" || return 0
+    sleep 0.25
+  done
+  return 1
+}
+
 record_unit_active_ts() {
   local unit="$1"
   mkdir -p /var/lib/vpn-e2e/unit-ts
@@ -369,6 +382,18 @@ if [ "$ROLE" = "exit" ]; then
         sleep 0.25
       done
     fi
+    if ! wait_tcp_port_free 51468; then
+      if [ "$tiered_exit" = "1" ]; then
+        pkill -f "xray run -c /usr/local/etc/xray/e2e-config.json" 2>/dev/null || true
+      else
+        pkill -x xray 2>/dev/null || true
+      fi
+      if ! wait_tcp_port_free 51468; then
+        echo "51468 still held before e2e xray start" >&2
+        ss -tlnp 2>/dev/null | grep -E ':51468\s' >&2 || true
+        exit 1
+      fi
+    fi
     start_bg xray xray run -c /usr/local/etc/xray/e2e-config.json
     for _ in $(seq 1 45); do
       pgrep -f "xray run -c /usr/local/etc/xray/e2e-config.json" >/dev/null && ss -tlnp 2>/dev/null | grep -qE ':42801\s' && break
@@ -376,6 +401,7 @@ if [ "$ROLE" = "exit" ]; then
     done
     if ! pgrep -f "xray run -c /usr/local/etc/xray/e2e-config.json" >/dev/null; then
       echo "xray failed to stay running after activate; recent log:" >&2
+      ss -tlnp 2>/dev/null | grep -E ':51468\s' >&2 || true
       journalctl -u xray --no-pager -n 20 2>/dev/null || true
       exit 1
     fi

@@ -22,4 +22,12 @@ describe("docker e2e exit activate", () => {
     );
     expect(tieredBranch).not.toContain("pkill -x xray");
   });
+
+  test("e2e xray start waits until yahoo port 51468 is free", () => {
+    const start = activateScript.indexOf("start_bg xray xray run -c /usr/local/etc/xray/e2e-config.json");
+    expect(start).toBeGreaterThan(0);
+    const beforeStart = activateScript.slice(0, start);
+    expect(beforeStart).toContain(":51468");
+    expect(activateScript).toContain("51468 still held before e2e xray start");
+  });
 });
