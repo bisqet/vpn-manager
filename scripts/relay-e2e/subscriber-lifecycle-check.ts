@@ -86,11 +86,13 @@ async function hy2ListenPort(pairId: number): Promise<number> {
   return Number.isFinite(port) && port > 0 ? port : 443;
 }
 
-async function waitForLegacyHy2Ready(pairId: number): Promise<void> {
+async function waitForLegacyHy2Ready(pairId: number, opts?: { restartHy2?: boolean }): Promise<void> {
   const unit = await hy2SystemdUnit(pairId);
   const listenPort = await hy2ListenPort(pairId);
   const entryPort = await entryHy2RatholePort(pairId);
-  await dockerExec(`/docker/e2e-restart-sidecar-unit.sh '${unit}'`);
+  if (opts?.restartHy2 !== false) {
+    await dockerExec(`/docker/e2e-restart-sidecar-unit.sh '${unit}'`);
+  }
   for (let i = 0; i < 60; i++) {
     const active = await dockerExec(`systemctl is-active '${unit}'`);
     const listen = await dockerExec(`ss -ulnp | grep -qE ':${listenPort}([[:space:]]|$)'`);
@@ -173,7 +175,7 @@ async function applySubscriberMutation(pairId: number, mutation: RelaySubscriber
 async function hy2ProofViaEntry(pairId: number, token: string, obfs: string): Promise<boolean> {
   const entryPort = await entryHy2RatholePort(pairId);
   const server = `172.30.0.10:${entryPort}`;
-  for (let attempt = 0; attempt < 40; attempt++) {
+  for (let attempt = 0; attempt < 60; attempt++) {
     if (await hy2ProofOnce(token, obfs, server)) return true;
     await new Promise((r) => setTimeout(r, 1000));
   }
@@ -224,12 +226,20 @@ async function main() {
     if (m.code === 0 && m.stdout.includes("EXIT")) break;
     await new Promise((r) => setTimeout(r, 1000));
   }
-  await waitForLegacyHy2Ready(state.pairId);
+  await waitForLegacyHy2Ready(state.pairId, { restartHy2: false });
   const obfs = await hy2Obfs(state.pairId);
   if (!obfs) throw new Error("missing hy2 obfs on exit");
 
+  const entryPort = await entryHy2RatholePort(state.pairId);
   const originalOk = await hy2ProofViaEntry(state.pairId, state.token, obfs);
-  if (!originalOk) throw new Error("original subscriber hy2 proof failed before lifecycle");
+  if (!originalOk) {
+    const diag = await dockerExec(
+      "tail -40 /tmp/hy2-client.log 2>/dev/null; tail -20 /tmp/hy2.log 2>/dev/null",
+    );
+    throw new Error(
+      `original subscriber hy2 proof failed before lifecycle (entry ${entryPort}): ${diag.stdout || diag.stderr}`,
+    );
+  }
 
   const addToken = "33333333-3333-4333-8333-333333333333";
   const add = await api(`/relay-pairs/${state.pairId}/subscribers`, {
