@@ -301,16 +301,19 @@ client = {
 }
 json.dump(client, open(${JSON.stringify(input.remoteCfg)}, "w"))
 `;
+  const remoteBuildPy = `/tmp/sni443-handshake-build-${input.socksPort}.py`;
+  const writeBuildPy = spawnSync(
+    D,
+    ["exec", "-i", EXIT, "bash", "-lc", `cat > '${remoteBuildPy}'`],
+    { input: buildPy.trim(), encoding: "utf8" },
+  );
+  if (writeBuildPy.status !== 0) {
+    throw new Error(writeBuildPy.stderr || "failed to stage xray client build script on exit");
+  }
   const shell = `
 set -euo pipefail
-python3 -c ${JSON.stringify(buildPy)}
-if ! python3 -c "
-import json
-c=json.load(open('${input.remoteCfg}'))
-o=next(x for x in c['outbounds'] if x.get('tag')=='${input.outboundTag}')
-rs=(o.get('streamSettings') or {}).get('realitySettings') or {}
-exit(0 if rs.get('publicKey') else 1)
-" 2>/dev/null; then
+python3 '${remoteBuildPy}'
+if ! python3 -c 'import json,sys;c=json.load(open(sys.argv[1]));o=next(x for x in c["outbounds"] if x.get("tag")==sys.argv[2]);rs=(o.get("streamSettings") or {}).get("realitySettings") or {};sys.exit(0 if rs.get("publicKey") else 1)' '${input.remoteCfg}' '${input.outboundTag}' 2>/dev/null; then
   cp '${input.remoteCfg}' '${input.remoteCfg}.raw'
   python3 /docker/xray-patch-reality-outbound.py '${input.remoteCfg}.raw' /usr/local/etc/xray/e2e-config.json '${input.outboundTag}'
   mv '${input.remoteCfg}.raw' '${input.remoteCfg}'
