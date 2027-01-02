@@ -32,6 +32,18 @@ describe("docker e2e exit activate", () => {
   });
 });
 
+describe("docker e2e fail-closed backbone drop", () => {
+  test("drop script blocks backbone ports and leaves the exit IP reachable", () => {
+    const script = readFileSync(
+      join(import.meta.dir, "../../../../scripts/relay-e2e/docker/early-terminate-drop-backbone.sh"),
+      "utf8",
+    );
+    expect(script).toContain("--dport");
+    expect(script).not.toContain('-d "$EXIT_IP" -j DROP');
+    expect(script).not.toContain('-s "$EXIT_IP" -j DROP');
+  });
+});
+
 describe("docker e2e entry activate", () => {
   test("entry activate starts entry TUIC sidecars", () => {
     const entryRole = activateScript.slice(

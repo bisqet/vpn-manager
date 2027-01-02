@@ -272,10 +272,32 @@ if (proved.length === 0) {
 }
 console.log(`early-terminate-check: use_chain proved for tiers: ${proved.join(", ")}`);
 
+function publicBackbonePorts(container: string): string {
+  return sh(
+    `${docker} exec ${container} python3 -c 'import glob,json
+ports=set()
+for path in glob.glob("/etc/vpn-relay/bb-*-*/backbone.json"):
+    cfg=json.load(open(path))
+    for inbound in cfg.get("inbounds") or []:
+        listen=str(inbound.get("listen") or "")
+        port=inbound.get("port")
+        if port and listen in ("0.0.0.0", "::", ""):
+            ports.add(str(port))
+print(",".join(sorted(ports, key=int)))'`,
+  );
+}
+
 console.log("early-terminate-check: drop backbone tiers; entry hysteria must stay up");
 const hy2StillUp = () =>
   sh(`${docker} exec ${entry} bash -c 'pgrep -af "hysteria server" 2>/dev/null | grep -F entry/hy2 || true'`);
-sh(`${docker} exec ${entry} bash /docker/early-terminate-drop-backbone.sh drop 172.30.0.20`);
+const exitBackbonePorts = publicBackbonePorts(exitC);
+const entryBackbonePorts = publicBackbonePorts(entry);
+if (!exitBackbonePorts && !entryBackbonePorts) {
+  throw new Error("early_terminate: no public backbone ports found to drop");
+}
+sh(
+  `${docker} exec ${entry} bash /docker/early-terminate-drop-backbone.sh drop 172.30.0.20 '${exitBackbonePorts}' '${entryBackbonePorts}'`,
+);
 try {
   assertIncludes(hy2StillUp(), "entry/hy2", "entry hy2 remains running during fail-closed");
   sh(
@@ -320,7 +342,9 @@ try {
   console.log("early-terminate-check: DNS sink (non-matching domain path): empty (0 queries)");
   console.log("early-terminate-check: fail-closed and direct-rule ok");
 } finally {
-  sh(`${docker} exec ${entry} bash /docker/early-terminate-drop-backbone.sh restore 172.30.0.20`);
+  sh(
+    `${docker} exec ${entry} bash /docker/early-terminate-drop-backbone.sh restore 172.30.0.20 '${exitBackbonePorts}' '${entryBackbonePorts}'`,
+  );
 }
 
 console.log("early-terminate-check: recovery with failover order");

@@ -34,5 +34,7 @@ sleep 8
 MARKER_URL="${HY2_MARKER_URL:-http://172.30.0.20:18881/}"
 if curl -fsS --max-time 12 -x "socks5h://127.0.0.1:${SOCKS_PORT}" "${MARKER_URL}" >/dev/null 2>&1; then
   echo 'disabled token still works'
+  pkill -f 'hysteria client' 2>/dev/null || true
   exit 1
 fi
+pkill -f 'hysteria client' 2>/dev/null || true
