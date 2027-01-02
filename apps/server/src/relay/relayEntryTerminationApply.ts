@@ -871,8 +871,11 @@ ${renderPinnedSingBoxInstallBlock()}
   await opts.sftpUpload(connFromTarget(opts.exitTarget), uploadFilesFromRendered(exitUpload), opts.sshExec);
 
   const xrayBin = relayXrayBinFor(opts.config);
-  const xrayTest = (cfg: string, extra = "") =>
-    `${shellQuote(xrayBin)} run -test -c ${shellQuote(cfg)}${extra}`;
+  const xrayTest = (cfg: string, extra = "") => {
+    // Staged sidecar configs use a .vpnmgr-validate suffix; xray infers format from extension.
+    const formatArg = cfg.endsWith(".json") ? "" : " -format json";
+    return `${shellQuote(xrayBin)} run -test${formatArg} -c ${shellQuote(cfg)}${extra}`;
+  };
   await sshOk(
     opts.sshExec,
     opts.entryTarget,

@@ -193,6 +193,11 @@ describe("applyEntryTermination rollback backup paths", () => {
     expect(block).toContain("entrySidecarVision");
     expect(block).toContain("entrySidecarXray");
   });
+
+  test("staged sidecar xray validate uses explicit json format", () => {
+    const src = readFileSync(join(import.meta.dir, "relayEntryTerminationApply.ts"), "utf8");
+    expect(src).toContain('const formatArg = cfg.endsWith(".json") ? "" : " -format json"');
+  });
 });
 
 describe("applyEntryTermination transactional routing apply", () => {
