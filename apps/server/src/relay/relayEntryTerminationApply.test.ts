@@ -299,6 +299,8 @@ describe("applyEntryTermination transactional routing apply", () => {
     expect(remote.entry["/opt/vpn-manager/sidecars/p2/entry/tls/tls.key"]).toBe("EXITKEY");
     expect(remote.exit["/opt/vpn-manager/sidecars/p2/chain-gw/config.json"]).toBeDefined();
     expect(remote.uploads.some((u) => u.path.includes("/entry/hy2/config.vpnmgr-validate.yaml"))).toBe(true);
+    expect(remote.scripts.some((s) => s.includes("wait_terminated_port"))).toBe(true);
+    expect(remote.scripts.some((s) => s.includes("still held after entry backbone restart"))).toBe(true);
   });
 
   test("enable early_terminate omits a disabled subscriber from entry hy2", async () => {

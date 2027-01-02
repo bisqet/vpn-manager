@@ -58,6 +58,7 @@ import { resolvePersistedHealthyActiveTier } from "./xrayTieredBackbone/backbone
 import { buildDefaultBackboneLadder } from "./xrayTieredBackbone/ladder";
 import { backboneTlsLadderOpts } from "./xrayTieredBackbone/isolatedBackboneTls";
 import { buildEntryTerminationHealthProbeShell } from "./entryTerminationHealthProbe";
+import { buildTerminatedPublicPortsWaitShell } from "./entryTerminationPortHandoff";
 
 const defaultSftpUpload = buildSftpUploadFn();
 
@@ -965,13 +966,30 @@ ${xrayTest(exitChainGatewayConfigPath(opts.renderCtx))}`,
   restartedUnits.push(...exitStart, ...exitRestart);
 
   const entryRestart = entryBackboneChanged ? [opts.layout.backboneUnit] : [];
-  await sshOk(
-    opts.sshExec,
-    opts.entryTarget,
-    dockerAwareRestartScript("entry", entryRestart, terminatorUnits),
-    "restart entry backbone and terminators",
-  );
-  restartedUnits.push(...entryRestart, ...terminatorUnits);
+  if (entryRestart.length > 0) {
+    await sshOk(
+      opts.sshExec,
+      opts.entryTarget,
+      dockerAwareRestartScript("entry", entryRestart, []),
+      "restart entry backbone",
+    );
+    restartedUnits.push(...entryRestart);
+    await sshOk(
+      opts.sshExec,
+      opts.entryTarget,
+      buildTerminatedPublicPortsWaitShell(opts.terminationPlan, opts.config),
+      "wait terminated public ports released",
+    );
+  }
+  if (terminatorUnits.length > 0) {
+    await sshOk(
+      opts.sshExec,
+      opts.entryTarget,
+      dockerAwareRestartScript("entry", [], terminatorUnits),
+      "restart entry terminators",
+    );
+    restartedUnits.push(...terminatorUnits);
+  }
 
   await sshOk(
     opts.sshExec,

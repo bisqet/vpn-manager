@@ -477,12 +477,6 @@ case "$unit" in
   entry-vless-vision-p*.service)
     pair_ns="${unit#entry-vless-vision-}"
     pair_ns="${pair_ns%.service}"
-    for dir in /etc/vpn-relay/bb-*-entry; do
-      [ -d "$dir" ] || continue
-      bb_ns="$(basename "$dir")"
-      bb_ns="${bb_ns%-entry}"
-      restart_entry_backbone_xray_unit "vpn-backbone-${bb_ns}.service"
-    done
     cfg="/opt/vpn-manager/sidecars/${pair_ns}/entry/vless-vision/config.json"
     if [ -f "$cfg" ]; then restart_entry_vless_vision_cfg "$cfg"; fi
     ;;
