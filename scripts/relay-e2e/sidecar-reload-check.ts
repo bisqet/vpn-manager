@@ -13,7 +13,12 @@ import { buildRelayRenderContext } from "../../apps/server/src/relay/relayRender
 import { buildRelayRollbackScript } from "../../apps/server/src/relay/relayRollback";
 import { decryptRelaySecrets, encryptRelaySecrets } from "../../apps/server/src/relay/relaySecretsCrypto";
 import { exitSidecarConfigPath } from "../../apps/server/src/relay/relaySidecarAuth";
-import { exitSidecarSystemdUnit, managedExitSidecarSlots } from "../../apps/server/src/relay/relayUnitRuntimeApply";
+import {
+  backboneUnitsForRuntimeReconciliation,
+  exitSidecarSystemdUnit,
+  managedExitSidecarSlots,
+} from "../../apps/server/src/relay/relayUnitRuntimeApply";
+import { usesXrayTieredBackbone } from "../../apps/server/src/relay/xrayTieredBackbone/transport";
 import type { RelayPairConfig } from "../../apps/server/src/relay/types";
 import { allocatePortsForPair } from "../../apps/server/src/relay/portAllocator";
 import { relayPairConfigSchema } from "../../apps/server/src/relay/types";
@@ -236,6 +241,26 @@ function managedUnits(
   return { entry: [] as string[], exit: sidecars };
 }
 
+/** Sidecar exit units plus exit backbone units (isolated drift may restart vpn-relay-pN-exit). */
+function exitUnitsForSidecarDriftAssertion(
+  renderCtx: ReturnType<typeof buildRelayRenderContext> | undefined,
+  config: RelayPairConfig,
+  sidecarExitUnits: string[],
+): string[] {
+  const units = [...sidecarExitUnits];
+  if (!renderCtx) return units;
+  const backbone = backboneUnitsForRuntimeReconciliation(
+    "exit",
+    renderCtx,
+    config,
+    usesXrayTieredBackbone(config),
+  );
+  for (const unit of backbone) {
+    if (!units.includes(unit)) units.push(unit);
+  }
+  return units;
+}
+
 async function loadConn(db: ReturnType<typeof openE2eDatabase>, env: ReturnType<typeof loadEnv>, profileId: number): Promise<SshConn> {
   const p = db
     .query<
@@ -408,12 +433,13 @@ printf '\\n# e2e-hy2-drift\\n' >> ${shellQuote(hy2Path)}
   if (exitUnits.includes(visionUnit)) {
     console.log(`sidecar-reload-check: ${opts.label} exercising vision sidecar reload (${visionUnit})`);
     const visionPath = exitSidecarConfigPath(renderCtx, "vision", "json");
+    const exitDriftUnits = exitUnitsForSidecarDriftAssertion(renderCtx, opts.config, exitUnits);
     const visionBefore = await readUnitSnapshots(
       opts.base,
       opts.entryConn,
       opts.exitConn,
       entryUnits,
-      exitUnits,
+      exitDriftUnits,
     );
     await sshExec(
       opts.base,
@@ -433,7 +459,7 @@ printf '\\n# e2e-vision-drift\\n' >> ${shellQuote(visionPath)}
       opts.entryConn,
       opts.exitConn,
       entryUnits,
-      exitUnits,
+      exitDriftUnits,
     );
     await assertReportedRestartsMatchHost({
       base: opts.base,
@@ -454,7 +480,7 @@ printf '\\n# e2e-vision-drift\\n' >> ${shellQuote(visionPath)}
       process.exit(1);
     }
     console.log(
-      `sidecar-reload-check: ${opts.label} vision drift checked all exit units (${exitUnits.join(", ")})`,
+      `sidecar-reload-check: ${opts.label} vision drift checked all exit units (${exitDriftUnits.join(", ")})`,
     );
     console.log(
       `sidecar-reload-check: ${opts.label} vision sidecar restart verified (${visionUnit}, unitRuntime + ActiveEnterTimestamp)`,
