@@ -46,6 +46,10 @@ def main() -> None:
     if not vision:
         raise SystemExit("subscription missing vision outbound")
     rs = (vision.get("streamSettings") or {}).get("realitySettings") or {}
+    if not rs.get("publicKey"):
+        raise SystemExit(
+            "subscription vision outbound missing realitySettings (publicKey/sni/shortId); entry sub out of sync with exit artifacts",
+        )
     sub_sni = (rs.get("serverName") or "").strip()
     sub_sid = (rs.get("shortId") or "").strip()
     sub_pk = (rs.get("publicKey") or "").strip()
@@ -70,8 +74,13 @@ def main() -> None:
     sb_users = inb.get("users") or []
     srv_user = next(
         (u for u in sb_users if (u.get("uuid") or "").strip().lower() == sub_uuid),
-        sb_users[0] if sb_users else {},
+        None,
     )
+    if not srv_user:
+        known = ", ".join((u.get("uuid") or "")[:8] for u in sb_users[:5])
+        raise SystemExit(
+            f"sidecar vless-vision-in has no user for subscription uuid {sub_uuid} (users={known})",
+        )
     srv_flow = (srv_user.get("flow") or "").strip()
     srv_uuid = (srv_user.get("uuid") or "").strip().lower()
     if not priv:

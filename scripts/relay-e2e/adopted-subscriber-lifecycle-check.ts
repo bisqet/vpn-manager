@@ -19,7 +19,7 @@ import type { RelayPairConfig, RelayPairSecrets } from "../../apps/server/src/re
 import { createApp } from "../../apps/server/src/index";
 import { loadEnv } from "../../apps/server/src/env";
 import { relayImportLive } from "../../apps/server/src/routes/relayImport";
-import { buildExitSubsSftpFiles } from "../../apps/server/src/relay/relayExitSubsDeploy";
+import { buildExitDeploySftpFiles } from "../../apps/server/src/relay/relayExitSubsDeploy";
 import { listRelaySubscribers } from "../../apps/server/src/relay/relaySubscriberDb";
 import { hy2UserNameForRow } from "../../apps/server/src/relay/relaySubscriberDesired";
 import { refreshRelaySubscriberArtifactsInDb } from "../../apps/server/src/relay/relaySubscriberSync";
@@ -595,7 +595,7 @@ async function deployExitSubsTreeFromDb(
       secrets,
     });
   }
-  const files = await buildExitSubsSftpFiles({
+  const { files } = await buildExitDeploySftpFiles({
     db,
     relayPairId,
     config,
