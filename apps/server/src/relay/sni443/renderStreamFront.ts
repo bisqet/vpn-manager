@@ -1,5 +1,8 @@
+import type { Database } from "bun:sqlite";
 import type { RelayRenderContext } from "../relayRenderContext";
 import type { RelayPairConfig } from "../types";
+import { isReservedSni443MapKey, resolveSni443PurposeSnis } from "./sni443PurposeSnis";
+import { entryStreamPortForSni443Route } from "./sni443ListenPorts";
 import {
   SNI443_DEFAULT_HTTPS_BACKEND_PORT,
   SNI443_HTTPS_PROXY_HOP_PORT,
@@ -40,7 +43,7 @@ export function websiteSnisExcludingRoutes(
   const out: string[] = [];
   for (const raw of websiteSnis) {
     const sni = raw.trim().toLowerCase();
-    if (!sni || routeSnis.has(sni) || seen.has(sni)) continue;
+    if (!sni || routeSnis.has(sni) || seen.has(sni) || isReservedSni443MapKey(sni)) continue;
     seen.add(sni);
     out.push(sni);
   }
@@ -51,6 +54,9 @@ export function validateStreamFrontMapKeys(input: RenderStreamFrontInput): void 
   const owners = new Map<string, string>();
   for (const sni of input.websiteSnis) {
     const key = sni.trim().toLowerCase();
+    if (isReservedSni443MapKey(key)) {
+      throw new Error(`sni443 stream map reserved key: ${key}`);
+    }
     if (owners.has(key)) {
       throw new Error(`sni443 stream map duplicate key: ${key}`);
     }
@@ -58,6 +64,9 @@ export function validateStreamFrontMapKeys(input: RenderStreamFrontInput): void 
   }
   for (const r of input.routes) {
     const key = r.sni.trim().toLowerCase();
+    if (isReservedSni443MapKey(key)) {
+      throw new Error(`sni443 stream map reserved key: ${key}`);
+    }
     if (owners.has(key)) {
       throw new Error(`sni443 stream map duplicate key: ${key} (route vs ${owners.get(key)})`);
     }
@@ -73,21 +82,34 @@ export function buildStreamFrontRoutesFromHost(
     includeInFront: boolean;
     ctx?: RelayRenderContext;
   }[],
+  db?: Database,
 ): StreamFrontRoute[] {
   const routes: StreamFrontRoute[] = [];
   for (const row of dbPairs) {
     if (!row.includeInFront || !row.config.sni443?.enabled) continue;
     const entry = row.ctx?.allocatedPorts.entry ?? row.config.allocatedPorts?.entry;
     if (!entry) continue;
+    const purposeSnis = resolveSni443PurposeSnis(row.config, {
+      ctx: row.ctx,
+      db,
+      pairId: row.pairId,
+    });
     for (const purpose of ["vision", "yahoo", "xreality", "selfsteal"] as const) {
-      const sni = row.allocations[purpose];
+      const sni = purposeSnis[purpose];
       const portRef = entry[purpose];
       if (!sni || !portRef) continue;
       routes.push({
         pairId: row.pairId,
         purpose,
         sni,
-        entryPort: portRef.port,
+        entryPort: entryStreamPortForSni443Route(
+          db,
+          row.pairId,
+          purpose,
+          portRef.port,
+          row.config,
+          sni,
+        ),
         upstreamName: upstreamName(row.pairId, purpose),
       });
     }

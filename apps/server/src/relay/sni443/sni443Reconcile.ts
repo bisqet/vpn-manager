@@ -36,6 +36,12 @@ import {
   assertSni443EnableAllowed,
 } from "./sniAllocator";
 import { collectWebsiteServerNamesFromNginxT, mergeReservedWebsiteNames } from "./websiteNames";
+import { isReservedSni443MapKey } from "./sni443PurposeSnis";
+import {
+  clearSni443SingboxListenPorts,
+  ensureSni443SingboxListenPorts,
+  stripSni443ListenPortsFromAllocated,
+} from "./sni443ListenPorts";
 
 export type Sni443ReconcileResult =
   | { ok: true }
@@ -54,6 +60,8 @@ export async function ensureSni443ForPairApply(
 ): Promise<{ config: RelayPairConfig; warnings: string[] }> {
   let config = args.config;
   if (!config.sni443?.enabled) {
+    clearSni443SingboxListenPorts(db, args.pairId);
+    config = stripSni443ListenPortsFromAllocated(config);
     return { config, warnings: [] };
   }
   assertSni443EnableAllowed(config);
@@ -127,6 +135,13 @@ export async function ensureSni443ForPairApply(
   config = syncConfigAllocatedFromDb(db, args.pairId, {
     ...config,
     sni443: { ...config.sni443, enabled: true, allocated },
+  });
+  config = ensureSni443SingboxListenPorts(db, {
+    pairId: args.pairId,
+    entryProfileId: args.entryProfileId,
+    exitProfileId: args.exitProfileId,
+    config,
+    allocatedSnis: allocated,
   });
   relayPairConfigSchema.parse(config);
   return { config, warnings };
@@ -222,7 +237,7 @@ export async function reconcileEntryHostSni443Front(opts: {
       });
     }
 
-    const routes = buildStreamFrontRoutesFromHost(routeInputs);
+    const routes = buildStreamFrontRoutesFromHost(routeInputs, opts.db);
 
     const endpoint = await resolveProfileSshEndpoint(opts.db, opts.entryProfileId, {
       host: profile.host,
@@ -247,7 +262,9 @@ export async function reconcileEntryHostSni443Front(opts: {
         timeoutMs: 60_000,
       });
       nginxT = probe.stdout;
-      for (const n of collectWebsiteServerNamesFromNginxT(nginxT)) websiteSnis.add(n);
+      for (const n of collectWebsiteServerNamesFromNginxT(nginxT)) {
+        if (!isReservedSni443MapKey(n)) websiteSnis.add(n);
+      }
     } catch {
       // best-effort reserved list
     }

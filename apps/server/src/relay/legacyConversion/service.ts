@@ -406,6 +406,7 @@ export async function buildConversionDryRun(opts: {
         token: sub.token,
         entryRouting,
       }),
+      { db: opts.db, pairId: opts.row.id },
     );
     const lines = built.linksB64Lines
       .split("\n")

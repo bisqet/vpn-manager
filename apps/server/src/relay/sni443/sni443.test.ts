@@ -289,6 +289,7 @@ describe("renderStreamFront", () => {
       ],
     });
     expect(conf).toContain("default                         https_proxy_hop");
+    expect(conf).not.toMatch(/hostnames\s+https_proxy_hop/);
     expect(conf).toContain("upstream https_local");
     expect(conf).toContain("upstream https_proxy_hop");
     expect(conf).toContain("listen 127.0.0.1:19043");
@@ -465,7 +466,7 @@ describe("sni443Apply host script", () => {
     expect(script).not.toMatch(/openssl s_client[^\n]*\| grep -q/);
   });
 
-  test("successful apply keeps newest backup tarball only", () => {
+  test("successful apply removes backup tarball and prunes older archives", () => {
     const script = renderSni443HostApplyScript({
       streamConf: "stream {}",
       httpsBackendPort: 10_443,
@@ -474,8 +475,9 @@ describe("sni443Apply host script", () => {
       routesForVerify: [],
       stamp: "unit",
     });
-    expect(script).toMatch(/sni443-nginx-lifecycle:[\s\S]*_sni443_prune_old_backups/);
-    expect(script).not.toMatch(/sni443-nginx-lifecycle:[\s\S]*rm -f "\$BACKUP_TAR"/);
+    expect(script).toMatch(
+      /sni443-nginx-lifecycle:[\s\S]*rm -f "\$BACKUP_TAR"[\s\S]*_sni443_prune_old_backups/,
+    );
   });
 
   test("rollback ensures nginx is running after failed restart", () => {
@@ -706,7 +708,7 @@ describe("subscriptions byte-identical when sni443 off", () => {
     );
     const linkBody = Buffer.from(enriched.linksB64Lines, "base64").toString("utf8");
     expect(linkBody).not.toContain(":443?");
-    expect(cloneVlessLinkToPort443("vless://u@h:9443?q=1#Name")).toContain(":443?");
+    expect(cloneVlessLinkToPort443("vless://u@h:9443?sni=alloc.test&q=1#Name", "alloc.test")).toContain(":443?");
   });
 });
 

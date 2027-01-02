@@ -14,11 +14,17 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - name: Install dependencies
         run: bun install
-      - name: Install Xray for backbone config validation tests
-        run: bun run download-xray
+      - name: Install pinned Xray and sing-box for REALITY config validation
+        run: |
+          bun run download-xray
+          bun run download-sing-box
       - name: Install nginx for nginx apply integration tests
         run: sudo apt-get update -y && sudo apt-get install -y nginx openssl
       - name: Server unit tests
+        env:
+          XRAY_BIN: tools/xray/xray
+          SINGBOX_BIN: tools/sing-box/sing-box
+          CI: "true"
         run: bun test apps/server
       - name: Legacy relay operator tools tests
         run: bun test scripts/legacy-relay
@@ -49,9 +55,15 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - name: Install dependencies
         run: bun install
-      - name: Install Xray for backbone config validation tests
-        run: bun run download-xray
+      - name: Install pinned Xray and sing-box for REALITY config validation
+        run: |
+          bun run download-xray
+          bun run download-sing-box
       - name: Relay strict docker e2e
+        env:
+          XRAY_BIN: tools/xray/xray
+          SINGBOX_BIN: tools/sing-box/sing-box
+          CI: "true"
         run: bash scripts/relay-e2e/run.sh
       - name: Dump relay e2e docker logs on failure
         if: failure()

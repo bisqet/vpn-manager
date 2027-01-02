@@ -178,7 +178,9 @@ export async function buildExitDeploySftpFiles(input: {
     exitRouting: chainRouting.exit,
   });
   const subsTree = await buildExitSubsSftpFiles({ ...input, secrets, onHostFiles: input.onHostFiles, renderCtx });
-  if (!isIsolatedRelayPair(input.config)) {
+  const deploySubsTree =
+    !isIsolatedRelayPair(input.config) || Boolean(input.config.relayE2eDockerMode);
+  if (deploySubsTree) {
     Object.assign(files, subsTree);
   }
   const onHost = input.onHostFiles ?? {};
@@ -337,6 +339,7 @@ export async function buildExitSubsSftpFiles(input: {
           amneziawgConfig: awg ?? undefined,
           entryRouting: chainRouting.entry,
         }),
+        { db: input.db, pairId: input.relayPairId },
       );
       if (!links || legacyLinks) {
         links = decodeLinksB64(built.linksB64Lines);
@@ -401,6 +404,10 @@ export async function buildExitSubsSftpFiles(input: {
     if (awg) files[`${base}/amneziawg.conf`] = awg + (awg.endsWith("\n") ? "" : "\n");
   }
 
-  files["/root/vpn-subs/subs-users.json"] = renderExitSubsUsersJson(input.config, users);
+  const subsUsersJson = renderExitSubsUsersJson(input.config, users);
+  files["/root/vpn-subs/subs-users.json"] = subsUsersJson;
+  if (input.renderCtx) {
+    files[`/root/vpn-subs/${input.renderCtx.pairNs}/subs-users.json`] = subsUsersJson;
+  }
   return files;
 }

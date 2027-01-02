@@ -11,7 +11,10 @@ import { loadEnv } from "../../apps/server/src/env";
 import { createApp } from "../../apps/server/src/index";
 import { hashPassword } from "../../apps/server/src/auth/password";
 import { encryptVpnPassword } from "../../apps/server/src/crypto/vpnSecret";
+import { buildRelayRenderContext, subsSyncScriptPath } from "../../apps/server/src/relay/relayRenderContext";
+import { allocatePortsForPair } from "../../apps/server/src/relay/portAllocator";
 import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
+import { relayPairConfigSchema } from "../../apps/server/src/relay/types";
 import { decryptRelaySecrets } from "../../apps/server/src/relay/relaySecretsCrypto";
 import { refreshRelaySubscriberArtifactsInDb } from "../../apps/server/src/relay/relaySubscriberSync";
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
@@ -39,6 +42,56 @@ const ENTRY_SSH_HOST = "127.0.0.1";
 const ENTRY_SSH_PORT = 10022;
 const EXIT_SSH_HOST = "127.0.0.1";
 const EXIT_SSH_PORT = 10023;
+
+function dockerE2eUnitStubSeedScript(pairId: number, entryProfileId: number, exitProfileId: number): string {
+  const pns = `p${pairId}`;
+  const bbNs = `bb-${entryProfileId}-${exitProfileId}`;
+  const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+  return `set -euo pipefail
+mkdir -p /etc/systemd/system /var/lib/vpn-backbone/${bbNs}-entry
+write_unit() {
+  local unit="\$1" role="\$2"
+  local f="/etc/systemd/system/\${unit}"
+  [ -f "\$f" ] || cat >"\$f" <<UNIT_EOF
+[Unit]
+Description=vpn-manager e2e \${role}
+[Service]
+Type=simple
+ExecStart=/docker/e2e-relay-activate.sh \${role}
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+UNIT_EOF
+}
+write_unit ${q(`vpn-relay-${pns}-entry.service`)} entry
+write_unit ${q(`vpn-relay-${pns}-exit.service`)} exit
+write_unit ${q(`vpn-backbone-watch-${bbNs}.service`)} exit
+`;
+}
+
+async function seedDockerE2eUnitStubs(opts: {
+  pairId: number;
+  entryProfileId: number;
+  exitProfileId: number;
+}) {
+  const script = dockerE2eUnitStubSeedScript(opts.pairId, opts.entryProfileId, opts.exitProfileId);
+  for (const target of [
+    { host: ENTRY_SSH_HOST, port: ENTRY_SSH_PORT },
+    { host: EXIT_SSH_HOST, port: EXIT_SSH_PORT },
+  ]) {
+    const res = await sshExec({
+      host: target.host,
+      port: target.port,
+      user: "root",
+      credential: E2E_DOCKER_SSH_CREDENTIAL,
+      remoteScript: script,
+      timeoutMs: 60_000,
+    });
+    if (res.code !== 0) {
+      throw new Error(`seed docker unit stubs: ${res.stderr || res.stdout}`);
+    }
+  }
+}
 
 async function main() {
   loadServerDotenv();
@@ -111,6 +164,22 @@ async function main() {
   if (!pairRes.res.ok) throw new Error(`create pair: ${pairRes.text}`);
   const pairId = (pairRes.json as { relayPair: { id: number } }).relayPair.id;
 
+  if (process.env.RELAY_E2E_SNI443 === "1") {
+    const allocatedPorts = allocatePortsForPair(db, {
+      pairId,
+      entryProfileId: entryId,
+      exitProfileId: exitId,
+      shareBackbone: false,
+    });
+    const sni443Config = relayPairConfigSchema.parse({
+      ...e2eRelayConfig(),
+      sni443: { enabled: true },
+      allocatedPorts,
+    });
+    db.query(`UPDATE relay_pairs SET config_json = ? WHERE id = ?`).run(JSON.stringify(sni443Config), pairId);
+    console.log("api-harness: sni443 enabled with allocatedPorts for docker e2e");
+  }
+
   const token = "22222222-2222-4222-8222-222222222222";
   const subRes = await api(`/relay-pairs/${pairId}/subscribers`, {
     method: "POST",
@@ -119,6 +188,8 @@ async function main() {
   });
   if (!subRes.res.ok) throw new Error(`create subscriber: ${subRes.text}`);
   const subId = (subRes.json as { id: number }).id;
+
+  await seedDockerE2eUnitStubs({ pairId, entryProfileId: entryId, exitProfileId: exitId });
 
   console.log("api-harness: applying relay pair (direct SSH, may take several minutes)…");
   await applyRelayPair({
@@ -141,7 +212,9 @@ async function main() {
     pairSecretsRow.secrets_ciphertext,
     pairSecretsRow.secrets_nonce,
   );
-  const pairConfig = JSON.parse(pairSecretsRow.config_json) as ReturnType<typeof e2eRelayConfig>;
+  const pairConfig = relayPairConfigSchema.parse(
+    JSON.parse(pairSecretsRow.config_json) as ReturnType<typeof e2eRelayConfig>,
+  );
   refreshRelaySubscriberArtifactsInDb({
     db,
     relayPairId: pairId,
@@ -157,6 +230,21 @@ async function main() {
     sshExec,
   });
 
+  const pairConfigLatest = relayPairConfigSchema.parse(
+    JSON.parse(
+      db.query<{ config_json: string }, [number]>("SELECT config_json FROM relay_pairs WHERE id = ?").get(pairId)!
+        .config_json,
+    ),
+  );
+  const syncCtx = buildRelayRenderContext({
+    pairId,
+    entryProfileId: entryId,
+    exitProfileId: exitId,
+    config: pairConfigLatest,
+  });
+  const subsSyncBin = subsSyncScriptPath(syncCtx);
+  console.log(`api-harness: entry subs sync via ${subsSyncBin}`);
+
   let entrySyncErr = "";
   for (let attempt = 0; attempt < 90; attempt++) {
     const sync = await sshExec({
@@ -164,7 +252,7 @@ async function main() {
       port: ENTRY_SSH_PORT,
       user: "root",
       credential: E2E_DOCKER_SSH_CREDENTIAL,
-      remoteScript: "/usr/local/bin/vpn-subs-sync",
+      remoteScript: subsSyncBin,
       timeoutMs: 120_000,
     });
     if (sync.code === 0) {
@@ -178,7 +266,17 @@ async function main() {
 
   writeFileSync(
     ARTIFACT,
-    JSON.stringify({ pairId, subId, token, entryHttps: "https://172.30.0.10:8443" }, null, 2) + "\n",
+    JSON.stringify(
+      {
+        pairId,
+        subId,
+        token,
+        entryHttps: "https://172.30.0.10:8443",
+        subsUrlPath: syncCtx.entry.subsUrlPath,
+      },
+      null,
+      2,
+    ) + "\n",
   );
   console.log("api-harness ok:", ARTIFACT);
   const keep = process.argv.includes("--keep-server");

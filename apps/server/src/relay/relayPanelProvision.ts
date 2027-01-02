@@ -37,7 +37,13 @@ import { v3PanelEmailForFlowGroup } from "./relaySubscriberRotateCredentials";
 import type { PanelMutationLedgerEntry } from "../xui/panelClientCompensate";
 import type { RelaySubscriberMutation } from "./relaySubscriberDesired";
 import { relayExitPanelInboundCatalog } from "./relayPanelInboundCatalog";
+import type { RelayRenderContext } from "./relayRenderContext";
+import {
+  resolveSni443PurposeSnis,
+  sni443PurposeForPanelInboundKind,
+} from "./sni443/sni443PurposeSnis";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
+import type { Database } from "bun:sqlite";
 
 export type RelaySubscriberForPanel = {
   token: string;
@@ -99,6 +105,9 @@ export async function provisionRelayExitPanel(input: {
   secrets: RelayPairSecrets;
   subscribers?: RelaySubscriberForPanel[];
   fetchFn?: typeof fetch;
+  renderCtx?: RelayRenderContext;
+  db?: Database;
+  pairId?: number;
 }): Promise<{ ensuredInbounds: string[]; secrets: RelayPairSecrets }> {
   const fetchFn = input.fetchFn ?? fetch;
   const secrets: RelayPairSecrets = {
@@ -108,6 +117,19 @@ export async function provisionRelayExitPanel(input: {
   const desiredClients = subscriberToPanelClients(input.subscribers ?? []);
   const tlsName = input.config.exitAddresses.tlsName ?? "relay.example";
   const catalog = relayExitPanelInboundCatalog(input.config);
+  const purposeSnis = input.config.sni443?.enabled
+    ? resolveSni443PurposeSnis(input.config, {
+        ctx: input.renderCtx,
+        db: input.db,
+        pairId: input.pairId,
+      })
+    : null;
+
+  const realitySniForKind = (kind: (typeof catalog)[number]["kind"]) => {
+    if (!purposeSnis) return undefined;
+    const purpose = sni443PurposeForPanelInboundKind(kind);
+    return purpose ? purposeSnis[purpose] : undefined;
+  };
 
   const { base, cookieHeader } = await loginCookie({
     panelBaseUrl: input.panelBaseUrl,
@@ -154,6 +176,7 @@ export async function provisionRelayExitPanel(input: {
       tlsName,
       material,
       clients: mergedClients,
+      realityExtraSni: realitySniForKind(spec.kind),
     });
 
     const inboundAdopt = input.config.adoption?.panelInboundAdoptions?.find((a) => a.catalogTag === spec.tag);
@@ -178,6 +201,7 @@ export async function provisionRelayExitPanel(input: {
         tlsName,
         material,
         clients: mergedForExisting,
+        realityExtraSni: realitySniForKind(spec.kind),
       });
       reconciled.streamSettings = preserveRealityPrivateKey(
         reconciled.streamSettings as string,

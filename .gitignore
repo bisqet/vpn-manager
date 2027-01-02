@@ -24,6 +24,7 @@ data/
 
 # Local Xray binary for `bun run vless-test` (see scripts/vless-test.ts)
 tools/xray/
+tools/sing-box/
 
 # OS / editor
 .DS_Store

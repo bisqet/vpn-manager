@@ -192,6 +192,7 @@ export async function renderUnifiedUserSubscription(input: {
         secrets,
         subscriberInput,
         buildRelaySubscriberArtifacts(configWithPrefix, secrets, subscriberInput),
+        { db, pairId: row.pair_id },
       );
 
       const lines = decodePlainShareLines(built.linksB64Lines);

@@ -70,10 +70,26 @@ Restart=on-failure
 WantedBy=multi-user.target
 UNIT_EOF
   done
+  for vision_cfg in /opt/vpn-manager/sidecars/*/vless-vision/config.json; do
+    pair_ns=$(basename "$(dirname "$(dirname "$vision_cfg")")")
+    unit="test-vless-vision-${pair_ns}.service"
+    f="/etc/systemd/system/${unit}"
+    [ -f "$f" ] || cat >"$f" <<UNIT_EOF
+[Unit]
+Description=vpn-manager e2e VLESS vision ${pair_ns}
+[Service]
+Type=simple
+ExecStart=/usr/bin/sing-box run -c ${vision_cfg}
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+UNIT_EOF
+  done
   for legacy_unit_cfg in \
     "/opt/vpn-manager/test-hy2/config.yaml#test-hy2.service#/usr/local/bin/hysteria server -c /opt/vpn-manager/test-hy2/config.yaml" \
     "/opt/vpn-manager/test-hy2-b/config.yaml#test-hy2-b.service#/usr/local/bin/hysteria server -c /opt/vpn-manager/test-hy2-b/config.yaml" \
-    "/opt/vpn-manager/test-tuic/config.json#test-tuic.service#/usr/bin/sing-box run -c /opt/vpn-manager/test-tuic/config.json"; do
+    "/opt/vpn-manager/test-tuic/config.json#test-tuic.service#/usr/bin/sing-box run -c /opt/vpn-manager/test-tuic/config.json" \
+    "/opt/vpn-manager/test-vless-vision/config.json#test-vless-vision.service#/usr/bin/sing-box run -c /opt/vpn-manager/test-vless-vision/config.json"; do
     IFS='#' read -r cfg unit exec_line <<<"$legacy_unit_cfg"
     [ -f "$cfg" ] || continue
     f="/etc/systemd/system/${unit}"
@@ -91,7 +107,63 @@ UNIT_EOF
   shopt -u nullglob
 }
 
+ensure_relay_backbone_unit_files() {
+  mkdir -p /etc/systemd/system
+  shopt -s nullglob
+  for pair_dir in /opt/vpn-manager/sidecars/p*; do
+    [ -d "$pair_dir" ] || continue
+    pns=$(basename "$pair_dir")
+    for role_suffix in entry exit; do
+      unit="vpn-relay-${pns}-${role_suffix}.service"
+      f="/etc/systemd/system/${unit}"
+      [ -f "$f" ] || cat >"$f" <<UNIT_EOF
+[Unit]
+Description=vpn-manager e2e relay ${role_suffix} ${pns}
+[Service]
+Type=simple
+ExecStart=/docker/e2e-relay-activate.sh ${role_suffix}
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+UNIT_EOF
+    done
+  done
+  for bb_entry in /var/lib/vpn-backbone/bb-*-entry; do
+    bbns=$(basename "$bb_entry")
+    bbns="${bbns%-entry}"
+    unit="vpn-backbone-watch-${bbns}.service"
+    f="/etc/systemd/system/${unit}"
+    [ -f "$f" ] || cat >"$f" <<UNIT_EOF
+[Unit]
+Description=vpn-manager e2e backbone watch ${bbns}
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/vpn-backbone-watch.sh
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target
+UNIT_EOF
+  done
+  shopt -u nullglob
+}
+
+sidecar_cfg() {
+  local subdir="$1"
+  local ext="$2"
+  local legacy="$3"
+  local p
+  for p in /opt/vpn-manager/sidecars/*/"$subdir"/config."$ext"; do
+    if [ -f "$p" ]; then
+      echo "$p"
+      return 0
+    fi
+  done
+  echo "$legacy"
+}
+
 if [ "$ROLE" = entry ]; then
+  ensure_isolated_sidecar_unit_files
+  ensure_relay_backbone_unit_files
   pkill -x rathole 2>/dev/null || true
   kill_ "sing-box run -c ${RELAY_ETC}/fast.json"
   kill_ "nginx:"
@@ -128,18 +200,30 @@ if [ "$ROLE" = entry ]; then
       -days 1 -subj "/CN=${ENTRY_IP}" 2>/dev/null
   fi
   start_bg subs-http python3 /usr/local/lib/vpn-subs/server.py
+  for apply in /usr/local/sbin/vpn-nginx-subs-apply-*.sh; do
+  if [ -x "$apply" ]; then "$apply" || true; break; fi
+  done
   nginx -t
-  nginx || true
+  if ! nginx -s reload 2>/dev/null; then
+    nginx
+  fi
   record_unit_active_ts vpn-relay.service
+  shopt -s nullglob
+  for uf in /etc/systemd/system/vpn-relay-p*-entry.service; do
+    record_unit_active_ts "$(basename "$uf")"
+  done
+  shopt -u nullglob
   exit 0
 fi
 
 if [ "$ROLE" = "exit" ]; then
   ensure_isolated_sidecar_unit_files
+  ensure_relay_backbone_unit_files
   kill_ "rathole -c ${RELAY_ETC}/rathole-client.toml"
   kill_ "sing-box run -c ${RELAY_ETC}/fast.json"
   kill_ "hysteria server"
   kill_ "sing-box run -c /opt/vpn-manager/test-tuic"
+  pkill -f 'sing-box run -c /opt/vpn-manager' 2>/dev/null || true
   kill_ "xray run -c /usr/local/etc/xray/e2e-config.json"
   pkill -x xray 2>/dev/null || true
   for _ in $(seq 1 40); do
@@ -166,6 +250,7 @@ if [ "$ROLE" = "exit" ]; then
   sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
   chmod +x /usr/local/sbin/vpn-backbone-watch.sh 2>/dev/null || true
   chmod +x /usr/local/sbin/vpn-fast-nat.sh 2>/dev/null || true
+  VISION_CFG="$(sidecar_cfg vless-vision json "")"
   if [ -f /opt/vpn-manager/test-hy2/config.yaml ]; then
     if [ ! -f /opt/vpn-manager/test-hy2/tls.crt ]; then
       openssl req -x509 -nodes -newkey rsa:2048 \
@@ -209,60 +294,62 @@ if [ "$ROLE" = "exit" ]; then
     if ! grep -q '^tls:' "${hy2_cfg}"; then
       printf '\ntls:\n  cert: %s/tls.crt\n  key: %s/tls.key\n' "${hy2_dir}" "${hy2_dir}" >> "${hy2_cfg}"
     fi
-    hysteria server -c "${hy2_cfg}" >>/tmp/hy2.log 2>&1 &
-    echo "started isolated hy2 ${hy2_cfg} pid=$!"
-    record_unit_active_ts "test-hy2-${pair_ns}.service"
+    listen_port="$(awk '/^listen:/{ sub(/^listen:[[:space:]]*:?/, ""); print; exit }' "$hy2_cfg" 2>/dev/null)"
+    listen_port="${listen_port:-443}"
+    if ! ss -ulnp 2>/dev/null | grep -qE ":${listen_port}([[:space:]]|$)"; then
+      hysteria server -c "${hy2_cfg}" >>/tmp/hy2.log 2>&1 &
+      echo "started isolated hy2 ${hy2_cfg} pid=$! (listen ${listen_port})"
+      record_unit_active_ts "test-hy2-${pair_ns}.service"
+    fi
   done
   shopt -u nullglob
   if [ "${isolated_hy2}" = 0 ]; then
+    for s in /usr/local/sbin/vpn-relay-reload-sidecars-*.sh; do
+      if [ -x "$s" ]; then
+        "$s" 2>/dev/null || true
+        break
+      fi
+    done
     /usr/local/sbin/vpn-relay-reload-sidecars.sh 2>/dev/null || true
-    if ! ss -ulnp 2>/dev/null | grep -qE ':443\s'; then
-      hysteria server -c /opt/vpn-manager/test-hy2/config.yaml >>/tmp/hy2.log 2>&1 &
-      echo "started legacy hy2 pid=$!"
+    HY2_CFG="$(sidecar_cfg hy2 yaml /opt/vpn-manager/test-hy2/config.yaml)"
+    HY2_LISTEN_PORT="$(grep -E '^listen:' "$HY2_CFG" 2>/dev/null | head -1 | sed -E 's/^listen:[[:space:]]*:?([0-9]+).*/\1/')"
+    HY2_LISTEN_PORT="${HY2_LISTEN_PORT:-443}"
+    if ! ss -ulnp 2>/dev/null | grep -qE ":${HY2_LISTEN_PORT}\\s"; then
+      hysteria server -c "$HY2_CFG" >>/tmp/hy2.log 2>&1 &
+      echo "started legacy hy2 pid=$! (listen ${HY2_LISTEN_PORT})"
     fi
     for _ in $(seq 1 45); do
-      ss -ulnp 2>/dev/null | grep -qE ':443\s' && break
+      ss -ulnp 2>/dev/null | grep -qE ":${HY2_LISTEN_PORT}\\s" && break
       sleep 1
     done
-    if ! ss -ulnp 2>/dev/null | grep -qE ':443\s'; then
-      echo "hysteria did not bind UDP :443; config and log:" >&2
-      cat /opt/vpn-manager/test-hy2/config.yaml >&2 || true
+    if ! ss -ulnp 2>/dev/null | grep -qE ":${HY2_LISTEN_PORT}\\s"; then
+      echo "hysteria did not bind UDP :${HY2_LISTEN_PORT}; config and log:" >&2
+      cat "$HY2_CFG" >&2 || true
       cat /tmp/hy2.log >&2 || true
       exit 1
     fi
   else
-    for pair_ns in /opt/vpn-manager/sidecars/p*; do
-      [ -d "${pair_ns}" ] || continue
-      pns=$(basename "${pair_ns}")
-      if [ -x /docker/e2e-restart-sidecar-unit.sh ]; then
-        /docker/e2e-restart-sidecar-unit.sh "test-hy2-${pns}.service" 2>/dev/null || true
-        /docker/e2e-restart-sidecar-unit.sh "test-tuic-${pns}.service" 2>/dev/null || true
-        if [ -f "${pair_ns}/hy2-b/config.yaml" ]; then
-          /docker/e2e-restart-sidecar-unit.sh "test-hy2-b-${pns}.service" 2>/dev/null || true
-        fi
+    for tuic_cfg in /opt/vpn-manager/sidecars/*/tuic/config.json; do
+      [ -f "$tuic_cfg" ] || continue
+      pair_ns=$(basename "$(dirname "$(dirname "$tuic_cfg")")")
+      if ! pgrep -f "$tuic_cfg" >/dev/null 2>&1; then
+        start_bg "tuic-${pair_ns}" sh -c "sing-box run -c ${tuic_cfg} >>/tmp/tuic-server.log 2>&1"
+        record_unit_active_ts "test-tuic-${pair_ns}.service"
       fi
     done
-    if [ -f /opt/vpn-manager/test-hy2/config.yaml ]; then
-      if [ -x /docker/e2e-restart-sidecar-unit.sh ]; then
-        /docker/e2e-restart-sidecar-unit.sh test-hy2.service 2>/dev/null || true
-        /docker/e2e-restart-sidecar-unit.sh test-hy2-b.service 2>/dev/null || true
-      elif ! ss -ulnp 2>/dev/null | grep -qE ':443\s'; then
-        hysteria server -c /opt/vpn-manager/test-hy2/config.yaml >>/tmp/hy2.log 2>&1 &
-      fi
-      for _ in $(seq 1 30); do
-        ss -ulnp 2>/dev/null | grep -qE ':443\s' && break
-        sleep 1
-      done
+    if [ -n "$VISION_CFG" ]; then
+      pkill -f "sing-box run -c ${VISION_CFG}" 2>/dev/null || true
+      sleep 0.3
+      start_bg vision-sni443 sh -c "sing-box run -c ${VISION_CFG} >>/tmp/vision-sni443.log 2>&1"
+      record_unit_active_ts "test-vless-vision-$(basename "$(dirname "$(dirname "$VISION_CFG")")").service"
     fi
-    if [ -f /opt/vpn-manager/test-tuic/config.json ]; then
-      start_bg tuic sh -c 'sing-box run -c /opt/vpn-manager/test-tuic/config.json >>/tmp/tuic-server.log 2>&1'
-    fi
-    record_unit_active_ts test-hy2.service
-    record_unit_active_ts test-hy2-b.service
-    record_unit_active_ts test-tuic.service
   fi
   if [ "${isolated_hy2}" = 0 ]; then
-    start_bg tuic sh -c 'sing-box run -c /opt/vpn-manager/test-tuic/config.json >>/tmp/tuic-server.log 2>&1'
+    TUIC_CFG="$(sidecar_cfg tuic json /opt/vpn-manager/test-tuic/config.json)"
+    start_bg tuic sh -c "sing-box run -c ${TUIC_CFG} >>/tmp/tuic-server.log 2>&1"
+    if [ -n "$VISION_CFG" ]; then
+      start_bg vision-sni443 sh -c "sing-box run -c ${VISION_CFG} >>/tmp/vision-sni443.log 2>&1"
+    fi
     record_unit_active_ts test-hy2.service
     record_unit_active_ts test-hy2-b.service
     record_unit_active_ts test-tuic.service
@@ -290,8 +377,30 @@ if [ "$ROLE" = "exit" ]; then
     /usr/local/sbin/vpn-fast-nat.sh || true
   fi
   /usr/local/bin/vpn-subs-build-exit 2>/dev/null || true
+  pkill -f 'stub-marker-http.py EXIT_FOREIGN_MARKER' 2>/dev/null || true
+  python3 /docker/stub-marker-http.py EXIT_FOREIGN_MARKER 18881 0.0.0.0 >>/tmp/exit-marker.log 2>&1 &
+  for hy2_cfg in /opt/vpn-manager/sidecars/*/hy2/config.yaml; do
+    [ -f "$hy2_cfg" ] || continue
+    pair_ns=$(basename "$(dirname "$(dirname "$hy2_cfg")")")
+    listen_port="$(awk '/^listen:/{ sub(/^listen:[[:space:]]*:?/, ""); print; exit }' "$hy2_cfg" 2>/dev/null)"
+    listen_port="${listen_port:-443}"
+    if ! ss -ulnp 2>/dev/null | grep -qE ":${listen_port}([[:space:]]|$)"; then
+      if [ -x /docker/e2e-restart-sidecar-unit.sh ]; then
+        /docker/e2e-restart-sidecar-unit.sh "test-hy2-${pair_ns}.service" 2>/dev/null || true
+      else
+        hysteria server -c "$hy2_cfg" >>/tmp/hy2.log 2>&1 &
+        record_unit_active_ts "test-hy2-${pair_ns}.service"
+      fi
+    fi
+  done
   record_unit_active_ts vpn-relay.service
   record_unit_active_ts vpn-backbone-watch.service
+  shopt -s nullglob
+  for uf in /etc/systemd/system/vpn-relay-p*-exit.service /etc/systemd/system/vpn-backbone-watch-*.service; do
+    [ -f "$uf" ] || continue
+    record_unit_active_ts "$(basename "$uf")"
+  done
+  shopt -u nullglob
   exit 0
 fi
 

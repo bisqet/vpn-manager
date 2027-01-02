@@ -84,12 +84,15 @@ function buildSubscriberLinks(
   config: RelayPairConfig,
   secrets: RelayPairSecrets,
   row: SubDbRow,
+  db: Database,
+  relayPairId: number,
 ): string[] {
   const built = enrichRelaySubscriberArtifacts(
     config,
     secrets,
     { displayName: row.display_name, token: row.token },
     buildRelaySubscriberArtifacts(config, secrets, { displayName: row.display_name, token: row.token }),
+    { db, pairId: relayPairId },
   );
   const plain = Buffer.from(built.linksB64Lines, "base64").toString("utf8").trim();
   return plain ? plain.split("\n").filter(Boolean) : [];
@@ -163,7 +166,7 @@ export function buildAdoptedSubscriberApplyPatches(input: {
         } satisfies SubDbRow);
       const links =
         input.mutation.kind === "add"
-          ? buildSubscriberLinks(config, secrets, row)
+          ? buildSubscriberLinks(config, secrets, row, input.db, input.relayPairId)
           : [];
       const rotatePairs =
         input.mutation.kind === "rotate"

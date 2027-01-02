@@ -36,6 +36,7 @@ import { decryptXuiSecretsJson } from "../crypto/xuiSecrets";
 import { buildPanelHttpsUrl } from "../net/panelAddress";
 import { effectiveRelaySftpFileMode, fetchRemoteFileMeta } from "./relayRemoteFileMeta";
 import { RELAY_ETC_DIR } from "./defaults";
+import { exitHy2ListenPort, hy2EntryRatholePort } from "./relayProfilePorts";
 import {
   buildEntrySubsSyncPostExitShell,
   exitActiveStackDriftPaths,
@@ -1664,56 +1665,32 @@ ${restoreExitSidecarStampsShell}`),
     throw new Error(finalizeRelayApplyErrorMessage(message, applyErrorRedaction()));
   }
     if (subscriberApply && dockerE2e) {
-      const entryRefresh = await execSshWithMgmtTunnelFallback(opts.sshExec, entryTarget, {
-        remoteScript: wrapPhaseScriptWithErrTrap(`set -euo pipefail
-if [ ! -f /docker/e2e-mode ]; then exit 0; fi
-/docker/e2e-relay-activate.sh entry
-for _ in $(seq 1 45); do
-  pgrep -x rathole >/dev/null && ss -tlnp 2>/dev/null | grep -qE ':24680\\s' && break
-  sleep 1
-done
-pgrep -x rathole >/dev/null
-ss -tlnp 2>/dev/null | grep -qE ':24680\\s'
-`),
-        timeoutMs: 120_000,
-      });
-      if (entryRefresh.code !== 0) {
-        throw new Error(
-          formatRelayApplyPhaseError({
-            side: "entry",
-            profileLabel: entryProfileLabel,
-            phaseTitle: "Refresh entry relay after subscriber sidecar reload",
-            stdout: entryRefresh.stdout,
-            stderr: entryRefresh.stderr,
-            exitCode: entryRefresh.code,
-            redaction: applyErrorRedaction(),
-          }),
-        );
-      }
+      const exitHy2Port = exitHy2ListenPort(configForRender, renderCtx);
+      const entryHy2Port = hy2EntryRatholePort(configForRender, renderCtx);
       const exitRefresh = await execSshWithMgmtTunnelFallback(opts.sshExec, exitTarget, {
         remoteScript: wrapPhaseScriptWithErrTrap(`set -euo pipefail
 if [ ! -f /docker/e2e-mode ]; then exit 0; fi
 /docker/e2e-relay-activate.sh exit
-for _ in $(seq 1 45); do
-  pgrep -x rathole >/dev/null && ss -ulnp 2>/dev/null | grep -qE ':443\\s' && break
+for _ in $(seq 1 60); do
+  pgrep -x rathole >/dev/null && ss -ulnp 2>/dev/null | grep -qE ':${exitHy2Port}([[:space:]]|$)' && break
   sleep 1
 done
 pgrep -x rathole >/dev/null
-ss -ulnp 2>/dev/null | grep -qE ':443\\s'
+ss -ulnp 2>/dev/null | grep -qE ':${exitHy2Port}([[:space:]]|$)'
 `),
-        timeoutMs: 120_000,
+        timeoutMs: 180_000,
       });
       if (exitRefresh.code === 0) {
         const entryTunnel = await execSshWithMgmtTunnelFallback(opts.sshExec, entryTarget, {
           remoteScript: wrapPhaseScriptWithErrTrap(`set -euo pipefail
 if [ ! -f /docker/e2e-mode ]; then exit 0; fi
-for _ in $(seq 1 45); do
-  ss -ulnp 2>/dev/null | grep -qE ':25443\\s' && exit 0
+for _ in $(seq 1 90); do
+  ss -ulnp 2>/dev/null | grep -qE ':${entryHy2Port}([[:space:]]|$)' && exit 0
   sleep 1
 done
-ss -ulnp 2>/dev/null | grep -qE ':25443\\s'
+ss -ulnp 2>/dev/null | grep -qE ':${entryHy2Port}([[:space:]]|$)'
 `),
-          timeoutMs: 120_000,
+          timeoutMs: 180_000,
         });
         if (entryTunnel.code !== 0) {
           throw new Error(
@@ -1776,6 +1753,9 @@ ss -ulnp 2>/dev/null | grep -qE ':25443\\s'
         config,
         secrets,
         subscribers: subs,
+        renderCtx: renderCtx ?? undefined,
+        db: opts.db,
+        pairId: opts.relayPairId,
       });
       secrets = panel.secrets;
     }
@@ -1812,6 +1792,9 @@ ss -ulnp 2>/dev/null | grep -qE ':25443\\s'
         config,
         secrets,
         subscribers: subs,
+        renderCtx: renderCtx ?? undefined,
+        db: opts.db,
+        pairId: opts.relayPairId,
       });
       secrets = panel.secrets;
     }

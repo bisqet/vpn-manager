@@ -52,8 +52,25 @@ ensure_tuic_tls_in_dir() {
 restart_singbox_cfg() {
   local cfg="$1"
   ensure_tuic_tls_in_dir "${cfg%/*}"
-  kill_ "sing-box run -c ${cfg%/*}"
-  sing-box run -c "$cfg" >>/tmp/tuic-server.log 2>&1 &
+  kill_ "sing-box run -c ${cfg}"
+  pkill -f "sing-box run -c ${cfg}" 2>/dev/null || true
+  sleep 0.5
+  for _try in $(seq 1 20); do
+    pgrep -af "sing-box run -c ${cfg}" >/dev/null || break
+    pkill -f "sing-box run -c ${cfg}" 2>/dev/null || true
+    sleep 0.2
+  done
+  if [ ! -f "$cfg" ]; then return 0; fi
+  sing-box run -c "$cfg" >>/tmp/singbox-sidecar.log 2>&1 &
+  for _try in $(seq 1 30); do
+    if pgrep -af "sing-box run -c ${cfg}" >/dev/null; then
+      return 0
+    fi
+    sleep 0.25
+  done
+  echo "sing-box restart failed for $cfg" >&2
+  tail -30 /tmp/singbox-sidecar.log 2>/dev/null >&2 || true
+  return 1
 }
 
 restart_caddy_cfg() {
@@ -140,7 +157,7 @@ case "$unit" in
   vpn-relay-p*-exit.service|vpn-fast-p*-exit.service)
     /docker/e2e-relay-activate.sh exit
     ;;
-  vpn-backbone-watch-p*.service|vpn-backbone-watch.service)
+  vpn-backbone-watch*.service)
     /docker/e2e-relay-activate.sh exit
     ;;
   *)

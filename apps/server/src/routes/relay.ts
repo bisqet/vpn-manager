@@ -1034,6 +1034,7 @@ export function relayRoutes(db: Database, opts: RelayRoutesOptions) {
               amneziawgConfig: (body as { amneziawgConfig?: string }).amneziawgConfig,
               entryRouting,
             }),
+            { db, pairId: id },
           );
     const links = customLinks ?? built?.linksB64Lines ?? "";
     const xrayJson = JSON.stringify(customXray ?? built?.xray ?? { routing: { rules: [{ balancerTag: "auto" }] } });

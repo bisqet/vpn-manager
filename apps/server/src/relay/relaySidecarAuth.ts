@@ -12,7 +12,11 @@ import { deriveRelayStatsSecret, RELAY_STATS_PORTS } from "./relayStatsConfig";
 import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { RU_HUB_SOCKS_PORT } from "./xrayTieredBackbone/constants";
 import { mergeSingboxOnChainObservabilityLog } from "../observability/onChainLogConfig";
-import { allocatedRealitySniOptional } from "./sni443/resolveSni";
+import {
+  allocatedRealitySniOptional,
+  legacyDirectRealitySni,
+} from "./sni443/resolveSni";
+import { singboxSni443AlternateRenderInput, sni443TcpPurposeKey } from "./sni443/sni443ListenPorts";
 
 export type ExitSidecarSlot = "hy2" | "hy2b" | "tuic" | "vision" | "selfsteal" | "xrayExit";
 
@@ -387,18 +391,57 @@ export function shouldRenderVisionSidecar(
   return Boolean(vision?.privateKeyB64 && vision.publicKeyB64 && vision.shortIds[0]);
 }
 
+function singboxVlessRealityInbound(input: {
+  tag: string;
+  listenPort: number;
+  serverName: string;
+  handshakeServer: string;
+  privateKeyB64: string;
+  shortIds: string[];
+  users: { name: string; uuid: string; flow?: string }[];
+}): Record<string, unknown> {
+  return {
+    type: "vless",
+    tag: input.tag,
+    listen: "127.0.0.1",
+    listen_port: input.listenPort,
+    users: input.users.map((u) =>
+      u.flow ? { name: u.name, uuid: u.uuid, flow: u.flow } : { name: u.name, uuid: u.uuid },
+    ),
+    tls: {
+      enabled: true,
+      server_name: input.serverName,
+      reality: {
+        enabled: true,
+        handshake: {
+          server: input.handshakeServer,
+          server_port: 443,
+        },
+        private_key: input.privateKeyB64,
+        short_id: input.shortIds,
+      },
+    },
+  };
+}
+
 export function renderVlessVisionSingboxConfig(input: {
   listenPort: number;
-  sni: string;
+  serverName: string;
+  handshakeServer?: string;
   privateKeyB64: string;
   shortIds: string[];
   subscribers: SidecarSubscriber[];
   lockSeed?: string;
   tcpReality?: {
     listenPort: number;
-    sni: string;
+    serverName: string;
+    handshakeServer?: string;
     privateKeyB64: string;
     shortIds: string[];
+  };
+  sni443Alternate?: {
+    vision?: { listenPort: number; serverName: string };
+    tcpReality?: { listenPort: number; serverName: string };
   };
   clashApi?: { listen: string; secret: string };
   v2rayApi?: { listen: string };
@@ -419,50 +462,60 @@ export function renderVlessVisionSingboxConfig(input: {
     const lock = sidecarLockCredentials(input.lockSeed);
     users = [{ name: lock.hy2User, uuid: lock.tuicUuid, flow: "xtls-rprx-vision" }];
   }
+  const visionHandshake = input.handshakeServer ?? input.serverName;
   const inbounds: Record<string, unknown>[] = [
-    {
-      type: "vless",
+    singboxVlessRealityInbound({
       tag: "vless-vision-in",
-      listen: "127.0.0.1",
-      listen_port: input.listenPort,
+      listenPort: input.listenPort,
+      serverName: input.serverName,
+      handshakeServer: visionHandshake,
+      privateKeyB64: input.privateKeyB64,
+      shortIds: input.shortIds,
       users,
-      tls: {
-        enabled: true,
-        server_name: input.sni,
-        reality: {
-          enabled: true,
-          handshake: {
-            server: input.sni,
-            server_port: 443,
-          },
-          private_key: input.privateKeyB64,
-          short_id: input.shortIds,
-        },
-      },
-    },
+    }),
   ];
+  if (input.sni443Alternate?.vision) {
+    const alt = input.sni443Alternate.vision;
+    inbounds.push(
+      singboxVlessRealityInbound({
+        tag: "vless-vision-sni443-in",
+        listenPort: alt.listenPort,
+        serverName: alt.serverName,
+        handshakeServer: alt.serverName,
+        privateKeyB64: input.privateKeyB64,
+        shortIds: input.shortIds,
+        users,
+      }),
+    );
+  }
   if (input.tcpReality) {
+    const tcpHandshake = input.tcpReality.handshakeServer ?? input.tcpReality.serverName;
     const plainUsers = users.map((u) => ({ name: u.name, uuid: u.uuid }));
-    inbounds.push({
-      type: "vless",
-      tag: "tcp-reality-in",
-      listen: "127.0.0.1",
-      listen_port: input.tcpReality.listenPort,
-      users: plainUsers,
-      tls: {
-        enabled: true,
-        server_name: input.tcpReality.sni,
-        reality: {
-          enabled: true,
-          handshake: {
-            server: input.tcpReality.sni,
-            server_port: 443,
-          },
-          private_key: input.tcpReality.privateKeyB64,
-          short_id: input.tcpReality.shortIds,
-        },
-      },
-    });
+    inbounds.push(
+      singboxVlessRealityInbound({
+        tag: "tcp-reality-in",
+        listenPort: input.tcpReality.listenPort,
+        serverName: input.tcpReality.serverName,
+        handshakeServer: tcpHandshake,
+        privateKeyB64: input.tcpReality.privateKeyB64,
+        shortIds: input.tcpReality.shortIds,
+        users: plainUsers,
+      }),
+    );
+    if (input.sni443Alternate?.tcpReality) {
+      const alt = input.sni443Alternate.tcpReality;
+      inbounds.push(
+        singboxVlessRealityInbound({
+          tag: "tcp-reality-sni443-in",
+          listenPort: alt.listenPort,
+          serverName: alt.serverName,
+          handshakeServer: alt.serverName,
+          privateKeyB64: input.tcpReality.privateKeyB64,
+          shortIds: input.tcpReality.shortIds,
+          users: plainUsers,
+        }),
+      );
+    }
   }
   const experimental: Record<string, unknown> = {};
   if (input.clashApi) {
@@ -554,10 +607,12 @@ export function renderExitXraySidecarConfig(input: {
   const selfstealPort = exitClientPort(ctx, "selfsteal", 8443);
   const selfstealCaddyPort = ctx ? portOnSideOptional(ctx, "exit", "selfsteal_caddy") ?? 8444 : 8444;
   const xrealityPort = exitClientPort(ctx, "xreality", 2053);
-  const xhttpSni =
-    allocatedRealitySniOptional(input.config, "xreality", ctx) ?? DEFAULT_XHTTP_REALITY_SNI;
-  const selfstealSni =
-    allocatedRealitySniOptional(input.config, "selfsteal", ctx) ?? input.tlsName;
+  const xhttpLegacy = legacyDirectRealitySni(input.config, "xreality");
+  const xhttpAlloc = allocatedRealitySniOptional(input.config, "xreality", ctx);
+  const xhttpServerNames = [xhttpLegacy];
+  const selfstealLegacy = legacyDirectRealitySni(input.config, "selfsteal");
+  const selfstealAlloc = allocatedRealitySniOptional(input.config, "selfsteal", ctx);
+  const selfstealServerNames = [selfstealLegacy];
   const sniffing = {
     enabled: true,
     destOverride: ["http", "tls", "quic"],
@@ -602,7 +657,7 @@ export function renderExitXraySidecarConfig(input: {
         security: "reality",
         realitySettings: {
           dest: `127.0.0.1:${selfstealCaddyPort}`,
-          serverNames: [selfstealSni],
+          serverNames: selfstealServerNames,
           privateKey: selfsteal.privateKeyB64,
           shortIds: selfsteal.shortIds,
         },
@@ -623,8 +678,8 @@ export function renderExitXraySidecarConfig(input: {
         xhttpSettings: { path: "/assets/chunk", mode: "auto" },
         security: "reality",
         realitySettings: {
-          dest: `${xhttpSni}:443`,
-          serverNames: [xhttpSni],
+          dest: `${xhttpLegacy}:443`,
+          serverNames: xhttpServerNames,
           privateKey: xhttpRel.privateKeyB64,
           shortIds: xhttpRel.shortIds,
         },
@@ -632,6 +687,61 @@ export function renderExitXraySidecarConfig(input: {
       ...inboundSniff,
     },
   ];
+
+  if (xhttpAlloc && xhttpAlloc !== xhttpLegacy) {
+    const altPort = ctx?.allocatedPorts.exit[sni443TcpPurposeKey("xreality")]?.port;
+    if (altPort) {
+      clientInbounds.push({
+        tag: "xhttp-reality-sni443-in",
+        listen: "127.0.0.1",
+        port: altPort,
+        protocol: "vless",
+        settings: {
+          clients: baseClients,
+          decryption: "none",
+        },
+        streamSettings: {
+          network: "xhttp",
+          xhttpSettings: { path: "/assets/chunk", mode: "auto" },
+          security: "reality",
+          realitySettings: {
+            dest: `${xhttpAlloc}:443`,
+            serverNames: [xhttpAlloc],
+            privateKey: xhttpRel.privateKeyB64,
+            shortIds: xhttpRel.shortIds,
+          },
+        },
+        ...inboundSniff,
+      });
+    }
+  }
+  if (selfstealAlloc && selfstealAlloc !== selfstealLegacy) {
+    const altPort = ctx?.allocatedPorts.exit[sni443TcpPurposeKey("selfsteal")]?.port;
+    if (altPort) {
+      clientInbounds.push({
+        tag: "xhttp-selfsteal-sni443-in",
+        listen: "127.0.0.1",
+        port: altPort,
+        protocol: "vless",
+        settings: {
+          clients: visionClients,
+          decryption,
+        },
+        streamSettings: {
+          network: "xhttp",
+          xhttpSettings: { path: "/api/v2/sync", mode: "stream-one" },
+          security: "reality",
+          realitySettings: {
+            dest: `127.0.0.1:${selfstealCaddyPort}`,
+            serverNames: [selfstealAlloc],
+            privateKey: selfsteal.privateKeyB64,
+            shortIds: selfsteal.shortIds,
+          },
+        },
+        ...inboundSniff,
+      });
+    }
+  }
 
   const baseDoc: Record<string, unknown> = {
     log: { loglevel: "warning" },
@@ -847,9 +957,11 @@ export function renderExitSidecarAuthFiles(input: {
         }
       : {}),
   });
-  const includeVision = shouldRenderVisionSidecar(input.config, input.secrets, {
-    skipVisionSidecar: input.skipVisionSidecar,
-  });
+  const sni443SingboxAlt = singboxSni443AlternateRenderInput(input.config, input.ctx);
+  const includeVision =
+    shouldRenderVisionSidecar(input.config, input.secrets, {
+      skipVisionSidecar: input.skipVisionSidecar,
+    }) || Boolean(sni443SingboxAlt?.vision || sni443SingboxAlt?.tcpReality);
   const includeExitXray = shouldRenderExitXraySidecar(input.config, input.secrets, {
     skipVisionSidecar: input.skipVisionSidecar,
   });
@@ -883,24 +995,26 @@ export function renderExitSidecarAuthFiles(input: {
   if (includeVision) {
     const vision = input.secrets.panelRealityByTag!["relay-vision"]!;
     const tcpRel = input.secrets.panelRealityByTag?.["relay-tcp-reality"];
-    const visionSni =
-      allocatedRealitySniOptional(input.config, "vision", ctx) ?? DEFAULT_VISION_REALITY_SNI;
-    const tcpSni =
-      allocatedRealitySniOptional(input.config, "yahoo", ctx) ?? DEFAULT_TCP_REALITY_SNI;
+    const visionLegacy = legacyDirectRealitySni(input.config, "vision");
+    const tcpLegacy = legacyDirectRealitySni(input.config, "yahoo");
+    const legacyYahooListenPort = ctx ? portOnSideOptional(ctx, "exit", "yahoo") : null;
+    const legacyVisionListenPort = ctx ? portOnSideOptional(ctx, "exit", "vision") : null;
+    const skipLegacyYahooInbound = ctx != null && legacyYahooListenPort == null;
     out[exitSidecarConfigPath(ctx, "vision", "json")] = renderVlessVisionSingboxConfig({
-      listenPort: exitClientPort(ctx, "vision", 9443),
-      sni: visionSni,
+      listenPort: legacyVisionListenPort ?? exitClientPort(ctx, "vision", 9443),
+      serverName: visionLegacy,
       privateKeyB64: vision.privateKeyB64,
       shortIds: vision.shortIds,
       subscribers: input.subscribers,
       lockSeed,
       exitRouting: effectiveExitRouting,
       ruSocksPort: ruPort,
+      sni443Alternate: singboxSni443AlternateRenderInput(input.config, ctx),
       tcpReality:
-        tcpRel?.privateKeyB64 && tcpRel.shortIds[0]
+        !skipLegacyYahooInbound && tcpRel?.privateKeyB64 && tcpRel.shortIds[0]
           ? {
-              listenPort: exitClientPort(ctx, "yahoo", 51468),
-              sni: tcpSni,
+              listenPort: legacyYahooListenPort ?? exitClientPort(ctx, "yahoo", 51468),
+              serverName: tcpLegacy,
               privateKeyB64: tcpRel.privateKeyB64,
               shortIds: tcpRel.shortIds,
             }

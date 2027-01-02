@@ -411,10 +411,14 @@ for _sni443_route_try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
           continue
         fi
         _bytes_sent=$(echo "$_sni443_line" | sed -n 's/.*bytes=\\([0-9][0-9]*\\)\\/.*/\\1/p')
+        _bytes_recv=$(echo "$_sni443_line" | sed -n 's/.*bytes=[0-9][0-9]*\\/\\([0-9][0-9]*\\).*/\\1/p')
         if [ -z "$_bytes_sent" ]; then
           continue
         fi
-        if [ "$_bytes_sent" -eq 0 ] 2>/dev/null; then
+        _has_stream_bytes=0
+        if [ "$_bytes_sent" -gt 0 ] 2>/dev/null; then _has_stream_bytes=1; fi
+        if [ -n "$_bytes_recv" ] && [ "$_bytes_recv" -gt 0 ] 2>/dev/null; then _has_stream_bytes=1; fi
+        if [ "$_has_stream_bytes" -eq 0 ]; then
           continue
         fi
         ${okVar}=1
@@ -852,6 +856,7 @@ ${port443Check}
 ${postReloadVerify}
 trap - ERR
 echo "sni443-nginx-lifecycle: reloads=\${SNI443_NGINX_RELOAD_COUNT} restarts=\${SNI443_NGINX_RESTART_COUNT} via=\${SNI443_RELOAD_VIA:-}" >&2
+rm -f "$BACKUP_TAR"
 _sni443_prune_old_backups
 `;
 }

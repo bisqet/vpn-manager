@@ -12,12 +12,12 @@ import {
   subsPromoteScriptPath,
   subsSyncKeyPath,
   subsSyncScriptPath,
+  configWithSyncedRatholePorts,
   type RelayRenderContext,
 } from "./relayRenderContext";
-import { allocatedRealitySniOptional } from "./sni443/resolveSni";
+import { legacyDirectRealitySni } from "./sni443/resolveSni";
+import { singboxSni443AlternateRenderInput } from "./sni443/sni443ListenPorts";
 import {
-  DEFAULT_TCP_REALITY_SNI,
-  DEFAULT_VISION_REALITY_SNI,
   EXIT_XRAY_CONFIG_PATH,
   exitSidecarConfigPath,
   exitSidecarDir,
@@ -30,6 +30,7 @@ import {
 } from "./relaySidecarAuth";
 import { renderExitSidecarInstallScript } from "./relaySidecarInstall";
 import { RU_HUB_SOCKS_PORT } from "./xrayTieredBackbone/constants";
+import { DEFAULT_RATHOLE_SERVICES } from "./defaults";
 import { isIsolatedRelayPair, isTieredIsolatedPair, tieredIsolatedSkipsRuexit } from "./isolatedRelay";
 import { relayXrayBinFor } from "./relayXrayBinary";
 
@@ -75,7 +76,14 @@ server {
 }
 
 function subsExitBundleListenPort(config: RelayPairConfig, ctx?: RelayRenderContext): number {
-  const fromRathole = (config.ratholeServices ?? []).find((s) => s.name === "subs")?.exitLocalPort;
+  if (config.relayE2eDockerMode) {
+    const legacy = (config.ratholeServices ?? DEFAULT_RATHOLE_SERVICES).find((s) => s.name === "subs")
+      ?.exitLocalPort;
+    return legacy ?? 8445;
+  }
+  const configForSubs =
+    ctx && isIsolatedRelayPair(config) ? configWithSyncedRatholePorts(ctx, config) : config;
+  const fromRathole = (configForSubs.ratholeServices ?? []).find((s) => s.name === "subs")?.exitLocalPort;
   if (fromRathole != null) return fromRathole;
   return ctx ? subsBundleTunnelPort(ctx) : 8445;
 }
@@ -89,12 +97,18 @@ function renderEntrySubsSyncScript(config: RelayPairConfig, ctx?: RelayRenderCon
     : "BUNDLE_HOST=127.0.0.1";
   const keyPath = ctx ? subsSyncKeyPath(ctx) : "/etc/vpn-subs/synckey";
   const subsDir = ctx?.entry.subscriptionsDir ?? "/var/lib/vpn-subs";
-  const bundlePort = ctx ? subsBundleTunnelPort(ctx) : 8445;
+  const bundlePort =
+    config.relayE2eDockerMode && ctx
+      ? subsExitBundleListenPort(config, ctx)
+      : ctx
+        ? subsBundleTunnelPort(ctx)
+        : 8445;
   const promotePath = subsPromoteScriptPath(ctx);
   return `#!/bin/bash
 set -euo pipefail
 KEY=$(cat ${keyPath})
 ${hostLine}
+mkdir -p ${subsDir}/incoming ${subsDir}/releases
 curl -fsSL "http://\${BUNDLE_HOST}:${bundlePort}/$KEY/bundle.tar.gz" | tar -xzf - -C ${subsDir}/incoming
 ${promotePath}
 `;
@@ -172,7 +186,10 @@ export function renderEntryProvisionExtras(
   ctx?: RelayRenderContext,
 ): Record<string, string> {
   const adoptedNginxPath = nginxSubsPathsForConfig(config)[0]!;
-  const nginxPath = ctx?.entry.nginxSubsSnippet ?? adoptedNginxPath;
+  const nginxPath =
+    config.relayE2eDockerMode && ctx
+      ? `/etc/nginx/conf.d/vpn-manager-subs-${ctx.pairNs}.conf`
+      : (ctx?.entry.nginxSubsSnippet ?? adoptedNginxPath);
   const subsDir = ctx?.entry.subscriptionsDir ?? "/var/lib/vpn-subs";
   const subsHttpUnit = ctx?.entry.systemd.entrySubsHttp ?? "vpn-subs-http.service";
   const subsSyncUnit = ctx?.entry.systemd.entrySubsSync ?? "vpn-subs-sync.service";
@@ -442,21 +459,19 @@ WantedBy=multi-user.target
     const tcpRel = secrets.panelRealityByTag?.["relay-tcp-reality"];
     const visionCfg = exitSidecarConfigPath(ctx, "vision", "json");
     const visionUnit = ctx?.exit.systemd.sidecarVision ?? "test-vless-vision.service";
-    const visionSni =
-      allocatedRealitySniOptional(config, "vision", ctx) ?? DEFAULT_VISION_REALITY_SNI;
-    const tcpSni = allocatedRealitySniOptional(config, "yahoo", ctx) ?? DEFAULT_TCP_REALITY_SNI;
     files[visionCfg] = renderVlessVisionSingboxConfig({
       listenPort: exitPort(ctx, "vision", 9443),
-      sni: visionSni,
+      serverName: legacyDirectRealitySni(config, "vision"),
       privateKeyB64: vision.privateKeyB64,
       shortIds: vision.shortIds,
       subscribers,
       lockSeed: secrets.subscriptionSyncKey,
+      sni443Alternate: singboxSni443AlternateRenderInput(config, ctx),
       tcpReality:
         tcpRel?.privateKeyB64 && tcpRel.shortIds[0]
           ? {
               listenPort: exitPort(ctx, "yahoo", 51468),
-              sni: tcpSni,
+              serverName: legacyDirectRealitySni(config, "yahoo"),
               privateKeyB64: tcpRel.privateKeyB64,
               shortIds: tcpRel.shortIds,
             }

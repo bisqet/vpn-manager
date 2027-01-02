@@ -8,7 +8,21 @@ EXIT=relay-e2e-exit-1
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 STATE="$ROOT/fixtures/e2e-harness-state.json"
 test -f "$STATE"
-TOKEN=$(python3 -c "import json; print(json.load(open('$STATE'))['token'])")
+read_state() {
+  python3 - "$STATE" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+pair_id = d["pairId"]
+prefix = d.get("subsUrlPath") or f"/sub/p{pair_id}/"
+if not prefix.endswith("/"):
+    prefix += "/"
+print(d["token"])
+print(prefix)
+PY
+}
+mapfile -t _STATE_LINES < <(read_state)
+TOKEN="${_STATE_LINES[0]}"
+SUBS_PREFIX="${_STATE_LINES[1]}"
 ENTRY_HTTPS="https://172.30.0.10:8443"
 
 mark_stub_http() {
@@ -36,7 +50,7 @@ mark_stub_http() {
 echo "== subscription fetch + parse (entry nginx :8443) =="
 fetch_sub() {
   local ua="$1"
-  curl -fsSk --max-time 20 -A "$ua" "${ENTRY_HTTPS}/sub/${TOKEN}" -D - -o "/tmp/sub-${ua//\//_}.out"
+  curl -fsSk --max-time 20 -A "$ua" "${ENTRY_HTTPS}${SUBS_PREFIX}${TOKEN}" -D - -o "/tmp/sub-${ua//\//_}.out"
 }
 fetch_sub "v2rayN/6.42"
 fetch_sub "sing-box/1.11 SFA/1"

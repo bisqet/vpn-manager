@@ -3,6 +3,11 @@ import { execSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  assertRelayTestBinaryPresent,
+  envWithXrayAssets,
+  resolveXrayTestBin,
+} from "../testHelpers/relayTestBinaries";
 import { withDefaultRelayConfig } from "./defaults";
 import { generateRelayPairSecrets } from "./keys";
 import { compileEffectiveExitRouting, type EffectiveExitRouting } from "./chainRoutingCompile";
@@ -14,9 +19,7 @@ import {
   renderVlessVisionSingboxConfig,
 } from "./relaySidecarAuth";
 
-const XRAY_BIN =
-  process.env.XRAY_BIN ?? join(import.meta.dir, "../../../../tools/xray/xray");
-const HAS_XRAY_BIN = existsSync(XRAY_BIN);
+const XRAY_BIN = resolveXrayTestBin();
 
 function substituteSelfSignedCerts(jsonText: string, certPath: string, keyPath: string): string {
   execSync(
@@ -29,15 +32,18 @@ function substituteSelfSignedCerts(jsonText: string, certPath: string, keyPath: 
 }
 
 function xrayRunTest(configJson: string): void {
-  if (!HAS_XRAY_BIN) {
-    return;
-  }
+  assertRelayTestBinaryPresent("xray", XRAY_BIN);
+  if (!existsSync(XRAY_BIN)) return;
   const work = mkdtempSync(join(tmpdir(), "exit-xray-routing-"));
   const cert = join(work, "cert.pem");
   const key = join(work, "key.pem");
   const cfgPath = join(work, "config.json");
   writeFileSync(cfgPath, substituteSelfSignedCerts(configJson, cert, key));
-  const result = spawnSync(XRAY_BIN, ["run", "-test", "-c", cfgPath], { encoding: "utf8", cwd: work });
+  const result = spawnSync(XRAY_BIN, ["run", "-test", "-c", cfgPath], {
+    encoding: "utf8",
+    cwd: work,
+    env: envWithXrayAssets(),
+  });
   try {
     expect(result.status).toBe(0);
   } finally {
@@ -180,7 +186,7 @@ describe("relaySidecarAuth exit routing", () => {
   test("exit sing-box VLESS Vision injects sniff, domain_suffix, ip_cidr routes and default block", () => {
     const json = renderVlessVisionSingboxConfig({
       listenPort: 9443,
-      sni: "yahoo.com",
+      serverName: "yahoo.com",
       privateKeyB64: "a".repeat(43),
       shortIds: ["abcd1234"],
       subscribers: [{ token: "e".repeat(32), disabled: false }],
@@ -235,7 +241,7 @@ describe("relaySidecarAuth exit routing", () => {
   test("exit sing-box VLESS Vision without exit routing keeps default route final only", () => {
     const json = renderVlessVisionSingboxConfig({
       listenPort: 9443,
-      sni: "yahoo.com",
+      serverName: "yahoo.com",
       privateKeyB64: "a".repeat(43),
       shortIds: ["abcd1234"],
       subscribers: [{ token: "f".repeat(32), disabled: false }],
@@ -337,7 +343,7 @@ describe("relaySidecarAuth exit routing", () => {
   test("defaultAction ru_exit with zero rules sets VLESS Vision sing-box final to ru-exit", () => {
     const json = renderVlessVisionSingboxConfig({
       listenPort: 9443,
-      sni: "yahoo.com",
+      serverName: "yahoo.com",
       privateKeyB64: "a".repeat(43),
       shortIds: ["abcd1234"],
       subscribers: [{ token: "k".repeat(32), disabled: false }],

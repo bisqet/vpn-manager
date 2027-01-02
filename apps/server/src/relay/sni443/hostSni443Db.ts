@@ -40,18 +40,46 @@ export function listHostSniAllocations(
   });
 }
 
+export type PairSniAllocationRow = {
+  purpose: string;
+  sni: string;
+  entry_stream_port: number | null;
+  exit_listen_port: number | null;
+};
+
+export function getPairSniAllocationRows(db: Database, pairId: number): PairSniAllocationRow[] {
+  return db
+    .query<PairSniAllocationRow, [number]>(
+      `SELECT purpose, sni, entry_stream_port, exit_listen_port
+       FROM host_sni_allocations WHERE relay_pair_id = ?`,
+    )
+    .all(pairId);
+}
+
 export function getPairSniAllocations(
   db: Database,
   pairId: number,
 ): Record<string, string> {
-  const rows = db
-    .query<{ purpose: string; sni: string }, [number]>(
-      "SELECT purpose, sni FROM host_sni_allocations WHERE relay_pair_id = ?",
-    )
-    .all(pairId);
+  const rows = getPairSniAllocationRows(db, pairId);
   const out: Record<string, string> = {};
   for (const r of rows) out[r.purpose] = r.sni;
   return out;
+}
+
+export function upsertPairSniListenPorts(
+  db: Database,
+  args: {
+    pairId: number;
+    purpose: Sni443TcpProtocol;
+    entryStreamPort: number | null;
+    exitListenPort: number | null;
+  },
+): void {
+  db.query(
+    `UPDATE host_sni_allocations
+     SET entry_stream_port = ?, exit_listen_port = ?
+     WHERE relay_pair_id = ? AND purpose = ?`,
+  ).run(args.entryStreamPort, args.exitListenPort, args.pairId, args.purpose);
 }
 
 export function upsertPairSniAllocation(

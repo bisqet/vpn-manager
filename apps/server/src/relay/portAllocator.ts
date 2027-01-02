@@ -231,7 +231,7 @@ export function loadUsedPortKeys(db: Database, vpnProfileId: number): Set<string
   return new Set(rows.map((r) => `${r.protocol}:${r.port}`));
 }
 
-function isPortBlocked(
+export function isPortBlocked(
   port: number,
   protocol: PortProtocol,
   protectedPorts: ProtectedPortsProfile,

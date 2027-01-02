@@ -2,7 +2,7 @@ import { RELAY_ETC_DIR } from "./defaults";
 import { renderEntryProvisionExtras, renderExitProvisionExtras } from "./provisionTemplates";
 import { renderBackboneWatchShell } from "./backboneWatch";
 import { renderEntryRelayFirewallScript } from "./entryRelayFirewall";
-import { isTieredIsolatedPair } from "./isolatedRelay";
+import { isIsolatedRelayPair, isTieredIsolatedPair } from "./isolatedRelay";
 import {
   renderIsolatedEntryFirewallScript,
   renderIsolatedExitFirewallScript,
@@ -14,6 +14,7 @@ import type { RelayBackboneParams, RelayPairConfig, RelayPairSecrets } from "./t
 import {
   exitSubsSyncKeyPath,
   pairFwScriptPath,
+  configWithSyncedRatholePorts,
   resolveRelayRenderContext,
   subsSyncKeyPath,
   type RelayRenderContext,
@@ -41,6 +42,14 @@ function resolvePathCtx(
   if (explicitCtx) return explicitCtx;
   if (config.allocatedPorts) return renderCtx;
   return undefined;
+}
+
+/** Legacy rathole renders need sni443 alternate services on the service table (tiered path syncs elsewhere). */
+function configForLegacyRatholeToml(
+  config: RelayPairConfig,
+  renderCtx: RelayRenderContext,
+): RelayPairConfig {
+  return isIsolatedRelayPair(config) ? configWithSyncedRatholePorts(renderCtx, config) : config;
 }
 
 function renderEntryFirewallFiles(
@@ -99,11 +108,11 @@ export function renderEntryRelayFiles(
   tierRenderOpts?: { persistedActiveTier?: string | null },
 ): RelayRenderedBundle {
   void entryLists;
+  const renderCtx = resolveRelayRenderContext(config, ctx, pairIds);
+  const ratholeConfig = configForLegacyRatholeToml(config, renderCtx);
   const backbone = bb(config);
   const reserved = config.reserved?.entryReservedTcp ?? [80, 443];
-  validateRatholeServicePorts(config.ratholeServices ?? [], reserved);
-
-  const renderCtx = resolveRelayRenderContext(config, ctx, pairIds);
+  validateRatholeServicePorts(ratholeConfig.ratholeServices ?? [], reserved);
   const pathCtx = resolvePathCtx(config, renderCtx, ctx);
   const skipPerPairSubs = isolatedSkipsPerPairSubsPipeline(config);
   const entrySyncKey = pathCtx && !skipPerPairSubs ? subsSyncKeyPath(renderCtx) : "/etc/vpn-subs/synckey";
@@ -137,7 +146,9 @@ export function renderEntryRelayFiles(
   }
   const serverSnap = config.adoption?.entryRatholeServerTomlSnapshot;
   files[`${RELAY_ETC_DIR}/rathole-server.toml`] =
-    serverSnap !== undefined && serverSnap !== "" ? serverSnap : renderRatholeServerToml(config, secrets, backbone);
+    serverSnap !== undefined && serverSnap !== ""
+      ? serverSnap
+      : renderRatholeServerToml(ratholeConfig, secrets, backbone);
   files[entrySyncKey] = `${secrets.subscriptionSyncKey}\n`;
   Object.assign(
     files,
@@ -158,10 +169,11 @@ export function renderExitRelayFiles(
   pairIds?: Partial<RelayRenderPairIds>,
   effectiveBackboneMode?: EffectiveBackboneNetworkMode,
 ): RelayRenderedBundle {
-  const backbone = bb(config);
   const files: Record<string, string> = {};
 
   const renderCtx = resolveRelayRenderContext(config, ctx, pairIds);
+  const ratholeConfig = configForLegacyRatholeToml(config, renderCtx);
+  const backbone = bb(config);
   const pathCtx = resolvePathCtx(config, renderCtx, ctx);
   const skipPerPairSubs = isolatedSkipsPerPairSubsPipeline(config);
   const exitSyncKey = pathCtx && !skipPerPairSubs ? exitSubsSyncKeyPath(renderCtx) : "/root/vpn-subs/synckey";
@@ -204,7 +216,7 @@ export function renderExitRelayFiles(
       files[`${RELAY_ETC_DIR}/rathole-client.${stack}.toml`] =
         ratholeSnap !== undefined && ratholeSnap !== ""
           ? ratholeSnap
-          : renderRatholeClientToml(config, secrets, backbone, stack);
+          : renderRatholeClientToml(ratholeConfig, secrets, backbone, stack);
     } catch {
       if (stack === "v6" && !config.entryAddresses.ipv6) continue;
       throw new Error(`render failed for stack ${stack}`);

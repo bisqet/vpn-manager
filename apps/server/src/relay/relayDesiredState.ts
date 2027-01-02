@@ -34,6 +34,7 @@ import {
 } from "./relaySubscriberDesired";
 import { appendCdnFallbackExitFiles } from "./cdnFallback/render";
 import { conversionReusesLegacyTier2Vhost } from "./legacyConversion/tier2Reuse";
+import { loadSni443IntoRenderContext } from "./sni443/resolveSni";
 
 const e2eXrayPath = "/usr/local/etc/xray/e2e-config.json";
 
@@ -87,7 +88,7 @@ export async function buildRelayRenderedDesiredFiles(opts: {
     entryProfileId: pairRow.entry_profile_id,
     exitProfileId: pairRow.exit_profile_id,
   };
-  const renderCtx = opts.config.allocatedPorts
+  let renderCtx = opts.config.allocatedPorts
     ? buildRelayRenderContext({
         pairId: pairIds.pairId,
         entryProfileId: pairIds.entryProfileId,
@@ -95,6 +96,9 @@ export async function buildRelayRenderedDesiredFiles(opts: {
         config: opts.config,
       })
     : undefined;
+  if (renderCtx && opts.config.sni443?.enabled) {
+    renderCtx = loadSni443IntoRenderContext(opts.db, opts.relayPairId, opts.config, renderCtx);
+  }
   const effectiveBackboneMode = resolvePairEffectiveBackboneMode(
     opts.db,
     pairRow.entry_profile_id,
@@ -172,13 +176,15 @@ export async function buildRelayRenderedDesiredFiles(opts: {
   };
   if (e2eXrayJson) exitDesired[e2eXrayPath] = e2eXrayJson;
   if (isolatedPair) {
+    let exitSubsTreeFiles: Record<string, string> = {};
     if (subsRows.length > 0) {
-      await buildExitSubsSftpFiles({
+      exitSubsTreeFiles = await buildExitSubsSftpFiles({
         db: opts.db,
         relayPairId: opts.relayPairId,
         config: opts.config,
         secrets,
         renderCtx,
+        onHostFiles: opts.onHostFiles ?? {},
         persistSubscriberArtifacts: opts.persistSubscriberArtifacts,
       });
     }
@@ -194,8 +200,14 @@ export async function buildRelayRenderedDesiredFiles(opts: {
     });
     exitDesired = { ...exitDesired, ...sidecarFiles };
     appendCdnFallbackExitFiles(exitDesired, opts.config, secrets, sidecarSubs);
+    if (opts.config.relayE2eDockerMode) {
+      exitDesired = { ...exitDesired, ...exitSubsTreeFiles };
+      exitSubsRemotePaths = Object.keys(exitSubsTreeFiles);
+    }
     for (const p of Object.keys(exitDesired)) {
-      if (p.startsWith("/root/vpn-subs/users/")) delete exitDesired[p];
+      if (p.startsWith("/root/vpn-subs/users/") && !opts.config.relayE2eDockerMode) {
+        delete exitDesired[p];
+      }
     }
   } else if (!skipExitSubsPipeline) {
     const exitDeploy = await buildProvisionSubscriberExitFiles({
@@ -257,6 +269,9 @@ export async function ensureRelaySecretsForRender(
     if (usesXrayTieredBackbone(config)) {
       next = await ensureBackboneRealityMaterial(next);
     }
+  } else if (dockerE2e && config.sni443?.enabled) {
+    next = await ensureVisionRealityMaterial(next);
+    next = await ensureExitXrayMaterials(next);
   }
   if (isIsolatedRelayPair(config)) {
     const awg = await ensureAwgServerKeys({
@@ -286,6 +301,7 @@ export async function buildRelayDesiredState(opts: {
   subscriberApply?: { mutation?: RelaySubscriberMutation };
 }): Promise<RelayDesiredState> {
   const isolatedPair = isIsolatedRelayPair(opts.config);
+  const dockerIsolatedSubs = isolatedPair && opts.config.relayE2eDockerMode === true;
   const skipExitSubsPipeline = opts.config.adoption?.skipExitSubsPipeline === true || isolatedPair;
   let secrets = await ensureRelaySecretsForRender(opts.config, opts.secrets);
   const pairRow = opts.db
@@ -341,7 +357,7 @@ export async function buildRelayDesiredState(opts: {
   );
   const backboneActive = !opts.config.entryAddresses.ipv6 ? "v4" : readBackboneActive(exitActual);
 
-  if (!skipExitSubsPipeline && subsRows.length > 0) {
+  if ((!skipExitSubsPipeline || dockerIsolatedSubs) && subsRows.length > 0) {
     const prefetch = subsRows.flatMap((s) => {
       const base = `/root/vpn-subs/users/${s.token}`;
       return [
@@ -376,6 +392,25 @@ export async function buildRelayDesiredState(opts: {
   secrets = rendered.secrets;
   let entryDesired = rendered.entryDesired;
   let exitDesired = rendered.exitDesired;
+
+  const missingEntryDesiredOnHost = Object.keys(entryDesired).filter((p) => entryActual[p] === undefined);
+  if (missingEntryDesiredOnHost.length > 0) {
+    Object.assign(
+      entryActual,
+      await fetchRemoteFiles(opts.sshExec, opts.entryConn, missingEntryDesiredOnHost, 120_000, {
+        sshTarget: opts.entryTarget,
+      }),
+    );
+  }
+  const missingExitDesiredOnHost = Object.keys(exitDesired).filter((p) => exitActual[p] === undefined);
+  if (missingExitDesiredOnHost.length > 0) {
+    Object.assign(
+      exitActual,
+      await fetchRemoteFiles(opts.sshExec, opts.exitConn, missingExitDesiredOnHost, 120_000, {
+        sshTarget: opts.exitTarget,
+      }),
+    );
+  }
 
   if (rendered.exitSubsRemotePaths?.length) {
     const missingOnHost = rendered.exitSubsRemotePaths.filter((p) => exitActual[p] === undefined);
@@ -414,7 +449,7 @@ export async function buildRelayDesiredState(opts: {
     secrets = adopted.secrets;
     Object.assign(entryDesired, adopted.entry);
     Object.assign(exitDesired, adopted.exit);
-  } else if (skipExitSubsPipeline || isolatedPair) {
+  } else if ((skipExitSubsPipeline || isolatedPair) && !opts.config.relayE2eDockerMode) {
     for (const p of Object.keys(exitDesired)) {
       if (p.startsWith("/root/vpn-subs/users/")) delete exitDesired[p];
     }

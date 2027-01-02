@@ -136,6 +136,7 @@ async function buildArtifactsForPair(
     pairSecrets,
     subscriberInput,
     buildRelaySubscriberArtifacts(pairConfig, pairSecrets, subscriberInput),
+    { db, pairId: pair.pair_id },
   );
   return {
     linksB64Lines: built.linksB64Lines,
