@@ -445,6 +445,8 @@ WantedBy=multi-user.target
     const visionSni =
       allocatedRealitySniOptional(config, "vision", ctx) ?? DEFAULT_VISION_REALITY_SNI;
     const tcpSni = allocatedRealitySniOptional(config, "yahoo", ctx) ?? DEFAULT_TCP_REALITY_SNI;
+    const tcpListenPort =
+      ctx != null ? portOnSideOptional(ctx, "exit", "yahoo") : 51468;
     files[visionCfg] = renderVlessVisionSingboxConfig({
       listenPort: exitPort(ctx, "vision", 9443),
       sni: visionSni,
@@ -453,9 +455,9 @@ WantedBy=multi-user.target
       subscribers,
       lockSeed: secrets.subscriptionSyncKey,
       tcpReality:
-        tcpRel?.privateKeyB64 && tcpRel.shortIds[0]
+        tcpRel?.privateKeyB64 && tcpRel.shortIds[0] && tcpListenPort != null
           ? {
-              listenPort: exitPort(ctx, "yahoo", 51468),
+              listenPort: tcpListenPort,
               sni: tcpSni,
               privateKeyB64: tcpRel.privateKeyB64,
               shortIds: tcpRel.shortIds,

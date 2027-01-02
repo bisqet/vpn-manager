@@ -58,4 +58,49 @@ describe("relayE2eLocalPanel", () => {
     expect(visionDirect).toBeDefined();
     process.env.RELAY_E2E_LOCAL_XRAY = prev;
   });
+
+  test("RELAY_E2E_DOCKER_VISION omits relay-vision xray inbound (sing-box sidecar owns :9443)", async () => {
+    const prevLocal = process.env.RELAY_E2E_LOCAL_XRAY;
+    const prevVision = process.env.RELAY_E2E_DOCKER_VISION;
+    process.env.RELAY_E2E_LOCAL_XRAY = "1";
+    process.env.RELAY_E2E_DOCKER_VISION = "1";
+    const config = withDefaultRelayConfig({
+      name: "e2e",
+      relayE2eDockerMode: true,
+      entryAddresses: { ipv4: "172.30.0.10", ipv6: "fd90::10", wanInterface: "eth0" },
+      exitAddresses: { ipv4: "172.30.0.20", ipv6: "fd90::20", wanInterface: "eth0", tlsName: "relay.test" },
+    });
+    const secrets = await generateRelayPairSecrets();
+    const { xrayJson } = await provisionRelayExitLocalPanel({
+      config,
+      secrets,
+      subscribers: [{ token: "11111111-1111-4111-8111-111111111111", displayName: "t", disabled: false }],
+    });
+    const parsed = JSON.parse(xrayJson) as { inbounds: { tag: string }[] };
+    expect(parsed.inbounds.some((i) => i.tag === "relay-vision")).toBe(false);
+    process.env.RELAY_E2E_LOCAL_XRAY = prevLocal;
+    process.env.RELAY_E2E_DOCKER_VISION = prevVision;
+  });
+
+  test("RELAY_E2E_DOCKER_VISION without relayE2eDockerMode still includes relay-vision inbound", async () => {
+    const prevLocal = process.env.RELAY_E2E_LOCAL_XRAY;
+    const prevVision = process.env.RELAY_E2E_DOCKER_VISION;
+    process.env.RELAY_E2E_LOCAL_XRAY = "1";
+    process.env.RELAY_E2E_DOCKER_VISION = "1";
+    const config = withDefaultRelayConfig({
+      name: "prod-like",
+      entryAddresses: { ipv4: "203.0.113.10" },
+      exitAddresses: { ipv4: "203.0.113.20", tlsName: "exit.test" },
+    });
+    const secrets = await generateRelayPairSecrets();
+    const { xrayJson } = await provisionRelayExitLocalPanel({
+      config,
+      secrets,
+      subscribers: [{ token: "11111111-1111-4111-8111-111111111111", displayName: "t", disabled: false }],
+    });
+    const parsed = JSON.parse(xrayJson) as { inbounds: { tag: string }[] };
+    expect(parsed.inbounds.some((i) => i.tag === "relay-vision")).toBe(true);
+    process.env.RELAY_E2E_LOCAL_XRAY = prevLocal;
+    process.env.RELAY_E2E_DOCKER_VISION = prevVision;
+  });
 });

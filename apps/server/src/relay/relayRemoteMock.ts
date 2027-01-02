@@ -25,13 +25,7 @@ export function renderStubSystemctlForSidecarReload(): string {
 set -euo pipefail
 case "\${1:-}" in
   cat) exit 0 ;;
-  restart|try-reload-or-restart)
-    unit="\${2:-}"
-    unit="\${unit#\'}"
-    unit="\${unit%\'}"
-    echo "RESTARTED \$unit"
-    exit 0
-    ;;
+  restart|try-reload-or-restart) exit 0 ;;
   is-active) exit 0 ;;
   show) printf '' ;;
 esac
@@ -72,22 +66,37 @@ function ensureSidecarReloadStampDirs(scriptBody: string): void {
   }
 }
 
-function writeSidecarReloadHelperStubs(binDir: string): void {
-  const stubs: Record<string, string> = {
-    systemctl: renderStubSystemctlForSidecarReload(),
-    ss: `#!/bin/bash
+function listenPortsFromSidecarReloadScript(content: string): number[] {
+  const ports = new Set<number>();
+  for (const m of content.matchAll(/grep -qE ':(\d+)\(\[\[:space:\]\]\|\$\)'/g)) {
+    ports.add(Number(m[1]));
+  }
+  return [...ports].sort((a, b) => a - b);
+}
+
+function renderSsStubForListenPorts(ports: number[]): string {
+  const portLines = ports.map((p) => `printf 'LISTEN 0 128 *:${p} *:*\\n'`).join("\n  ");
+  const body =
+    ports.length > 0
+      ? `  ${portLines}`
+      : `  printf 'LISTEN 0 128 *:443 *:*\\n'`;
+  return `#!/bin/bash
 if [[ " $* " == *" -ltnH "* ]] || [[ " $* " == *" -lunH "* ]]; then
-  printf ':443\\n'
+${body}
 fi
 exit 0
-`,
+`;
+}
+
+function writeSidecarReloadHelperStubs(binDir: string, scriptContent?: string): void {
+  const listenPorts = scriptContent ? listenPortsFromSidecarReloadScript(scriptContent) : [];
+  const stubs: Record<string, string> = {
+    systemctl: renderStubSystemctlForSidecarReload(),
+    ss: renderSsStubForListenPorts(listenPorts),
     journalctl: "#!/bin/bash\nexit 0\n",
     seq: "#!/bin/bash\nexec /usr/bin/seq \"$@\"\n",
     sleep: "#!/bin/bash\nexit 0\n",
-    grep: `#!/bin/bash
-if [[ " $* " == *" -q"* ]]; then exit 0; fi
-exec /usr/bin/grep "$@"
-`,
+    grep: "#!/bin/bash\nexec /usr/bin/grep \"$@\"\n",
   };
   for (const [name, body] of Object.entries(stubs)) {
     const p = join(binDir, name);
@@ -107,8 +116,8 @@ export function runSidecarReloadScriptContent(content: string): {
   mkdirSync(fakeRoot, { recursive: true });
   const binDir = join(dir, "bin");
   mkdirSync(binDir, { recursive: true });
-  writeSidecarReloadHelperStubs(binDir);
   const patched = remapSidecarReloadPathsToFakeRoot(content, fakeRoot);
+  writeSidecarReloadHelperStubs(binDir, patched);
   ensureSidecarReloadStampDirs(patched);
   const scriptPath = join(dir, "reload-seq.sh");
   writeFileSync(scriptPath, patched);

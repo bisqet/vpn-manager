@@ -13,6 +13,7 @@ import type { RelayPairConfig, RelayPairSecrets } from "./types";
 import { RU_HUB_SOCKS_PORT } from "./xrayTieredBackbone/constants";
 import { mergeSingboxOnChainObservabilityLog } from "../observability/onChainLogConfig";
 import { allocatedRealitySniOptional } from "./sni443/resolveSni";
+import { relayE2eDockerVisionEnabled } from "./relayE2eDockerVision";
 
 export type ExitSidecarSlot = "hy2" | "hy2b" | "tuic" | "vision" | "selfsteal" | "xrayExit";
 
@@ -380,9 +381,12 @@ export function shouldRenderVisionSidecar(
   opts?: { skipVisionSidecar?: boolean },
 ): boolean {
   if (opts?.skipVisionSidecar) return false;
-  if (process.env.RELAY_E2E_LOCAL_XRAY === "1") return false;
-  if (config.relayE2eDockerMode === true && process.env.RELAY_E2E_DOCKER_VISION !== "1") return false;
-  if (config.adoption) return false;
+  const dockerVision = relayE2eDockerVisionEnabled(config);
+  if (process.env.RELAY_E2E_LOCAL_XRAY === "1" && !dockerVision) {
+    return false;
+  }
+  if (config.relayE2eDockerMode === true && !dockerVision) return false;
+  if (config.adoption && !dockerVision) return false;
   const vision = secrets.panelRealityByTag?.["relay-vision"];
   return Boolean(vision?.privateKeyB64 && vision.publicKeyB64 && vision.shortIds[0]);
 }
@@ -887,6 +891,8 @@ export function renderExitSidecarAuthFiles(input: {
       allocatedRealitySniOptional(input.config, "vision", ctx) ?? DEFAULT_VISION_REALITY_SNI;
     const tcpSni =
       allocatedRealitySniOptional(input.config, "yahoo", ctx) ?? DEFAULT_TCP_REALITY_SNI;
+    const tcpListenPort =
+      ctx != null ? portOnSideOptional(ctx, "exit", "yahoo") : 51468;
     out[exitSidecarConfigPath(ctx, "vision", "json")] = renderVlessVisionSingboxConfig({
       listenPort: exitClientPort(ctx, "vision", 9443),
       sni: visionSni,
@@ -897,9 +903,9 @@ export function renderExitSidecarAuthFiles(input: {
       exitRouting: effectiveExitRouting,
       ruSocksPort: ruPort,
       tcpReality:
-        tcpRel?.privateKeyB64 && tcpRel.shortIds[0]
+        tcpRel?.privateKeyB64 && tcpRel.shortIds[0] && tcpListenPort != null
           ? {
-              listenPort: exitClientPort(ctx, "yahoo", 51468),
+              listenPort: tcpListenPort,
               sni: tcpSni,
               privateKeyB64: tcpRel.privateKeyB64,
               shortIds: tcpRel.shortIds,

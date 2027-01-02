@@ -257,6 +257,18 @@ if [ "$ROLE" = "exit" ]; then
     if [ -f /opt/vpn-manager/test-tuic/config.json ]; then
       start_bg tuic sh -c 'sing-box run -c /opt/vpn-manager/test-tuic/config.json >>/tmp/tuic-server.log 2>&1'
     fi
+    if [ -f /opt/vpn-manager/test-vless-vision/config.json ] && [ -x /docker/e2e-restart-sidecar-unit.sh ]; then
+      /docker/e2e-restart-sidecar-unit.sh test-vless-vision.service 2>/dev/null || true
+      record_unit_active_ts test-vless-vision.service
+    fi
+    for vision_cfg in /opt/vpn-manager/sidecars/*/vless-vision/config.json; do
+      [ -f "${vision_cfg}" ] || continue
+      pair_ns=$(basename "$(dirname "$(dirname "${vision_cfg}")")")
+      if [ -x /docker/e2e-restart-sidecar-unit.sh ]; then
+        /docker/e2e-restart-sidecar-unit.sh "test-vless-vision-${pair_ns}.service" 2>/dev/null || true
+        record_unit_active_ts "test-vless-vision-${pair_ns}.service"
+      fi
+    done
     record_unit_active_ts test-hy2.service
     record_unit_active_ts test-hy2-b.service
     record_unit_active_ts test-tuic.service
@@ -273,7 +285,42 @@ if [ "$ROLE" = "exit" ]; then
       pgrep -x xray >/dev/null || break
       sleep 0.25
     done
-    start_bg xray xray run -c /usr/local/etc/xray/e2e-config.json
+    xray_cfg=/usr/local/etc/xray/e2e-config.json
+    run_cfg="$xray_cfg"
+    vision_sidecar_cfg=false
+    if ss -tlnp 2>/dev/null | grep -qE ':9443[[:space:]]' && pgrep -af 'sing-box run -c .*vless-vision' >/dev/null 2>&1; then
+      vision_sidecar_cfg=true
+    fi
+    if [ "$vision_sidecar_cfg" = true ]; then
+      run_cfg=/tmp/e2e-xray-no-relay-vision.json
+      python3 - <<'PY'
+import json
+
+src = "/usr/local/etc/xray/e2e-config.json"
+dst = "/tmp/e2e-xray-no-relay-vision.json"
+c = json.load(open(src))
+
+def inbound_port(ib: dict) -> int | None:
+    p = ib.get("port")
+    if isinstance(p, int):
+        return p
+    return None
+
+drop_tags = {"relay-vision"}
+drop_ports = {9443, 51468}
+filtered = []
+for ib in c.get("inbounds", []):
+    if ib.get("tag") in drop_tags:
+        continue
+    port = inbound_port(ib)
+    if port in drop_ports:
+        continue
+    filtered.append(ib)
+c["inbounds"] = filtered
+json.dump(c, open(dst, "w"))
+PY
+    fi
+    start_bg xray xray run -c "$run_cfg"
     for _ in $(seq 1 45); do
       pgrep -x xray >/dev/null && ss -tlnp 2>/dev/null | grep -qE ':42801\s' && break
       sleep 1

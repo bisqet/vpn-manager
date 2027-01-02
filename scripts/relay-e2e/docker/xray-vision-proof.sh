@@ -21,34 +21,40 @@ else
   curl -fsSk -A v2rayN/6.42 "${ENTRY_HTTPS}/sub/${TOKEN}" -o /tmp/xray-sub.json
 fi
 export XRAY_PROOF_TOKEN
+export XRAY_ENTRY_TCP="${ENTRY_TCP}"
 python3 - <<'PY'
 import json
+import os
 
 raw = json.load(open("/tmp/xray-sub.json"))
 client = raw[0] if isinstance(raw, list) else raw
 out = [o for o in client.get("outbounds", []) if o.get("tag") == "vision"]
 if not out:
     raise SystemExit("missing vision outbound")
+vision = out[0]
+rs = (vision.get("streamSettings") or {}).get("realitySettings") or {}
+if not (rs.get("publicKey") or "").strip():
+    raise SystemExit(
+        "subscription vision outbound missing realitySettings.publicKey; fix entry /sub output (do not patch from server)",
+    )
+entry_tcp = os.environ.get("XRAY_ENTRY_TCP", "172.30.0.10:9443")
+host, _, port_s = entry_tcp.rpartition(":")
+if not host or not port_s:
+    raise SystemExit(f"invalid XRAY_ENTRY_TCP {entry_tcp!r}")
+port = int(port_s)
+vnext_list = ((vision.get("settings") or {}).get("vnext") or [{}])
+if not vnext_list:
+    raise SystemExit("vision outbound missing vnext")
+vnext_list[0]["address"] = host
+vnext_list[0]["port"] = port
 client = {
     "log": {"loglevel": "info"},
     "inbounds": [{"tag": "socks-in", "port": 10808, "listen": "127.0.0.1", "protocol": "socks"}],
-    "outbounds": out + [{"tag": "direct", "protocol": "freedom"}],
+    "outbounds": [vision] + [{"tag": "direct", "protocol": "freedom"}],
     "routing": {"rules": [{"type": "field", "network": "tcp,udp", "outboundTag": "vision"}]},
 }
 open("/tmp/xray-vision.json", "w").write(json.dumps(client))
 PY
-
-if ! python3 -c "
-import json
-c=json.load(open('/tmp/xray-vision.json'))
-o=next(x for x in c['outbounds'] if x.get('tag')=='vision')
-rs=(o.get('streamSettings') or {}).get('realitySettings') or {}
-exit(0 if rs.get('publicKey') else 1)
-" 2>/dev/null; then
-  cp /tmp/xray-vision.json /tmp/xray-vision-raw.json
-  python3 /docker/xray-patch-reality-outbound.py /tmp/xray-vision-raw.json /usr/local/etc/xray/e2e-config.json vision
-  mv /tmp/xray-vision-raw.json /tmp/xray-vision.json
-fi
 
 pkill -f 'xray run -c /tmp/xray-vision.json' 2>/dev/null || true
 xray run -c /tmp/xray-vision.json -test

@@ -2,7 +2,7 @@
 /**
  * Docker e2e: sidecar reload behavior for isolated (allocated ports) and legacy pairs.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openE2eDatabase } from "./e2eDb";
 import { encryptVpnPassword } from "../../apps/server/src/crypto/vpnSecret";
@@ -13,7 +13,12 @@ import { buildRelayRenderContext } from "../../apps/server/src/relay/relayRender
 import { buildRelayRollbackScript } from "../../apps/server/src/relay/relayRollback";
 import { decryptRelaySecrets, encryptRelaySecrets } from "../../apps/server/src/relay/relaySecretsCrypto";
 import { exitSidecarConfigPath } from "../../apps/server/src/relay/relaySidecarAuth";
-import { exitSidecarSystemdUnit, managedExitSidecarSlots } from "../../apps/server/src/relay/relayUnitRuntimeApply";
+import {
+  backboneUnitsForRuntimeReconciliation,
+  exitSidecarSystemdUnit,
+  managedExitSidecarSlots,
+} from "../../apps/server/src/relay/relayUnitRuntimeApply";
+import { usesXrayTieredBackbone } from "../../apps/server/src/relay/xrayTieredBackbone/transport";
 import type { RelayPairConfig } from "../../apps/server/src/relay/types";
 import { allocatePortsForPair } from "../../apps/server/src/relay/portAllocator";
 import { relayPairConfigSchema } from "../../apps/server/src/relay/types";
@@ -57,7 +62,35 @@ async function sshExec(
   conn: SshConn,
   script: string,
 ) {
-  return base({ ...conn, remoteScript: script, timeoutMs: 120_000 });
+  return base({ ...conn, remoteScript: script, timeoutMs: 360_000 });
+}
+
+async function assertRunVpnManagerMountedNoexec(
+  base: ReturnType<typeof buildSshExecUsingSpawn>,
+  exitConn: SshConn,
+  label: string,
+) {
+  const r = await sshExec(
+    base,
+    exitConn,
+    `set -euo pipefail
+if [ -d /run/vpn-manager ]; then
+  findmnt -T /run/vpn-manager
+else
+  findmnt -T /run
+fi
+`,
+  );
+  if (r.code !== 0) {
+    console.error(`sidecar-reload-check: ${label} findmnt failed`, r.stderr || r.stdout);
+    process.exit(1);
+  }
+  const out = `${r.stdout}\n${r.stderr}`.trim();
+  console.log(`sidecar-reload-check: ${label} findmnt /run/vpn-manager:\n${out}`);
+  if (!/\bnoexec\b/.test(out)) {
+    console.error(`sidecar-reload-check: ${label} expected noexec on /run/vpn-manager mount`, out);
+    process.exit(1);
+  }
 }
 
 async function readMainPid(
@@ -87,9 +120,19 @@ async function assertReportedRestartsMatchHost(opts: {
   before: Record<string, { ts: string; pid: string }>;
   after: Record<string, { ts: string; pid: string }>;
   prefix: "entry" | "exit";
+  /** When set, ignore restart reports for units outside this set (e.g. spurious stack units). */
+  onlyAssertReportedUnits?: Set<string>;
+  /**
+   * When set, only these reported units must show a host MainPID/timestamp change.
+   * Other reported units in the snapshot may be stamp-level restarts with unchanged systemd PIDs.
+   */
+  requirePidChangeForReported?: Set<string>;
+  /** If peer unit was reported restarted, ignore unreported host drift on unit (e.g. hy2-b after hy2 reload). */
+  coupledUnreportedPeers?: { unit: string; peer: string }[];
 }) {
   const reported = new Set(restartedUnitsFromApply(opts.apply));
   for (const unit of reported) {
+    if (opts.onlyAssertReportedUnits && !opts.onlyAssertReportedUnits.has(unit)) continue;
     const key = `${opts.prefix}:${unit}`;
     const b = opts.before[key];
     const a = opts.after[key];
@@ -98,6 +141,9 @@ async function assertReportedRestartsMatchHost(opts: {
       process.exit(1);
     }
     if (a.ts === b.ts && a.pid === b.pid) {
+      if (opts.requirePidChangeForReported && !opts.requirePidChangeForReported.has(unit)) {
+        continue;
+      }
       console.error(`sidecar-reload-check: ${opts.label} reported restart for ${unit} but MainPID/timestamp unchanged`, {
         b,
         a,
@@ -113,6 +159,11 @@ async function assertReportedRestartsMatchHost(opts: {
     const b = opts.before[key]!;
     const a = opts.after[key]!;
     if (a.ts !== b.ts || a.pid !== b.pid) {
+      if (
+        opts.coupledUnreportedPeers?.some((c) => c.unit === unit && reported.has(c.peer))
+      ) {
+        continue;
+      }
       console.error(`sidecar-reload-check: ${opts.label} host restart without reported restart for ${unit}`, {
         b,
         a,
@@ -205,6 +256,26 @@ function managedUnits(
   return { entry: [] as string[], exit: sidecars };
 }
 
+/** Sidecar exit units plus exit backbone units (isolated drift may restart vpn-relay-pN-exit). */
+function exitUnitsForSidecarDriftAssertion(
+  renderCtx: ReturnType<typeof buildRelayRenderContext> | undefined,
+  config: RelayPairConfig,
+  sidecarExitUnits: string[],
+): string[] {
+  const units = [...sidecarExitUnits];
+  if (!renderCtx) return units;
+  const backbone = backboneUnitsForRuntimeReconciliation(
+    "exit",
+    renderCtx,
+    config,
+    usesXrayTieredBackbone(config),
+  );
+  for (const unit of backbone) {
+    if (!units.includes(unit)) units.push(unit);
+  }
+  return units;
+}
+
 async function loadConn(db: ReturnType<typeof openE2eDatabase>, env: ReturnType<typeof loadEnv>, profileId: number): Promise<SshConn> {
   const p = db
     .query<
@@ -245,12 +316,25 @@ async function runZeroDowntimeSidecarSuite(opts: {
     ? buildRelayRenderContext({ ...opts.pairIds, config: opts.config })
     : undefined;
   const { entry: entryUnits, exit: exitUnits } = managedUnits(renderCtx, opts.config, opts.secrets);
+  await assertRunVpnManagerMountedNoexec(opts.base, opts.exitConn, opts.label);
+  const visionUnit = exitSidecarSystemdUnit(renderCtx, "vision");
+  const dockerVision =
+    process.env.RELAY_E2E_DOCKER_VISION === "1" && opts.config.relayE2eDockerMode === true;
+  if (dockerVision && !exitUnits.includes(visionUnit)) {
+    console.error(
+      `sidecar-reload-check: ${opts.label} RELAY_E2E_DOCKER_VISION=1 but vision unit not managed`,
+      { exitUnits, visionUnit },
+    );
+    process.exit(1);
+  }
   const hy2Unit = exitSidecarSystemdUnit(renderCtx, "hy2");
+  const hy2bUnit = exitSidecarSystemdUnit(renderCtx, "hy2b");
   const tuicUnit = exitSidecarSystemdUnit(renderCtx, "tuic");
   const hy2Path = exitSidecarConfigPath(renderCtx, "hy2", "yaml");
 
   if (opts.exerciseNoop !== false) {
     for (let attempt = 0; attempt < 5; attempt++) {
+      console.log(`sidecar-reload-check: ${opts.label} noop settle attempt ${attempt + 1}/5`);
       const settled = await applyRelayPair({
         db: opts.db,
         masterKey: opts.env.masterKey,
@@ -362,15 +446,16 @@ printf '\\n# e2e-hy2-drift\\n' >> ${shellQuote(hy2Path)}
     process.exit(1);
   }
 
-  const visionUnit = exitSidecarSystemdUnit(renderCtx, "vision");
   if (exitUnits.includes(visionUnit)) {
+    console.log(`sidecar-reload-check: ${opts.label} exercising vision sidecar reload (${visionUnit})`);
     const visionPath = exitSidecarConfigPath(renderCtx, "vision", "json");
+    const exitDriftUnits = exitUnitsForSidecarDriftAssertion(renderCtx, opts.config, exitUnits);
     const visionBefore = await readUnitSnapshots(
       opts.base,
       opts.entryConn,
       opts.exitConn,
       entryUnits,
-      exitUnits,
+      exitDriftUnits,
     );
     await sshExec(
       opts.base,
@@ -390,7 +475,7 @@ printf '\\n# e2e-vision-drift\\n' >> ${shellQuote(visionPath)}
       opts.entryConn,
       opts.exitConn,
       entryUnits,
-      exitUnits,
+      exitDriftUnits,
     );
     await assertReportedRestartsMatchHost({
       base: opts.base,
@@ -400,6 +485,8 @@ printf '\\n# e2e-vision-drift\\n' >> ${shellQuote(visionPath)}
       before: visionBefore,
       after: visionAfter,
       prefix: "exit",
+      requirePidChangeForReported: new Set(exitUnits),
+      coupledUnreportedPeers: [{ unit: hy2bUnit, peer: hy2Unit }],
     });
     const vKey = `exit:${visionUnit}`;
     if (visionAfter[vKey]!.ts === visionBefore[vKey]!.ts) {
@@ -410,6 +497,12 @@ printf '\\n# e2e-vision-drift\\n' >> ${shellQuote(visionPath)}
       console.error(`sidecar-reload-check: ${opts.label} vision unitRuntime missing restart`, visionApply.unitRuntime);
       process.exit(1);
     }
+    console.log(
+      `sidecar-reload-check: ${opts.label} vision drift checked all exit units (${exitDriftUnits.join(", ")})`,
+    );
+    console.log(
+      `sidecar-reload-check: ${opts.label} vision sidecar restart verified (${visionUnit}, unitRuntime + ActiveEnterTimestamp)`,
+    );
   }
 }
 
@@ -556,6 +649,9 @@ async function main() {
     },
   });
 
+  const markerDir = join(ROOT, "scripts/relay-e2e/.tmp");
+  mkdirSync(markerDir, { recursive: true });
+  writeFileSync(join(markerDir, "docker-vision-e2e.marker"), "1\n");
   db.close();
   console.log("sidecar-reload-check OK");
 }

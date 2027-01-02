@@ -19,7 +19,8 @@ import type { RelayPairConfig, RelayPairSecrets } from "../../apps/server/src/re
 import { createApp } from "../../apps/server/src/index";
 import { loadEnv } from "../../apps/server/src/env";
 import { relayImportLive } from "../../apps/server/src/routes/relayImport";
-import { buildExitSubsSftpFiles } from "../../apps/server/src/relay/relayExitSubsDeploy";
+import { buildExitDeploySftpFiles } from "../../apps/server/src/relay/relayExitSubsDeploy";
+import { ensureVisionRealityMaterial } from "../../apps/server/src/relay/keys";
 import { listRelaySubscribers } from "../../apps/server/src/relay/relaySubscriberDb";
 import { hy2UserNameForRow } from "../../apps/server/src/relay/relaySubscriberDesired";
 import { refreshRelaySubscriberArtifactsInDb } from "../../apps/server/src/relay/relaySubscriberSync";
@@ -524,31 +525,6 @@ async function refreshExitE2eXrayConfig(
   return state.secrets;
 }
 
-async function waitForExitXrayVisionInbound() {
-  const deadline = Date.now() + 90_000;
-  let lastDiag = "";
-  while (Date.now() < deadline) {
-    const ok = await dockerExecTimed(
-      EXIT_C,
-      "bash -lc 'pgrep -x xray >/dev/null && ss -tlnp | grep -qE \":9443\\\\s\"'",
-      15_000,
-      "wait exit xray :9443",
-    );
-    if (ok.code === 0) return;
-    lastDiag = (ok.stderr || ok.stdout).trim().slice(0, 200);
-    await Bun.sleep(1000);
-  }
-  const diag = await dockerExecTimed(
-    EXIT_C,
-    "bash -lc 'pgrep -a xray || true; ss -tlnp | head -30; test -f /usr/local/etc/xray/e2e-config.json && xray run -c /usr/local/etc/xray/e2e-config.json -test'",
-    30_000,
-    "exit xray vision diag",
-  );
-  throw new Error(
-    `exit xray not listening on :9443 within 90s (last: ${lastDiag})\n${diag.stdout.slice(0, 800)}`,
-  );
-}
-
 async function syncAdoptedExitHy2Sidecar(db: Database, pairId: number, secrets: RelayPairSecrets) {
   const users: Record<string, string> = { [ORIG_HY2_USER]: ORIG_HY2_PASS };
   for (const row of listRelaySubscribers(db, pairId)) {
@@ -604,6 +580,14 @@ function hy2PasswordForRow(
   return { hy2User, password };
 }
 
+/** Docker adopted e2e: deploy subs + vision sidecar only — do not overwrite hy2/tuic sidecars. */
+function exitDockerDeployPathAllowed(remotePath: string): boolean {
+  if (remotePath.startsWith("/root/vpn-subs")) return true;
+  if (remotePath.includes("vless-vision") || remotePath.includes("test-vless-vision")) return true;
+  if (remotePath.includes("vpn-relay-reload-sidecars")) return true;
+  return false;
+}
+
 async function deployExitSubsTreeFromDb(
   db: Database,
   relayPairId: number,
@@ -620,13 +604,16 @@ async function deployExitSubsTreeFromDb(
       secrets,
     });
   }
-  const files = await buildExitSubsSftpFiles({
+  const { files: allFiles } = await buildExitDeploySftpFiles({
     db,
     relayPairId,
     config,
     secrets,
     onHostFiles: {},
   });
+  const files = Object.fromEntries(
+    Object.entries(allFiles).filter(([remotePath]) => exitDockerDeployPathAllowed(remotePath)),
+  );
   const stageRoot = join(ROOT, "scripts/relay-e2e/.tmp", "exit-subs-deploy");
   rmSync(stageRoot, { recursive: true, force: true });
   const parentDirs = new Set<string>();
@@ -656,10 +643,13 @@ async function deployExitSubsTreeFromDb(
   }
 }
 
-async function assertVisionSubsMatchesExitE2e() {
+async function assertVisionSubsMatchesExitE2e(relayE2eDockerMode: boolean) {
+  const dockerVision = process.env.RELAY_E2E_DOCKER_VISION === "1" && relayE2eDockerMode;
   const r = await dockerExecTimed(
     EXIT_C,
-    `python3 - <<'PY'
+    dockerVision
+      ? "python3 /docker/vision-sub-singbox-parity.py /tmp/pre-sub.json"
+      : `python3 - <<'PY'
 import json, sys
 sub = json.load(open("/tmp/pre-sub.json"))
 client = sub[0] if isinstance(sub, list) else sub
@@ -667,36 +657,62 @@ vision = next((o for o in client.get("outbounds", []) if o.get("tag") == "vision
 if not vision:
     sys.exit("subscription missing vision outbound")
 rs = ((vision.get("streamSettings") or {}).get("realitySettings") or {})
-sub_pk = rs.get("publicKey")
-sub_uuid = ((vision.get("settings") or {}).get("vnext") or [{}])[0].get("users", [{}])[0].get("id")
+sub_sni = (rs.get("serverName") or "").strip()
+sub_sid = (rs.get("shortId") or "").strip()
+sub_pk = (rs.get("publicKey") or "").strip()
+vnext = ((vision.get("settings") or {}).get("vnext") or [{}])[0]
+sub_port = vnext.get("port")
+users = vnext.get("users") or [{}]
+sub_flow = (users[0].get("flow") or "").strip()
+sub_uuid = (users[0].get("id") or "").strip().lower()
 srv = json.load(open("/usr/local/etc/xray/e2e-config.json"))
 inb = next((i for i in srv.get("inbounds", []) if i.get("tag") == "relay-vision"), None)
 if not inb:
     sys.exit("e2e-config missing relay-vision inbound")
+srv_port = inb.get("port")
 ss = inb.get("streamSettings") or {}
 if isinstance(ss, str):
     ss = json.loads(ss)
 re = (ss.get("realitySettings") or {})
-srv_pk = (re.get("settings") or {}).get("publicKey") or re.get("publicKey")
+srv_pk = (re.get("settings") or {}).get("publicKey") or re.get("publicKey") or ""
+srv_pk = srv_pk.strip()
+srv_sni = ((re.get("serverNames") or [None])[0] or "").strip()
+srv_sid = ((re.get("shortIds") or [""])[0] or "").strip()
 settings = inb.get("settings") or {}
 if isinstance(settings, str):
     settings = json.loads(settings)
 clients = settings.get("clients") or []
-srv_uuid = clients[0].get("id") if clients else None
+srv_uuid = (clients[0].get("id") if clients else "") or ""
+srv_uuid = srv_uuid.strip().lower()
+srv_flow = (clients[0].get("flow") if clients else "") or ""
+srv_flow = srv_flow.strip()
+errors = []
+if sub_port != srv_port:
+    errors.append(f"port sub={sub_port!r} srv={srv_port!r}")
+if sub_sni.lower() != srv_sni.lower():
+    errors.append(f"sni sub={sub_sni!r} srv={srv_sni!r}")
+if sub_sid.lower() != srv_sid.lower():
+    errors.append(f"sid sub={sub_sid!r} srv={srv_sid!r}")
 if not sub_pk or not srv_pk:
-    sys.exit(f"missing reality publicKey sub={sub_pk!r} srv={srv_pk!r}")
-if sub_pk != srv_pk:
-    sys.exit(f"reality publicKey mismatch sub={sub_pk[:12]} srv={srv_pk[:12]}")
-if sub_uuid and srv_uuid and sub_uuid.lower() != srv_uuid.lower():
-    sys.exit(f"vision uuid mismatch sub={sub_uuid} srv={srv_uuid}")
-print("vision_sub_reality_ok")
+    errors.append(f"missing pbk sub={sub_pk!r} srv={srv_pk!r}")
+elif sub_pk != srv_pk:
+    errors.append(f"pbk mismatch sub={sub_pk[:16]!r} srv={srv_pk[:16]!r}")
+if sub_flow.lower() != srv_flow.lower():
+    errors.append(f"flow sub={sub_flow!r} srv={srv_flow!r}")
+if sub_uuid and srv_uuid and sub_uuid != srv_uuid:
+    errors.append(f"uuid sub={sub_uuid} srv={srv_uuid}")
+if errors:
+    sys.exit("; ".join(errors))
+print("vision_sub_relay_vision_ok")
 PY`,
     30_000,
-    "preflight vision subs vs e2e-config",
+    dockerVision ? "preflight vision subs vs sing-box sidecar" : "preflight vision subs vs e2e-config",
   );
   if (r.code !== 0) {
     throw new Error(`vision subscription reality preflight failed: ${(r.stderr || r.stdout).slice(0, 600)}`);
   }
+  const okLine = (r.stdout || "").trim().split("\n").find((l) => l.includes("vision_sub_"));
+  if (okLine) phaseLog(okLine);
 }
 
 async function rebuildExitSubsBundle() {
@@ -731,15 +747,19 @@ async function syncEntrySubs(sshExec: SshExecFn) {
   );
 }
 
+async function xrayVisionProofOnce(token: string): Promise<boolean> {
+  const { code } = await dockerExecTimed(
+    EXIT_C,
+    `XRAY_PORT_WAIT_LOOPS=45 XRAY_MARKER_URLS='http://127.0.0.1:18881/ http://172.30.0.20:18881/' XRAY_PROOF_TOKEN='${token}' XRAY_SUB_LOCAL='/root/vpn-subs/users/${token}/xray.json' bash /docker/xray-vision-proof.sh`,
+    XRAY_VISION_DOCKER_TIMEOUT_MS,
+    `xray vision proof ${token}`,
+  );
+  return code === 0;
+}
+
 async function xrayVisionProof(token: string, label: string) {
   for (let i = 0; i < HY2_PROOF_ATTEMPTS; i++) {
-    const { code } = await dockerExecTimed(
-      EXIT_C,
-      `XRAY_PORT_WAIT_LOOPS=12 XRAY_MARKER_URLS='http://127.0.0.1:18881/ http://172.30.0.20:18881/' XRAY_PROOF_TOKEN='${token}' XRAY_SUB_LOCAL='/root/vpn-subs/users/${token}/xray.json' bash /docker/xray-vision-proof.sh`,
-      XRAY_VISION_DOCKER_TIMEOUT_MS,
-      `xray vision proof ${label}`,
-    );
-    if (code === 0) return;
+    if (await xrayVisionProofOnce(token)) return;
     await Bun.sleep(1000);
   }
   const tail = await dockerExecTimed(
@@ -749,6 +769,15 @@ async function xrayVisionProof(token: string, label: string) {
     "xray vision log tail",
   );
   throw new Error(`${label}: vision proof failed after ${HY2_PROOF_ATTEMPTS} attempts\n${tail.stdout}`);
+}
+
+async function xrayVisionProofMustFail(token: string, label: string) {
+  for (let i = 0; i < 5; i++) {
+    if (await xrayVisionProofOnce(token)) {
+      throw new Error(`${label}: vision unexpectedly succeeded`);
+    }
+    await Bun.sleep(500);
+  }
 }
 
 async function waitImportPathsReady(sshExec: SshExecFn) {
@@ -772,6 +801,10 @@ async function waitImportPathsReady(sshExec: SshExecFn) {
 
 async function main() {
   loadServerDotenv();
+  const dockerVisionMarker = join(ROOT, "scripts/relay-e2e/.tmp/docker-vision-e2e.marker");
+  if (existsSync(dockerVisionMarker)) {
+    process.env.RELAY_E2E_DOCKER_VISION = "1";
+  }
   process.env.RELAY_E2E_LOCAL_XRAY = "1";
   process.env.RELAY_E2E_ADOPTED_FORCE_XRAY = "1";
   process.env.VPN_SSH_ENABLED = "1";
@@ -987,11 +1020,12 @@ async function main() {
     );
   }
   phaseLog("refresh exit e2e xray (avoid entry nginx drift from full apply)");
-  const panelSecrets = await withTimeout(
+  let panelSecrets = await withTimeout(
     refreshExitE2eXrayConfig(db, env.masterKey, pair.id, config, sshExec),
     APPLY_TIMEOUT_MS,
     "refreshExitE2eXrayConfig",
   );
+  panelSecrets = await ensureVisionRealityMaterial(panelSecrets);
   phaseLog("deploy exit subs user tree (provision-style bundles)");
   await deployExitSubsTreeFromDb(db, pair.id, config, panelSecrets);
   db.query(
@@ -1012,6 +1046,27 @@ async function main() {
   await waitForHy2RelayReady();
   phaseLog("baseline hy2 + vision proof");
   await hy2Proof(ORIG_HY2_USER, ORIG_HY2_PASS, "before lifecycle");
+  phaseLog("refresh exit subs with vision reality before entry sub parity");
+  panelSecrets = await ensureVisionRealityMaterial(panelSecrets);
+  refreshRelaySubscriberArtifactsInDb({
+    db,
+    relayPairId: pair.id,
+    subId: importedSub.id,
+    config,
+    secrets: panelSecrets,
+  });
+  await deployExitSubsTreeFromDb(db, pair.id, config, panelSecrets);
+  const visionRestart = await dockerExecTimed(
+    EXIT_C,
+    "bash /docker/e2e-restart-sidecar-unit.sh test-vless-vision.service",
+    60_000,
+    "restart exit vision sidecar for parity",
+  );
+  if (visionRestart.code !== 0) {
+    throw new Error(
+      `exit vision sidecar restart failed: ${(visionRestart.stderr || visionRestart.stdout).slice(0, 400)}`,
+    );
+  }
   phaseLog("rebuild exit subs bundle for sync");
   await rebuildExitSubsBundle();
   await syncEntrySubs(sshExec);
@@ -1027,10 +1082,8 @@ async function main() {
       `entry subscription fetch failed before vision proof: ${(subFetch.stderr || subFetch.stdout).slice(0, 500)}`,
     );
   }
-  await assertVisionSubsMatchesExitE2e();
+  await assertVisionSubsMatchesExitE2e(config.relayE2eDockerMode === true);
   phaseLog("reactivate exit xray before vision baseline");
-  await activateRelayStack("exit");
-  await waitForExitXrayVisionInbound();
   await xrayVisionProof(importedSub.token, "before lifecycle");
   phaseLog("baseline vision proof ok");
 
@@ -1063,6 +1116,7 @@ async function main() {
   await rebuildExitSubsBundle();
   await syncEntrySubs(sshExec);
   await xrayVisionProof(addToken, "after add");
+  phaseLog("after add vision proof ok");
   if (panelForeignClientsDigestFromState() !== baselinePanelForeign) {
     throw new Error("foreign panel clients changed after add");
   }
@@ -1097,8 +1151,11 @@ async function main() {
   await waitForHy2RelayReady();
 
   await hy2ProofMustFail(addToken, addToken, "old token after rotate");
+  await xrayVisionProofMustFail(addToken, "old token vision after rotate");
   await hy2Proof(newHy2User, rotateHy2Pass, "after rotate");
   await hy2Proof(ORIG_HY2_USER, ORIG_HY2_PASS, "original after rotate");
+  await xrayVisionProof(newToken, "after rotate");
+  phaseLog("after rotate vision proof ok");
   if (panelForeignClientsDigestFromState() !== baselinePanelForeign) {
     throw new Error("foreign panel clients changed after rotate");
   }
@@ -1114,6 +1171,7 @@ async function main() {
   await waitForHy2RelayReady();
 
   await hy2ProofMustFail(newHy2User, newToken, "deleted subscriber");
+  await xrayVisionProofMustFail(newToken, "deleted subscriber vision");
   await hy2Proof(ORIG_HY2_USER, ORIG_HY2_PASS, "original after delete");
   if (panelForeignClientsDigestFromState() !== baselinePanelForeign) {
     throw new Error("foreign panel clients changed after delete");
