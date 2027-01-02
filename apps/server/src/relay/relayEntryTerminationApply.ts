@@ -88,7 +88,7 @@ function backupStamp(): string {
   return new Date().toISOString().replace(/[:.]/g, "-");
 }
 
-const SIDECAR_VALIDATE_SUFFIX = ".vpnmgr-validate";
+const SIDECAR_VALIDATE_MARK = ".vpnmgr-validate";
 
 const SIDECAR_VALIDATE_REL_PATHS = [
   "hy2/config.yaml",
@@ -97,6 +97,16 @@ const SIDECAR_VALIDATE_REL_PATHS = [
   "vless-vision/config.json",
   "xray/config.json",
 ] as const;
+
+/** Keep the real extension so xray and sing-box can detect the config format. */
+function stagedSidecarPath(livePath: string): string {
+  const slash = livePath.lastIndexOf("/");
+  const dir = slash >= 0 ? livePath.slice(0, slash + 1) : "";
+  const base = slash >= 0 ? livePath.slice(slash + 1) : livePath;
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0) return `${livePath}${SIDECAR_VALIDATE_MARK}`;
+  return `${dir}${base.slice(0, dot)}${SIDECAR_VALIDATE_MARK}${base.slice(dot)}`;
+}
 
 function withStagedSidecarUploads(
   upload: Record<string, string>,
@@ -107,7 +117,7 @@ function withStagedSidecarUploads(
   for (const rel of SIDECAR_VALIDATE_REL_PATHS) {
     const live = `${sidecarRoot}/${rel}`;
     if (stagedUpload[live] == null) continue;
-    stagedUpload[`${live}${SIDECAR_VALIDATE_SUFFIX}`] = stagedUpload[live]!;
+    stagedUpload[stagedSidecarPath(live)] = stagedUpload[live]!;
     delete stagedUpload[live];
     stagedLivePaths.push(live);
   }
@@ -134,7 +144,7 @@ function buildPromoteStagedSidecarsShell(livePaths: string[]): string {
   return livePaths
     .map(
       (live) =>
-        `mv -f ${shellQuote(`${live}${SIDECAR_VALIDATE_SUFFIX}`)} ${shellQuote(live)}`,
+        `mv -f ${shellQuote(stagedSidecarPath(live))} ${shellQuote(live)}`,
     )
     .join("\n");
 }
@@ -871,18 +881,15 @@ ${renderPinnedSingBoxInstallBlock()}
   await opts.sftpUpload(connFromTarget(opts.exitTarget), uploadFilesFromRendered(exitUpload), opts.sshExec);
 
   const xrayBin = relayXrayBinFor(opts.config);
-  const xrayTest = (cfg: string, extra = "") => {
-    // Staged sidecar configs use a .vpnmgr-validate suffix; xray infers format from extension.
-    const formatArg = cfg.endsWith(".json") ? "" : " -format json";
-    return `${shellQuote(xrayBin)} run -test${formatArg} -c ${shellQuote(cfg)}${extra}`;
-  };
+  const xrayTest = (cfg: string, extra = "") =>
+    `${shellQuote(xrayBin)} run -test -c ${shellQuote(cfg)}${extra}`;
   await sshOk(
     opts.sshExec,
     opts.entryTarget,
     xrayTest(opts.layout.xrayConfigPath, ` -c ${shellQuote(opts.layout.xrayActiveRoutingPath)}`),
     "validate entry backbone",
   );
-  const entryXrayStage = `${sidecarRoot}/xray/config.json${SIDECAR_VALIDATE_SUFFIX}`;
+  const entryXrayStage = stagedSidecarPath(`${sidecarRoot}/xray/config.json`);
   if (entryUploadStaged[entryXrayStage]) {
     await sshOk(
       opts.sshExec,
@@ -902,19 +909,19 @@ ${xrayTest(exitChainGatewayConfigPath(opts.renderCtx))}`,
   const validateLines: string[] = ["set -euo pipefail"];
   if (entryUpload[`${sidecarRoot}/tuic/config.json`]) {
     validateLines.push(
-      `/usr/local/bin/sing-box check -c ${shellQuote(`${sidecarRoot}/tuic/config.json${SIDECAR_VALIDATE_SUFFIX}`)}`,
+      `/usr/local/bin/sing-box check -c ${shellQuote(stagedSidecarPath(`${sidecarRoot}/tuic/config.json`))}`,
     );
   }
   if (entryUpload[`${sidecarRoot}/vless-vision/config.json`]) {
     validateLines.push(
-      `/usr/local/bin/sing-box check -c ${shellQuote(`${sidecarRoot}/vless-vision/config.json${SIDECAR_VALIDATE_SUFFIX}`)}`,
+      `/usr/local/bin/sing-box check -c ${shellQuote(stagedSidecarPath(`${sidecarRoot}/vless-vision/config.json`))}`,
     );
   }
   if (entryUpload[`${sidecarRoot}/hy2/config.yaml`]) {
-    validateLines.push(buildHy2StartupValidateShell(`${sidecarRoot}/hy2/config.yaml${SIDECAR_VALIDATE_SUFFIX}`));
+    validateLines.push(buildHy2StartupValidateShell(stagedSidecarPath(`${sidecarRoot}/hy2/config.yaml`)));
   }
   if (entryUpload[`${sidecarRoot}/hy2-b/config.yaml`]) {
-    validateLines.push(buildHy2StartupValidateShell(`${sidecarRoot}/hy2-b/config.yaml${SIDECAR_VALIDATE_SUFFIX}`));
+    validateLines.push(buildHy2StartupValidateShell(stagedSidecarPath(`${sidecarRoot}/hy2-b/config.yaml`)));
   }
   if (validateLines.length > 1) {
     await sshOk(opts.sshExec, opts.entryTarget, validateLines.join("\n"), "validate entry sidecar configs");

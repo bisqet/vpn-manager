@@ -194,9 +194,33 @@ describe("applyEntryTermination rollback backup paths", () => {
     expect(block).toContain("entrySidecarXray");
   });
 
-  test("staged sidecar xray validate uses explicit json format", () => {
-    const src = readFileSync(join(import.meta.dir, "relayEntryTerminationApply.ts"), "utf8");
-    expect(src).toContain('const formatArg = cfg.endsWith(".json") ? "" : " -format json"');
+  test("staged entry xray validate keeps a json extension", async () => {
+    const { db, chainId } = await prepareDb("early_terminate", true);
+    const remote = makeRemote();
+    const prevDocker = process.env.RELAY_E2E_LOCAL_XRAY;
+    const prevTiered = process.env.RELAY_E2E_XRAY_TIERED_BACKBONE;
+    process.env.RELAY_E2E_LOCAL_XRAY = "1";
+    process.env.RELAY_E2E_XRAY_TIERED_BACKBONE = "1";
+    try {
+      await applyEntryTermination({
+        db,
+        chainId,
+        masterKey: DEFAULT_TEST_MASTER_KEY,
+        sshExec: remote.sshExec,
+        sftpUpload: remote.sftpUpload,
+      });
+    } finally {
+      if (prevDocker === undefined) delete process.env.RELAY_E2E_LOCAL_XRAY;
+      else process.env.RELAY_E2E_LOCAL_XRAY = prevDocker;
+      if (prevTiered === undefined) delete process.env.RELAY_E2E_XRAY_TIERED_BACKBONE;
+      else process.env.RELAY_E2E_XRAY_TIERED_BACKBONE = prevTiered;
+    }
+    const xrayValidate = remote.scripts.find(
+      (s) => s.includes("run -test") && s.includes("/entry/xray/config"),
+    );
+    expect(xrayValidate).toBeDefined();
+    expect(xrayValidate).toContain("/entry/xray/config.vpnmgr-validate.json");
+    expect(xrayValidate).not.toContain("/entry/xray/config.json.vpnmgr-validate");
   });
 });
 
@@ -264,7 +288,7 @@ describe("applyEntryTermination transactional routing apply", () => {
     expect(remote.entry["/opt/vpn-manager/sidecars/p2/entry/tls/tls.crt"]).toBe("EXITCERT");
     expect(remote.entry["/opt/vpn-manager/sidecars/p2/entry/tls/tls.key"]).toBe("EXITKEY");
     expect(remote.exit["/opt/vpn-manager/sidecars/p2/chain-gw/config.json"]).toBeDefined();
-    expect(remote.uploads.some((u) => u.path.includes("/entry/hy2/config.yaml"))).toBe(true);
+    expect(remote.uploads.some((u) => u.path.includes("/entry/hy2/config.vpnmgr-validate.yaml"))).toBe(true);
   });
 
   test("enable early_terminate omits a disabled subscriber from entry hy2", async () => {
