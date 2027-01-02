@@ -11,6 +11,7 @@ import { buildRelayRenderContext } from "./relayRenderContext";
 import { relayPairConfigSchema, type RelayPairConfig, type RelayPairSecrets } from "./types";
 import { planEntryTermination } from "./relayEntryTermination";
 import { renderEntryRelayFiles, renderExitRelayFiles, type EntryRelayRenderOpts } from "./renderRelayBundle";
+import { renderExitSidecarAuthFiles } from "./relaySidecarAuth";
 import {
   entrySidecarTlsDir,
   entrySidecarsRoot,
@@ -525,14 +526,25 @@ export async function applyEntryTermination(opts: {
     pairIds,
     relayRenderOpts,
   ).files;
-  const exitRendered = renderExitRelayFiles(
-    config,
-    secrets,
-    undefined,
-    renderCtx,
-    pairIds,
-    relayRenderOpts,
-  ).files;
+  const exitRendered = {
+    ...renderExitRelayFiles(
+      config,
+      secrets,
+      undefined,
+      renderCtx,
+      pairIds,
+      relayRenderOpts,
+    ).files,
+    ...renderExitSidecarAuthFiles({
+      config,
+      secrets,
+      subscribers: subs,
+      ctx: renderCtx,
+      entryRouting: chainRouting.entry,
+      exitRouting: chainRouting.exit,
+      entryLocalTermination: terminationPlan.early,
+    }),
+  };
 
   const stamp = backupStamp();
   const entryBackupPaths = [

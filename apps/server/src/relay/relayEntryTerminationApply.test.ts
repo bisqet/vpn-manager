@@ -172,13 +172,25 @@ describe("applyEntryTermination transactional routing apply", () => {
   test("enable early_terminate allocates chain ports, runs install preflight, copies TLS, and restarts changed units", async () => {
     const { db, chainId } = await prepareDb("early_terminate");
     const remote = makeRemote();
-    const result = await applyEntryTermination({
-      db,
-      masterKey: DEFAULT_TEST_MASTER_KEY,
-      chainId,
-      sshExec: remote.sshExec,
-      sftpUpload: remote.sftpUpload,
-    });
+    const prevDocker = process.env.RELAY_E2E_LOCAL_XRAY;
+    const prevTiered = process.env.RELAY_E2E_XRAY_TIERED_BACKBONE;
+    process.env.RELAY_E2E_LOCAL_XRAY = "1";
+    process.env.RELAY_E2E_XRAY_TIERED_BACKBONE = "1";
+    let result: Awaited<ReturnType<typeof applyEntryTermination>>;
+    try {
+      result = await applyEntryTermination({
+        db,
+        masterKey: DEFAULT_TEST_MASTER_KEY,
+        chainId,
+        sshExec: remote.sshExec,
+        sftpUpload: remote.sftpUpload,
+      });
+    } finally {
+      if (prevDocker === undefined) delete process.env.RELAY_E2E_LOCAL_XRAY;
+      else process.env.RELAY_E2E_LOCAL_XRAY = prevDocker;
+      if (prevTiered === undefined) delete process.env.RELAY_E2E_XRAY_TIERED_BACKBONE;
+      else process.env.RELAY_E2E_XRAY_TIERED_BACKBONE = prevTiered;
+    }
 
     expect(result.mode).toBe("early_terminate");
     expect(result.changed).toBe(true);
@@ -200,6 +212,9 @@ describe("applyEntryTermination transactional routing apply", () => {
     expect(remote.scripts.some((s) => s.includes("hy2 already listening"))).toBe(true);
     expect(remote.scripts.some((s) => s.includes("/var/backups/vpn-manager-relay"))).toBe(true);
     expect(remote.entry["/opt/vpn-manager/sidecars/p2/entry/hy2/config.yaml"]).toContain("early-term-probe.test");
+    const exitHy2 = remote.exit["/opt/vpn-manager/sidecars/p2/hy2/config.yaml"] ?? "";
+    expect(exitHy2).toContain("direct(all)");
+    expect(exitHy2).not.toContain("ruexit");
     expect(remote.entry["/opt/vpn-manager/sidecars/p2/entry/tls/tls.crt"]).toBe("EXITCERT");
     expect(remote.entry["/opt/vpn-manager/sidecars/p2/entry/tls/tls.key"]).toBe("EXITKEY");
     expect(remote.exit["/opt/vpn-manager/sidecars/p2/chain-gw/config.json"]).toBeDefined();
