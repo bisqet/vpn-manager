@@ -13,7 +13,13 @@ fi
 
 export ETC_DIR="${ETC_DIR:-$ENTRY_ETC}"
 export STATE_DIR="${STATE_DIR:-$3}"
-export XRAY_BIN="${XRAY_BIN:-/usr/local/bin/xray}"
+if [ -z "${XRAY_BIN:-}" ]; then
+  if [ -x /usr/local/lib/vpn-manager/xray/26.11.9/xray ]; then
+    export XRAY_BIN=/usr/local/lib/vpn-manager/xray/26.11.9/xray
+  else
+    export XRAY_BIN=/usr/local/bin/xray
+  fi
+fi
 if [ -f "${ETC_DIR}/backbone.json" ]; then
   api_listen=$(python3 - "${ETC_DIR}/backbone.json" <<'PY'
 import json
@@ -47,10 +53,10 @@ PY
   pkill -f "xray run -c ${ETC_DIR}/backbone.json" 2>/dev/null || true
   sleep 1
   if [ -f "${ETC_DIR}/backbone-active-routing.json" ]; then
-    xray run -c "${ETC_DIR}/backbone.json" -c "${ETC_DIR}/backbone-active-routing.json" \
+    "$XRAY_BIN" run -c "${ETC_DIR}/backbone.json" -c "${ETC_DIR}/backbone-active-routing.json" \
       >>/tmp/entry-xray-backbone.log 2>&1 &
   else
-    xray run -c "${ETC_DIR}/backbone.json" >>/tmp/entry-xray-backbone.log 2>&1 &
+    "$XRAY_BIN" run -c "${ETC_DIR}/backbone.json" >>/tmp/entry-xray-backbone.log 2>&1 &
   fi
   echo "docker_restarted_backbone_xray pid=$!"
 else

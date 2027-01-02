@@ -39,7 +39,7 @@ import { buildBackupScript, buildRollbackScript, buildStopDisableUnitsShell } fr
 import { wrapPhaseScriptWithErrTrap } from "./relayApplyErrors";
 import { effectiveRelaySftpFileMode } from "./relayRemoteFileMeta";
 import { requireTuicTlsPaths } from "./relayRenderGuards";
-import { relayXrayBinFor } from "./relayXrayBinary";
+import { relayXrayBinFor, renderPinnedXrayInstallBlock } from "./relayXrayBinary";
 import { isIsolatedRelayPair } from "./isolatedRelay";
 import { isRelayPairStopped } from "./relayPairStopGuards";
 import type { RelayRenderContext } from "./relayRenderContext";
@@ -127,7 +127,7 @@ async function sshOk(
     timeoutMs: 120_000,
   });
   if (res.code !== 0) {
-    throw new Error(`${label} failed (exit ${res.code}): ${res.stderr || res.stdout}`.trim());
+    throw new Error(`${label} failed (exit ${res.code}): ${[res.stderr, res.stdout].filter(Boolean).join("\n")}`.trim());
   }
   return res.stdout ?? "";
 }
@@ -529,6 +529,12 @@ async function enableEarlyTerminate(opts: {
     `chmod +x ${shellQuote(opts.installPath)}\n${shellQuote(opts.installPath)}`,
     "entry sidecar install preflight",
   );
+  const pinnedInstall = `set -euo pipefail
+arch=$(uname -m)
+${renderPinnedXrayInstallBlock()}
+`;
+  await sshOk(opts.sshExec, opts.entryTarget, pinnedInstall, "entry pinned xray install");
+  await sshOk(opts.sshExec, opts.exitTarget, pinnedInstall, "exit pinned xray install");
 
   const entryCertOverride = opts.config.sidecarTls?.entryCertPath?.trim();
   const entryKeyOverride = opts.config.sidecarTls?.entryKeyPath?.trim();
@@ -599,7 +605,7 @@ async function enableEarlyTerminate(opts: {
 
   const xrayBin = relayXrayBinFor(opts.config);
   const xrayTest = (cfg: string, extra = "") =>
-    `bin=${shellQuote(xrayBin)}; [ -x "$bin" ] || bin=/usr/local/bin/xray; "$bin" run -test -c ${shellQuote(cfg)}${extra}`;
+    `${shellQuote(xrayBin)} run -test -c ${shellQuote(cfg)}${extra}`;
   await sshOk(
     opts.sshExec,
     opts.entryTarget,
@@ -707,7 +713,7 @@ mkdir -p ${shellQuote(entrySidecarsRoot(opts.renderCtx))}
   await sshOk(
     opts.sshExec,
     opts.entryTarget,
-    `bin=${shellQuote(relayXrayBinFor(opts.config))}; [ -x "$bin" ] || bin=/usr/local/bin/xray; "$bin" run -test -c ${shellQuote(opts.layout.xrayConfigPath)} -c ${shellQuote(opts.layout.xrayActiveRoutingPath)}`,
+    `${shellQuote(relayXrayBinFor(opts.config))} run -test -c ${shellQuote(opts.layout.xrayConfigPath)} -c ${shellQuote(opts.layout.xrayActiveRoutingPath)}`,
     "validate reverted entry backbone",
   );
 

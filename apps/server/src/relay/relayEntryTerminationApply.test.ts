@@ -172,6 +172,7 @@ describe("applyEntryTermination transactional routing apply", () => {
     expect(cfg.allocatedPorts?.exit?.bb_chain_gw).toBeDefined();
 
     expect(remote.scripts.some((s) => s.includes("vpn-relay-install-entry-sidecars"))).toBe(true);
+    expect(remote.scripts.some((s) => s.includes("/usr/local/lib/vpn-manager/xray/26.11.9/xray"))).toBe(true);
     expect(remote.scripts.some((s) => s.includes("run -test"))).toBe(true);
     expect(remote.scripts.some((s) => s.includes("/var/backups/vpn-manager-relay"))).toBe(true);
     expect(remote.entry["/opt/vpn-manager/sidecars/p2/entry/hy2/config.yaml"]).toContain("early-term-probe.test");

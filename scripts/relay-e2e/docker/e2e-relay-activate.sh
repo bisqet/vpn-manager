@@ -3,6 +3,10 @@
 set -euo pipefail
 ROLE="${1:-}"
 RELAY_ETC=/etc/vpn-relay
+XRAY_BIN=/usr/local/bin/xray
+if [ -x /usr/local/lib/vpn-manager/xray/26.11.9/xray ]; then
+  XRAY_BIN=/usr/local/lib/vpn-manager/xray/26.11.9/xray
+fi
 
 start_bg() {
   local label="$1"
@@ -176,9 +180,9 @@ if [ "$ROLE" = entry ]; then
     dir=$(dirname "$cfg")
     kill_ "xray run -c ${dir}/backbone.json"
     if [ -f "${dir}/backbone-active-routing.json" ]; then
-      xray run -c "$cfg" -c "${dir}/backbone-active-routing.json" >>/tmp/entry-xray-backbone.log 2>&1 &
+      "$XRAY_BIN" run -c "$cfg" -c "${dir}/backbone-active-routing.json" >>/tmp/entry-xray-backbone.log 2>&1 &
     else
-      xray run -c "$cfg" >>/tmp/entry-xray-backbone.log 2>&1 &
+      "$XRAY_BIN" run -c "$cfg" >>/tmp/entry-xray-backbone.log 2>&1 &
     fi
     echo "started entry backbone xray pid=$! config=${cfg}"
   done
@@ -251,9 +255,9 @@ if [ "$ROLE" = "exit" ]; then
       dir=$(dirname "$cfg")
       kill_ "xray run -c ${dir}/backbone.json"
       if [ -f "${dir}/backbone-active-routing.json" ]; then
-        xray run -c "$cfg" -c "${dir}/backbone-active-routing.json" >>/tmp/exit-xray-backbone.log 2>&1 &
+        "$XRAY_BIN" run -c "$cfg" -c "${dir}/backbone-active-routing.json" >>/tmp/exit-xray-backbone.log 2>&1 &
       else
-        xray run -c "$cfg" >>/tmp/exit-xray-backbone.log 2>&1 &
+        "$XRAY_BIN" run -c "$cfg" >>/tmp/exit-xray-backbone.log 2>&1 &
       fi
       echo "started exit backbone xray pid=$! config=${cfg}"
     done
@@ -261,7 +265,7 @@ if [ "$ROLE" = "exit" ]; then
       [ -n "$gwcfg" ] || continue
       [ -f "$gwcfg" ] || continue
       kill_ "xray run -c ${gwcfg}"
-      xray run -c "$gwcfg" >>/tmp/exit-chain-gw.log 2>&1 &
+      "$XRAY_BIN" run -c "$gwcfg" >>/tmp/exit-chain-gw.log 2>&1 &
       echo "started exit chain-gw xray pid=$! config=${gwcfg}"
     done < <(find /opt/vpn-manager/sidecars -path '*/chain-gw/config.json' 2>/dev/null || true)
   else
