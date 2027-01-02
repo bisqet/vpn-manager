@@ -60,6 +60,34 @@ async function sshExec(
   return base({ ...conn, remoteScript: script, timeoutMs: 120_000 });
 }
 
+async function assertRunVpnManagerMountedNoexec(
+  base: ReturnType<typeof buildSshExecUsingSpawn>,
+  exitConn: SshConn,
+  label: string,
+) {
+  const r = await sshExec(
+    base,
+    exitConn,
+    `set -euo pipefail
+if [ -d /run/vpn-manager ]; then
+  findmnt -T /run/vpn-manager
+else
+  findmnt -T /run
+fi
+`,
+  );
+  if (r.code !== 0) {
+    console.error(`sidecar-reload-check: ${label} findmnt failed`, r.stderr || r.stdout);
+    process.exit(1);
+  }
+  const out = `${r.stdout}\n${r.stderr}`.trim();
+  console.log(`sidecar-reload-check: ${label} findmnt /run/vpn-manager:\n${out}`);
+  if (!/\bnoexec\b/.test(out)) {
+    console.error(`sidecar-reload-check: ${label} expected noexec on /run/vpn-manager mount`, out);
+    process.exit(1);
+  }
+}
+
 async function readMainPid(
   base: ReturnType<typeof buildSshExecUsingSpawn>,
   conn: SshConn,
@@ -245,6 +273,15 @@ async function runZeroDowntimeSidecarSuite(opts: {
     ? buildRelayRenderContext({ ...opts.pairIds, config: opts.config })
     : undefined;
   const { entry: entryUnits, exit: exitUnits } = managedUnits(renderCtx, opts.config, opts.secrets);
+  await assertRunVpnManagerMountedNoexec(opts.base, opts.exitConn, opts.label);
+  const visionUnit = exitSidecarSystemdUnit(renderCtx, "vision");
+  if (process.env.RELAY_E2E_DOCKER_VISION === "1" && !exitUnits.includes(visionUnit)) {
+    console.error(
+      `sidecar-reload-check: ${opts.label} RELAY_E2E_DOCKER_VISION=1 but vision unit not managed`,
+      { exitUnits, visionUnit },
+    );
+    process.exit(1);
+  }
   const hy2Unit = exitSidecarSystemdUnit(renderCtx, "hy2");
   const tuicUnit = exitSidecarSystemdUnit(renderCtx, "tuic");
   const hy2Path = exitSidecarConfigPath(renderCtx, "hy2", "yaml");
@@ -362,8 +399,8 @@ printf '\\n# e2e-hy2-drift\\n' >> ${shellQuote(hy2Path)}
     process.exit(1);
   }
 
-  const visionUnit = exitSidecarSystemdUnit(renderCtx, "vision");
   if (exitUnits.includes(visionUnit)) {
+    console.log(`sidecar-reload-check: ${opts.label} exercising vision sidecar reload (${visionUnit})`);
     const visionPath = exitSidecarConfigPath(renderCtx, "vision", "json");
     const visionBefore = await readUnitSnapshots(
       opts.base,

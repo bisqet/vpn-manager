@@ -380,7 +380,9 @@ export function shouldRenderVisionSidecar(
   opts?: { skipVisionSidecar?: boolean },
 ): boolean {
   if (opts?.skipVisionSidecar) return false;
-  if (process.env.RELAY_E2E_LOCAL_XRAY === "1") return false;
+  if (process.env.RELAY_E2E_DOCKER_VISION !== "1" && process.env.RELAY_E2E_LOCAL_XRAY === "1") {
+    return false;
+  }
   if (config.relayE2eDockerMode === true && process.env.RELAY_E2E_DOCKER_VISION !== "1") return false;
   if (config.adoption) return false;
   const vision = secrets.panelRealityByTag?.["relay-vision"];
