@@ -89,39 +89,35 @@ function runEntrySubsSync(pairId: number): void {
       `set -euo pipefail
 pair_ns=p${pairId}
 json="/root/vpn-subs/\${pair_ns}/subs-users.json"
+key_file="/root/vpn-subs/\${pair_ns}/synckey"
 if [ -f "\$json" ]; then
   cp "\$json" /root/vpn-subs/subs-users.json
 fi
 /usr/local/bin/vpn-subs-build-exit
 test -s /root/vpn-subs/bundle.tar.gz
+[ -f "\$key_file" ] || key_file=/root/vpn-subs/synckey
+test -s "\$key_file"
+listen_port="$(grep -oE 'ThreadingHTTPServer\\(\\([^,]+,[[:space:]]*[0-9]+' /usr/local/lib/vpn-subs/exit-bundle-http.py | grep -oE '[0-9]+$' | head -1)"
+listen_port="\${listen_port:-8445}"
+pkill -f exit-bundle-http.py 2>/dev/null || true
+for _ in $(seq 1 20); do pgrep -f exit-bundle-http.py >/dev/null || break; sleep 0.25; done
+VPN_SUBS_HTTP_BIND=0.0.0.0 python3 /usr/local/lib/vpn-subs/exit-bundle-http.py >>/tmp/exit-bundle-http.log 2>&1 &
+for _ in $(seq 1 45); do
+  ss -tln 2>/dev/null | grep -qE ":\${listen_port}([[:space:]]|$)" || { sleep 1; continue; }
+  KEY="$(tr -d '[:space:]' < "\$key_file")"
+  curl -fsSL "http://127.0.0.1:\${listen_port}/\${KEY}/bundle.tar.gz" -o /dev/null && exit 0
+  sleep 1
+done
+echo "exit bundle HTTP self-test failed (port \${listen_port})" >&2
+tail -20 /tmp/exit-bundle-http.log 2>/dev/null || true
+ls -la /root/vpn-subs/bundle.tar.gz "\$key_file" 2>/dev/null || true
+exit 1
 `,
     ],
     { encoding: "utf8" },
   );
   if (build.status !== 0) {
     throw new Error(`exit subs bundle build failed: ${build.stderr || build.stdout}`);
-  }
-  const waitHttp = spawnSync(
-    D,
-    [
-      "exec",
-      EXIT,
-      "bash",
-      "-lc",
-      `set -euo pipefail
-for _ in $(seq 1 45); do
-  ss -tln 2>/dev/null | grep -qE ':8445([[:space:]]|$)' && exit 0
-  sleep 1
-done
-echo "exit bundle HTTP did not bind :8445" >&2
-ss -tln 2>/dev/null | head -15 || true
-exit 1
-`,
-    ],
-    { encoding: "utf8" },
-  );
-  if (waitHttp.status !== 0) {
-    throw new Error(`exit subs bundle HTTP not listening: ${waitHttp.stderr || waitHttp.stdout}`);
   }
   const pairNs = `p${pairId}`;
   const res = spawnSync(
