@@ -181,6 +181,12 @@ if [ "$ROLE" = entry ]; then
   if [ -x /usr/local/sbin/vpn-relay-fw.sh ]; then
     /usr/local/sbin/vpn-relay-fw.sh || true
   fi
+  # early_terminate harness leaves bb-*-entry dirs that suppress rathole; drop after revert to exit_only.
+  if [ -z "$(find /opt/vpn-manager/sidecars -path '*/entry/hy2/config.yaml' 2>/dev/null | head -1)" ]; then
+    for _tier_bb in /etc/vpn-relay/bb-*-entry; do
+      [ -d "$_tier_bb" ] && rm -rf "$_tier_bb"
+    done
+  fi
   tiered_entry=0
   for _bb in /etc/vpn-relay/bb-*-entry/backbone.json; do
     [ -f "$_bb" ] && tiered_entry=1 && break
