@@ -88,6 +88,7 @@ describe("out-of-the-box VLESS Reality Vision", () => {
     expect(
       shouldRenderVisionSidecar({ ...baseConfig, relayE2eDockerMode: true }, secrets),
     ).toBe(true);
+    expect(shouldRenderVisionSidecar({ ...baseConfig, adoption: {} }, secrets)).toBe(true);
     process.env.RELAY_E2E_LOCAL_XRAY = prevLocal;
     process.env.RELAY_E2E_DOCKER_VISION = prevDockerVision;
     expect(shouldRenderVisionSidecar(baseConfig, secrets, { skipVisionSidecar: true })).toBe(false);

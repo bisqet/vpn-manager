@@ -1052,6 +1052,17 @@ async function main() {
     secrets: panelSecrets,
   });
   await deployExitSubsTreeFromDb(db, pair.id, config, panelSecrets);
+  const visionRestart = await dockerExecTimed(
+    EXIT_C,
+    "bash /docker/e2e-restart-sidecar-unit.sh test-vless-vision.service",
+    60_000,
+    "restart exit vision sidecar for parity",
+  );
+  if (visionRestart.code !== 0) {
+    throw new Error(
+      `exit vision sidecar restart failed: ${(visionRestart.stderr || visionRestart.stdout).slice(0, 400)}`,
+    );
+  }
   phaseLog("rebuild exit subs bundle for sync");
   await rebuildExitSubsBundle();
   await syncEntrySubs(sshExec);

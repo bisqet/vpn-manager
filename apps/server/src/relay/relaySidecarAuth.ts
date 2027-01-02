@@ -384,7 +384,7 @@ export function shouldRenderVisionSidecar(
     return false;
   }
   if (config.relayE2eDockerMode === true && process.env.RELAY_E2E_DOCKER_VISION !== "1") return false;
-  if (config.adoption) return false;
+  if (config.adoption && process.env.RELAY_E2E_DOCKER_VISION !== "1") return false;
   const vision = secrets.panelRealityByTag?.["relay-vision"];
   return Boolean(vision?.privateKeyB64 && vision.publicKeyB64 && vision.shortIds[0]);
 }
