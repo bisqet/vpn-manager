@@ -201,7 +201,18 @@ if [ "$ROLE" = entry ]; then
   fi
   start_bg subs-http python3 /usr/local/lib/vpn-subs/server.py
   nginx -t
-  nginx -s reload 2>/dev/null || nginx || true
+  if ! nginx -s reload 2>/dev/null; then
+    nginx
+  fi
+  for _ in $(seq 1 30); do
+    ss -tln 2>/dev/null | grep -qE ':8443\s' && break
+    sleep 1
+  done
+  if ! ss -tln 2>/dev/null | grep -qE ':8443\s'; then
+    echo "entry nginx did not bind :8443 after start" >&2
+    tail -20 /var/log/nginx/error.log 2>/dev/null >&2 || true
+    exit 1
+  fi
   record_unit_active_ts vpn-relay.service
   shopt -s nullglob
   for uf in /etc/systemd/system/vpn-relay-p*-entry.service; do

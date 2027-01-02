@@ -77,6 +77,9 @@ async function waitForEntrySubscriptionEndpoint(token: string): Promise<void> {
   const jsonUrl = `${subUrl}/json`;
   let lastDiag = "";
   for (let i = 0; i < 45; i++) {
+    if (i === 15 && !entryListeningOn8443()) {
+      activateEntryRelayStack();
+    }
     const listen = spawnSync(
       D,
       ["exec", ENTRY, "bash", "-lc", "ss -tln 2>/dev/null | grep -E ':8443\\s' || true"],
@@ -484,6 +487,85 @@ async function waitForSni443RatholeAndInbound(pairId: number): Promise<void> {
   throw new Error(`sni443 vision rathole/inbound not listening on :${listenPort}`);
 }
 
+function entryListeningOn8443(): boolean {
+  const listen = spawnSync(
+    D,
+    ["exec", ENTRY, "bash", "-lc", "ss -tln 2>/dev/null | grep -E ':8443\\s' || true"],
+    { encoding: "utf8" },
+  );
+  return listen.stdout.includes("8443");
+}
+
+function entrySubscriptionListenDiag(): string {
+  const diag = spawnSync(
+    D,
+    [
+      "exec",
+      ENTRY,
+      "bash",
+      "-lc",
+      `set +e
+echo "nginx_pgrep=$(pgrep -a nginx | tr '\\n' ' | ')"
+echo "listen_8443=$(ss -tln 2>/dev/null | grep -E ':8443\\s' || echo none)"
+echo "listen_443=$(ss -tln 2>/dev/null | grep -E ':443\\s' || echo none)"
+nginx -t 2>&1 | tail -8
+tail -15 /var/log/nginx/error.log 2>/dev/null || true
+`,
+    ],
+    { encoding: "utf8" },
+  );
+  return diag.stdout || diag.stderr || "(no diag)";
+}
+
+function waitForEntry8443Listen(maxSec: number): void {
+  for (let i = 0; i < maxSec; i++) {
+    if (entryListeningOn8443()) return;
+    spawnSync(D, ["exec", ENTRY, "sleep", "1"]);
+  }
+}
+
+function activateEntryRelayStack(): void {
+  const entryActivate = spawnSync(D, ["exec", ENTRY, "bash", "/docker/e2e-relay-activate.sh", "entry"], {
+    encoding: "utf8",
+  });
+  if (entryActivate.status !== 0) {
+    throw new Error(`e2e-relay-activate entry failed: ${entryActivate.stderr || entryActivate.stdout}`);
+  }
+  waitForEntry8443Listen(30);
+  if (!entryListeningOn8443()) {
+    throw new Error(`entry :8443 not listening after e2e-relay-activate entry\n${entrySubscriptionListenDiag()}`);
+  }
+}
+
+function ensureEntrySubscriptionFrontend(): void {
+  if (!entryListeningOn8443()) {
+    activateEntryRelayStack();
+    return;
+  }
+  const entryEnsure = spawnSync(
+    D,
+    [
+      "exec",
+      ENTRY,
+      "bash",
+      "-lc",
+      `set -euo pipefail
+pgrep -x rathole >/dev/null || rathole -s /etc/vpn-relay/rathole-server.toml >>/tmp/rathole-entry.log 2>&1 &
+pgrep -f 'vpn-subs/server.py' >/dev/null || python3 /usr/local/lib/vpn-subs/server.py >>/tmp/subs-http.log 2>&1 &
+nginx -t
+nginx -s reload 2>/dev/null || nginx
+`,
+    ],
+    { encoding: "utf8" },
+  );
+  if (entryEnsure.status !== 0) {
+    throw new Error(`entry subscription frontend ensure failed: ${entryEnsure.stderr || entryEnsure.stdout}`);
+  }
+  if (!entryListeningOn8443()) {
+    activateEntryRelayStack();
+  }
+}
+
 function stabilizeDockerRelayStack(): void {
   const exitActivate = spawnSync(D, ["exec", EXIT, "bash", "/docker/e2e-relay-activate.sh", "exit"], {
     encoding: "utf8",
@@ -509,25 +591,7 @@ done
   if (visionSidecar.status !== 0) {
     throw new Error(`vision sidecar restart failed: ${visionSidecar.stderr || visionSidecar.stdout}`);
   }
-  const entryEnsure = spawnSync(
-    D,
-    [
-      "exec",
-      ENTRY,
-      "bash",
-      "-lc",
-      `set -euo pipefail
-pgrep -x rathole >/dev/null || rathole -s /etc/vpn-relay/rathole-server.toml >>/tmp/rathole-entry.log 2>&1 &
-pgrep -f 'vpn-subs/server.py' >/dev/null || python3 /usr/local/lib/vpn-subs/server.py >>/tmp/subs-http.log 2>&1 &
-nginx -t
-nginx -s reload 2>/dev/null || nginx
-`,
-    ],
-    { encoding: "utf8" },
-  );
-  if (entryEnsure.status !== 0) {
-    throw new Error(`entry subscription frontend ensure failed: ${entryEnsure.stderr || entryEnsure.stdout}`);
-  }
+  ensureEntrySubscriptionFrontend();
 }
 
 async function main() {
