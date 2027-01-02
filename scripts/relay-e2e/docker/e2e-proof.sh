@@ -148,6 +148,13 @@ $D exec "$EXIT" env XRAY_PROOF_TOKEN="$TOKEN" bash /docker/xray-vision-proof.sh
 echo xray_vision_foreign_ok
 
 echo "== xray VLESS reality XHTTP client =="
+# multi-chain-check runs immediately before this script; restabilize entry xhttp + exit xray.
+$D exec "$EXIT" bash -lc '/docker/e2e-relay-activate.sh exit'
+for _ in $(seq 1 45); do
+  if $D exec "$ENTRY" ss -tlnp 2>/dev/null | grep -qE ':42801\s'; then break; fi
+  sleep 1
+done
+$D exec "$ENTRY" bash -lc '/usr/local/bin/vpn-subs-sync'
 $D exec "$EXIT" env XRAY_PROOF_TOKEN="$TOKEN" bash /docker/xray-xhttp-proof.sh
 echo xray_xhttp_foreign_ok
 
