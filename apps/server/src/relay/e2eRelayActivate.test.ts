@@ -171,6 +171,8 @@ describe("docker e2e entry activate", () => {
     expect(entryRole).toContain("chain-socks-in");
     expect(entryRole).toContain("backbone-active-routing.json");
     expect(entryRole).toContain("xray run -test failed for entry");
+    expect(activateScript).toContain("rerunning entry backbone xray in foreground");
+    expect(activateScript).toContain("entry backbone port already held");
   });
 
   test("exit activate waits for the chain gateway process", () => {

@@ -19,6 +19,81 @@ kill_() {
   pkill -f "$1" 2>/dev/null || true
 }
 
+wait_pattern_gone() {
+  local pattern="$1"
+  local _
+  for _ in $(seq 1 40); do
+    pgrep -f "$pattern" >/dev/null || return 0
+    sleep 0.25
+  done
+  pkill -9 -f "$pattern" 2>/dev/null || true
+  sleep 0.2
+  pgrep -f "$pattern" >/dev/null && return 1
+  return 0
+}
+
+dump_entry_backbone_failure() {
+  local cfg="$1"
+  local dir="$2"
+  echo "entry backbone xray pid=${backbone_pid:-?} alive=$(kill -0 "${backbone_pid:-0}" 2>/dev/null && echo yes || echo no)" >&2
+  pgrep -af "xray run -c ${dir}/backbone.json" >&2 || true
+  ss -lntupH 2>/dev/null >&2 || true
+  echo "entry backbone log bytes=$(wc -c </tmp/entry-xray-backbone.log 2>/dev/null || echo missing)" >&2
+  cat /tmp/entry-xray-backbone.log >&2 || true
+  echo "rerunning entry backbone xray in foreground" >&2
+  if [ -f "${dir}/backbone-active-routing.json" ]; then
+    "$XRAY_BIN" run -c "$cfg" -c "${dir}/backbone-active-routing.json" >>/tmp/entry-xray-backbone-foreground.log 2>&1 &
+  else
+    "$XRAY_BIN" run -c "$cfg" >>/tmp/entry-xray-backbone-foreground.log 2>&1 &
+  fi
+  local fg_pid=$!
+  sleep 2
+  kill "$fg_pid" 2>/dev/null || true
+  cat /tmp/entry-xray-backbone-foreground.log >&2 || true
+}
+
+entry_backbone_port_conflict() {
+  local cfg="$1"
+  python3 - "$cfg" <<'PY'
+import json, subprocess, sys
+cfg = json.load(open(sys.argv[1]))
+out = subprocess.check_output(["ss", "-lntuH"], text=True, stderr=subprocess.DEVNULL)
+held = set()
+for line in out.splitlines():
+    parts = line.split()
+    if len(parts) < 5:
+        continue
+    if parts[0] in ("tcp", "udp"):
+        proto = parts[0]
+        local = parts[4]
+    else:
+        proto = "udp" if parts[0].upper().startswith("UDP") else "tcp"
+        local = parts[3]
+    if local.startswith("["):
+        port = local.rsplit("]:", 1)[-1]
+    else:
+        port = local.rsplit(":", 1)[-1]
+    if port.isdigit():
+        held.add((proto, int(port)))
+conflicts = []
+for ib in cfg.get("inbounds") or []:
+    port = ib.get("port")
+    if not isinstance(port, int):
+        continue
+    network = ((ib.get("settings") or {}).get("network") or "tcp")
+    protos = ["tcp", "udp"] if network == "tcp,udp" else [network if network in ("tcp", "udp") else "tcp"]
+    # dokodemo may be udp-only; vless/socks/tunnel are tcp
+    if ib.get("protocol") != "dokodemo-door":
+        protos = ["tcp"]
+    for proto in protos:
+        if (proto, port) in held:
+            conflicts.append(f"{ib.get('tag')} {proto}/{port}")
+if conflicts:
+    print("entry backbone port already held: " + ", ".join(conflicts))
+    sys.exit(1)
+PY
+}
+
 stop_legacy_e2e_monolith_xray() {
   pkill -f "xray run -c /usr/local/etc/xray/e2e-config.json" 2>/dev/null || true
   for _ in $(seq 1 40); do
@@ -337,6 +412,14 @@ if [ "$ROLE" = entry ]; then
     [ -f "$cfg" ] || continue
     dir=$(dirname "$cfg")
     kill_ "xray run -c ${dir}/backbone.json"
+    if ! wait_pattern_gone "xray run -c ${dir}/backbone.json"; then
+      echo "entry backbone xray did not exit before restart for ${cfg}" >&2
+      exit 1
+    fi
+    if ! entry_backbone_port_conflict "$cfg"; then
+      ss -lntupH 2>/dev/null >&2 || true
+      exit 1
+    fi
     if [ -f "${dir}/backbone-active-routing.json" ]; then
       if ! "$XRAY_BIN" run -test -format json -c "$cfg" -c "${dir}/backbone-active-routing.json" >>/tmp/entry-xray-backbone.log 2>&1; then
         echo "xray run -test failed for entry ${cfg}" >&2
@@ -352,14 +435,15 @@ if [ "$ROLE" = entry ]; then
       fi
       "$XRAY_BIN" run -c "$cfg" >>/tmp/entry-xray-backbone.log 2>&1 &
     fi
-    echo "started entry backbone xray pid=$! config=${cfg}"
+    backbone_pid=$!
+    echo "started entry backbone xray pid=${backbone_pid} config=${cfg}"
     for _ in $(seq 1 60); do
       pgrep -f "xray run -c ${dir}/backbone.json" >/dev/null && break
       sleep 0.25
     done
-    if ! pgrep -f "xray run -c ${dir}/backbone.json" >/dev/null; then
+    if ! kill -0 "$backbone_pid" 2>/dev/null; then
       echo "entry backbone xray failed to stay running for ${cfg}" >&2
-      tail -40 /tmp/entry-xray-backbone.log 2>/dev/null >&2 || true
+      dump_entry_backbone_failure "$cfg" "$dir"
       exit 1
     fi
     chain_socks_port="$(python3 - "$dir" <<'PY'
@@ -386,17 +470,16 @@ PY
           chain_socks_up=1
           break
         fi
-        if ! pgrep -f "xray run -c ${dir}/backbone.json" >/dev/null; then
+        if ! kill -0 "$backbone_pid" 2>/dev/null; then
           echo "entry backbone xray exited before chain socks :${chain_socks_port} bound" >&2
-          tail -40 /tmp/entry-xray-backbone.log 2>/dev/null >&2 || true
+          dump_entry_backbone_failure "$cfg" "$dir"
           exit 1
         fi
         sleep 0.5
       done
       if [ "$chain_socks_up" != "1" ]; then
         echo "entry chain socks did not bind TCP :${chain_socks_port}" >&2
-        ss -ltnpH 2>/dev/null | grep -E ":${chain_socks_port}\\b" >&2 || true
-        tail -40 /tmp/entry-xray-backbone.log 2>/dev/null >&2 || true
+        dump_entry_backbone_failure "$cfg" "$dir"
         exit 1
       fi
     fi

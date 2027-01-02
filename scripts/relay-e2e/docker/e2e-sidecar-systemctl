@@ -86,12 +86,18 @@ is_active_unit() {
     vpn-backbone-xray-exit-*.service)
       local bb_ns="${unit#vpn-backbone-xray-exit-}"
       bb_ns="${bb_ns%.service}"
+      if [ ! -f "/etc/vpn-relay/${bb_ns}-exit/backbone.json" ]; then
+        return 0
+      fi
       pgrep -f "/etc/vpn-relay/${bb_ns}-exit/backbone.json" >/dev/null
       ;;
     vpn-backbone-bb-*.service)
       local bb_ns="${unit#vpn-backbone-}"
       bb_ns="${bb_ns%.service}"
       local entry_dir="/etc/vpn-relay/${bb_ns}-entry"
+      if [ ! -f "${entry_dir}/backbone.json" ]; then
+        return 0
+      fi
       pgrep -f "/etc/vpn-relay/${bb_ns}-entry/backbone.json" >/dev/null || return 1
       chain_socks_port="$(python3 - "$entry_dir" <<'PY'
 import json, os, sys
