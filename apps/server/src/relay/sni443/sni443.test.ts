@@ -21,6 +21,7 @@ import { ensureSni443Allocations } from "./sniAllocator";
 import { listHostSniAllocations } from "./hostSni443Db";
 import {
   renderSni443LogrotateConf,
+  SNI443_LOG_PATH,
   SNI443_LOGROTATE_CONF,
   SNI443_POOL_PROTOCOL_ORDER,
 } from "./constants";
@@ -370,19 +371,24 @@ describe("sni443Apply host script", () => {
 
   test("logrotate config is valid for logrotate -d", () => {
     expect(renderSni443LogrotateConf()).not.toContain("/var/log/nginx/");
+    expect(SNI443_LOG_PATH).not.toMatch(/^\/var\/log\/nginx\//);
     expect(SNI443_LOGROTATE_CONF).toBe("/etc/logrotate.d/vpn-manager-sni443");
     const logrotateBin = spawnSync("command", ["-v", "logrotate"], { encoding: "utf8", shell: true });
     if (logrotateBin.status !== 0) {
       return;
     }
     const dir = mkdtempSync(join(tmpdir(), "sni443-lr-"));
-    const nginxGlob = join(dir, "nginx");
-    writeFileSync(nginxGlob, '/var/log/nginx/*.log {\n  daily\n  rotate 14\n}\n');
-    writeFileSync(join(dir, "vpn-manager-sni443"), renderSni443LogrotateConf());
-    const r = spawnSync("logrotate", ["-d", join(dir, "vpn-manager-sni443")], { encoding: "utf8" });
-    const combined = spawnSync("logrotate", ["-d", `${join(dir, "nginx")} ${join(dir, "vpn-manager-sni443")}`], {
-      encoding: "utf8",
-    });
+    const logPath = join(dir, "vpn-manager-sni443.log");
+    const confPath = join(dir, "vpn-manager-sni443");
+    const nginxGlobPath = join(dir, "nginx");
+    writeFileSync(logPath, "");
+    writeFileSync(nginxGlobPath, `${join(dir, "nginx")}/*.log {\n  daily\n  rotate 14\n  missingok\n}\n`);
+    const confBody = renderSni443LogrotateConf()
+      .replace(SNI443_LOG_PATH, logPath)
+      .replace(/\n  create[^\n]+\n/, "\n");
+    writeFileSync(confPath, confBody);
+    const r = spawnSync("logrotate", ["-d", confPath], { encoding: "utf8" });
+    const combined = spawnSync("logrotate", ["-d", `${nginxGlobPath} ${confPath}`], { encoding: "utf8" });
     rmSync(dir, { recursive: true, force: true });
     expect(r.status).toBe(0);
     expect(r.stderr + r.stdout).not.toContain("duplicate log entry");
