@@ -162,6 +162,12 @@ $D exec "$EXIT" bash /docker/e2e-relay-activate.sh exit
 sleep 8
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+if [ "${RELAY_E2E_SNI443:-}" = "1" ]; then
+  echo "legacy exit-xray vision handshake skipped (sni443-reality-handshake-check covers REALITY)"
+  echo "DOCKER_E2E_OK"
+  exit 0
+fi
+
 if [ -f "$ROOT/fixtures/e2e-harness-state.json" ]; then
   TOKEN=$(python3 -c "import json; print(json.load(open('$ROOT/fixtures/e2e-harness-state.json'))['token'])")
 else
