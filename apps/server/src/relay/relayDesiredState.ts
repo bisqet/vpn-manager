@@ -15,6 +15,15 @@ import { ensureBackboneRealityMaterial, ensureExitXrayMaterials, ensureVisionRea
 import { ensureAwgServerKeys } from "./relayAmneziaWg";
 import { resolvePairEffectiveBackboneMode } from "./resolvePairBackboneMode";
 import { usesXrayTieredBackbone } from "./xrayTieredBackbone/transport";
+import { backboneStatePath } from "./relayRenderContext";
+import {
+  buildBackboneLadderForMode,
+  buildDefaultBackboneLadder,
+  type BackboneLadderOpts,
+} from "./xrayTieredBackbone/ladder";
+import { backboneTlsLadderOpts } from "./xrayTieredBackbone/isolatedBackboneTls";
+import { resolveTier2TlsPlan, userSuppliedCustomTier2Domain } from "./xrayTieredBackbone/tier2Domain";
+import { resolvePersistedHealthyActiveTier } from "./xrayTieredBackbone/backboneRouting";
 import { EXIT_DEPLOY_ACTIVE_PATHS, renderedRelayRemotePaths } from "./relayApplyPaths";
 import { provisionRelayExitLocalPanel } from "./relayE2eLocalPanel";
 import { listRelaySubscribers } from "./relaySubscriberDb";
@@ -47,6 +56,7 @@ export async function buildRelayRenderedDesiredFiles(opts: {
   config: RelayPairConfig;
   secrets: RelayPairSecrets;
   onHostFiles?: Record<string, string>;
+  entryOnHostFiles?: Record<string, string>;
   /** When false, skip persisting rebuilt subscriber artifacts to SQLite (preview/dry-run). Default true. */
   persistSubscriberArtifacts?: boolean;
 }): Promise<RelayRenderedDesiredBundle> {
@@ -122,6 +132,26 @@ export async function buildRelayRenderedDesiredFiles(opts: {
       e2eXrayJson = onHost;
     }
   }
+  let persistedActiveTier: string | null | undefined;
+  if (renderCtx && usesXrayTieredBackbone(opts.config) && opts.entryOnHostFiles) {
+    const layout = backboneLayout(renderCtx);
+    const tier2Plan = resolveTier2TlsPlan(opts.config, renderCtx);
+    const ladderTls = isTieredIsolatedPair(opts.config)
+      ? backboneTlsLadderOpts(opts.config)
+      : {
+          tier2Enabled: Boolean(tier2Plan) && (userSuppliedCustomTier2Domain(opts.config) || true),
+          freeTlsTiersEnabled: true,
+        };
+    const ladderOpts: BackboneLadderOpts = ladderTls;
+    const ladder =
+      effectiveBackboneMode != null
+        ? buildBackboneLadderForMode(opts.config, effectiveBackboneMode, ladderOpts)
+        : buildDefaultBackboneLadder(opts.config, ladderOpts);
+    persistedActiveTier = resolvePersistedHealthyActiveTier(ladder, {
+      activeTierFileContent: opts.entryOnHostFiles[layout.activeTierPath],
+      stateJson: opts.entryOnHostFiles[backboneStatePath(renderCtx)],
+    });
+  }
   let entryDesired = {
     ...renderEntryRelayFiles(
       opts.config,
@@ -131,6 +161,7 @@ export async function buildRelayRenderedDesiredFiles(opts: {
       renderCtx,
       pairIds,
       effectiveBackboneMode,
+      { persistedActiveTier },
     ).files,
   };
   let exitDesired = {
@@ -288,9 +319,18 @@ export async function buildRelayDesiredState(opts: {
   const pathLists = renderedRelayRemotePaths(opts.config, secrets, renderCtx, pairIds);
 
   const subsRows = listRelaySubscribers(opts.db, opts.relayPairId);
-  const entryActual = await fetchRemoteFiles(opts.sshExec, opts.entryConn, pathLists.entry, 120_000, {
-    sshTarget: opts.entryTarget,
-  });
+  const entryFetchPaths = [...pathLists.entry];
+  if (renderCtx && usesXrayTieredBackbone(opts.config)) {
+    const layout = backboneLayout(renderCtx);
+    entryFetchPaths.push(layout.activeTierPath, backboneStatePath(renderCtx));
+  }
+  const entryActual = await fetchRemoteFiles(
+    opts.sshExec,
+    opts.entryConn,
+    [...new Set(entryFetchPaths)],
+    120_000,
+    { sshTarget: opts.entryTarget },
+  );
   const exitFetchPaths = [...new Set([...pathLists.exit, ...EXIT_DEPLOY_ACTIVE_PATHS, e2eXrayPath])];
   if (
     renderCtx &&
@@ -338,6 +378,7 @@ export async function buildRelayDesiredState(opts: {
     config: opts.config,
     secrets,
     onHostFiles: exitActual,
+    entryOnHostFiles: entryActual,
   });
   secrets = rendered.secrets;
   let entryDesired = rendered.entryDesired;

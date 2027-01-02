@@ -60,6 +60,92 @@ async function sshExec(
   return base({ ...conn, remoteScript: script, timeoutMs: 120_000 });
 }
 
+async function readMainPid(
+  base: ReturnType<typeof buildSshExecUsingSpawn>,
+  conn: SshConn,
+  unit: string,
+): Promise<string> {
+  const r = await sshExec(
+    base,
+    conn,
+    `set -euo pipefail
+systemctl show -p MainPID --value ${shellQuote(unit)}
+`,
+  );
+  return r.stdout.trim();
+}
+
+function restartedUnitsFromApply(apply: Awaited<ReturnType<typeof applyRelayPair>>): string[] {
+  return (apply.unitRuntime ?? []).filter((d) => d.action === "restart").map((d) => d.unit);
+}
+
+async function assertReportedRestartsMatchHost(opts: {
+  base: ReturnType<typeof buildSshExecUsingSpawn>;
+  conn: SshConn;
+  label: string;
+  apply: Awaited<ReturnType<typeof applyRelayPair>>;
+  before: Record<string, { ts: string; pid: string }>;
+  after: Record<string, { ts: string; pid: string }>;
+  prefix: "entry" | "exit";
+}) {
+  const reported = new Set(restartedUnitsFromApply(opts.apply));
+  for (const unit of reported) {
+    const key = `${opts.prefix}:${unit}`;
+    const b = opts.before[key];
+    const a = opts.after[key];
+    if (!b || !a) {
+      console.error(`sidecar-reload-check: ${opts.label} reported restart for unknown unit ${unit}`);
+      process.exit(1);
+    }
+    if (a.ts === b.ts && a.pid === b.pid) {
+      console.error(`sidecar-reload-check: ${opts.label} reported restart for ${unit} but MainPID/timestamp unchanged`, {
+        b,
+        a,
+        unitRuntime: opts.apply.unitRuntime,
+      });
+      process.exit(1);
+    }
+  }
+  for (const key of Object.keys(opts.before)) {
+    if (!key.startsWith(`${opts.prefix}:`)) continue;
+    const unit = key.slice(opts.prefix.length + 1);
+    if (reported.has(unit)) continue;
+    const b = opts.before[key]!;
+    const a = opts.after[key]!;
+    if (a.ts !== b.ts || a.pid !== b.pid) {
+      console.error(`sidecar-reload-check: ${opts.label} host restart without reported restart for ${unit}`, {
+        b,
+        a,
+        reported: [...reported],
+      });
+      process.exit(1);
+    }
+  }
+}
+
+async function readUnitSnapshots(
+  base: ReturnType<typeof buildSshExecUsingSpawn>,
+  entryConn: SshConn,
+  exitConn: SshConn,
+  entryUnits: string[],
+  exitUnits: string[],
+): Promise<Record<string, { ts: string; pid: string }>> {
+  const out: Record<string, { ts: string; pid: string }> = {};
+  for (const u of entryUnits) {
+    out[`entry:${u}`] = {
+      ts: await readActiveEnterTimestamp(base, entryConn, u),
+      pid: await readMainPid(base, entryConn, u),
+    };
+  }
+  for (const u of exitUnits) {
+    out[`exit:${u}`] = {
+      ts: await readActiveEnterTimestamp(base, exitConn, u),
+      pid: await readMainPid(base, exitConn, u),
+    };
+  }
+  return out;
+}
+
 async function readActiveEnterTimestamp(
   base: ReturnType<typeof buildSshExecUsingSpawn>,
   conn: SshConn,
@@ -208,14 +294,37 @@ printf '\\n# e2e-hy2-drift\\n' >> ${shellQuote(hy2Path)}
   const hy2BeforeApply = stampBaseline[`exit:${hy2Unit}`];
   const tuicBeforeApply = stampBaseline[`exit:${tuicUnit}`];
 
-  await applyRelayPair({
+  const beforeHy2Apply = await readUnitSnapshots(
+    opts.base,
+    opts.entryConn,
+    opts.exitConn,
+    entryUnits,
+    exitUnits,
+  );
+  const hy2ApplyResult = await applyRelayPair({
     db: opts.db,
     masterKey: opts.env.masterKey,
     relayPairId: opts.pairId,
     sshExec: opts.base,
   });
-  const hy2AfterApply = await readActiveEnterTimestamp(opts.base, opts.exitConn, hy2Unit);
-  const tuicAfterApply = await readActiveEnterTimestamp(opts.base, opts.exitConn, tuicUnit);
+  const afterHy2Apply = await readUnitSnapshots(
+    opts.base,
+    opts.entryConn,
+    opts.exitConn,
+    entryUnits,
+    exitUnits,
+  );
+  await assertReportedRestartsMatchHost({
+    base: opts.base,
+    conn: opts.exitConn,
+    label: `${opts.label} hy2 drift`,
+    apply: hy2ApplyResult,
+    before: beforeHy2Apply,
+    after: afterHy2Apply,
+    prefix: "exit",
+  });
+  const hy2AfterApply = afterHy2Apply[`exit:${hy2Unit}`]!.ts;
+  const tuicAfterApply = afterHy2Apply[`exit:${tuicUnit}`]!.ts;
   if (hy2AfterApply === hy2BeforeApply) {
     console.error(`sidecar-reload-check: ${opts.label} hy2 unit did not restart after hy2 drift + apply`);
     process.exit(1);
@@ -251,6 +360,56 @@ printf '\\n# e2e-hy2-drift\\n' >> ${shellQuote(hy2Path)}
   if (hy2AfterRollback === hy2AfterApply) {
     console.error(`sidecar-reload-check: ${opts.label} hy2 unit did not restart on rollback`);
     process.exit(1);
+  }
+
+  const visionUnit = exitSidecarSystemdUnit(renderCtx, "vision");
+  if (exitUnits.includes(visionUnit)) {
+    const visionPath = exitSidecarConfigPath(renderCtx, "vision", "json");
+    const visionBefore = await readUnitSnapshots(
+      opts.base,
+      opts.entryConn,
+      opts.exitConn,
+      entryUnits,
+      exitUnits,
+    );
+    await sshExec(
+      opts.base,
+      opts.exitConn,
+      `set -euo pipefail
+printf '\\n# e2e-vision-drift\\n' >> ${shellQuote(visionPath)}
+`,
+    );
+    const visionApply = await applyRelayPair({
+      db: opts.db,
+      masterKey: opts.env.masterKey,
+      relayPairId: opts.pairId,
+      sshExec: opts.base,
+    });
+    const visionAfter = await readUnitSnapshots(
+      opts.base,
+      opts.entryConn,
+      opts.exitConn,
+      entryUnits,
+      exitUnits,
+    );
+    await assertReportedRestartsMatchHost({
+      base: opts.base,
+      conn: opts.exitConn,
+      label: `${opts.label} vision drift`,
+      apply: visionApply,
+      before: visionBefore,
+      after: visionAfter,
+      prefix: "exit",
+    });
+    const vKey = `exit:${visionUnit}`;
+    if (visionAfter[vKey]!.ts === visionBefore[vKey]!.ts) {
+      console.error(`sidecar-reload-check: ${opts.label} vision unit did not restart after vision drift`);
+      process.exit(1);
+    }
+    if (!restartedUnitsFromApply(visionApply).includes(visionUnit)) {
+      console.error(`sidecar-reload-check: ${opts.label} vision unitRuntime missing restart`, visionApply.unitRuntime);
+      process.exit(1);
+    }
   }
 }
 
@@ -325,6 +484,7 @@ async function createAndApplyIsolatedPair(
 async function main() {
   loadServerDotenv();
   process.env.RELAY_E2E_LOCAL_XRAY = "1";
+  process.env.RELAY_E2E_DOCKER_VISION = "1";
   process.env.VPN_SSH_ENABLED = "1";
   if (!existsSync(ARTIFACT) || !existsSync(dbPath)) {
     console.error("sidecar-reload-check: run api-harness first");

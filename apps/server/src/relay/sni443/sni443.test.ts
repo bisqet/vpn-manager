@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   existsSync,
   mkdtempSync,
+  readFileSync,
   writeFileSync,
   rmSync,
   mkdirSync,
@@ -19,7 +20,12 @@ import { generateRelayPairSecrets } from "../keys";
 import { buildRelaySubscriberArtifacts } from "../relayExitSubscriptionBuild";
 import { ensureSni443Allocations } from "./sniAllocator";
 import { listHostSniAllocations } from "./hostSni443Db";
-import { SNI443_POOL_PROTOCOL_ORDER } from "./constants";
+import {
+  renderSni443LogrotateConf,
+  SNI443_LOG_PATH,
+  SNI443_LOGROTATE_CONF,
+  SNI443_POOL_PROTOCOL_ORDER,
+} from "./constants";
 import {
   buildStreamFrontRoutesFromHost,
   renderStreamFrontConf,
@@ -365,6 +371,39 @@ describe("sni443Apply host script", () => {
     expect(script).toContain("_sni443_nginx_reopen_logs");
   });
 
+  test("logrotate config is valid for logrotate -d", () => {
+    expect(renderSni443LogrotateConf()).not.toContain("/var/log/nginx/");
+    expect(SNI443_LOG_PATH).not.toMatch(/^\/var\/log\/nginx\//);
+    expect(SNI443_LOGROTATE_CONF).toBe("/etc/logrotate.d/vpn-manager-sni443");
+    const logrotateBin = spawnSync("command", ["-v", "logrotate"], { encoding: "utf8", shell: true });
+    if (logrotateBin.status !== 0) {
+      return;
+    }
+    const dir = mkdtempSync(join(tmpdir(), "sni443-lr-"));
+    const logPath = join(dir, "vpn-manager-sni443.log");
+    const confPath = join(dir, "vpn-manager-sni443");
+    const nginxLogDir = join(dir, "nginx-logs");
+    const nginxGlobPath = join(dir, "nginx");
+    mkdirSync(nginxLogDir);
+    writeFileSync(join(nginxLogDir, "access.log"), "");
+    writeFileSync(logPath, "");
+    writeFileSync(nginxGlobPath, `${nginxLogDir}/*.log {\n  daily\n  rotate 14\n  missingok\n}\n`);
+    const confBody = renderSni443LogrotateConf()
+      .replace(SNI443_LOG_PATH, logPath)
+      .replace(/\n  create[^\n]+\n/, "\n");
+    writeFileSync(confPath, confBody);
+    const combinedConf = join(dir, "combined");
+    writeFileSync(combinedConf, `${readFileSync(nginxGlobPath)}\n${confBody}`);
+    const stateFile = join(dir, "logrotate.state");
+    const r = spawnSync("logrotate", ["-d", "-s", stateFile, confPath], { encoding: "utf8" });
+    const combined = spawnSync("logrotate", ["-d", "-s", stateFile, combinedConf], { encoding: "utf8" });
+    rmSync(dir, { recursive: true, force: true });
+    expect(r.status).toBe(0);
+    expect(r.stderr + r.stdout).not.toContain("duplicate log entry");
+    expect(combined.status).toBe(0);
+    expect(combined.stderr + combined.stdout).not.toContain("duplicate log entry");
+  });
+
   test("discard partial enable removes logrotate conf", () => {
     const script = renderSni443HostApplyScript({
       streamConf: "stream {}",
@@ -375,6 +414,7 @@ describe("sni443Apply host script", () => {
       stamp: "unit",
     });
     expect(script).toContain("rm -f '/etc/logrotate.d/vpn-manager-sni443'");
+    expect(script).toContain("rm -f '/var/log/nginx/vpn-manager-sni443.log'");
   });
 
   test("curl http_code defaults to 000 on failure without concatenation", () => {
