@@ -25,6 +25,7 @@ import {
 } from "./relaySubscriberDesired";
 import { appendCdnFallbackExitFiles } from "./cdnFallback/render";
 import { conversionReusesLegacyTier2Vhost } from "./legacyConversion/tier2Reuse";
+import { loadSni443IntoRenderContext } from "./sni443/resolveSni";
 
 const e2eXrayPath = "/usr/local/etc/xray/e2e-config.json";
 
@@ -77,7 +78,7 @@ export async function buildRelayRenderedDesiredFiles(opts: {
     entryProfileId: pairRow.entry_profile_id,
     exitProfileId: pairRow.exit_profile_id,
   };
-  const renderCtx = opts.config.allocatedPorts
+  let renderCtx = opts.config.allocatedPorts
     ? buildRelayRenderContext({
         pairId: pairIds.pairId,
         entryProfileId: pairIds.entryProfileId,
@@ -85,6 +86,9 @@ export async function buildRelayRenderedDesiredFiles(opts: {
         config: opts.config,
       })
     : undefined;
+  if (renderCtx && opts.config.sni443?.enabled) {
+    renderCtx = loadSni443IntoRenderContext(opts.db, opts.relayPairId, opts.config, renderCtx);
+  }
   const effectiveBackboneMode = resolvePairEffectiveBackboneMode(
     opts.db,
     pairRow.entry_profile_id,
@@ -335,6 +339,25 @@ export async function buildRelayDesiredState(opts: {
   secrets = rendered.secrets;
   let entryDesired = rendered.entryDesired;
   let exitDesired = rendered.exitDesired;
+
+  const missingEntryDesiredOnHost = Object.keys(entryDesired).filter((p) => entryActual[p] === undefined);
+  if (missingEntryDesiredOnHost.length > 0) {
+    Object.assign(
+      entryActual,
+      await fetchRemoteFiles(opts.sshExec, opts.entryConn, missingEntryDesiredOnHost, 120_000, {
+        sshTarget: opts.entryTarget,
+      }),
+    );
+  }
+  const missingExitDesiredOnHost = Object.keys(exitDesired).filter((p) => exitActual[p] === undefined);
+  if (missingExitDesiredOnHost.length > 0) {
+    Object.assign(
+      exitActual,
+      await fetchRemoteFiles(opts.sshExec, opts.exitConn, missingExitDesiredOnHost, 120_000, {
+        sshTarget: opts.exitTarget,
+      }),
+    );
+  }
 
   if (rendered.exitSubsRemotePaths?.length) {
     const missingOnHost = rendered.exitSubsRemotePaths.filter((p) => exitActual[p] === undefined);
