@@ -303,7 +303,24 @@ import json
 src = "/usr/local/etc/xray/e2e-config.json"
 dst = "/tmp/e2e-xray-no-relay-vision.json"
 c = json.load(open(src))
-c["inbounds"] = [i for i in c.get("inbounds", []) if i.get("tag") != "relay-vision"]
+
+def inbound_port(ib: dict) -> int | None:
+    p = ib.get("port")
+    if isinstance(p, int):
+        return p
+    return None
+
+drop_tags = {"relay-vision"}
+drop_ports = {9443, 51468}
+filtered = []
+for ib in c.get("inbounds", []):
+    if ib.get("tag") in drop_tags:
+        continue
+    port = inbound_port(ib)
+    if port in drop_ports:
+        continue
+    filtered.append(ib)
+c["inbounds"] = filtered
 json.dump(c, open(dst, "w"))
 PY
     fi
