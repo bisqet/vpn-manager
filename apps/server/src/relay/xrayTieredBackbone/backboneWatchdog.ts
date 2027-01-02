@@ -14,6 +14,7 @@ import {
   WATCHDOG_PROBE_TIMEOUT_SEC,
   WATCHDOG_RECOVERY_INTERVAL_SEC,
   WATCHDOG_RETRY_DELAY_SEC,
+  WATCHDOG_TIER5_GRACE_SEC,
 } from "./constants";
 
 export const BACKBONE_WATCHDOG_DEFAULTS = {
@@ -23,6 +24,7 @@ export const BACKBONE_WATCHDOG_DEFAULTS = {
   cdnRecoveryIntervalSec: WATCHDOG_CDN_RECOVERY_INTERVAL_SEC,
   probeTimeoutSec: WATCHDOG_PROBE_TIMEOUT_SEC,
   retryDelaySec: WATCHDOG_RETRY_DELAY_SEC,
+  tier5GraceSec: WATCHDOG_TIER5_GRACE_SEC,
 } as const;
 
 export type BackboneWatchdogState = {
@@ -32,6 +34,8 @@ export type BackboneWatchdogState = {
   tierStats?: Partial<Record<BackboneTierId, TierStabilityRecord>>;
   dynamicRank?: BackboneTierId[];
   lastStabilitySwitchAt?: string | null;
+  /** Epoch ms — while active is tier5-reverse, probe failures do not count toward failover. */
+  tier5FailoverGraceUntilMs?: number;
 };
 
 export type BackboneWatchdogStep = {
@@ -40,7 +44,16 @@ export type BackboneWatchdogStep = {
   /** One-shot ordered probe across probeable tiers (for logging / tests). */
   probedTiers: BackboneTierId[];
   blindCdnSwitch: boolean;
+  /** Active probe failed but tier5 grace suppressed failure accounting. */
+  tier5GraceSuppressedFailure?: boolean;
 };
+
+export function bumpTier5FailoverGraceUntilMs(
+  nowMs: number,
+  graceSec: number = BACKBONE_WATCHDOG_DEFAULTS.tier5GraceSec,
+): number {
+  return nowMs + graceSec * 1000;
+}
 
 export function initBackboneWatchdogState(
   ladder: BackboneTierId[],
@@ -133,6 +146,8 @@ export function backboneWatchdogStep(
   let switchedTo: BackboneTierId | null = null;
   let blindCdnSwitch = false;
   let probedTiers: BackboneTierId[] = [];
+  let tier5GraceSuppressedFailure = false;
+  let tier5FailoverGraceUntilMs = state.tier5FailoverGraceUntilMs;
   const statsByTier = statsMap({ ...state, tierStats }, ladder);
   const rank =
     dynamicRank ?? rankDirectTiersByStability(ladder, statsByTier, ladder, nowMs);
@@ -164,6 +179,7 @@ export function backboneWatchdogStep(
         tierStats,
         dynamicRank: updatedRank,
         lastStabilitySwitchAt,
+        tier5FailoverGraceUntilMs,
       },
       switchedTo,
       probedTiers,
@@ -175,6 +191,12 @@ export function backboneWatchdogStep(
   if (activeHealthy) {
     consecutiveActiveFailures = 0;
     ticksSinceRecoveryCheck += tickSec;
+  } else if (
+    active === "tier5-reverse" &&
+    tier5FailoverGraceUntilMs != null &&
+    nowMs < tier5FailoverGraceUntilMs
+  ) {
+    tier5GraceSuppressedFailure = true;
   } else {
     consecutiveActiveFailures += 1;
     ticksSinceRecoveryCheck = 0;
@@ -220,10 +242,12 @@ export function backboneWatchdogStep(
       tierStats,
       dynamicRank: updatedRank,
       lastStabilitySwitchAt,
+      tier5FailoverGraceUntilMs,
     },
     switchedTo,
     probedTiers,
     blindCdnSwitch,
+    tier5GraceSuppressedFailure,
   };
 }
 

@@ -7,7 +7,7 @@ import { renderEntryRelayFiles, renderExitRelayFiles } from "./renderRelayBundle
 import { encryptRelaySecrets } from "./relaySecretsCrypto";
 import { withDefaultRelayConfig } from "./defaults";
 import { applyRelayPair } from "./relayApply";
-import { mockRemoteFetchStdout } from "./relayRemoteMock";
+import { mockRemoteFetchStdout, mockSidecarStampProbeResponse } from "./relayRemoteMock";
 import type { SshExecFn } from "../vpn/sshExec";
 
 const masterKey = crypto.getRandomValues(new Uint8Array(32));
@@ -29,7 +29,9 @@ describe("applyRelayPair idempotent", () => {
       if (remoteScript.includes("owner.json")) {
         return { code: 0, stdout: "{}", stderr: "" };
       }
-      if (remoteScript.includes("sha256sum")) {
+      const sidecarProbe = mockSidecarStampProbeResponse(remoteScript);
+      if (sidecarProbe) return sidecarProbe;
+      if (remoteScript.includes("sha256sum") && remoteScript.includes(".vpnmgr-tmp-")) {
         uploadCount += 1;
         return { code: 0, stdout: "", stderr: "" };
       }
@@ -81,7 +83,9 @@ describe("applyRelayPair idempotent", () => {
       if (host === "exit.test" && remoteScript.includes("command -v rathole")) {
         return { code: 1, stdout: "", stderr: "simulated exit preflight failure" };
       }
-      if (remoteScript.includes("sha256sum")) {
+      const sidecarProbe = mockSidecarStampProbeResponse(remoteScript);
+      if (sidecarProbe) return sidecarProbe;
+      if (remoteScript.includes("sha256sum") && remoteScript.includes(".vpnmgr-tmp-")) {
         uploadCount += 1;
         return { code: 0, stdout: "", stderr: "" };
       }

@@ -1,6 +1,6 @@
 import type { RelayRenderContext } from "../relayRenderContext";
 import { backboneLayout } from "../relayBackboneLayout";
-import { WATCHDOG_SCRIPT_PATH } from "./constants";
+import { WATCHDOG_SCRIPT_PATH, WATCHDOG_TIER5_GRACE_SEC } from "./constants";
 
 const SYSTEMD = "/etc/systemd/system";
 
@@ -47,6 +47,7 @@ Environment=XRAY_API_SERVER=${layout.xrayApiServer}
 Environment=BACKBONE_ACTIVE_PROBE_PORT=${layout.activeProbePort}
 Environment=BACKBONE_TIER_PROBE_BASE=${tierProbeBase}
 ${customProbeEnv}Environment=BACKBONE_UNIT=${layout.backboneUnit}
+Environment=WATCHDOG_TIER5_GRACE_S=${WATCHDOG_TIER5_GRACE_SEC}
 ${opts?.pinnedXray && opts.xrayBin ? `Environment=XRAY_BIN=${opts.xrayBin}\n` : ""}`;
 }
 

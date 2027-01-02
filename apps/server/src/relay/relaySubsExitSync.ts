@@ -99,7 +99,7 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE" "$ROOT/users"
 if [ -f "$ROOT/subs-users.json" ]; then
   python3 - <<'PY'
-import json, os, shutil, tarfile
+import json, os, shutil, sys, tarfile
 root = "/root/vpn-subs"
 raw = open(os.path.join(root, "subs-users.json")).read()
 doc = json.loads(raw)
@@ -112,10 +112,11 @@ for u in users:
         continue
     dst = os.path.join(stage, tok)
     shutil.copytree(src, dst)
-if not os.listdir(stage):
-    raise SystemExit("vpn-subs-build-exit: no subscriber dirs staged")
 with tarfile.open(os.path.join(root, "bundle.tar.gz"), "w:gz") as tf:
-    tf.add(stage, arcname=".")
+    if os.listdir(stage):
+        tf.add(stage, arcname=".")
+    else:
+        print("vpn-subs-build-exit: no subscriber dirs staged; writing empty bundle", file=sys.stderr)
 PY
 else
   echo "vpn-subs-build-exit: missing subs-users.json" >&2

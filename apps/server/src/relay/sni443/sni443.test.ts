@@ -39,6 +39,7 @@ import { cloneVlessLinkToPort443 } from "./subscriptionLinks";
 import { relayPairConfigSchema } from "../types";
 import { allocatePortsForPair } from "../portAllocator";
 import { renderSni443HostApplyScript } from "./sni443Apply";
+import { computeSni443FrontApplyFingerprint } from "./sni443RuntimeStamp";
 
 describe("sni443 allocator", () => {
   test("xreality is allocated before yahoo in pool order", () => {
@@ -290,6 +291,22 @@ describe("renderStreamFront", () => {
     expect(conf).toContain("server 127.0.0.1:39592");
     expect(conf).toContain("proxy_protocol off");
     expect(conf).not.toContain("proxy_protocol $sni443_send_proxy");
+  });
+});
+
+describe("sni443 front runtime fingerprint", () => {
+  test("fingerprint changes when stream conf changes", () => {
+    const base = computeSni443FrontApplyFingerprint({
+      streamConf: "a",
+      httpsBackendPort: 18443,
+      disableFront: false,
+    });
+    const other = computeSni443FrontApplyFingerprint({
+      streamConf: "b",
+      httpsBackendPort: 18443,
+      disableFront: false,
+    });
+    expect(base).not.toBe(other);
   });
 });
 

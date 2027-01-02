@@ -2,16 +2,36 @@
 /**
  * After api-harness: add/rotate/delete a subscriber on an applied pair via guarded apply only.
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { loadEnv } from "../../apps/server/src/env";
+import { pairNamespace } from "../../apps/server/src/relay/isolation";
+import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
+import type { RelaySubscriberMutation } from "../../apps/server/src/relay/relaySubscriberDesired";
 import { buildSshExecUsingSpawn } from "../../apps/server/src/vpn/sshExec";
+import { openE2eDatabase } from "./e2eDb";
 
 const ROOT = join(import.meta.dir, "../..");
 const statePath = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
 const EXIT = "relay-e2e-exit-1";
+const ENTRY = "relay-e2e-entry-1";
 
-async function dockerExec(script: string) {
-  const proc = Bun.spawn(["docker", "exec", EXIT, "bash", "-lc", script], {
+function loadServerDotenv() {
+  const envPath = join(ROOT, "apps/server/.env");
+  if (!existsSync(envPath)) return;
+  for (const line of readFileSync(envPath, "utf8").split("\n")) {
+    const t = line.trim();
+    if (!t || t.startsWith("#")) continue;
+    const eq = t.indexOf("=");
+    if (eq < 1) continue;
+    const key = t.slice(0, eq).trim();
+    const val = t.slice(eq + 1).trim();
+    if (process.env[key] === undefined || process.env[key] === "") process.env[key] = val;
+  }
+}
+
+async function dockerExecOn(container: string, script: string) {
+  const proc = Bun.spawn(["docker", "exec", container, "bash", "-lc", script], {
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -21,9 +41,51 @@ async function dockerExec(script: string) {
   return { code, stdout, stderr };
 }
 
-async function hy2Obfs(): Promise<string> {
+async function dockerExec(script: string) {
+  return dockerExecOn(EXIT, script);
+}
+
+async function hy2ConfigPathForPair(pairId: number): Promise<string> {
+  const pairNs = pairNamespace(pairId);
+  const isolated = `/opt/vpn-manager/sidecars/${pairNs}/hy2/config.yaml`;
+  const legacy = "/opt/vpn-manager/test-hy2/config.yaml";
+  const probe = await dockerExec(`test -f '${isolated}'`);
+  return probe.code === 0 ? isolated : legacy;
+}
+
+async function hy2SystemdUnit(pairId: number): Promise<string> {
+  const pairNs = pairNamespace(pairId);
+  const isolated = `test-hy2-${pairNs}.service`;
+  const probe = await dockerExec(`test -f '/opt/vpn-manager/sidecars/${pairNs}/hy2/config.yaml'`);
+  return probe.code === 0 ? isolated : "test-hy2.service";
+}
+
+async function waitForLegacyHy2Ready(pairId: number): Promise<void> {
+  const unit = await hy2SystemdUnit(pairId);
+  for (let i = 0; i < 45; i++) {
+    const active = await dockerExec(`systemctl is-active '${unit}'`);
+    const listen = await dockerExec("ss -ulnp | grep -qE ':443\\s'");
+    const rathole = await dockerExec("pgrep -x rathole >/dev/null");
+    if (active.stdout.trim() === "active" && listen.code === 0 && rathole.code === 0) return;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  throw new Error(`legacy hy2 not ready after apply (${unit})`);
+}
+
+async function readHy2ActiveEnterTimestamp(pairId: number): Promise<string> {
+  const unit = await hy2SystemdUnit(pairId);
+  const r = await dockerExec(`systemctl show -p ActiveEnterTimestamp --value '${unit}'`);
+  const ts = r.stdout.trim();
+  if (r.code !== 0 || !ts || ts === "n/a") {
+    throw new Error(`missing ActiveEnterTimestamp for ${unit}: ${r.stderr || r.stdout}`);
+  }
+  return ts;
+}
+
+async function hy2Obfs(pairId: number): Promise<string> {
+  const cfg = await hy2ConfigPathForPair(pairId);
   const { stdout } = await dockerExec(
-    `awk '/^obfs:/{o=1} o&&/password:/{print $2; exit}' /opt/vpn-manager/test-hy2/config.yaml`,
+    `awk '/^obfs:/{o=1} o&&/password:/{print $2; exit}' '${cfg}'`,
   );
   return stdout.trim();
 }
@@ -35,8 +97,37 @@ async function hy2ProofOnce(token: string, obfs: string, server: string): Promis
   return code === 0;
 }
 
+async function applySubscriberMutation(pairId: number, mutation: RelaySubscriberMutation): Promise<void> {
+  const env = loadEnv();
+  const db = openE2eDatabase(join(ROOT, "scripts/relay-e2e/.tmp/e2e-api.db"), env.masterKey);
+  const hy2Before = await readHy2ActiveEnterTimestamp(pairId);
+  await applyRelayPair({
+    db,
+    masterKey: env.masterKey,
+    relayPairId: pairId,
+    sshExec: buildSshExecUsingSpawn(),
+    subscriberApply: { mutation },
+  });
+  db.close();
+  await waitForLegacyHy2Ready(pairId);
+  const hy2After = await readHy2ActiveEnterTimestamp(pairId);
+  if (hy2After === hy2Before) {
+    throw new Error(`subscriber apply did not restart hy2 (${await hy2SystemdUnit(pairId)})`);
+  }
+  const cfg = await hy2ConfigPathForPair(pairId);
+  const proc = await dockerExec(`pgrep -af '${cfg}'`);
+  if (proc.code !== 0 || !proc.stdout.includes(cfg)) {
+    throw new Error(`no running hysteria for ${cfg} after subscriber apply`);
+  }
+  for (let i = 0; i < 45; i++) {
+    const port = await dockerExecOn(ENTRY, "ss -ulnp | grep -qE ':25443\\s'");
+    if (port.code === 0) break;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+
 async function hy2ProofViaEntry(token: string, obfs: string): Promise<boolean> {
-  for (let attempt = 0; attempt < 45; attempt++) {
+  for (let attempt = 0; attempt < 40; attempt++) {
     if (await hy2ProofOnce(token, obfs, "172.30.0.10:25443")) return true;
     await new Promise((r) => setTimeout(r, 1000));
   }
@@ -44,6 +135,8 @@ async function hy2ProofViaEntry(token: string, obfs: string): Promise<boolean> {
 }
 
 async function main() {
+  loadServerDotenv();
+  process.env.RELAY_E2E_LOCAL_XRAY = "1";
   const state = JSON.parse(readFileSync(statePath, "utf8")) as {
     pairId: number;
     subId: number;
@@ -66,9 +159,16 @@ async function main() {
     return { res, json, text };
   }
 
-  await dockerExec("/docker/e2e-relay-activate.sh exit");
+  const entryBoot = await dockerExecOn(ENTRY, "/docker/e2e-relay-activate.sh entry");
+  if (entryBoot.code !== 0) {
+    throw new Error(`entry relay activate before lifecycle failed: ${entryBoot.stderr || entryBoot.stdout}`);
+  }
+  const exitBoot = await dockerExec("/docker/e2e-relay-activate.sh exit");
+  if (exitBoot.code !== 0) {
+    throw new Error(`exit relay activate before lifecycle failed: ${exitBoot.stderr || exitBoot.stdout}`);
+  }
   for (let i = 0; i < 60; i++) {
-    const port = await dockerExec("bash -lc 'ss -ulnp | grep -qE \":25443\\\\s\"'");
+    const port = await dockerExecOn(ENTRY, "ss -ulnp | grep -qE ':25443\\s'");
     if (port.code === 0) break;
     await new Promise((r) => setTimeout(r, 1000));
   }
@@ -77,7 +177,7 @@ async function main() {
     if (m.code === 0 && m.stdout.includes("EXIT")) break;
     await new Promise((r) => setTimeout(r, 1000));
   }
-  const obfs = await hy2Obfs();
+  const obfs = await hy2Obfs(state.pairId);
   if (!obfs) throw new Error("missing hy2 obfs on exit");
 
   const originalOk = await hy2ProofViaEntry(state.token, obfs);
@@ -90,8 +190,21 @@ async function main() {
     body: JSON.stringify({ displayName: "Lifecycle-Add", token: addToken }),
   });
   if (!add.res.ok) throw new Error(`add subscriber: ${add.text}`);
-
-  if (!(await hy2ProofViaEntry(addToken, obfs))) throw new Error("hy2 proof failed for added subscriber");
+  const addedId = (add.json as { id: number }).id;
+  await applySubscriberMutation(state.pairId, { kind: "add", subId: addedId });
+  const hy2Path = await hy2ConfigPathForPair(state.pairId);
+  const tokenPresent = await dockerExec(`grep -qF '${addToken}' '${hy2Path}'`);
+  if (tokenPresent.code !== 0) {
+    throw new Error("added subscriber token missing from exit hy2 config after apply");
+  }
+  const directOk = await hy2ProofOnce(addToken, obfs, "127.0.0.1:443");
+  if (!directOk) {
+    throw new Error("added subscriber hy2 proof failed on exit :443 (config/reload)");
+  }
+  if (!(await hy2ProofViaEntry(addToken, obfs))) {
+    const diag = await dockerExec("tail -40 /tmp/hy2-client.log 2>/dev/null; tail -30 /tmp/hy2.log 2>/dev/null");
+    throw new Error(`hy2 proof failed for added subscriber: ${diag.stdout || diag.stderr}`);
+  }
   if (!(await hy2ProofViaEntry(state.token, obfs))) throw new Error("original subscriber lost access after add");
 
   const subRow = await api(`/relay-pairs/${state.pairId}/subscribers`);
@@ -106,6 +219,11 @@ async function main() {
   if (!rotate.res.ok) throw new Error(`rotate: ${rotate.text}`);
   const newToken = (rotate.json as { token: string }).token;
 
+  await applySubscriberMutation(state.pairId, {
+    kind: "rotate",
+    subId: added.id,
+    previousToken: addToken,
+  });
   if (await hy2ProofViaEntry(addToken, obfs)) throw new Error("old token still works after rotate");
   if (!(await hy2ProofViaEntry(newToken, obfs))) throw new Error("rotated token hy2 proof failed");
   if (!(await hy2ProofViaEntry(state.token, obfs))) throw new Error("original subscriber lost access after rotate");
@@ -113,6 +231,12 @@ async function main() {
   const del = await api(`/relay-pairs/${state.pairId}/subscribers/${added.id}`, { method: "DELETE" });
   if (!del.res.ok) throw new Error(`delete: ${del.text}`);
 
+  await applySubscriberMutation(state.pairId, {
+    kind: "remove",
+    subId: added.id,
+    token: newToken,
+    displayName: "Lifecycle-Add",
+  });
   if (await hy2ProofViaEntry(newToken, obfs)) throw new Error("deleted subscriber token still works");
   if (!(await hy2ProofViaEntry(state.token, obfs))) throw new Error("original subscriber lost access after delete");
 

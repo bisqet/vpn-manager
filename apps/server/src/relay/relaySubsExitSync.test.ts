@@ -8,6 +8,8 @@ test("subs exit sync scripts", () => {
     entryAddresses: { ipv4: "203.0.113.1" },
     exitAddresses: { ipv4: "203.0.113.2" },
   });
-  expect(renderExitSubsBuildScript()).toContain("bundle.tar.gz");
+  const build = renderExitSubsBuildScript();
+  expect(build).toContain("bundle.tar.gz");
+  expect(build).toContain("no subscriber dirs staged");
   expect(renderExitSubsUsersJson(config, [{ displayName: "a", token: "t".repeat(20) }])).toContain("users");
 });

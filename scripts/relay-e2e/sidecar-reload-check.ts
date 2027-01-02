@@ -1,0 +1,408 @@
+#!/usr/bin/env bun
+/**
+ * Docker e2e: sidecar reload behavior for isolated (allocated ports) and legacy pairs.
+ */
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { openE2eDatabase } from "./e2eDb";
+import { encryptVpnPassword } from "../../apps/server/src/crypto/vpnSecret";
+import { loadEnv } from "../../apps/server/src/env";
+import { generateRelayPairSecrets } from "../../apps/server/src/relay/keys";
+import { applyRelayPair } from "../../apps/server/src/relay/relayApply";
+import { buildRelayRenderContext } from "../../apps/server/src/relay/relayRenderContext";
+import { buildRelayRollbackScript } from "../../apps/server/src/relay/relayRollback";
+import { decryptRelaySecrets, encryptRelaySecrets } from "../../apps/server/src/relay/relaySecretsCrypto";
+import { exitSidecarConfigPath } from "../../apps/server/src/relay/relaySidecarAuth";
+import { exitSidecarSystemdUnit, managedExitSidecarSlots } from "../../apps/server/src/relay/relayUnitRuntimeApply";
+import type { RelayPairConfig } from "../../apps/server/src/relay/types";
+import { allocatePortsForPair } from "../../apps/server/src/relay/portAllocator";
+import { relayPairConfigSchema } from "../../apps/server/src/relay/types";
+import { decryptSshCredential } from "../../apps/server/src/vpn/sshCredential";
+import { buildSshExecUsingSpawn, type SshExecFn } from "../../apps/server/src/vpn/sshExec";
+import { E2E_DOCKER_SSH_CREDENTIAL, E2E_EXIT_DOCKER_SSH } from "./e2eSsh";
+import { e2eRelayConfig } from "./render-fixtures";
+
+const ROOT = join(import.meta.dir, "../..");
+const ARTIFACT = join(ROOT, "scripts/relay-e2e/fixtures/e2e-harness-state.json");
+const dbPath = join(ROOT, "scripts/relay-e2e/.tmp/e2e-api.db");
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+function loadServerDotenv() {
+  const envPath = join(ROOT, "apps/server/.env");
+  if (!existsSync(envPath)) return;
+  for (const line of readFileSync(envPath, "utf8").split("\n")) {
+    const t = line.trim();
+    if (!t || t.startsWith("#")) continue;
+    const eq = t.indexOf("=");
+    if (eq < 1) continue;
+    const key = t.slice(0, eq).trim();
+    const val = t.slice(eq + 1).trim();
+    if (process.env[key] === undefined || process.env[key] === "") process.env[key] = val;
+  }
+}
+
+type SshConn = {
+  host: string;
+  port: number;
+  user: string;
+  credential: Awaited<ReturnType<typeof decryptSshCredential>>;
+  timeoutMs: number;
+};
+
+async function sshExec(
+  base: ReturnType<typeof buildSshExecUsingSpawn>,
+  conn: SshConn,
+  script: string,
+) {
+  return base({ ...conn, remoteScript: script, timeoutMs: 120_000 });
+}
+
+async function readActiveEnterTimestamp(
+  base: ReturnType<typeof buildSshExecUsingSpawn>,
+  conn: SshConn,
+  unit: string,
+): Promise<string> {
+  const r = await sshExec(
+    base,
+    conn,
+    `set -euo pipefail
+systemctl show -p ActiveEnterTimestamp --value ${shellQuote(unit)}
+`,
+  );
+  const ts = r.stdout.trim();
+  if (r.code !== 0 || !ts || ts === "n/a") {
+    console.error(`sidecar-reload-check: missing ActiveEnterTimestamp for ${unit}`, r.stderr || r.stdout);
+    process.exit(1);
+  }
+  return ts;
+}
+
+async function readAllUnitTimestamps(
+  base: ReturnType<typeof buildSshExecUsingSpawn>,
+  entryConn: SshConn,
+  exitConn: SshConn,
+  entryUnits: string[],
+  exitUnits: string[],
+): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const u of entryUnits) {
+    out[`entry:${u}`] = await readActiveEnterTimestamp(base, entryConn, u);
+  }
+  for (const u of exitUnits) {
+    out[`exit:${u}`] = await readActiveEnterTimestamp(base, exitConn, u);
+  }
+  return out;
+}
+
+function assertTimestampsUnchanged(before: Record<string, string>, after: Record<string, string>, label: string) {
+  for (const key of Object.keys(before)) {
+    if (after[key] !== before[key]) {
+      console.error(`sidecar-reload-check: ${label} changed timestamp for ${key}`, {
+        before: before[key],
+        after: after[key],
+      });
+      process.exit(1);
+    }
+  }
+}
+
+function managedUnits(
+  renderCtx: ReturnType<typeof buildRelayRenderContext> | undefined,
+  config: RelayPairConfig,
+  secrets: Awaited<ReturnType<typeof decryptRelaySecrets>>,
+) {
+  const slots = managedExitSidecarSlots(config, secrets);
+  const sidecars = slots.map((s) => exitSidecarSystemdUnit(renderCtx, s));
+  return { entry: [] as string[], exit: sidecars };
+}
+
+async function loadConn(db: ReturnType<typeof openE2eDatabase>, env: ReturnType<typeof loadEnv>, profileId: number): Promise<SshConn> {
+  const p = db
+    .query<
+      {
+        host: string;
+        ssh_port: number;
+        ssh_user: string;
+        ssh_password_ciphertext: Uint8Array;
+        ssh_password_nonce: Uint8Array;
+      },
+      [number]
+    >("SELECT host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce FROM vpn_profiles WHERE id = ?")
+    .get(profileId)!;
+  return {
+    host: p.host,
+    port: p.ssh_port,
+    user: p.ssh_user,
+    credential: await decryptSshCredential(env.masterKey, p.ssh_password_ciphertext, p.ssh_password_nonce),
+    timeoutMs: 120_000,
+  };
+}
+
+async function runZeroDowntimeSidecarSuite(opts: {
+  label: string;
+  /** When false, skip noop apply (isolated pairs share entry; backbone reconcile may run on noop). */
+  exerciseNoop?: boolean;
+  pairId: number;
+  db: ReturnType<typeof openE2eDatabase>;
+  env: ReturnType<typeof loadEnv>;
+  base: ReturnType<typeof buildSshExecUsingSpawn>;
+  entryConn: SshConn;
+  exitConn: SshConn;
+  config: RelayPairConfig;
+  secrets: Awaited<ReturnType<typeof decryptRelaySecrets>>;
+  pairIds: { pairId: number; entryProfileId: number; exitProfileId: number };
+}) {
+  const renderCtx = opts.config.allocatedPorts
+    ? buildRelayRenderContext({ ...opts.pairIds, config: opts.config })
+    : undefined;
+  const { entry: entryUnits, exit: exitUnits } = managedUnits(renderCtx, opts.config, opts.secrets);
+  const hy2Unit = exitSidecarSystemdUnit(renderCtx, "hy2");
+  const tuicUnit = exitSidecarSystemdUnit(renderCtx, "tuic");
+  const hy2Path = exitSidecarConfigPath(renderCtx, "hy2", "yaml");
+
+  if (opts.exerciseNoop !== false) {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const settled = await applyRelayPair({
+        db: opts.db,
+        masterKey: opts.env.masterKey,
+        relayPairId: opts.pairId,
+        sshExec: opts.base,
+      });
+      if (settled.noop === true) break;
+      if (attempt === 4) {
+        console.error(`sidecar-reload-check: ${opts.label} did not settle to noop before noop test`, settled);
+        process.exit(1);
+      }
+    }
+  }
+
+  let stampBaseline = await readAllUnitTimestamps(opts.base, opts.entryConn, opts.exitConn, entryUnits, exitUnits);
+
+  if (opts.exerciseNoop !== false) {
+    const noop = await applyRelayPair({
+      db: opts.db,
+      masterKey: opts.env.masterKey,
+      relayPairId: opts.pairId,
+      sshExec: opts.base,
+    });
+    const afterNoop = await readAllUnitTimestamps(opts.base, opts.entryConn, opts.exitConn, entryUnits, exitUnits);
+    assertTimestampsUnchanged(stampBaseline, afterNoop, `${opts.label} noop apply`);
+    if (noop.noop !== true) {
+      console.error(`sidecar-reload-check: ${opts.label} expected noop apply`, noop);
+      process.exit(1);
+    }
+    stampBaseline = afterNoop;
+  }
+
+  await sshExec(
+    opts.base,
+    opts.exitConn,
+    `set -euo pipefail
+printf '\\n# e2e-hy2-drift\\n' >> ${shellQuote(hy2Path)}
+`,
+  );
+
+  const hy2BeforeApply = stampBaseline[`exit:${hy2Unit}`];
+  const tuicBeforeApply = stampBaseline[`exit:${tuicUnit}`];
+
+  await applyRelayPair({
+    db: opts.db,
+    masterKey: opts.env.masterKey,
+    relayPairId: opts.pairId,
+    sshExec: opts.base,
+  });
+  const hy2AfterApply = await readActiveEnterTimestamp(opts.base, opts.exitConn, hy2Unit);
+  const tuicAfterApply = await readActiveEnterTimestamp(opts.base, opts.exitConn, tuicUnit);
+  if (hy2AfterApply === hy2BeforeApply) {
+    console.error(`sidecar-reload-check: ${opts.label} hy2 unit did not restart after hy2 drift + apply`);
+    process.exit(1);
+  }
+  if (tuicAfterApply !== tuicBeforeApply) {
+    console.error(`sidecar-reload-check: ${opts.label} tuic restarted when only hy2 input changed`);
+    process.exit(1);
+  }
+
+  const exitRollbackStamp = opts.db
+    .query<{ stamp: string }, [number]>(
+      `SELECT stamp FROM relay_backups WHERE relay_pair_id = ? AND side = 'exit' ORDER BY rowid DESC LIMIT 1`,
+    )
+    .get(opts.pairId)?.stamp;
+  if (!exitRollbackStamp) {
+    console.error(`sidecar-reload-check: ${opts.label} missing exit rollback stamp after hy2 apply`);
+    process.exit(1);
+  }
+
+  await new Promise((r) => setTimeout(r, 1100));
+
+  const rollbackScript = buildRelayRollbackScript(exitRollbackStamp, "exit", opts.config, opts.secrets, {
+    renderCtx,
+    changedPaths: new Set([hy2Path]),
+    dockerE2e: true,
+  });
+  const rb = await sshExec(opts.base, opts.exitConn, rollbackScript);
+  if (rb.code !== 0) {
+    console.error(`sidecar-reload-check: ${opts.label} rollback script failed`, rb.stderr || rb.stdout);
+    process.exit(1);
+  }
+  const hy2AfterRollback = await readActiveEnterTimestamp(opts.base, opts.exitConn, hy2Unit);
+  if (hy2AfterRollback === hy2AfterApply) {
+    console.error(`sidecar-reload-check: ${opts.label} hy2 unit did not restart on rollback`);
+    process.exit(1);
+  }
+}
+
+async function createAndApplyIsolatedPair(
+  db: ReturnType<typeof openE2eDatabase>,
+  env: ReturnType<typeof loadEnv>,
+  base: ReturnType<typeof buildSshExecUsingSpawn>,
+  legacyPairId: number,
+): Promise<{
+  pairId: number;
+  entryProfileId: number;
+  exitProfileId: number;
+  config: RelayPairConfig;
+  secrets: Awaited<ReturnType<typeof decryptRelaySecrets>>;
+}> {
+  const pair1Row = db
+    .query<{ entry_profile_id: number; exit_profile_id: number }, [number]>(
+      "SELECT entry_profile_id, exit_profile_id FROM relay_pairs WHERE id = ?",
+    )
+    .get(legacyPairId);
+  if (!pair1Row) throw new Error("legacy pair missing");
+
+  const enc = await encryptVpnPassword(env.masterKey, E2E_DOCKER_SSH_CREDENTIAL.password);
+  db.run(
+    `INSERT INTO vpn_profiles (label, host, ssh_port, ssh_user, ssh_password_ciphertext, ssh_password_nonce, operational_status)
+     VALUES ('sidecar-reload-exit', ?, ?, 'root', ?, ?, 'working')`,
+    [E2E_EXIT_DOCKER_SSH.host, E2E_EXIT_DOCKER_SSH.port, enc.ciphertext, enc.nonce],
+  );
+  const exitProfileId = db.query<{ id: number }, []>("SELECT last_insert_rowid() AS id").get()!.id;
+
+  const pairSecrets = await generateRelayPairSecrets();
+  const encSecrets = await encryptRelaySecrets(env.masterKey, pairSecrets);
+  db.run(
+    `INSERT INTO relay_pairs (name, entry_profile_id, exit_profile_id, config_json, secrets_ciphertext, secrets_nonce, apply_status)
+     VALUES ('sidecar-reload-isolated', ?, ?, ?, ?, ?, 'draft')`,
+    [pair1Row.entry_profile_id, exitProfileId, JSON.stringify(e2eRelayConfig()), encSecrets.ciphertext, encSecrets.nonce],
+  );
+  const pairId = db.query<{ id: number }, []>("SELECT last_insert_rowid() AS id").get()!.id;
+
+  const allocatedPorts = allocatePortsForPair(db, {
+    pairId,
+    entryProfileId: pair1Row.entry_profile_id,
+    exitProfileId,
+    shareBackbone: false,
+  });
+  const config = relayPairConfigSchema.parse({
+    ...e2eRelayConfig(),
+    shareBackbone: false,
+    allocatedPorts,
+  });
+  db.run(`UPDATE relay_pairs SET config_json = ? WHERE id = ?`, [JSON.stringify(config), pairId]);
+
+  await applyRelayPair({ db, masterKey: env.masterKey, relayPairId: pairId, sshExec: base });
+  db.run(`UPDATE relay_pairs SET apply_status = 'applied' WHERE id = ?`, [pairId]);
+
+  const row = db
+    .query<{ secrets_ciphertext: Uint8Array; secrets_nonce: Uint8Array }, [number]>(
+      "SELECT secrets_ciphertext, secrets_nonce FROM relay_pairs WHERE id = ?",
+    )
+    .get(pairId)!;
+  const secrets = await decryptRelaySecrets(env.masterKey, row.secrets_ciphertext, row.secrets_nonce);
+
+  return {
+    pairId,
+    entryProfileId: pair1Row.entry_profile_id,
+    exitProfileId,
+    config,
+    secrets,
+  };
+}
+
+async function main() {
+  loadServerDotenv();
+  process.env.RELAY_E2E_LOCAL_XRAY = "1";
+  process.env.VPN_SSH_ENABLED = "1";
+  if (!existsSync(ARTIFACT) || !existsSync(dbPath)) {
+    console.error("sidecar-reload-check: run api-harness first");
+    process.exit(1);
+  }
+  const { pairId: legacyPairId } = JSON.parse(readFileSync(ARTIFACT, "utf8")) as { pairId: number };
+  const env = loadEnv();
+  const db = openE2eDatabase(dbPath, env.masterKey);
+  const rawSsh = buildSshExecUsingSpawn();
+  const base: SshExecFn = (args) => rawSsh({ ...args, stdoutLimit: args.stdoutLimit ?? 0 });
+
+  const legacyRow = db
+    .query<
+      {
+        config_json: string;
+        entry_profile_id: number;
+        exit_profile_id: number;
+        secrets_ciphertext: Uint8Array;
+        secrets_nonce: Uint8Array;
+      },
+      [number]
+    >(
+      "SELECT config_json, entry_profile_id, exit_profile_id, secrets_ciphertext, secrets_nonce FROM relay_pairs WHERE id = ?",
+    )
+    .get(legacyPairId)!;
+  const legacyConfig = JSON.parse(legacyRow.config_json) as RelayPairConfig;
+  const legacySecrets = await decryptRelaySecrets(
+    env.masterKey,
+    legacyRow.secrets_ciphertext,
+    legacyRow.secrets_nonce,
+  );
+  const legacyEntryConn = await loadConn(db, env, legacyRow.entry_profile_id);
+  const legacyExitConn = await loadConn(db, env, legacyRow.exit_profile_id);
+  await runZeroDowntimeSidecarSuite({
+    label: "legacy",
+    pairId: legacyPairId,
+    db,
+    env,
+    base,
+    entryConn: legacyEntryConn,
+    exitConn: legacyExitConn,
+    config: legacyConfig,
+    secrets: legacySecrets,
+    pairIds: {
+      pairId: legacyPairId,
+      entryProfileId: legacyRow.entry_profile_id,
+      exitProfileId: legacyRow.exit_profile_id,
+    },
+  });
+
+  const isolated = await createAndApplyIsolatedPair(db, env, base, legacyPairId);
+  const isolatedEntryConn = await loadConn(db, env, isolated.entryProfileId);
+  const isolatedExitConn = await loadConn(db, env, isolated.exitProfileId);
+  await runZeroDowntimeSidecarSuite({
+    label: "isolated",
+    exerciseNoop: true,
+    pairId: isolated.pairId,
+    db,
+    env,
+    base,
+    entryConn: isolatedEntryConn,
+    exitConn: isolatedExitConn,
+    config: isolated.config,
+    secrets: isolated.secrets,
+    pairIds: {
+      pairId: isolated.pairId,
+      entryProfileId: isolated.entryProfileId,
+      exitProfileId: isolated.exitProfileId,
+    },
+  });
+
+  db.close();
+  console.log("sidecar-reload-check OK");
+}
+
+if (import.meta.main) {
+  main().catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });
+}

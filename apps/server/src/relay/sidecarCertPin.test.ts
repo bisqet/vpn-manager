@@ -25,7 +25,7 @@ import { backboneLayout } from "./relayBackboneLayout";
 import { parseSidecarCertPinStdout, renderSidecarCertPinScript } from "./sidecarCertPin";
 import type { RelayProfileKind } from "./relayProfileNames";
 import type { SshExecFn } from "../vpn/sshExec";
-import { mockRemoteFetchStdout } from "./relayRemoteMock";
+import { mockRemoteFetchStdout, mockSidecarStampProbeResponse } from "./relayRemoteMock";
 import type { SftpUploadFile } from "../vpn/sshSftp";
 
 const masterKey = crypto.getRandomValues(new Uint8Array(32));
@@ -35,6 +35,8 @@ const HAS_XRAY_BIN = existsSync(XRAY_BIN);
 
 function mockIsolatedApplySsh(pinHash: string): SshExecFn {
   return async ({ remoteScript }) => {
+    const stampProbe = mockSidecarStampProbeResponse(remoteScript);
+    if (stampProbe) return stampProbe;
     if (remoteScript.includes("sidecar_cert_pin_probe")) {
       return { code: 0, stdout: `SIDECAR_CERT_SHA256=${pinHash}\n`, stderr: "" };
     }
