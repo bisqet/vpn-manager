@@ -917,6 +917,9 @@ ${xrayTest(exitChainGatewayConfigPath(opts.renderCtx))}`,
   const restartedUnits: string[] = [];
   const terminatorUnits = entryTerminatorUnits(opts.renderCtx, entryUpload);
 
+  // early_terminate adds chain-dial-in / chain-gw inbounds (not a noop render drift).
+  // Restart exit backbone + chain gateway units once when configs change; active tier
+  // is preserved via backbone state (#152) across the restart.
   const exitRestart = exitBackboneChanged ? [opts.renderCtx.exit.systemd.backboneXrayExit] : [];
   const exitStart = [opts.renderCtx.exit.systemd.exitChainGw];
   await sshOk(
