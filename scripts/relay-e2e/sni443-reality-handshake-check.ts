@@ -157,6 +157,11 @@ function isTcpRealityLink(link: string): boolean {
   return linkLabel(link).includes(PROFILE_LABELS.tcpReality);
 }
 
+function isVisionRealityLink(link: string): boolean {
+  const label = linkLabel(link);
+  return label.includes(PROFILE_LABELS.vision) && !label.includes(PROFILE_LABELS.xhttp);
+}
+
 function curlMarkerOnce(socksPort: number, dockerCurl: boolean, markerUrl: string): string {
   const args = [
     "-sS",
@@ -554,6 +559,7 @@ async function main() {
     throw new Error("subscription fetch failed (entry :8443, api-harness, and e2e-api.db)");
   }
   console.log(`sni443-real-binary-handshake: loaded vless links from ${linksSource}`);
+  const vision443 = links.find((l) => isVisionRealityLink(l) && parseVlessUri(l).port === 443);
   const tcp443 = links.find((l) => isTcpRealityLink(l) && parseVlessUri(l).port === 443);
   const tcpHigh = links.find((l) => isTcpRealityLink(l) && parseVlessUri(l).port !== 443);
 
@@ -562,7 +568,7 @@ async function main() {
     | { tag: string; kind: "vless"; link: string; singboxInbound: string };
 
   const cases: HandshakeCase[] = [
-    { tag: "vision-443", kind: "sub", outboundTag: "vision-443" },
+    { tag: "vision-443", kind: "vless", link: vision443 ?? "", singboxInbound: "vless-vision-sni443-in" },
     { tag: "tcp-reality-443", kind: "vless", link: tcp443 ?? "", singboxInbound: "tcp-reality-sni443-in" },
     { tag: "vision-high-port", kind: "sub", outboundTag: "vision" },
     { tag: "tcp-reality-high-port", kind: "vless", link: tcpHigh ?? "", singboxInbound: "tcp-reality-in" },
