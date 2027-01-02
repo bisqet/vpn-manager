@@ -37,6 +37,7 @@ COPY scripts/relay-e2e/docker/xray-vision-proof.sh /docker/xray-vision-proof.sh
 COPY scripts/relay-e2e/docker/xray-xhttp-proof.sh /docker/xray-xhttp-proof.sh
 COPY scripts/relay-e2e/docker/hy2-proof-expect-fail.sh /docker/hy2-proof-expect-fail.sh
 COPY scripts/relay-e2e/docker/xray-patch-reality-outbound.py /docker/xray-patch-reality-outbound.py
+COPY scripts/relay-e2e/docker/vision-sub-singbox-parity.py /docker/vision-sub-singbox-parity.py
 RUN chmod +x /docker/*.sh /docker/seventh-pass-seed.sh /docker/stub-marker-http.py /docker/seed-adopted-panel-db.py /docker/adopted-panel-stub.py /start-relay.sh /docker/e2e-relay-activate.sh /docker/e2e-sidecar-systemctl /docker/e2e-restart-sidecar-unit.sh /usr/local/bin/journalctl \
   && mkdir -p /var/run/sshd /docker \
   && touch /docker/e2e-mode \

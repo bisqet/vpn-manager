@@ -632,15 +632,12 @@ async function deployExitSubsTreeFromDb(
 }
 
 async function assertVisionSubsMatchesExitE2e() {
-  if (process.env.RELAY_E2E_DOCKER_VISION === "1") {
-    phaseLog(
-      "skip vision subs vs e2e-config preflight (RELAY_E2E_DOCKER_VISION: exit vision is sing-box sidecar, not relay-vision inbound)",
-    );
-    return;
-  }
+  const dockerVision = process.env.RELAY_E2E_DOCKER_VISION === "1";
   const r = await dockerExecTimed(
     EXIT_C,
-    `python3 - <<'PY'
+    dockerVision
+      ? "python3 /docker/vision-sub-singbox-parity.py /tmp/pre-sub.json"
+      : `python3 - <<'PY'
 import json, sys
 sub = json.load(open("/tmp/pre-sub.json"))
 client = sub[0] if isinstance(sub, list) else sub
@@ -648,36 +645,62 @@ vision = next((o for o in client.get("outbounds", []) if o.get("tag") == "vision
 if not vision:
     sys.exit("subscription missing vision outbound")
 rs = ((vision.get("streamSettings") or {}).get("realitySettings") or {})
-sub_pk = rs.get("publicKey")
-sub_uuid = ((vision.get("settings") or {}).get("vnext") or [{}])[0].get("users", [{}])[0].get("id")
+sub_sni = (rs.get("serverName") or "").strip()
+sub_sid = (rs.get("shortId") or "").strip()
+sub_pk = (rs.get("publicKey") or "").strip()
+vnext = ((vision.get("settings") or {}).get("vnext") or [{}])[0]
+sub_port = vnext.get("port")
+users = vnext.get("users") or [{}]
+sub_flow = (users[0].get("flow") or "").strip()
+sub_uuid = (users[0].get("id") or "").strip().lower()
 srv = json.load(open("/usr/local/etc/xray/e2e-config.json"))
 inb = next((i for i in srv.get("inbounds", []) if i.get("tag") == "relay-vision"), None)
 if not inb:
     sys.exit("e2e-config missing relay-vision inbound")
+srv_port = inb.get("port")
 ss = inb.get("streamSettings") or {}
 if isinstance(ss, str):
     ss = json.loads(ss)
 re = (ss.get("realitySettings") or {})
-srv_pk = (re.get("settings") or {}).get("publicKey") or re.get("publicKey")
+srv_pk = (re.get("settings") or {}).get("publicKey") or re.get("publicKey") or ""
+srv_pk = srv_pk.strip()
+srv_sni = ((re.get("serverNames") or [None])[0] or "").strip()
+srv_sid = ((re.get("shortIds") or [""])[0] or "").strip()
 settings = inb.get("settings") or {}
 if isinstance(settings, str):
     settings = json.loads(settings)
 clients = settings.get("clients") or []
-srv_uuid = clients[0].get("id") if clients else None
+srv_uuid = (clients[0].get("id") if clients else "") or ""
+srv_uuid = srv_uuid.strip().lower()
+srv_flow = (clients[0].get("flow") if clients else "") or ""
+srv_flow = srv_flow.strip()
+errors = []
+if sub_port != srv_port:
+    errors.append(f"port sub={sub_port!r} srv={srv_port!r}")
+if sub_sni.lower() != srv_sni.lower():
+    errors.append(f"sni sub={sub_sni!r} srv={srv_sni!r}")
+if sub_sid.lower() != srv_sid.lower():
+    errors.append(f"sid sub={sub_sid!r} srv={srv_sid!r}")
 if not sub_pk or not srv_pk:
-    sys.exit(f"missing reality publicKey sub={sub_pk!r} srv={srv_pk!r}")
-if sub_pk != srv_pk:
-    sys.exit(f"reality publicKey mismatch sub={sub_pk[:12]} srv={srv_pk[:12]}")
-if sub_uuid and srv_uuid and sub_uuid.lower() != srv_uuid.lower():
-    sys.exit(f"vision uuid mismatch sub={sub_uuid} srv={srv_uuid}")
-print("vision_sub_reality_ok")
+    errors.append(f"missing pbk sub={sub_pk!r} srv={srv_pk!r}")
+elif sub_pk != srv_pk:
+    errors.append(f"pbk mismatch sub={sub_pk[:16]!r} srv={srv_pk[:16]!r}")
+if sub_flow.lower() != srv_flow.lower():
+    errors.append(f"flow sub={sub_flow!r} srv={srv_flow!r}")
+if sub_uuid and srv_uuid and sub_uuid != srv_uuid:
+    errors.append(f"uuid sub={sub_uuid} srv={srv_uuid}")
+if errors:
+    sys.exit("; ".join(errors))
+print("vision_sub_relay_vision_ok")
 PY`,
     30_000,
-    "preflight vision subs vs e2e-config",
+    dockerVision ? "preflight vision subs vs sing-box sidecar" : "preflight vision subs vs e2e-config",
   );
   if (r.code !== 0) {
     throw new Error(`vision subscription reality preflight failed: ${(r.stderr || r.stdout).slice(0, 600)}`);
   }
+  const okLine = (r.stdout || "").trim().split("\n").find((l) => l.includes("vision_sub_"));
+  if (okLine) phaseLog(okLine);
 }
 
 async function rebuildExitSubsBundle() {
