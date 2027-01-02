@@ -176,13 +176,15 @@ export async function buildRelayRenderedDesiredFiles(opts: {
   };
   if (e2eXrayJson) exitDesired[e2eXrayPath] = e2eXrayJson;
   if (isolatedPair) {
+    let exitSubsTreeFiles: Record<string, string> = {};
     if (subsRows.length > 0) {
-      await buildExitSubsSftpFiles({
+      exitSubsTreeFiles = await buildExitSubsSftpFiles({
         db: opts.db,
         relayPairId: opts.relayPairId,
         config: opts.config,
         secrets,
         renderCtx,
+        onHostFiles: opts.onHostFiles ?? {},
         persistSubscriberArtifacts: opts.persistSubscriberArtifacts,
       });
     }
@@ -198,8 +200,14 @@ export async function buildRelayRenderedDesiredFiles(opts: {
     });
     exitDesired = { ...exitDesired, ...sidecarFiles };
     appendCdnFallbackExitFiles(exitDesired, opts.config, secrets, sidecarSubs);
+    if (opts.config.relayE2eDockerMode) {
+      exitDesired = { ...exitDesired, ...exitSubsTreeFiles };
+      exitSubsRemotePaths = Object.keys(exitSubsTreeFiles);
+    }
     for (const p of Object.keys(exitDesired)) {
-      if (p.startsWith("/root/vpn-subs/users/")) delete exitDesired[p];
+      if (p.startsWith("/root/vpn-subs/users/") && !opts.config.relayE2eDockerMode) {
+        delete exitDesired[p];
+      }
     }
   } else if (!skipExitSubsPipeline) {
     const exitDeploy = await buildProvisionSubscriberExitFiles({
@@ -293,6 +301,7 @@ export async function buildRelayDesiredState(opts: {
   subscriberApply?: { mutation?: RelaySubscriberMutation };
 }): Promise<RelayDesiredState> {
   const isolatedPair = isIsolatedRelayPair(opts.config);
+  const dockerIsolatedSubs = isolatedPair && opts.config.relayE2eDockerMode === true;
   const skipExitSubsPipeline = opts.config.adoption?.skipExitSubsPipeline === true || isolatedPair;
   let secrets = await ensureRelaySecretsForRender(opts.config, opts.secrets);
   const pairRow = opts.db
@@ -348,7 +357,7 @@ export async function buildRelayDesiredState(opts: {
   );
   const backboneActive = !opts.config.entryAddresses.ipv6 ? "v4" : readBackboneActive(exitActual);
 
-  if (!skipExitSubsPipeline && subsRows.length > 0) {
+  if ((!skipExitSubsPipeline || dockerIsolatedSubs) && subsRows.length > 0) {
     const prefetch = subsRows.flatMap((s) => {
       const base = `/root/vpn-subs/users/${s.token}`;
       return [
@@ -440,7 +449,7 @@ export async function buildRelayDesiredState(opts: {
     secrets = adopted.secrets;
     Object.assign(entryDesired, adopted.entry);
     Object.assign(exitDesired, adopted.exit);
-  } else if (skipExitSubsPipeline || isolatedPair) {
+  } else if ((skipExitSubsPipeline || isolatedPair) && !opts.config.relayE2eDockerMode) {
     for (const p of Object.keys(exitDesired)) {
       if (p.startsWith("/root/vpn-subs/users/")) delete exitDesired[p];
     }

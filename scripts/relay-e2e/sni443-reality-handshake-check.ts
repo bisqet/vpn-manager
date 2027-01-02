@@ -140,11 +140,17 @@ async function republishExitSubsFromE2eDb(pairId: number): Promise<void> {
       config,
       secrets,
       renderCtx,
-      persistSubscriberArtifacts: false,
+      persistSubscriberArtifacts: true,
     });
     const uploadFiles: SftpUploadFile[] = Object.entries(files)
       .filter(([path]) => path.startsWith("/root/vpn-subs/"))
       .map(([remotePath, content]) => ({ remotePath, content }));
+    const userTreeFiles = uploadFiles.filter((f) => f.remotePath.includes("/users/"));
+    if (userTreeFiles.length === 0) {
+      throw new Error(
+        `republishExitSubsFromE2eDb: render had no /root/vpn-subs/users artifacts (${Object.keys(files).length} subs paths)`,
+      );
+    }
     if (uploadFiles.length === 0) {
       throw new Error("republishExitSubsFromE2eDb: no /root/vpn-subs files rendered");
     }
@@ -161,19 +167,36 @@ async function republishExitSubsFromE2eDb(pairId: number): Promise<void> {
       uploadFiles,
       sshExec,
     );
+    const verify = spawnSync(
+      D,
+      [
+        "exec",
+        EXIT,
+        "bash",
+        "-lc",
+        "find /root/vpn-subs/users -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l",
+      ],
+      { encoding: "utf8" },
+    );
+    const userDirs = Number.parseInt(verify.stdout.trim(), 10);
+    if (!Number.isFinite(userDirs) || userDirs < 1) {
+      throw new Error(
+        `republishExitSubsFromE2eDb: exit has no /root/vpn-subs/users/* after SFTP (count=${verify.stdout.trim()})`,
+      );
+    }
   } finally {
     db.close();
   }
 }
 
 async function runEntrySubsSync(pairId: number): Promise<void> {
-  await republishExitSubsFromE2eDb(pairId);
   const exitPrep = spawnSync(D, ["exec", EXIT, "bash", "/docker/e2e-relay-activate.sh", "exit"], {
     encoding: "utf8",
   });
   if (exitPrep.status !== 0) {
     throw new Error(`exit activate before subs sync failed: ${exitPrep.stderr || exitPrep.stdout}`);
   }
+  await republishExitSubsFromE2eDb(pairId);
   const build = spawnSync(
     D,
     [

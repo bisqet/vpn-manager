@@ -117,6 +117,7 @@ with tarfile.open(os.path.join(root, "bundle.tar.gz"), "w:gz") as tf:
         tf.add(stage, arcname=".")
     else:
         print("vpn-subs-build-exit: no subscriber dirs staged; writing empty bundle", file=sys.stderr)
+        sys.exit(1)
 PY
 else
   echo "vpn-subs-build-exit: missing subs-users.json" >&2
