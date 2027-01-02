@@ -1011,6 +1011,7 @@ async function main() {
   );
   phaseLog("deploy exit subs user tree (provision-style bundles)");
   await deployExitSubsTreeFromDb(db, pair.id, config, panelSecrets);
+  await syncAdoptedExitHy2Sidecar(db, pair.id, panelSecrets);
   db.query(
     `UPDATE relay_pairs SET apply_status = 'applied', last_apply_error = NULL WHERE id = ?`,
   ).run(pair.id);
