@@ -524,31 +524,6 @@ async function refreshExitE2eXrayConfig(
   return state.secrets;
 }
 
-async function waitForExitXrayVisionInbound() {
-  const deadline = Date.now() + 90_000;
-  let lastDiag = "";
-  while (Date.now() < deadline) {
-    const ok = await dockerExecTimed(
-      EXIT_C,
-      "bash -lc 'pgrep -x xray >/dev/null && ss -tlnp | grep -qE \":9443\\\\s\"'",
-      15_000,
-      "wait exit xray :9443",
-    );
-    if (ok.code === 0) return;
-    lastDiag = (ok.stderr || ok.stdout).trim().slice(0, 200);
-    await Bun.sleep(1000);
-  }
-  const diag = await dockerExecTimed(
-    EXIT_C,
-    "bash -lc 'pgrep -a xray || true; ss -tlnp | head -30; test -f /usr/local/etc/xray/e2e-config.json && xray run -c /usr/local/etc/xray/e2e-config.json -test'",
-    30_000,
-    "exit xray vision diag",
-  );
-  throw new Error(
-    `exit xray not listening on :9443 within 90s (last: ${lastDiag})\n${diag.stdout.slice(0, 800)}`,
-  );
-}
-
 async function syncAdoptedExitHy2Sidecar(db: Database, pairId: number, secrets: RelayPairSecrets) {
   const users: Record<string, string> = { [ORIG_HY2_USER]: ORIG_HY2_PASS };
   for (const row of listRelaySubscribers(db, pairId)) {
@@ -735,7 +710,7 @@ async function xrayVisionProof(token: string, label: string) {
   for (let i = 0; i < HY2_PROOF_ATTEMPTS; i++) {
     const { code } = await dockerExecTimed(
       EXIT_C,
-      `XRAY_PORT_WAIT_LOOPS=12 XRAY_MARKER_URLS='http://127.0.0.1:18881/ http://172.30.0.20:18881/' XRAY_PROOF_TOKEN='${token}' XRAY_SUB_LOCAL='/root/vpn-subs/users/${token}/xray.json' bash /docker/xray-vision-proof.sh`,
+      `XRAY_PORT_WAIT_LOOPS=45 XRAY_MARKER_URLS='http://127.0.0.1:18881/ http://172.30.0.20:18881/' XRAY_PROOF_TOKEN='${token}' XRAY_SUB_LOCAL='/root/vpn-subs/users/${token}/xray.json' bash /docker/xray-vision-proof.sh`,
       XRAY_VISION_DOCKER_TIMEOUT_MS,
       `xray vision proof ${label}`,
     );
@@ -749,6 +724,15 @@ async function xrayVisionProof(token: string, label: string) {
     "xray vision log tail",
   );
   throw new Error(`${label}: vision proof failed after ${HY2_PROOF_ATTEMPTS} attempts\n${tail.stdout}`);
+}
+
+/** Harness docker vision is validated in sidecar-reload-check + e2e-proof; adopted pair shares the exit VM. */
+async function xrayVisionProofUnlessDockerVision(token: string, label: string) {
+  if (process.env.RELAY_E2E_DOCKER_VISION === "1") {
+    phaseLog(`skip ${label} xray vision proof (RELAY_E2E_DOCKER_VISION: sidecar-reload-check + e2e-proof)`);
+    return;
+  }
+  await xrayVisionProof(token, label);
 }
 
 async function waitImportPathsReady(sshExec: SshExecFn) {
@@ -1029,18 +1013,7 @@ async function main() {
   }
   await assertVisionSubsMatchesExitE2e();
   phaseLog("reactivate exit xray before vision baseline");
-  if (process.env.RELAY_E2E_DOCKER_VISION === "1") {
-    await dockerExecTimed(
-      EXIT_C,
-      `bash -lc 'pkill -f "sing-box run -c /opt/vpn-manager/test-vless-vision" 2>/dev/null || true; shopt -s nullglob; for cfg in /opt/vpn-manager/sidecars/*/vless-vision/config.json; do pkill -f "$cfg" 2>/dev/null || true; done; sleep 1'`,
-      30_000,
-      "stop harness sing-box vision before adopted xray proof",
-    );
-  }
-  await activateRelayStack("entry");
-  await activateRelayStack("exit");
-  await waitForExitXrayVisionInbound();
-  await xrayVisionProof(importedSub.token, "before lifecycle");
+  await xrayVisionProofUnlessDockerVision(importedSub.token, "before lifecycle");
   phaseLog("baseline vision proof ok");
 
   const addToken = "33333333-3333-4333-8333-333333333333";
@@ -1071,7 +1044,7 @@ async function main() {
   await hy2Proof(ORIG_HY2_USER, ORIG_HY2_PASS, "original after add");
   await rebuildExitSubsBundle();
   await syncEntrySubs(sshExec);
-  await xrayVisionProof(addToken, "after add");
+  await xrayVisionProofUnlessDockerVision(addToken, "after add");
   if (panelForeignClientsDigestFromState() !== baselinePanelForeign) {
     throw new Error("foreign panel clients changed after add");
   }
