@@ -100,6 +100,30 @@ function resetSinks() {
   sh(`${docker} exec ${entry} bash -lc 'curl -fsS --max-time 2 http://127.0.0.1:19982/dns-probe/reset >/dev/null 2>&1 || true'`);
 }
 
+function failClosedSinksForSocks(socksPort: string, label: string) {
+  resetSinks();
+  sh(
+    `${docker} exec ${exitC} bash -lc 'curl -fsS --max-time 8 -x socks5h://127.0.0.1:${socksPort} http://early-term-leak.test:19981/ 2>/dev/null || true'`,
+  );
+  const egressSink = sinkJson(true, "http://127.0.0.1:19981/");
+  if (egressSink.count !== 0) {
+    throw new Error(
+      `early_terminate: fail-closed ${label} egress sink saw ${egressSink.count} hit(s): ${(egressSink.paths ?? []).join(", ")}`,
+    );
+  }
+  console.log(`early-terminate-check: fail-closed ${label} egress sink: empty (0 hits)`);
+  sh(
+    `${docker} exec ${exitC} bash -lc 'curl -fsS --max-time 8 -x socks5h://127.0.0.1:${socksPort} http://nomatch-dns-leak.test/ 2>/dev/null || true'`,
+  );
+  const dnsSink = sinkJson(true, "http://127.0.0.1:19982/dns-probe");
+  if (dnsSink.count !== 0) {
+    throw new Error(
+      `early_terminate: fail-closed ${label} DNS sink saw ${dnsSink.count} queries: ${(dnsSink.queries ?? []).join(", ")}`,
+    );
+  }
+  console.log(`early-terminate-check: fail-closed ${label} DNS sink: empty (0 queries)`);
+}
+
 function findEntrySidecar(relPath: string): string {
   return sh(
     `${docker} exec ${entry} bash -c 'find /opt/vpn-manager/sidecars -path "*/entry/${relPath}" 2>/dev/null | head -1'`,
@@ -187,6 +211,17 @@ if (tuicCfg) {
     `${docker} exec ${exitC} env TUIC_TOKEN='${harnessToken}' TUIC_ENTRY=172.30.0.10 TUIC_PORT='${tuicPort}' TUIC_SERVER_CONFIG='${tuicCfgOnExit}' bash /docker/tuic-proof-client.sh`,
   );
   console.log(`early-terminate-check: entry tuic protocol proof ok (port ${tuicPort})`);
+}
+
+if (process.env.RELAY_E2E_DOCKER_VISION === "1") {
+  const visionRequired = findEntrySidecar("vless-vision/config.json");
+  const xrayRequired = findEntrySidecar("xray/config.json");
+  if (!visionRequired) {
+    throw new Error("RELAY_E2E_DOCKER_VISION=1 but entry vless-vision sidecar was not rendered");
+  }
+  if (!xrayRequired) {
+    throw new Error("RELAY_E2E_DOCKER_VISION=1 but entry xray/xhttp sidecar was not rendered");
+  }
 }
 
 const visionCfg = findEntrySidecar("vless-vision/config.json");
@@ -341,6 +376,37 @@ try {
     );
   }
   console.log("early-terminate-check: DNS sink (non-matching domain path): empty (0 queries)");
+  if (tuicCfg) {
+    const tuicPort = parseTuicListenPort(tuicCfg);
+    const tuicCfgOnExit = "/tmp/entry-tuic-config-failclosed.json";
+    sh(
+      `${docker} exec ${entry} cat ${tuicCfg} | ${docker} exec -i ${exitC} tee ${tuicCfgOnExit} >/dev/null`,
+    );
+    sh(
+      `${docker} exec ${exitC} env TUIC_TOKEN='${harnessToken}' TUIC_ENTRY=172.30.0.10 TUIC_PORT='${tuicPort}' TUIC_SERVER_CONFIG='${tuicCfgOnExit}' bash -lc 'pkill -f /tmp/tuic-client.json 2>/dev/null || true; bash /docker/tuic-proof-client.sh >/dev/null 2>&1; sleep 2'`,
+    );
+    failClosedSinksForSocks("11080", "tuic");
+    sh(`${docker} exec ${exitC} pkill -f '/tmp/tuic-client.json' 2>/dev/null || true`);
+  }
+  if (visionCfg) {
+    const visionPort = parseVisionTcpPort(visionCfg);
+    sh(
+      `${docker} exec ${exitC} bash -lc 'pkill -f vision-client.json 2>/dev/null || true; env XRAY_PROOF_TOKEN=${harnessToken} XRAY_ENTRY_TCP=172.30.0.10:${visionPort} XRAY_PORT_WAIT_LOOPS=20 bash /docker/xray-vision-proof.sh >/dev/null 2>&1 || true'`,
+    );
+    failClosedSinksForSocks("10808", "vision");
+    sh(`${docker} exec ${exitC} pkill -f vision-client.json 2>/dev/null || true`);
+  }
+  if (xrayCfg) {
+    const xrayRaw = sh(`${docker} exec ${entry} cat ${xrayCfg}`);
+    const xrayJson = JSON.parse(xrayRaw) as { inbounds?: { tag?: string; port?: number }[] };
+    const xhttpIn = xrayJson.inbounds?.find((i) => /xhttp/i.test(i.tag ?? ""));
+    const xhttpPort = xhttpIn?.port ? String(xhttpIn.port) : "42801";
+    sh(
+      `${docker} exec ${exitC} bash -lc 'pkill -f xhttp-client.json 2>/dev/null || true; env XRAY_PROOF_TOKEN=${harnessToken} XRAY_XHTTP_ENTRY_TCP=172.30.0.10:${xhttpPort} bash /docker/xray-xhttp-proof.sh >/dev/null 2>&1 || true'`,
+    );
+    failClosedSinksForSocks("10810", "xray-xhttp");
+    sh(`${docker} exec ${exitC} pkill -f xhttp-client.json 2>/dev/null || true`);
+  }
   console.log("early-terminate-check: fail-closed and direct-rule ok");
 } finally {
   sh(

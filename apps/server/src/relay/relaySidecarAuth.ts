@@ -519,6 +519,10 @@ export function shouldRenderVisionSidecar(
   opts?: { skipVisionSidecar?: boolean },
 ): boolean {
   if (opts?.skipVisionSidecar) return false;
+  if (process.env.RELAY_E2E_DOCKER_VISION === "1" && config.relayE2eDockerMode === true) {
+    const vision = secrets.panelRealityByTag?.["relay-vision"];
+    return Boolean(vision?.privateKeyB64 && vision.publicKeyB64 && vision.shortIds[0]);
+  }
   if (process.env.RELAY_E2E_LOCAL_XRAY === "1") return false;
   if (config.relayE2eDockerMode === true && process.env.RELAY_E2E_DOCKER_VISION !== "1") return false;
   if (config.adoption) return false;
@@ -654,6 +658,24 @@ export function shouldRenderExitXraySidecar(
   opts?: { skipVisionSidecar?: boolean },
 ): boolean {
   if (opts?.skipVisionSidecar) return false;
+  if (process.env.RELAY_E2E_DOCKER_VISION === "1" && config.relayE2eDockerMode === true) {
+    const selfsteal = secrets.panelRealityByTag?.["relay-selfsteal"];
+    const xhttpRel = secrets.panelRealityByTag?.["relay-xhttp-reality"];
+    const tcpRel = secrets.panelRealityByTag?.["relay-tcp-reality"];
+    return Boolean(
+      selfsteal?.privateKeyB64 &&
+        selfsteal.publicKeyB64 &&
+        selfsteal.shortIds[0] &&
+        xhttpRel?.privateKeyB64 &&
+        xhttpRel.publicKeyB64 &&
+        xhttpRel.shortIds[0] &&
+        tcpRel?.privateKeyB64 &&
+        tcpRel.publicKeyB64 &&
+        tcpRel.shortIds[0] &&
+        secrets.exitXrayVlessencDecryption?.trim() &&
+        secrets.exitXrayVlessencEncryption?.trim(),
+    );
+  }
   if (process.env.RELAY_E2E_LOCAL_XRAY === "1" || config.relayE2eDockerMode === true) return false;
   if (config.adoption) return false;
   const selfsteal = secrets.panelRealityByTag?.["relay-selfsteal"];
