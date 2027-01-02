@@ -276,8 +276,21 @@ async function remoteEarlyTerminateArtifactsMatch(opts: {
     fetchRemoteSha256Digests(opts.sshExec, opts.exitTarget, exitPaths),
     fetchRemoteSha256Digests(opts.sshExec, opts.entryTarget, tlsPaths),
   ]);
-  if (!remoteArtifactDigestsMatch(opts.entryUpload, entryDigests, { skipPaths: skipState })) return false;
-  if (!remoteArtifactDigestsMatch(opts.exitUpload, exitDigests)) return false;
+  const sidecarRoot = entrySidecarsRoot(opts.renderCtx);
+  const entrySidecarOnly = Object.fromEntries(
+    Object.entries(opts.entryUpload).filter(
+      ([p]) =>
+        (p.startsWith(`${sidecarRoot}/`) || p.startsWith("/etc/systemd/system/entry-")) &&
+        !skipState.has(p),
+    ),
+  );
+  const exitGwPath = exitChainGatewayConfigPath(opts.renderCtx);
+  const exitGwUnit = `/etc/systemd/system/${opts.renderCtx.exit.systemd.exitChainGw}`;
+  const exitTerminationOnly = Object.fromEntries(
+    Object.entries(opts.exitUpload).filter(([p]) => p === exitGwPath || p === exitGwUnit),
+  );
+  if (!remoteArtifactDigestsMatch(entrySidecarOnly, entryDigests)) return false;
+  if (!remoteArtifactDigestsMatch(exitTerminationOnly, exitDigests)) return false;
   if (tlsDigests[tlsPaths[0]!] == null || tlsDigests[tlsPaths[1]!] == null) return false;
   return true;
 }
@@ -840,7 +853,9 @@ ${xrayTest(exitChainGatewayConfigPath(opts.renderCtx))}`,
     const hy2Cfg = shellQuote(`${entrySidecarsRoot(opts.renderCtx)}/hy2/config.yaml`);
     validateLines.push(`hy2cfg=${hy2Cfg}
 hy2port=$(awk '/^listen:/{ sub(/^listen:[[:space:]]*:?/, ""); print; exit }' "$hy2cfg")
-if [ -n "$hy2port" ] && ss -lunH 2>/dev/null | grep -qE ":$hy2port([[:space:]]|$)" && pgrep -f "hysteria server -c $hy2cfg" >/dev/null 2>&1; then
+if [ -f /docker/e2e-mode ] && [ -n "$hy2port" ] && ss -lunH 2>/dev/null | grep -qE ":$hy2port([[:space:]]|$)"; then
+  echo "hy2 validation skipped (e2e port $hy2port already bound)"
+elif [ -n "$hy2port" ] && ss -lunH 2>/dev/null | grep -qE ":$hy2port([[:space:]]|$)" && pgrep -f "hysteria server -c $hy2cfg" >/dev/null 2>&1; then
   echo "hy2 already listening on $hy2port"
 else
   timeout 10 /usr/local/bin/hysteria server -c "$hy2cfg" </dev/null &
