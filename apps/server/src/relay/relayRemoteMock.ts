@@ -128,7 +128,7 @@ export function runSidecarReloadScriptContent(content: string): {
   chmodSync(scriptPath, 0o755);
   const r = spawnSync("bash", [scriptPath], {
     encoding: "utf8",
-    env: { ...process.env, PATH: `${binDir}:/usr/bin:/bin` },
+    env: { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
   });
   rmSync(dir, { recursive: true, force: true });
   return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
@@ -148,6 +148,7 @@ function resolveSidecarReloadSeqPath(
 ): string | null {
   const parsed = parseBashSidecarReloadPath(remoteScript);
   if (parsed && uploadedFiles[parsed]) return parsed;
+  if (!remoteScript.includes("sidecar-reload-seq.sh")) return parsed;
   const seqKeys = Object.keys(uploadedFiles).filter((k) => k.includes("sidecar-reload-seq.sh"));
   if (seqKeys.length === 1) return seqKeys[0]!;
   for (const key of seqKeys) {
