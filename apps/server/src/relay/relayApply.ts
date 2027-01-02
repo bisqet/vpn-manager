@@ -61,7 +61,7 @@ import {
   writeAdoptedUnitRuntimeStampsOnHost,
   type UnitRuntimeStampDecision,
 } from "./relayUnitRuntimeApply";
-import { buildRelayRenderContext, subsSyncScriptPath } from "./relayRenderContext";
+import { buildRelayRenderContext, sidecarReloadScriptPath, subsSyncScriptPath } from "./relayRenderContext";
 import { withRelayPairMutationLock } from "./relayPairMutationLock";
 import { isRelayPairStopped } from "./relayPairStopGuards";
 import { activeCdnFallback } from "./cdnFallback/schema";
@@ -724,6 +724,11 @@ async function applyRelayPairInner(
     if (exitDesired[`${RELAY_ETC_DIR}/rathole-client.${backboneActive}.toml`] !== undefined) {
       exitChangedSet.add(`${RELAY_ETC_DIR}/rathole-client.toml`);
     }
+  }
+  if (renderCtx) {
+    const reloadScriptPath = sidecarReloadScriptPath(renderCtx);
+    delete exitChanged[reloadScriptPath];
+    exitChangedSet.delete(reloadScriptPath);
   }
 
   const exitStackOrchestrationDrift =
@@ -1799,6 +1804,22 @@ ss -ulnp 2>/dev/null | grep -qE ':25443\\s'
     redaction: applyErrorRedaction(),
   });
 
+  const onlyBenignUnitRuntime =
+    unitRuntimeDecisions.length === 0 ||
+    unitRuntimeDecisions.every((d) => d.action === "unchanged" || d.action === "adopt");
+  const hadMaterialFileWork =
+    Object.keys(entryChanged).length > 0 ||
+    Object.keys(exitChanged).length > 0 ||
+    cdnNginxRemovalDrift ||
+    exitStackOrchestrationDrift;
+  if (
+    !subscriberApply &&
+    !opts.force &&
+    onlyBenignUnitRuntime &&
+    !hadMaterialFileWork
+  ) {
+    return { backupStamp: null, noop: true, unitRuntime: unitRuntimeDecisions, sni443Degraded };
+  }
   recordRelayBackupRows(opts.db, opts.relayPairId, stamp, {
     entry: Object.keys(entryChanged).length > 0,
     exit: Object.keys(exitChanged).length > 0,
