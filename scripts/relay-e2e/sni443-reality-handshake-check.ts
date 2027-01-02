@@ -101,6 +101,28 @@ test -s /root/vpn-subs/bundle.tar.gz
   if (build.status !== 0) {
     throw new Error(`exit subs bundle build failed: ${build.stderr || build.stdout}`);
   }
+  const waitHttp = spawnSync(
+    D,
+    [
+      "exec",
+      EXIT,
+      "bash",
+      "-lc",
+      `set -euo pipefail
+for _ in $(seq 1 45); do
+  ss -tln 2>/dev/null | grep -qE ':8445([[:space:]]|$)' && exit 0
+  sleep 1
+done
+echo "exit bundle HTTP did not bind :8445" >&2
+ss -tln 2>/dev/null | head -15 || true
+exit 1
+`,
+    ],
+    { encoding: "utf8" },
+  );
+  if (waitHttp.status !== 0) {
+    throw new Error(`exit subs bundle HTTP not listening: ${waitHttp.stderr || waitHttp.stdout}`);
+  }
   const pairNs = `p${pairId}`;
   const res = spawnSync(
     D,

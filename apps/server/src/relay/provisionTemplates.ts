@@ -30,6 +30,7 @@ import {
 } from "./relaySidecarAuth";
 import { renderExitSidecarInstallScript } from "./relaySidecarInstall";
 import { RU_HUB_SOCKS_PORT } from "./xrayTieredBackbone/constants";
+import { DEFAULT_RATHOLE_SERVICES } from "./defaults";
 import { isIsolatedRelayPair, isTieredIsolatedPair, tieredIsolatedSkipsRuexit } from "./isolatedRelay";
 import { relayXrayBinFor } from "./relayXrayBinary";
 
@@ -75,6 +76,11 @@ server {
 }
 
 function subsExitBundleListenPort(config: RelayPairConfig, ctx?: RelayRenderContext): number {
+  if (config.relayE2eDockerMode) {
+    const legacy = (config.ratholeServices ?? DEFAULT_RATHOLE_SERVICES).find((s) => s.name === "subs")
+      ?.exitLocalPort;
+    return legacy ?? 8445;
+  }
   const configForSubs =
     ctx && isIsolatedRelayPair(config) ? configWithSyncedRatholePorts(ctx, config) : config;
   const fromRathole = (configForSubs.ratholeServices ?? []).find((s) => s.name === "subs")?.exitLocalPort;
