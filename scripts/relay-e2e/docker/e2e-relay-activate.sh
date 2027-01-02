@@ -354,20 +354,42 @@ if [ "$ROLE" = "exit" ]; then
     record_unit_active_ts test-tuic.service
   fi
   if [ -f /usr/local/etc/xray/e2e-config.json ]; then
-    pkill -x xray 2>/dev/null || true
-    for _ in $(seq 1 40); do
-      pgrep -x xray >/dev/null || break
-      sleep 0.25
-    done
+    # Tiered early_terminate keeps exit backbone and chain-gw xray processes.
+    # Killing every xray here drops the chain path after those units were started.
+    if [ "$tiered_exit" = "1" ]; then
+      pkill -f "xray run -c /usr/local/etc/xray/e2e-config.json" 2>/dev/null || true
+      for _ in $(seq 1 40); do
+        pgrep -f "xray run -c /usr/local/etc/xray/e2e-config.json" >/dev/null || break
+        sleep 0.25
+      done
+    else
+      pkill -x xray 2>/dev/null || true
+      for _ in $(seq 1 40); do
+        pgrep -x xray >/dev/null || break
+        sleep 0.25
+      done
+    fi
     start_bg xray xray run -c /usr/local/etc/xray/e2e-config.json
     for _ in $(seq 1 45); do
-      pgrep -x xray >/dev/null && ss -tlnp 2>/dev/null | grep -qE ':42801\s' && break
+      pgrep -f "xray run -c /usr/local/etc/xray/e2e-config.json" >/dev/null && ss -tlnp 2>/dev/null | grep -qE ':42801\s' && break
       sleep 1
     done
-    if ! pgrep -x xray >/dev/null; then
+    if ! pgrep -f "xray run -c /usr/local/etc/xray/e2e-config.json" >/dev/null; then
       echo "xray failed to stay running after activate; recent log:" >&2
       journalctl -u xray --no-pager -n 20 2>/dev/null || true
       exit 1
+    fi
+    if [ "$tiered_exit" = "1" ]; then
+      if ! pgrep -f "xray run -c /etc/vpn-relay/bb-" >/dev/null; then
+        echo "exit backbone xray died while restarting e2e xray" >&2
+        exit 1
+      fi
+      if find /opt/vpn-manager/sidecars -path '*/chain-gw/config.json' 2>/dev/null | grep -q .; then
+        if ! pgrep -f "chain-gw/config.json" >/dev/null; then
+          echo "exit chain gateway died while restarting e2e xray" >&2
+          exit 1
+        fi
+      fi
     fi
   fi
   chmod +x /usr/local/lib/vpn-subs/exit-bundle-http.py 2>/dev/null || true

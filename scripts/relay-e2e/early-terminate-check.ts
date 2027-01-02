@@ -21,26 +21,6 @@ function assertIncludes(hay: string, needle: string, label: string) {
   }
 }
 
-function parseHy2Userpass(yaml: string): { user: string; pass: string } {
-  const lines = yaml.split("\n");
-  let inBlock = false;
-  let blockIndent = 0;
-  for (const line of lines) {
-    if (/^\s*userpass:\s*$/.test(line)) {
-      inBlock = true;
-      blockIndent = (line.match(/^\s*/)?.[0] ?? "").length + 2;
-      continue;
-    }
-    if (inBlock) {
-      const indent = (line.match(/^\s*/)?.[0] ?? "").length;
-      if (line.trim() && indent < blockIndent) break;
-      const m = line.match(/^\s+([^:]+):\s*(.+?)\s*$/);
-      if (m && indent >= blockIndent) return { user: m[1]!.trim(), pass: m[2]!.trim() };
-    }
-  }
-  throw new Error("early_terminate: could not parse entry hy2 userpass");
-}
-
 function deriveBackboneStateDir(entryEtc: string): string {
   const base = entryEtc.split("/").pop() ?? "";
   const isolated = base.match(/^bb-(.+)-entry$/);
@@ -133,7 +113,9 @@ if (!obfsMatch) {
   throw new Error("early_terminate: could not parse entry hy2 obfs password");
 }
 const hy2Obfs = obfsMatch[1]!;
-const hy2Creds = parseHy2Userpass(hy2Yaml);
+if (!hy2Yaml.includes(harnessToken)) {
+  throw new Error("early_terminate: entry hy2 config is missing the harness subscriber");
+}
 
 const hy2Listeners = sh(`${docker} exec ${entry} ss -lunpH 2>/dev/null || true`);
 assertIncludes(hy2Listeners, `:${hy2Port}`, `entry hy2 UDP listen :${hy2Port}`);
@@ -141,8 +123,8 @@ assertIncludes(hy2Listeners, `:${hy2Port}`, `entry hy2 UDP listen :${hy2Port}`);
 console.log("early-terminate-check: entry hy2 per-protocol handshake");
 hy2ProofClient({
   server: `172.30.0.10:${hy2Port}`,
-  hy2User: hy2Creds.user,
-  hy2Pass: hy2Creds.pass,
+  hy2User: harnessToken,
+  hy2Pass: harnessToken,
   obfs: hy2Obfs,
 });
 console.log("early-terminate-check: entry hy2 protocol proof ok");
@@ -234,7 +216,7 @@ for (const tier of tierWanted) {
     sh(
       `${docker} exec ${entry} env RELAY_E2E_DOCKER=1 bash /docker/early-terminate-force-tier.sh '${tier}' '${entryEtc}' '${stateDir}'`,
     );
-    hy2ProofClient({ server: hy2Server, hy2User: hy2Creds.user, hy2Pass: hy2Creds.pass, obfs: hy2Obfs });
+    hy2ProofClient({ server: hy2Server, hy2User: harnessToken, hy2Pass: harnessToken, obfs: hy2Obfs });
     tierResults.push({ tier, ok: true });
     console.log(`early-terminate-check: tier ${tier} chain proof ok`);
   } catch (e) {
@@ -258,7 +240,7 @@ sh(`${docker} exec ${entry} bash /docker/early-terminate-drop-backbone.sh drop 1
 try {
   assertIncludes(hy2StillUp(), "entry/hy2", "entry hy2 remains running during fail-closed");
   sh(
-    `${docker} exec ${exitC} env HY2_SERVER='${hy2Server}' HY2_AUTH='${`${hy2Creds.user}:${hy2Creds.pass}`.replace(/'/g, "'\\''")}' HY2_OBFS='${hy2Obfs}' HY2_MARKER_URL='http://172.30.0.20:18881/' bash /docker/hy2-proof-expect-fail.sh`,
+    `${docker} exec ${exitC} env HY2_SERVER='${hy2Server}' HY2_AUTH='${`${harnessToken}:${harnessToken}`.replace(/'/g, "'\\''")}' HY2_OBFS='${hy2Obfs}' HY2_MARKER_URL='http://172.30.0.20:18881/' bash /docker/hy2-proof-expect-fail.sh`,
   );
   const sink = sh(
     `${docker} exec ${exitC} bash -lc 'curl -fsS --max-time 3 http://127.0.0.1:18881/ || true'`,
@@ -274,7 +256,7 @@ try {
     `${docker} exec ${entry} bash -lc 'grep -q early-term-leak.test /etc/hosts || echo "172.30.0.10 early-term-leak.test" >> /etc/hosts'`,
   );
   sh(
-    `${docker} exec ${exitC} env HY2_REQUIRE_LOCAL_SERVER=0 HY2_SERVER='${hy2Server}' HY2_AUTH='${`${hy2Creds.user}:${hy2Creds.pass}`.replace(/'/g, "'\\''")}' HY2_OBFS='${hy2Obfs}' HY2_MARKER_URL='http://early-term-probe.test:18880/' HY2_EXPECT_MARKER='RU_ENTRY_MARKER' bash /docker/hy2-proof-client.sh`,
+    `${docker} exec ${exitC} env HY2_REQUIRE_LOCAL_SERVER=0 HY2_SERVER='${hy2Server}' HY2_AUTH='${`${harnessToken}:${harnessToken}`.replace(/'/g, "'\\''")}' HY2_OBFS='${hy2Obfs}' HY2_MARKER_URL='http://early-term-probe.test:18880/' HY2_EXPECT_MARKER='RU_ENTRY_MARKER' bash /docker/hy2-proof-client.sh`,
   );
   console.log("early-terminate-check: direct-rule probe (early-term-probe.test) ok");
   sh(
@@ -308,7 +290,7 @@ for (const tier of recoveryOrder) {
   sh(
     `${docker} exec ${entry} env RELAY_E2E_DOCKER=1 bash /docker/early-terminate-force-tier.sh '${tier}' '${entryEtc}' '${stateDir}'`,
   );
-  hy2ProofClient({ server: hy2Server, hy2User: hy2Creds.user, hy2Pass: hy2Creds.pass, obfs: hy2Obfs });
+  hy2ProofClient({ server: hy2Server, hy2User: harnessToken, hy2Pass: harnessToken, obfs: hy2Obfs });
   console.log(`early-terminate-check: recovery tier ${tier} ok`);
 }
 
