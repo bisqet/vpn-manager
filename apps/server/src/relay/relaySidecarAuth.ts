@@ -946,8 +946,10 @@ export function renderExitSidecarAuthFiles(input: {
     const tcpRel = input.secrets.panelRealityByTag?.["relay-tcp-reality"];
     const visionLegacy = legacyDirectRealitySni(input.config, "vision");
     const tcpLegacy = legacyDirectRealitySni(input.config, "yahoo");
+    const legacyYahooListenPort = ctx ? portOnSideOptional(ctx, "exit", "yahoo") : null;
+    const legacyVisionListenPort = ctx ? portOnSideOptional(ctx, "exit", "vision") : null;
     out[exitSidecarConfigPath(ctx, "vision", "json")] = renderVlessVisionSingboxConfig({
-      listenPort: exitClientPort(ctx, "vision", 9443),
+      listenPort: legacyVisionListenPort ?? exitClientPort(ctx, "vision", 9443),
       serverName: visionLegacy,
       privateKeyB64: vision.privateKeyB64,
       shortIds: vision.shortIds,
@@ -957,9 +959,9 @@ export function renderExitSidecarAuthFiles(input: {
       ruSocksPort: ruPort,
       sni443Alternate: singboxSni443AlternateRenderInput(input.config, ctx),
       tcpReality:
-        tcpRel?.privateKeyB64 && tcpRel.shortIds[0]
+        tcpRel?.privateKeyB64 && tcpRel.shortIds[0] && legacyYahooListenPort != null
           ? {
-              listenPort: exitClientPort(ctx, "yahoo", 51468),
+              listenPort: legacyYahooListenPort,
               serverName: tcpLegacy,
               privateKeyB64: tcpRel.privateKeyB64,
               shortIds: tcpRel.shortIds,
