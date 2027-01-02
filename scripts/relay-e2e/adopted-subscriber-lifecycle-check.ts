@@ -20,6 +20,7 @@ import { createApp } from "../../apps/server/src/index";
 import { loadEnv } from "../../apps/server/src/env";
 import { relayImportLive } from "../../apps/server/src/routes/relayImport";
 import { buildExitDeploySftpFiles } from "../../apps/server/src/relay/relayExitSubsDeploy";
+import { ensureVisionRealityMaterial } from "../../apps/server/src/relay/keys";
 import { listRelaySubscribers } from "../../apps/server/src/relay/relaySubscriberDb";
 import { hy2UserNameForRow } from "../../apps/server/src/relay/relaySubscriberDesired";
 import { refreshRelaySubscriberArtifactsInDb } from "../../apps/server/src/relay/relaySubscriberSync";
@@ -579,6 +580,14 @@ function hy2PasswordForRow(
   return { hy2User, password };
 }
 
+/** Docker adopted e2e: deploy subs + vision sidecar only — do not overwrite hy2/tuic sidecars. */
+function exitDockerDeployPathAllowed(remotePath: string): boolean {
+  if (remotePath.startsWith("/root/vpn-subs")) return true;
+  if (remotePath.includes("vless-vision") || remotePath.includes("test-vless-vision")) return true;
+  if (remotePath.includes("vpn-relay-reload-sidecars")) return true;
+  return false;
+}
+
 async function deployExitSubsTreeFromDb(
   db: Database,
   relayPairId: number,
@@ -595,13 +604,16 @@ async function deployExitSubsTreeFromDb(
       secrets,
     });
   }
-  const { files } = await buildExitDeploySftpFiles({
+  const { files: allFiles } = await buildExitDeploySftpFiles({
     db,
     relayPairId,
     config,
     secrets,
     onHostFiles: {},
   });
+  const files = Object.fromEntries(
+    Object.entries(allFiles).filter(([remotePath]) => exitDockerDeployPathAllowed(remotePath)),
+  );
   const stageRoot = join(ROOT, "scripts/relay-e2e/.tmp", "exit-subs-deploy");
   rmSync(stageRoot, { recursive: true, force: true });
   const parentDirs = new Set<string>();
@@ -1004,14 +1016,14 @@ async function main() {
     );
   }
   phaseLog("refresh exit e2e xray (avoid entry nginx drift from full apply)");
-  const panelSecrets = await withTimeout(
+  let panelSecrets = await withTimeout(
     refreshExitE2eXrayConfig(db, env.masterKey, pair.id, config, sshExec),
     APPLY_TIMEOUT_MS,
     "refreshExitE2eXrayConfig",
   );
+  panelSecrets = await ensureVisionRealityMaterial(panelSecrets);
   phaseLog("deploy exit subs user tree (provision-style bundles)");
   await deployExitSubsTreeFromDb(db, pair.id, config, panelSecrets);
-  await syncAdoptedExitHy2Sidecar(db, pair.id, panelSecrets);
   db.query(
     `UPDATE relay_pairs SET apply_status = 'applied', last_apply_error = NULL WHERE id = ?`,
   ).run(pair.id);
@@ -1030,6 +1042,16 @@ async function main() {
   await waitForHy2RelayReady();
   phaseLog("baseline hy2 + vision proof");
   await hy2Proof(ORIG_HY2_USER, ORIG_HY2_PASS, "before lifecycle");
+  phaseLog("refresh exit subs with vision reality before entry sub parity");
+  panelSecrets = await ensureVisionRealityMaterial(panelSecrets);
+  refreshRelaySubscriberArtifactsInDb({
+    db,
+    relayPairId: pair.id,
+    subId: importedSub.id,
+    config,
+    secrets: panelSecrets,
+  });
+  await deployExitSubsTreeFromDb(db, pair.id, config, panelSecrets);
   phaseLog("rebuild exit subs bundle for sync");
   await rebuildExitSubsBundle();
   await syncEntrySubs(sshExec);
