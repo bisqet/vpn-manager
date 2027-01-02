@@ -127,6 +127,8 @@ async function assertReportedRestartsMatchHost(opts: {
    * Other reported units in the snapshot may be stamp-level restarts with unchanged systemd PIDs.
    */
   requirePidChangeForReported?: Set<string>;
+  /** If peer unit was reported restarted, ignore unreported host drift on unit (e.g. hy2-b after hy2 reload). */
+  coupledUnreportedPeers?: { unit: string; peer: string }[];
 }) {
   const reported = new Set(restartedUnitsFromApply(opts.apply));
   for (const unit of reported) {
