@@ -8,7 +8,25 @@ export function renderExitSubsHttpServerPy(syncKey: string, listenPort = 8445): 
 import os
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 ROOT="/root/vpn-subs"
-KEY="${syncKey}"
+FALLBACK_KEY=${JSON.stringify(syncKey)}
+def _load_sync_key():
+    override = os.environ.get("VPN_SUBS_SYNC_KEY_PATH", "").strip()
+    paths = []
+    if override:
+        paths.append(override)
+    if os.path.isdir(ROOT):
+        for name in sorted(os.listdir(ROOT)):
+            if not name.startswith("p"):
+                continue
+            p = os.path.join(ROOT, name, "synckey")
+            if os.path.isfile(p):
+                paths.append(p)
+    paths.append(os.path.join(ROOT, "synckey"))
+    for p in paths:
+        if os.path.isfile(p):
+            return open(p).read().strip()
+    return FALLBACK_KEY
+KEY=_load_sync_key()
 class H(BaseHTTPRequestHandler):
     server_version="nginx"; sys_version=""
     def log_message(self,*a): pass

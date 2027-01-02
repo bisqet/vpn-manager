@@ -226,10 +226,10 @@ fi
 test -s /root/vpn-subs/bundle.tar.gz || { echo "missing bundle.tar.gz" >&2; exit 1; }
 [ -f "\$key_file" ] || key_file=/root/vpn-subs/synckey
 test -s "\$key_file" || { echo "missing sync key \$key_file" >&2; exit 1; }
-if ! pgrep -f '/usr/local/lib/vpn-subs/exit-bundle-http.py' >/dev/null; then
-  VPN_SUBS_HTTP_BIND=0.0.0.0 python3 /usr/local/lib/vpn-subs/exit-bundle-http.py >>/tmp/exit-bundle-http.log 2>&1 &
-  sleep 1
-fi
+pids=$(pgrep -f '/usr/local/lib/vpn-subs/exit-bundle-http.py' || true)
+if [ -n "$pids" ]; then kill $pids 2>/dev/null || true; sleep 0.5; fi
+VPN_SUBS_HTTP_BIND=0.0.0.0 python3 /usr/local/lib/vpn-subs/exit-bundle-http.py >>/tmp/exit-bundle-http.log 2>&1 &
+sleep 1
 KEY="$(tr -d '[:space:]' < "\$key_file")"
 curl -fsSL "http://127.0.0.1:8445/\${KEY}/bundle.tar.gz" -o /dev/null || {
   echo "exit bundle HTTP self-check failed (key prefix \${KEY:0:8})" >&2
