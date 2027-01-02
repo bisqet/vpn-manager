@@ -60,16 +60,34 @@ async function hy2SystemdUnit(pairId: number): Promise<string> {
   return probe.code === 0 ? isolated : "test-hy2.service";
 }
 
+async function hy2ListenPort(pairId: number): Promise<number> {
+  const cfg = await hy2ConfigPathForPair(pairId);
+  const { stdout } = await dockerExec(
+    `awk '/^listen:/{ sub(/^listen:[[:space:]]*:?/, ""); print; exit }' '${cfg}'`,
+  );
+  const port = Number.parseInt(stdout.trim(), 10);
+  return Number.isFinite(port) && port > 0 ? port : 443;
+}
+
 async function waitForLegacyHy2Ready(pairId: number): Promise<void> {
   const unit = await hy2SystemdUnit(pairId);
+  const listenPort = await hy2ListenPort(pairId);
   for (let i = 0; i < 45; i++) {
     const active = await dockerExec(`systemctl is-active '${unit}'`);
-    const listen = await dockerExec("ss -ulnp | grep -qE ':443\\s'");
+    const listen = await dockerExec(`ss -ulnp | grep -qE ':${listenPort}([[:space:]]|$)'`);
     const rathole = await dockerExec("pgrep -x rathole >/dev/null");
-    if (active.stdout.trim() === "active" && listen.code === 0 && rathole.code === 0) return;
+    const entryRathole = await dockerExecOn(ENTRY, "ss -ulnp | grep -qE ':25443([[:space:]]|$)'");
+    if (
+      active.stdout.trim() === "active" &&
+      listen.code === 0 &&
+      rathole.code === 0 &&
+      entryRathole.code === 0
+    ) {
+      return;
+    }
     await new Promise((r) => setTimeout(r, 1000));
   }
-  throw new Error(`legacy hy2 not ready after apply (${unit})`);
+  throw new Error(`hy2 not ready after apply (${unit}, listen :${listenPort})`);
 }
 
 async function readHy2ActiveEnterTimestamp(pairId: number): Promise<string> {
@@ -177,6 +195,7 @@ async function main() {
     if (m.code === 0 && m.stdout.includes("EXIT")) break;
     await new Promise((r) => setTimeout(r, 1000));
   }
+  await waitForLegacyHy2Ready(state.pairId);
   const obfs = await hy2Obfs(state.pairId);
   if (!obfs) throw new Error("missing hy2 obfs on exit");
 

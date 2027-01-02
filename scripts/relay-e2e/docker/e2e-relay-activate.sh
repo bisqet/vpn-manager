@@ -370,6 +370,20 @@ if [ "$ROLE" = "exit" ]; then
   /usr/local/bin/vpn-subs-build-exit 2>/dev/null || true
   pkill -f 'stub-marker-http.py EXIT_FOREIGN_MARKER' 2>/dev/null || true
   python3 /docker/stub-marker-http.py EXIT_FOREIGN_MARKER 18881 0.0.0.0 >>/tmp/exit-marker.log 2>&1 &
+  for hy2_cfg in /opt/vpn-manager/sidecars/*/hy2/config.yaml; do
+    [ -f "$hy2_cfg" ] || continue
+    pair_ns=$(basename "$(dirname "$(dirname "$hy2_cfg")")")
+    listen_port="$(awk '/^listen:/{ sub(/^listen:[[:space:]]*:?/, ""); print; exit }' "$hy2_cfg" 2>/dev/null)"
+    listen_port="${listen_port:-443}"
+    if ! ss -ulnp 2>/dev/null | grep -qE ":${listen_port}([[:space:]]|$)"; then
+      if [ -x /docker/e2e-restart-sidecar-unit.sh ]; then
+        /docker/e2e-restart-sidecar-unit.sh "test-hy2-${pair_ns}.service" 2>/dev/null || true
+      else
+        hysteria server -c "$hy2_cfg" >>/tmp/hy2.log 2>&1 &
+        record_unit_active_ts "test-hy2-${pair_ns}.service"
+      fi
+    fi
+  done
   record_unit_active_ts vpn-relay.service
   record_unit_active_ts vpn-backbone-watch.service
   shopt -s nullglob
