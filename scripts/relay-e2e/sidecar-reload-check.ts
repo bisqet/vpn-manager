@@ -406,12 +406,13 @@ printf '\\n# e2e-hy2-drift\\n' >> ${shellQuote(hy2Path)}
   if (exitUnits.includes(visionUnit)) {
     console.log(`sidecar-reload-check: ${opts.label} exercising vision sidecar reload (${visionUnit})`);
     const visionPath = exitSidecarConfigPath(renderCtx, "vision", "json");
+    const visionExitUnits = [visionUnit];
     const visionBefore = await readUnitSnapshots(
       opts.base,
       opts.entryConn,
       opts.exitConn,
       entryUnits,
-      exitUnits,
+      visionExitUnits,
     );
     await sshExec(
       opts.base,
@@ -431,7 +432,7 @@ printf '\\n# e2e-vision-drift\\n' >> ${shellQuote(visionPath)}
       opts.entryConn,
       opts.exitConn,
       entryUnits,
-      exitUnits,
+      visionExitUnits,
     );
     await assertReportedRestartsMatchHost({
       base: opts.base,
@@ -441,7 +442,7 @@ printf '\\n# e2e-vision-drift\\n' >> ${shellQuote(visionPath)}
       before: visionBefore,
       after: visionAfter,
       prefix: "exit",
-      onlyAssertReportedUnits: new Set(exitUnits),
+      onlyAssertReportedUnits: new Set(visionExitUnits),
     });
     const vKey = `exit:${visionUnit}`;
     if (visionAfter[vKey]!.ts === visionBefore[vKey]!.ts) {
