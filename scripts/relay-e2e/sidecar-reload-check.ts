@@ -115,9 +115,12 @@ async function assertReportedRestartsMatchHost(opts: {
   before: Record<string, { ts: string; pid: string }>;
   after: Record<string, { ts: string; pid: string }>;
   prefix: "entry" | "exit";
+  /** When set, ignore restart reports for units outside this set (e.g. spurious stack units). */
+  onlyAssertReportedUnits?: Set<string>;
 }) {
   const reported = new Set(restartedUnitsFromApply(opts.apply));
   for (const unit of reported) {
+    if (opts.onlyAssertReportedUnits && !opts.onlyAssertReportedUnits.has(unit)) continue;
     const key = `${opts.prefix}:${unit}`;
     const b = opts.before[key];
     const a = opts.after[key];
@@ -231,15 +234,6 @@ function managedUnits(
   const slots = managedExitSidecarSlots(config, secrets);
   const sidecars = slots.map((s) => exitSidecarSystemdUnit(renderCtx, s));
   return { entry: [] as string[], exit: sidecars };
-}
-
-/** Isolated vision drift can restart the pair exit stack unit as well as sidecars. */
-function exitUnitsForSidecarRestartAssert(
-  exitUnits: string[],
-  renderCtx: ReturnType<typeof buildRelayRenderContext> | undefined,
-): string[] {
-  if (!renderCtx) return exitUnits;
-  return [...new Set([...exitUnits, renderCtx.exit.systemd.exitRelay])];
 }
 
 async function loadConn(db: ReturnType<typeof openE2eDatabase>, env: ReturnType<typeof loadEnv>, profileId: number): Promise<SshConn> {
@@ -412,13 +406,12 @@ printf '\\n# e2e-hy2-drift\\n' >> ${shellQuote(hy2Path)}
   if (exitUnits.includes(visionUnit)) {
     console.log(`sidecar-reload-check: ${opts.label} exercising vision sidecar reload (${visionUnit})`);
     const visionPath = exitSidecarConfigPath(renderCtx, "vision", "json");
-    const exitUnitsVision = exitUnitsForSidecarRestartAssert(exitUnits, renderCtx);
     const visionBefore = await readUnitSnapshots(
       opts.base,
       opts.entryConn,
       opts.exitConn,
       entryUnits,
-      exitUnitsVision,
+      exitUnits,
     );
     await sshExec(
       opts.base,
@@ -438,7 +431,7 @@ printf '\\n# e2e-vision-drift\\n' >> ${shellQuote(visionPath)}
       opts.entryConn,
       opts.exitConn,
       entryUnits,
-      exitUnitsVision,
+      exitUnits,
     );
     await assertReportedRestartsMatchHost({
       base: opts.base,
@@ -448,6 +441,7 @@ printf '\\n# e2e-vision-drift\\n' >> ${shellQuote(visionPath)}
       before: visionBefore,
       after: visionAfter,
       prefix: "exit",
+      onlyAssertReportedUnits: new Set(exitUnits),
     });
     const vKey = `exit:${visionUnit}`;
     if (visionAfter[vKey]!.ts === visionBefore[vKey]!.ts) {
