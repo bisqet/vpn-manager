@@ -84,8 +84,13 @@ PY
 
 wait_tcp_port_free() {
   local port="$1"
-  for _ in $(seq 1 40); do
+  for _ in $(seq 1 80); do
     tcp_port_held "$port" || return 0
+    # No listener: usually TIME_WAIT after a prior xray bind; bind probe can flap briefly.
+    if ! ss -tln 2>/dev/null | grep -qE ":${port}[[:space:]]"; then
+      sleep 1
+      continue
+    fi
     sleep 0.25
   done
   return 1
@@ -562,7 +567,7 @@ if [ "$ROLE" = "exit" ]; then
           continue
         fi
       fi
-      start_bg xray xray run -c /usr/local/etc/xray/e2e-config.json
+      start_bg xray "$XRAY_BIN" run -c /usr/local/etc/xray/e2e-config.json
       for _ in $(seq 1 20); do
         if e2e_xray_ready; then
           e2e_xray_up=1

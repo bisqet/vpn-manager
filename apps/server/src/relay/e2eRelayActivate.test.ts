@@ -23,8 +23,12 @@ describe("docker e2e exit activate", () => {
     expect(tieredBranch).not.toContain("pkill -x xray");
   });
 
+  test("legacy e2e xray uses pinned XRAY_BIN when present", () => {
+    expect(activateScript).toContain('start_bg xray "$XRAY_BIN" run -c /usr/local/etc/xray/e2e-config.json');
+  });
+
   test("e2e xray start waits until yahoo port 51468 is free", () => {
-    const start = activateScript.indexOf("start_bg xray xray run -c /usr/local/etc/xray/e2e-config.json");
+    const start = activateScript.indexOf("start_bg xray \"$XRAY_BIN\" run -c /usr/local/etc/xray/e2e-config.json");
     expect(start).toBeGreaterThan(0);
     const beforeStart = activateScript.slice(0, start);
     expect(beforeStart).toContain("tcp_port_held 51468");
@@ -32,7 +36,7 @@ describe("docker e2e exit activate", () => {
   });
 
   test("e2e xray start retries when yahoo bind fails", () => {
-    const start = activateScript.indexOf("start_bg xray xray run -c /usr/local/etc/xray/e2e-config.json");
+    const start = activateScript.indexOf("start_bg xray \"$XRAY_BIN\" run -c /usr/local/etc/xray/e2e-config.json");
     expect(start).toBeGreaterThan(0);
     const aroundStart = activateScript.slice(Math.max(0, start - 800), start + 900);
     expect(aroundStart).toContain("retrying e2e xray start");
@@ -40,7 +44,7 @@ describe("docker e2e exit activate", () => {
   });
 
   test("e2e xray readiness accepts a config that does not listen on 42801", () => {
-    const start = activateScript.indexOf("start_bg xray xray run -c /usr/local/etc/xray/e2e-config.json");
+    const start = activateScript.indexOf("start_bg xray \"$XRAY_BIN\" run -c /usr/local/etc/xray/e2e-config.json");
     expect(start).toBeGreaterThan(0);
     const ready = activateScript.slice(start, start + 700);
     expect(ready).toContain("e2e_xray_ready");
@@ -52,7 +56,7 @@ describe("docker e2e exit activate", () => {
     expect(activateScript).toContain('sock.bind(("0.0.0.0", port))');
     expect(activateScript).toContain("SO_REUSEADDR");
     expect(activateScript).toContain("free_tcp_port 51468");
-    const start = activateScript.indexOf("start_bg xray xray run -c /usr/local/etc/xray/e2e-config.json");
+    const start = activateScript.indexOf("start_bg xray \"$XRAY_BIN\" run -c /usr/local/etc/xray/e2e-config.json");
     const beforeStart = activateScript.slice(0, start);
     expect(beforeStart).toContain("free_tcp_port 51468");
   });
