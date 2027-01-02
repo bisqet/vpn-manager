@@ -380,9 +380,12 @@ describe("sni443Apply host script", () => {
     const dir = mkdtempSync(join(tmpdir(), "sni443-lr-"));
     const logPath = join(dir, "vpn-manager-sni443.log");
     const confPath = join(dir, "vpn-manager-sni443");
+    const nginxLogDir = join(dir, "nginx-logs");
     const nginxGlobPath = join(dir, "nginx");
+    mkdirSync(nginxLogDir);
+    writeFileSync(join(nginxLogDir, "access.log"), "");
     writeFileSync(logPath, "");
-    writeFileSync(nginxGlobPath, `${join(dir, "nginx")}/*.log {\n  daily\n  rotate 14\n  missingok\n}\n`);
+    writeFileSync(nginxGlobPath, `${nginxLogDir}/*.log {\n  daily\n  rotate 14\n  missingok\n}\n`);
     const confBody = renderSni443LogrotateConf()
       .replace(SNI443_LOG_PATH, logPath)
       .replace(/\n  create[^\n]+\n/, "\n");
