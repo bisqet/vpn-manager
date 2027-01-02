@@ -10,6 +10,21 @@ mkdir -p /var/lib/vpn-e2e/unit-ts
 tsfile="/var/lib/vpn-e2e/unit-ts/${unit}"
 kill_() { pkill -f "$1" 2>/dev/null || true; }
 
+stop_entry_backbone_xray_in_dir() {
+  local dir="$1"
+  kill_ "xray run -c ${dir}/backbone.json"
+  for _ in $(seq 1 40); do
+    pgrep -f "xray run -c ${dir}/backbone.json" >/dev/null || return 0
+    sleep 0.25
+  done
+  pkill -9 -f "xray run -c ${dir}/backbone.json" 2>/dev/null || true
+  for _ in $(seq 1 20); do
+    pgrep -f "xray run -c ${dir}/backbone.json" >/dev/null || return 0
+    sleep 0.25
+  done
+  return 1
+}
+
 # After early_terminate backbone reload, fwd-* dokodemo listeners for terminated protocols
 # must drop before entry terminators bind the same public ports (prod: xray config + unit restart).
 public_port_is_listening() {
@@ -64,6 +79,20 @@ wait_public_port_released() {
         pgrep -x rathole >/dev/null || break
         sleep 0.2
       done
+      continue
+    fi
+    if [ "$attempt" = 1 ] && printf '%s' "$holder" | grep -qi xray; then
+      # Stale entry backbone xray can keep terminated fwd-* binds after reload.
+      for dir in /etc/vpn-relay/bb-*-entry; do
+        [ -d "$dir" ] || continue
+        stop_entry_backbone_xray_in_dir "$dir" || true
+        bb_ns="$(basename "$dir")"
+        bb_ns="${bb_ns%-entry}"
+        restart_entry_backbone_xray_unit "vpn-backbone-${bb_ns}.service" || true
+      done
+      if command -v fuser >/dev/null 2>&1; then
+        fuser -k "${port}/${proto}" 2>/dev/null || true
+      fi
       continue
     fi
     echo "public :${port}/${proto} still held before entry sidecar bind${holder:+: $holder}" >&2
@@ -248,7 +277,7 @@ restart_entry_backbone_xray_unit() {
   local dir="/etc/vpn-relay/${bb_ns}-entry"
   local cfg="${dir}/backbone.json"
   if [ ! -f "$cfg" ]; then return 0; fi
-  kill_ "xray run -c ${dir}/backbone.json"
+  stop_entry_backbone_xray_in_dir "$dir"
   if [ -f "${dir}/backbone-active-routing.json" ]; then
     if ! "$XRAY_BIN" run -test -format json -c "$cfg" -c "${dir}/backbone-active-routing.json" >>/tmp/entry-xray-backbone.log 2>&1; then
       echo "xray run -test failed for entry ${cfg}" >&2
@@ -448,6 +477,12 @@ case "$unit" in
   entry-vless-vision-p*.service)
     pair_ns="${unit#entry-vless-vision-}"
     pair_ns="${pair_ns%.service}"
+    for dir in /etc/vpn-relay/bb-*-entry; do
+      [ -d "$dir" ] || continue
+      bb_ns="$(basename "$dir")"
+      bb_ns="${bb_ns%-entry}"
+      restart_entry_backbone_xray_unit "vpn-backbone-${bb_ns}.service"
+    done
     cfg="/opt/vpn-manager/sidecars/${pair_ns}/entry/vless-vision/config.json"
     if [ -f "$cfg" ]; then restart_entry_vless_vision_cfg "$cfg"; fi
     ;;
